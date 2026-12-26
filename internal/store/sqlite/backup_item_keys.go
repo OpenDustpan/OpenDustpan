@@ -179,22 +179,24 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 }
 
 // checkStagedJobNamespaces checks that each plan and each log version of a staged backup,
-// also of a job proxy, is in the namespace of its job. It returns backup.ErrCorrupt.
+// also of a job proxy, has its job in its own namespace. It returns backup.ErrCorrupt.
 //
-// No foreign key covers this. The retention reads an item together with its job in one
-// namespace, so it would keep a row of another namespace with no trace.
+// No foreign key covers this. The server never deletes a job, and an export reads all
+// tables in one snapshot, so a healthy backup holds no such row. The retention reads an item together with its job in
+// one
+// namespace, so it would keep such a row with no trace.
 func checkStagedJobNamespaces(ctx context.Context, conn *sql.DB) error {
 	for _, table := range []string{jobLogsTable, "job_plans"} {
 		var strays int64
 
-		query := "SELECT COUNT(*) FROM " + table + " AS t JOIN jobs AS j ON j.id = t.job_id " +
-			"WHERE j.namespace_id <> t.namespace_id"
+		query := "SELECT COUNT(*) FROM " + table + " AS t LEFT JOIN jobs AS j ON j.id = t.job_id " +
+			"WHERE j.id IS NULL OR j.namespace_id <> t.namespace_id"
 		if err := statementOf(query).queryRow(ctx, conn).Scan(&strays); err != nil {
 			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
 		}
 
 		if strays > 0 {
-			return fmt.Errorf("staged %s has %d rows in another namespace than their job: %w",
+			return fmt.Errorf("staged %s has %d rows with no job in their namespace: %w",
 				table, strays, backup.ErrCorrupt)
 		}
 	}
@@ -242,8 +244,10 @@ func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
 	}
 }
 
-// checkStagedLogsOfJob does the check of checkStagedLogExpiries for the job jobID. The
-// sweep cannot redact a log version whose job is not there, so such a row passes.
+// checkStagedLogsOfJob does the check of checkStagedLogExpiries for the job jobID.
+//
+// Defense in depth: checkStagedJobNamespaces refuses a log version with no job too. The
+// refusal here stays so that this check never skips a row.
 func checkStagedLogsOfJob(ctx context.Context, conn *sql.DB, jobID string) error {
 	var namespaceID, body string
 
@@ -252,7 +256,7 @@ func checkStagedLogsOfJob(ctx context.Context, conn *sql.DB, jobID string) error
 	).queryRow(ctx, conn, jobID).
 		Scan(&namespaceID, &body)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return fmt.Errorf("the job %q of a staged log version is missing: %w", jobID, backup.ErrCorrupt)
 	}
 
 	if err != nil {

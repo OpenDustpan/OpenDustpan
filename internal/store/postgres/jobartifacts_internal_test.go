@@ -51,6 +51,19 @@ func stagedPlanCases() []struct{ name, body string } {
 // planBodyEnd is the end of the retention period that planBodyJSON gives.
 func planBodyEnd() int64 { return time.Date(2027, time.October, 21, 9, 0, 0, 0, time.UTC).UnixMilli() }
 
+// insertJobRow inserts the job job-1 of the namespace acme with the body body.
+func insertJobRow(t *testing.T, s *Store, body string) {
+	t.Helper()
+
+	insert := `INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
+current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
+SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, FALSE, '', '', 1, $1, 1, 1
+FROM namespaces AS n WHERE n.name = 'acme'`
+	if _, err := s.pool.Exec(t.Context(), insert, body); err != nil {
+		t.Fatalf("insert the job: %v", err)
+	}
+}
+
 // insertPlanRow inserts a row of a plan in the namespace acme.
 func insertPlanRow(t *testing.T, s *Store, body string, expiresMs int64) {
 	t.Helper()
@@ -79,6 +92,7 @@ func TestCheckStagedJobArtifacts(t *testing.T) {
 
 		s := openForSavedViews(t)
 		seedItemKey(t, s)
+		insertJobRow(t, s, `{}`)
 		insertPlanRow(t, s, good, planBodyEnd())
 
 		if err := checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s)); err != nil {
@@ -92,6 +106,7 @@ func TestCheckStagedJobArtifacts(t *testing.T) {
 
 			s := openForSavedViews(t)
 			seedItemKey(t, s)
+			insertJobRow(t, s, `{}`)
 			insertPlanRow(t, s, tc.body, planBodyEnd())
 
 			err := checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s))
@@ -130,6 +145,7 @@ func TestCheckStagedJobArtifactsRefusesAWrongEnd(t *testing.T) {
 
 			s := openForSavedViews(t)
 			seedItemKey(t, s)
+			insertJobRow(t, s, `{}`)
 			insertPlanRow(t, s, tc.body, tc.endMs)
 
 			if err := checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s)); !errors.Is(err, tc.want) {
@@ -163,12 +179,7 @@ func TestCheckStagedJobArtifactsReadsAJobWithManyLogs(t *testing.T) {
 	body := `{"phases":[{"steps":[{"name":"plan","earlier":[` + strings.Join(earlier, ",") + `]}]}]}`
 	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 
-	insertJob := `INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
-current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
-SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, FALSE, '', '', 1, $1, 1, 1 FROM namespaces AS n`
-	if _, err := s.pool.Exec(t.Context(), insertJob, body); err != nil {
-		t.Fatalf("insert the job: %v", err)
-	}
+	insertJobRow(t, s, body)
 
 	insertLogs := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
 SELECT 'jlv-' || lpad(g::text, 5, '0'), n.id, 'job-1', 0, 'plan', 1, 1, $1
@@ -219,16 +230,10 @@ func storeWithJobRow(t *testing.T, body, insert string) *Store {
 	seedItemKey(t, s)
 	createOtherNamespace(t, s)
 
-	for _, stmt := range []string{
-		`INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
-current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
-SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, FALSE, '', '', 1, '` + body + `', 1, 1
-FROM namespaces AS n WHERE n.name = 'acme'`,
-		insert,
-	} {
-		if _, err := s.pool.Exec(t.Context(), stmt); err != nil {
-			t.Fatalf("prepare the rows: %v", err)
-		}
+	insertJobRow(t, s, body)
+
+	if _, err := s.pool.Exec(t.Context(), insert); err != nil {
+		t.Fatalf("insert the row: %v", err)
 	}
 
 	return s
@@ -276,6 +281,74 @@ SELECT 'pln-1', n.id, 'job-1', '%s', 1, %d FROM namespaces AS n WHERE n.name = '
 				}
 			})
 		}
+	}
+}
+
+// TestCheckStagedJobArtifactsRefusesAMissingJob proves that a plan and a log version whose
+// job is not in the backup are corrupt, with rows that are right in all other points.
+func TestCheckStagedJobArtifactsRefusesAMissingJob(t *testing.T) {
+	t.Parallel()
+
+	for name, insert := range map[string]func(t *testing.T, s *Store){
+		"a plan": func(t *testing.T, s *Store) {
+			t.Helper()
+			insertPlanRow(t, s, planBodyJSON("pln-1", `[]`), 0)
+		},
+		"a log version": func(t *testing.T, s *Store) {
+			t.Helper()
+
+			row := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+SELECT 'jlv-1', n.id, 'job-1', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
+			if _, err := s.pool.Exec(t.Context(), row); err != nil {
+				t.Fatalf("insert the log version: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openForSavedViews(t)
+			seedItemKey(t, s)
+			insert(t, s)
+
+			err := checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s))
+			if !errors.Is(err, backup.ErrCorrupt) {
+				t.Fatalf("check with no job = %v, want ErrCorrupt", err)
+			}
+
+			// This check refuses the row alone, without the check of the retention period.
+			err = checkStagedJobNamespaces(t.Context(), s.pool, currentSchema(t, s))
+			if !errors.Is(err, backup.ErrCorrupt) {
+				t.Fatalf("check of the namespaces = %v, want ErrCorrupt", err)
+			}
+
+			insertJobRow(t, s, `{}`)
+
+			err = checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s))
+			if err != nil {
+				t.Fatalf("check with the job = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// TestCheckStagedLogExpiriesRefusesAMissingJob proves that the check of the retention
+// period refuses a log version with no job alone, without the check of the namespaces.
+func TestCheckStagedLogExpiriesRefusesAMissingJob(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	seedItemKey(t, s)
+
+	row := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+SELECT 'jlv-1', n.id, 'job-1', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
+	if _, err := s.pool.Exec(t.Context(), row); err != nil {
+		t.Fatalf("insert the log version: %v", err)
+	}
+
+	err := checkStagedLogExpiries(t.Context(), s.pool, currentSchema(t, s))
+	if !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("check = %v, want ErrCorrupt", err)
 	}
 }
 
@@ -461,6 +534,7 @@ VALUES ('%s', %d, (SELECT id FROM namespaces WHERE name = '%s'), '%s', %d, 1, '%
 			s := openForSavedViews(t)
 			seedItemKey(t, s)
 			createOtherNamespace(t, s)
+			insertJobRow(t, s, `{}`)
 			mustExec(
 				t,
 				s,
