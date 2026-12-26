@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/historyshred"
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -20,7 +20,7 @@ import (
 
 var _ history.RedactionLog = (*Store)(nil)
 
-var _ historyshred.Log = (*Store)(nil)
+var _ historyshredsvc.Log = (*Store)(nil)
 
 // AppendRedaction implements history.RedactionLog. It checks the record and the
 // names of the targets, then stores the record and one pending shred row for
@@ -240,10 +240,10 @@ func (s *Store) ListRedactions(
 	return out, nil
 }
 
-// DueShreds implements historyshred.Log.
+// DueShreds implements historyshredsvc.Log.
 func (s *Store) DueShreds(
 	ctx context.Context, target string, now time.Time, limit int,
-) ([]historyshred.Due, error) {
+) ([]historyshredsvc.Due, error) {
 	if err := jobstore.CheckRedactionPage(limit); err != nil {
 		return nil, fmt.Errorf("list due shreds: %w", err)
 	}
@@ -251,7 +251,7 @@ func (s *Store) DueShreds(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var out []historyshred.Due
+	var out []historyshredsvc.Due
 
 	err := s.inReadTx(ctx, func(q *db.Queries) error {
 		rows, err := q.ListDueRedactions(ctx, db.ListDueRedactionsParams{
@@ -261,9 +261,9 @@ func (s *Store) DueShreds(
 			return fmt.Errorf("select due redactions: %w", err)
 		}
 
-		out = make([]historyshred.Due, 0, len(rows))
+		out = make([]historyshredsvc.Due, 0, len(rows))
 		for i := range rows {
-			out = append(out, historyshred.Due{
+			out = append(out, historyshredsvc.Due{
 				ID: history.RedactionID(rows[i].ID), Namespace: namespace.Name(rows[i].Namespace),
 			})
 		}
@@ -277,23 +277,23 @@ func (s *Store) DueShreds(
 	return out, nil
 }
 
-// StartShred implements historyshred.Log.
+// StartShred implements historyshredsvc.Log.
 func (s *Store) StartShred(
-	ctx context.Context, start historyshred.Start, e audit.Entry, fence namespace.Fence,
-) (historyshred.Try, error) {
+	ctx context.Context, start historyshredsvc.Start, e audit.Entry, fence namespace.Fence,
+) (historyshredsvc.Try, error) {
 	if err := start.Validate(); err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	e, err := jobstore.CheckShredEntry(e, start.At, fence)
 	if err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var out historyshred.Try
+	var out historyshredsvc.Try
 
 	err = s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		var startErr error
@@ -303,15 +303,15 @@ func (s *Store) StartShred(
 		return startErr
 	})
 	if err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	return out, nil
 }
 
-// FinishShred implements historyshred.Log.
+// FinishShred implements historyshredsvc.Log.
 func (s *Store) FinishShred(
-	ctx context.Context, f historyshred.Finish, e audit.Entry, fence namespace.Fence,
+	ctx context.Context, f historyshredsvc.Finish, e audit.Entry, fence namespace.Fence,
 ) error {
 	if err := f.Validate(); err != nil {
 		return err
@@ -330,9 +330,9 @@ func (s *Store) FinishShred(
 	})
 }
 
-// NoteShredFailure implements historyshred.Log.
+// NoteShredFailure implements historyshredsvc.Log.
 func (s *Store) NoteShredFailure(
-	ctx context.Context, f historyshred.Failure, e audit.Entry, fence namespace.Fence,
+	ctx context.Context, f historyshredsvc.Failure, e audit.Entry, fence namespace.Fence,
 ) error {
 	if err := f.Validate(); err != nil {
 		return err
@@ -351,7 +351,7 @@ func (s *Store) NoteShredFailure(
 	})
 }
 
-// RequeueShreds implements historyshred.Log. It opens its own
+// RequeueShreds implements historyshredsvc.Log. It opens its own
 // transaction. A restore calls it while it holds maintenance mode, so the
 // transaction does not check the state of the installation. It checks the fence
 // and changes only the targets of the records of the namespace of the fence.

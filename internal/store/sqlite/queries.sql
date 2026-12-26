@@ -7010,7 +7010,7 @@ LIMIT sqlc.arg(max_rows);
 -- A restore calls it with the names of the live target and the source target
 -- only. It keeps the count of tries and the time of the last one. It changes a
 -- pending target too: the blobs that an earlier try erased can be back. It has
--- the rule of history.ShredTarget.Requeue in one statement for all records. It
+-- the rule of historyshredsvc.Requeue in one statement for all records. It
 -- changes only the records of the namespace; the caller checks the fence in the
 -- same transaction.
 UPDATE redaction_targets

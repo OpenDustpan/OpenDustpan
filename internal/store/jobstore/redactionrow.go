@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/historyshred"
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -121,10 +121,10 @@ func CheckRedactionPage(limit int) error {
 // each name in targets. All are pending, and their next try is due at the time at.
 func PendingTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
-	out = append(out, historyshred.PendingTarget(history.LiveTarget, at))
+	out = append(out, historyshredsvc.PendingTarget(history.LiveTarget, at))
 
 	for _, name := range targets {
-		out = append(out, historyshred.PendingTarget(name, at))
+		out = append(out, historyshredsvc.PendingTarget(name, at))
 	}
 
 	return out
@@ -251,7 +251,7 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 			history.ErrInvalidRedaction, row.State)
 	}
 
-	reason := historyshred.Reason(row.Reason)
+	reason := historyshredsvc.Reason(row.Reason)
 	if reason != "" && !reason.Valid() {
 		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: unknown reason",
 			history.ErrInvalidRedaction)
@@ -265,7 +265,7 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 			history.ErrInvalidRedaction)
 	}
 
-	out := historyshred.PendingTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
+	out := historyshredsvc.PendingTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
 	out.State = state
 	out.Reason = string(reason)
 	out.Attempts = int(row.Attempts)

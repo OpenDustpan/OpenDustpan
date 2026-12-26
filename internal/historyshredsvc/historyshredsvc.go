@@ -1,6 +1,6 @@
-// Package historyshred has the rules and the store port of the shred operation:
+// Package historyshredsvc has the rules and the store port of the shred operation:
 // the tries to delete the content of a redaction.
-package historyshred
+package historyshredsvc
 
 import (
 	"context"
@@ -288,6 +288,8 @@ func FinishTry(t history.ShredTarget, try TryID, at time.Time) (history.ShredTar
 		return t, false, nil
 	}
 
+	// Defense in depth: Finish.Validate and the stores refuse an empty ID too. This
+	// check stays so that no caller can end a target that has no try.
 	if try == "" || try != TryID(t.TryID) {
 		return t, false, ErrSuperseded
 	}
@@ -312,7 +314,9 @@ func FailTry(t history.ShredTarget, f Failure) (history.ShredTarget, bool, error
 		return t, false, nil
 	}
 
-	if f.Started && f.TryID != TryID(t.TryID) {
+	// Defense in depth: Failure.Validate refuses an empty ID too. This check stays so
+	// that no caller can store the result of a try on a target that has none.
+	if f.Started && (f.TryID == "" || f.TryID != TryID(t.TryID)) {
 		return t, false, ErrSuperseded
 	}
 

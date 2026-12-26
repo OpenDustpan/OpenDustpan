@@ -1,4 +1,4 @@
-package historyshred_test
+package historyshredsvc_test
 
 import (
 	"testing"

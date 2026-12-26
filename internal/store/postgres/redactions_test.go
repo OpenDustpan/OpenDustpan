@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
-	"opendustpan.org/opendustpan/internal/historyshred"
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -126,7 +126,7 @@ func TestRedactionRefusesHostileInput(t *testing.T) {
 	}
 
 	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
-	if err != nil || len(got.Targets) != 2 || got.Targets[0] != historyshred.PendingTarget(history.LiveTarget, at) {
+	if err != nil || len(got.Targets) != 2 || got.Targets[0] != historyshredsvc.PendingTarget(history.LiveTarget, at) {
 		t.Fatalf("the record after a try under another namespace = %+v, %v, want no change", got, err)
 	}
 }
@@ -134,19 +134,19 @@ func TestRedactionRefusesHostileInput(t *testing.T) {
 // foreignShreds calls each write of a try on the record r under the fence of
 // another namespace, with a valid entry of that namespace.
 func foreignShreds(
-	t *testing.T, s historyshred.Log, r history.Redaction, at time.Time, other namespace.Fence,
+	t *testing.T, s historyshredsvc.Log, r history.Redaction, at time.Time, other namespace.Fence,
 ) map[string]error {
 	t.Helper()
 
 	e := historytest.ShredEntry(r)
 	e.Namespace = other.Namespace
 
-	start := historyshred.Start{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: nil, TryID: ""}
+	start := historyshredsvc.Start{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: nil, TryID: ""}
 	_, startErr := s.StartShred(t.Context(), start, e, other)
 
-	finish := historyshred.Finish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"}
-	failure := historyshred.Failure{
-		At: at, NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: historyshred.Unreachable,
+	finish := historyshredsvc.Finish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"}
+	failure := historyshredsvc.Failure{
+		At: at, NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: historyshredsvc.Unreachable,
 		TryID: "", Erased: 0, Started: false,
 	}
 

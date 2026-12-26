@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/historyshred"
+	"opendustpan.org/opendustpan/internal/historyshredsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -61,39 +61,39 @@ func CheckShredEntry(e audit.Entry, at time.Time, fence namespace.Fence) (audit.
 	return e, nil
 }
 
-// StartShred is the transaction of historyshred.Log.StartShred. The caller
+// StartShred is the transaction of historyshredsvc.Log.StartShred. The caller
 // checked s and e.
 func StartShred(
-	ctx context.Context, tx ShredTx, s historyshred.Start, e audit.Entry, ns namespace.Name,
-) (historyshred.Try, error) {
+	ctx context.Context, tx ShredTx, s historyshredsvc.Start, e audit.Entry, ns namespace.Name,
+) (historyshredsvc.Try, error) {
 	row, stored, err := tx.ShredTarget(ctx, ns, s.ID, s.Target)
 	if err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	target, err := FromRedactionTargetRow(row)
 	if err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
-	next, try, err := historyshred.StartTry(target, s.At, s.TryID)
+	next, try, err := historyshredsvc.StartTry(target, s.At, s.TryID)
 	if err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	if err := addKeyBlobs(ctx, tx, s, stored); err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	if err := saveShred(ctx, tx, s.ID, ToRedactionTargetRow(row.Ordinal, next), e); err != nil {
-		return historyshred.Try{}, err
+		return historyshredsvc.Try{}, err
 	}
 
 	return try, nil
 }
 
 // addKeyBlobs adds each key of s that the column stored does not hold.
-func addKeyBlobs(ctx context.Context, tx ShredTx, s historyshred.Start, stored string) error {
+func addKeyBlobs(ctx context.Context, tx ShredTx, s historyshredsvc.Start, stored string) error {
 	keys, err := decodeKeys(string(s.ID), stored)
 	if err != nil {
 		return err
@@ -119,22 +119,22 @@ func addKeyBlobs(ctx context.Context, tx ShredTx, s historyshred.Start, stored s
 	return tx.UpdateKeyBlobs(ctx, s.ID, raw)
 }
 
-// FinishShred is the transaction of historyshred.Log.FinishShred. The caller
+// FinishShred is the transaction of historyshredsvc.Log.FinishShred. The caller
 // checked f and e.
-func FinishShred(ctx context.Context, tx ShredTx, f historyshred.Finish, e audit.Entry, ns namespace.Name) error {
+func FinishShred(ctx context.Context, tx ShredTx, f historyshredsvc.Finish, e audit.Entry, ns namespace.Name) error {
 	return changeShred(ctx, tx, shredRef{id: f.ID, target: f.Target, ns: ns}, e,
 		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
-			return historyshred.FinishTry(t, f.TryID, f.At)
+			return historyshredsvc.FinishTry(t, f.TryID, f.At)
 		})
 }
 
-// NoteShredFailure is the transaction of historyshred.Log.NoteShredFailure.
+// NoteShredFailure is the transaction of historyshredsvc.Log.NoteShredFailure.
 // The caller checked f and e.
 func NoteShredFailure(
-	ctx context.Context, tx ShredTx, f historyshred.Failure, e audit.Entry, ns namespace.Name,
+	ctx context.Context, tx ShredTx, f historyshredsvc.Failure, e audit.Entry, ns namespace.Name,
 ) error {
 	return changeShred(ctx, tx, shredRef{id: f.ID, target: f.Target, ns: ns}, e,
-		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return historyshred.FailTry(t, f) })
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return historyshredsvc.FailTry(t, f) })
 }
 
 // shredRef names one target of one record of the namespace ns.
