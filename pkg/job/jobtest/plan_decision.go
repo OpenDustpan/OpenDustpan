@@ -43,6 +43,8 @@ func planDecisionCases() []suiteCase {
 		{"the reconcile plans again before the gates decide a stale plan", testReconcileStaleBeforeGates},
 		{"the reconcile asks no gate and holds nothing without its action", testReconcileGatesDenied},
 		{"a claim ends an apply phase that no gate decided", testClaimEndsUndecided},
+		{"a new decision replaces one that decides nothing", testReplaceInvalidDecision},
+		{"the reconcile records the refusal when it cannot show the wait", testReconcileHoldFails},
 	}
 }
 
@@ -646,15 +648,19 @@ func (denyReconciles) Authorize(context.Context, identity.Principal, identity.Ac
 	return identity.ErrDenied
 }
 
-// lostDecision is a job store whose reads have no plan decision, as a job that
-// another version stored.
-type lostDecision struct{ job.Store }
+// changedDecision is a job store that gives each apply phase the decision that
+// decide returns, as a job that another version or a restore stored.
+type changedDecision struct {
+	job.Store
+
+	decide func(j *job.Job) *job.PlanDecision
+}
 
 // Get implements job.Store.
-func (s lostDecision) Get(ctx context.Context, id job.ID) (job.Job, error) {
+func (s changedDecision) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j, err := s.Store.Get(ctx, id)
-	for i := range j.Phases {
-		j.Phases[i].Decision = nil
+	if err == nil && job.NeedsPlanDecision(&j) {
+		j.Phases[j.Current].Decision = s.decide(&j)
 	}
 
 	return j, err
@@ -664,18 +670,121 @@ func testClaimEndsUndecided(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	j := planned(t, h, f, "", time.Now())
-	apply(t, h, f, dispatch(&j))
 
-	c := job.NewClaimer(lostDecision{Store: h.Jobs}, h.Durable, h.Namespaces, NoGates{})
+	for name, tc := range map[string]struct {
+		decide func(j *job.Job) *job.PlanDecision
+		want   error
+	}{
+		"no decision": {func(*job.Job) *job.PlanDecision { return nil }, job.ErrPlanUndecided},
+		"a result longer than an audit reason": {func(j *job.Job) *job.PlanDecision {
+			d := decisionFor(j, gate.Result(strings.Repeat("x", longResult)))
 
-	_, err := c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
-	if !errors.Is(err, durable.ErrNoWork) {
-		t.Fatalf("Claim = %v, want ErrNoWork", err)
+			return &d
+		}, job.ErrPlanUndecided},
+		"a deny": {func(j *job.Job) *job.PlanDecision {
+			d := decisionFor(j, gate.ResultDeny)
+
+			return &d
+		}, job.ErrPlanDenied},
+	} {
+		j := planned(t, h, f, "", time.Now())
+		apply(t, h, f, dispatch(&j))
+
+		c := job.NewClaimer(changedDecision{Store: h.Jobs, decide: tc.decide}, h.Durable, h.Namespaces, NoGates{})
+
+		_, err := c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("%s: Claim = %v, want ErrNoWork", name, err)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), j.ID)
+		if err != nil || got.State != job.StateFailed || !strings.Contains(got.Reason, tc.want.Error()) {
+			t.Fatalf("%s: job = %s, reason %q, %v; want failed with %v", name, got.State, got.Reason, err, tc.want)
+		}
+
+		checkHoldDenials(t, h, f, j.ID, 1)
+	}
+}
+
+// longResult is a length above the limit of an audit reason.
+const longResult = 2000
+
+// testReplaceInvalidDecision stores a decision that decides nothing, as another
+// version can. A new decision replaces it.
+func testReplaceInvalidDecision(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := jobWithPlan(f, "", time.Now())
+	d := decisionFor(j, "maybe")
+	j.Phases[1].Decision = &d
+	storedJob(t, h, f, j)
+
+	if res := reconcilePlans(t, h, gatesWith(gate.ResultAllow)); res.Dispatched != 1 {
+		t.Fatalf("reconcile = %+v, want one dispatch after a new decision", res)
+	}
+}
+
+// noHold is a job store whose HoldPlan fails.
+type noHold struct {
+	job.Store
+	planStore
+	job.StartDenier
+	job.FreezeStore
+}
+
+// HoldPlan implements the plan decision store.
+func (noHold) HoldPlan(context.Context, *job.Job, namespace.Fence, audit.Entry) error {
+	return job.ErrUnitOutsideFence
+}
+
+func testReconcileHoldFails(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+
+	denier, ok := h.Jobs.(job.StartDenier)
+	if !ok {
+		t.Fatal("the job store writes no denied entry of a start")
 	}
 
-	got, err := h.Jobs.Get(t.Context(), j.ID)
-	if err != nil || got.State != job.StateFailed || !strings.Contains(got.Reason, job.ErrPlanUndecided.Error()) {
-		t.Fatalf("job = %s, reason %q, %v; want failed because no gate decided", got.State, got.Reason, err)
+	store := noHold{Store: h.Jobs, planStore: x.store, StartDenier: denier, FreezeStore: h.Freezes}
+
+	r, err := job.NewReconciler(reconcilerWithNoGates(t, h, store))
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	if res, err := r.Reconcile(t.Context()); err != nil || res.Failed != 1 || res.Dispatched != 0 {
+		t.Fatalf("Reconcile = %+v, %v; want one failed job", res, err)
+	}
+
+	checkHoldUnchanged(t, h, &x.q)
+	checkHoldDenials(t, h, x.f, x.q.ID, 1)
+}
+
+// reconcilerWithNoGates returns the configuration of a reconciler over jobs with
+// no function that decides a plan.
+func reconcilerWithNoGates(t *testing.T, h Harness, jobs job.Store) job.ReconcilerConfig {
+	t.Helper()
+
+	cfg := reconcilerConfig(t, h, jobs)
+	cfg.DecidePlan = nil
+
+	return cfg
+}
+
+// testPlanWritesOldVersion needs a state version: the state changed after the
+// plan, so each write of the plan refuses it.
+func testPlanWritesOldVersion(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	j := jobWithPlan(x.f, writeState(t, h, x.f, false), time.Now())
+	j.Phases[1].Decision = nil
+	x.q = storedJob(t, h, x.f, j)
+	x.e.JobID = string(x.q.ID)
+
+	writeState(t, h, x.f, false)
+	checkPlanWrites(t, h, &x, job.ErrPlanStale)
 }

@@ -152,18 +152,32 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 	if !ok {
 		run.res.Waiting++
 
-		if err := run.r.denier.DenyStart(ctx, fence, e); err != nil {
-			return fmt.Errorf("record the refusal of an undecided plan: %w", err)
-		}
+		return run.denyPlan(ctx, fence, &e)
+	}
+
+	err = store.HoldPlan(ctx, j, fence, e)
+	if err == nil {
+		run.res.Waiting++
 
 		return nil
 	}
 
-	if err := store.HoldPlan(ctx, j, fence, e); err != nil {
-		return run.afterPlanWrite(ctx, j, err)
+	failed := run.res.Failed
+
+	err = run.afterPlanWrite(ctx, j, err)
+	if err != nil || run.res.Failed == failed {
+		return err
 	}
 
-	run.res.Waiting++
+	// The job cannot show the wait, so the refusal gets its entry alone.
+	return run.denyPlan(ctx, fence, &e)
+}
+
+// denyPlan writes the denied entry e of a plan that nothing decided.
+func (run *reconcileRun) denyPlan(ctx context.Context, fence namespace.Fence, e *audit.Entry) error {
+	if err := run.r.denier.DenyStart(ctx, fence, *e); err != nil {
+		return fmt.Errorf("record the refusal of an undecided plan: %w", err)
+	}
 
 	return nil
 }
