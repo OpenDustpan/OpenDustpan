@@ -19,6 +19,8 @@ Changed by:
 - ADR 248 changes decisions 1, 6 and 8: a restore keeps the primary
   installation, restore into another region moot.
 - ADR 281 changes decision 2: keys are never reused, by construction.
+- ADR 460 changes decision 6: the manifest names the parts of the blob list, and
+  not each blob.
 
 ## Context
 
