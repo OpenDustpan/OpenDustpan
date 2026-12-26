@@ -77,9 +77,12 @@ func (s *slotServer) Do(ctx context.Context, req *session.Request) (*client.Answ
 
 		s.renewed[strings.Split(req.Path, "/")[4]]++
 
-		return ok(
-			protocol.RenewResponse{ExpiresAt: testNow().Add(time.Hour), Canceled: false, SessionOpen: false},
-		).send()
+		return ok(protocol.RenewResponse{
+			ExpiresAt:   testNow().Add(time.Hour),
+			Lease:       protocol.FromStd(runner.DefaultLease),
+			Canceled:    false,
+			SessionOpen: false,
+		}).send()
 	}
 }
 

@@ -94,54 +94,24 @@ func (c privateConnector) refuse(ctx context.Context, err error) error {
 	return err
 }
 
-// driverConnector connects with the Open method of a driver and a DSN.
-type driverConnector struct {
-	inner driver.Driver
-	dsn   string
-}
-
-func (c driverConnector) Connect(context.Context) (driver.Conn, error) {
-	conn, err := c.inner.Open(c.dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
-
-	return conn, nil
-}
-
-func (c driverConnector) Driver() driver.Driver { return c.inner }
+// errNoPrivatePath reports an open of a private file with no path.
+var errNoPrivatePath = errors.New("a private database file needs a path")
 
 // openPrivate opens dsn for the database at dbPath with the file mode layers
 // of privateConnector. The callers open files that the store staged, and a
 // staged file can be in WAL mode, so the layers make the sidecar files too.
 // SQLite opens each file through the private VFS, which checks the open file.
-// An error of the driver passes through as it is.
+// The driver translates its errors, as for the connection of the store.
+// It returns errNoPrivatePath for an empty dbPath.
 func openPrivate(dsn, dbPath string) (*sql.DB, error) {
-	dsn, err := withPrivateVFS(dsn, refuseWide)
-	if err != nil {
-		return nil, err
+	// Defense in depth: each caller passes an absolute path. This check stays
+	// because openGuardedFile applies no file mode layer without a path, so a
+	// new caller with no path would open a file that no layer checks.
+	if dbPath == "" {
+		return nil, errNoPrivatePath
 	}
 
-	probe, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite probe: %w", err)
-	}
-
-	inner := probe.Driver()
-
-	if err := probe.Close(); err != nil {
-		return nil, fmt.Errorf("close sqlite probe: %w", err)
-	}
-
-	connector := privateConnector{
-		inner:        driverConnector{inner: inner, dsn: dsn},
-		dbPath:       dbPath,
-		policy:       refuseWide,
-		makeSidecars: true,
-		logger:       nil,
-	}
-
-	return sql.OpenDB(connector), nil
+	return openGuardedFile(dsn, dbPath, refuseWide, nil)
 }
 
 // encodeDSNQuery encodes the parameters of a DSN. The driver decodes a URI
