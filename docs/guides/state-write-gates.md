@@ -282,9 +282,9 @@ job does not hold. Such a denial runs no gate and writes no decision record.
 
 This rule also holds for the create of a Pulumi update, refresh or destroy. A
 job in its plan phase can create a preview or a dry run only. The start of an
-update with a job token meets the same check again, because another principal can
-have created the update. So a job token meets the gates two times, and the server
-writes a decision record for each. The decision `allow` in a record is the
+update with a job token meets the same check again, because the phase of the job
+or the gates can change after the create. So a job token meets the gates two
+times, and the server writes a decision record for each. The decision `allow` in a record is the
 decision of the gate, not a proof that the update ran: a later check, for example
 of a manual lock, can still refuse the start.
 

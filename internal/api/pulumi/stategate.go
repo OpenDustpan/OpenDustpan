@@ -83,10 +83,12 @@ func claimsJobToken(p identity.Principal) bool {
 // a job token. It returns true when the start may go on. When it returns false,
 // the answer is written.
 //
-// Another principal can have created the update, and the start gives the lease
-// that saves state. So this check does not rely on the check of the create:
-// without it, a job that may only plan could save state through the update of a
-// person. Any other credential starts an update that met the gates at its create.
+// The phase of the job or the gates can change after the create, and the start
+// gives the lease that saves state.
+//
+// Defense in depth: this check does not rely on the check of the create, or on
+// ownUpdate, which refuses the update of another principal. Without the three, a
+// job that may only plan could save state through the update of a person. Any other credential starts an update that met the gates at its create.
 func (h *Handler) guardJobStart(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) bool {

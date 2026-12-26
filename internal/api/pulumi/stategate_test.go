@@ -501,7 +501,8 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 // state.
 //
 // A job token meets the job model at the create and the start of an update
-// that changes the stack: TestJobUpdateMeetsTheGuard covers it.
+// that changes the stack: TestJobTokenUpdateCreateMeetsTheGate and
+// TestJobTokenStartMeetsTheGate in pkg/dustpan cover it.
 const updateCycle = "the update cycle: the update met state.write at its create"
 
 // routesWithNoStateWrite returns the routes of the Pulumi API that are not GET
