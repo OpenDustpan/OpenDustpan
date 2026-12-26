@@ -656,7 +656,10 @@ calls no provider and does not start again. See
 [Refused claims](../guides/refused-claims.md).
 
 The `unit.name` field keeps the name from the start of the job. A rename does
-not change it. To find the current stack or workspace, use `unit.id`.
+not change it. To find the current stack or workspace, use `unit.id`. A rename
+alone does not stop the dispatch of a queued job. The steps of the job also keep
+the name from the start. The default steps of a Pulumi stack name the stack, so
+they can fail after a rename: start a new job.
 
 A step never shows its arguments or its variables. The document does not show
 the idempotency key, the durable operation of a phase or

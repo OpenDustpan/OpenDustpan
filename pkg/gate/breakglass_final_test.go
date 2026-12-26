@@ -268,8 +268,8 @@ func TestBreakGlassFinalGateNeedsItsOwnPass(t *testing.T) {
 // idUnits gives each unit the stable ID id.
 type idUnits struct{ id string }
 
-func (u idUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{ID: u.id, Collection: "", Labels: []string{}}, nil
+func (u idUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Current: unit.WithUnitID(u.id), Collection: "", Labels: []string{}}, nil
 }
 
 // newIDEnv returns an environment whose source gives each unit the stable ID
