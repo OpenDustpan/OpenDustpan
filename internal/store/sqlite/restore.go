@@ -122,7 +122,10 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 		return backup.ErrCorrupt
 	}
 
-	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil, prepare: nil, before: nil, after: nil}
+	plan := swapPlan{
+		restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil,
+		prepare: nil, before: nil, after: nil,
+	}
 	if _, err := s.swapStaged(ctx, plan); err != nil {
 		return err
 	}

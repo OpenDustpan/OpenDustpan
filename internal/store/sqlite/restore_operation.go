@@ -1050,15 +1050,7 @@ func (s *Store) ApplyRestoreArea(
 		restore: a.Restore,
 		staged:  path, keepAccess: d.KeepAccessTables, keepSettings: d.KeepSettingKeys,
 		prepare: func(ctx context.Context, work string) error {
-			if passErr := s.copyDurableFirstPass(ctx, f, a, path, work); passErr != nil {
-				return passErr
-			}
-
-			if s.swapBeforeLockHook != nil {
-				s.swapBeforeLockHook(ctx)
-			}
-
-			return nil
+			return s.prepareWorkCopy(ctx, f, a, path, work)
 		},
 		before: func(ctx context.Context) error {
 			// The fence comes first, before the first change, so a cancel
@@ -1114,6 +1106,22 @@ func (s *Store) ApplyRestoreArea(
 	}
 
 	return kept, nil
+}
+
+// prepareWorkCopy runs the first pass into the work copy at work of the area a,
+// staged at path, before the store write lock.
+func (s *Store) prepareWorkCopy(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, path, work string,
+) error {
+	if err := s.copyDurableFirstPass(ctx, f, a, path, work); err != nil {
+		return err
+	}
+
+	if s.swapBeforeLockHook != nil {
+		s.swapBeforeLockHook(ctx)
+	}
+
+	return nil
 }
 
 // checkSwapStart checks f and the state of the swap of the area a, staged at

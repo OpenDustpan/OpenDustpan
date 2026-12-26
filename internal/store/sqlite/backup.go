@@ -846,7 +846,11 @@ func (s *Store) renameSwapped(ctx context.Context, temp string) error {
 		}
 	}
 
-	return os.Rename(temp, s.path)
+	if err := os.Rename(temp, s.path); err != nil {
+		return fmt.Errorf("rename the staged file: %w", err)
+	}
+
+	return nil
 }
 
 // reopenDatabase reopens the store on its current path after a swap failure

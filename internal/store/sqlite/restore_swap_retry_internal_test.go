@@ -46,7 +46,9 @@ func TestRestoreSwapRetryAfterKeep(t *testing.T) {
 func swapFaults(s *Store) []storetest.SwapFault {
 	return []storetest.SwapFault{
 		{Name: "after the keeps", Install: func(hook func(context.Context) error) { s.swapAfterKeepHook = hook }},
-		{Name: "before the commit of the fence", Install: func(hook func(context.Context) error) { s.swapBeforeCommitHook = hook }},
+		{Name: "before the commit of the fence", Install: func(hook func(context.Context) error) {
+			s.swapBeforeCommitHook = hook
+		}},
 		{Name: "at the rename", Install: func(hook func(context.Context) error) { s.swapBeforeRenameHook = hook }},
 	}
 }
@@ -90,6 +92,9 @@ func mustReadFile(t *testing.T, path string) []byte {
 	return data
 }
 
+// errRenameFault is the injected failure of the rename of a swap.
+var errRenameFault = errors.New("injected rename failure")
+
 // TestFailedSwapKeepsTheStagedFile proves that a swap whose rename fails
 // leaves the staged file as the backup made it, byte for byte, and no work
 // copy.
@@ -110,12 +115,11 @@ func TestFailedSwapKeepsTheStagedFile(t *testing.T) {
 			staged := storetest.StageRestoreArea(t, s)
 			path, work := stagedPaths(t, s, staged)
 			before := mustReadFile(t, path)
-			fault := errors.New("injected rename failure")
 
-			s.swapBeforeRenameHook = func(context.Context) error { return fault }
+			s.swapBeforeRenameHook = func(context.Context) error { return errRenameFault }
 
 			_, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(tc.keepAccess))
-			if !errors.Is(err, fault) {
+			if !errors.Is(err, errRenameFault) {
 				t.Fatalf("swap = %v, want the injected failure", err)
 			}
 
@@ -132,7 +136,7 @@ func TestFailedSwapKeepsTheStagedFile(t *testing.T) {
 
 // stagedPaths returns the paths of the staged file of staged and of its work
 // copy.
-func stagedPaths(t *testing.T, s *Store, staged storetest.StagedArea) (path, work string) {
+func stagedPaths(t *testing.T, s *Store, staged storetest.StagedArea) (string, string) {
 	t.Helper()
 
 	path, err := s.areaPath(staged.Area)
@@ -140,7 +144,7 @@ func stagedPaths(t *testing.T, s *Store, staged storetest.StagedArea) (path, wor
 		t.Fatalf("area path: %v", err)
 	}
 
-	work, err = workCopyPath(path)
+	work, err := workCopyPath(path)
 	if err != nil {
 		t.Fatalf("work copy path: %v", err)
 	}
