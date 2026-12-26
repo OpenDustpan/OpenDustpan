@@ -216,7 +216,7 @@ type phaseBody struct {
 	Plan         *planBody      `json:"plan"`
 	Gates        []gateBody     `json:"gates"`
 	Approvals    []approvalBody `json:"approvals"`
-	Decision     *decisionBody    `json:"decision,omitempty"`
+	Decision     *decisionBody  `json:"decision,omitempty"`
 	StartedAt    time.Time      `json:"startedAt"`
 	FinishedAt   time.Time      `json:"finishedAt"`
 }
