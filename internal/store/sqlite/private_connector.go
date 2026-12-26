@@ -24,7 +24,7 @@ import (
 //  3. Each time SQLite opens a file of the database, the private VFS
 //     (privateVFS) checks the open file by its descriptor. The DSN of the
 //     caller cannot select another VFS: openPrivate and openGuardedFile add
-//     the parameter.
+//     the parameter. openStaged adds it too, without this connector.
 //  4. Before SQLite opens the -wal file, the private VFS makes a missing -wal
 //     and -shm file (makeBeforeOpen). Another connection can delete the files
 //     that step 1 made, for example the last connection that closes. It cannot

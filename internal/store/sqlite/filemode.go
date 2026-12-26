@@ -349,9 +349,11 @@ func (s *Store) warnWideFiles(ctx context.Context, wide []WideFile) {
 // wraps the error of the backup package whose text the restore stores, so that
 // the answer of the API names the repair.
 //
-// Defense in depth: privateVFS makes the same check when a step of the restore
-// opens the live database. That check stays, because the mode can change after
-// this one. This check does not rely on it.
+// Defense in depth: privateVFS checks the database file when a step of the
+// restore opens it. That check stays, because the mode can change after this
+// one. It is weaker for the other files: the open of a wide -wal file fails
+// without ErrFileMode, and the VFS does not see the -shm file. This check covers
+// all three files and does not rely on privateVFS.
 func (s *Store) checkLiveFiles() error {
 	_, err := inspectFiles(s.widePolicy(), databaseFiles(s.path)...)
 
