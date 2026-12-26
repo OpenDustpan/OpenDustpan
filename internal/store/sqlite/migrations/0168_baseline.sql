@@ -1198,6 +1198,46 @@ CREATE INDEX workspace_claims_job ON workspace_claims (job_id) WHERE state = 'ac
 
 CREATE INDEX workspace_claims_lease ON workspace_claims (lease_ends_at_ms) WHERE state = 'accepted' AND lease_ends_at_ms > 0;
 
+CREATE TABLE configuration_versions (
+    id                   TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
+    workspace_id         TEXT    NOT NULL REFERENCES workspaces (id),
+    created_by           TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms        INTEGER NOT NULL,
+    speculative          INTEGER NOT NULL CHECK (speculative IN (0, 1)),
+    state                TEXT    NOT NULL CHECK (state IN ('pending', 'uploaded', 'errored')),
+    upload_digest        BLOB    NOT NULL CHECK (length(upload_digest) = 32),
+    -- 0 after a restore, which ends each upload capability of the backup.
+    upload_expires_at_ms INTEGER NOT NULL,
+    uploaded_at_ms       INTEGER NOT NULL DEFAULT 0,
+    body_sha256          BLOB    NOT NULL DEFAULT x'' CHECK (length(body_sha256) IN (0, 32)),
+    file_set             TEXT    NOT NULL DEFAULT '',
+    reason               TEXT    NOT NULL DEFAULT '',
+    CHECK (upload_expires_at_ms = 0 OR upload_expires_at_ms - created_at_ms BETWEEN 1 AND 900000),
+    CHECK ((state = 'pending') = (length(body_sha256) = 0)),
+    CHECK ((state = 'uploaded') = (file_set <> '')),
+    CHECK ((state = 'errored') = (reason <> '')),
+    UNIQUE (id, workspace_id)
+) STRICT;
+
+CREATE INDEX configuration_versions_workspace ON configuration_versions (workspace_id, state);
+
+CREATE TABLE remote_runs (
+    id                       TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
+    workspace_id             TEXT    NOT NULL REFERENCES workspaces (id),
+    configuration_version_id TEXT    NOT NULL,
+    created_by               TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms            INTEGER NOT NULL,
+    message                  TEXT    NOT NULL,
+    end_state                TEXT    NOT NULL DEFAULT '' CHECK (end_state IN ('', 'errored', 'canceled')),
+    reason                   TEXT    NOT NULL DEFAULT '',
+    ended_at_ms              INTEGER NOT NULL DEFAULT 0,
+    CHECK ((end_state = '') = (reason = '')),
+    CHECK ((end_state = '') = (ended_at_ms = 0)),
+    FOREIGN KEY (configuration_version_id, workspace_id) REFERENCES configuration_versions (id, workspace_id)
+) STRICT;
+
+CREATE INDEX remote_runs_workspace ON remote_runs (workspace_id, created_at_ms DESC, id DESC);
+
 CREATE TABLE workspace_resource_changes (
     workspace_id     TEXT    NOT NULL,
     state_version_id TEXT    NOT NULL,

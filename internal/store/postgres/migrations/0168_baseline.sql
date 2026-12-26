@@ -255,6 +255,30 @@ CREATE TABLE collections (
     created_at_ms bigint NOT NULL
 );
 
+CREATE TABLE configuration_versions (
+    id text NOT NULL,
+    workspace_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    speculative boolean NOT NULL,
+    state text NOT NULL,
+    upload_digest bytea NOT NULL,
+    upload_expires_at_ms bigint NOT NULL,
+    uploaded_at_ms bigint DEFAULT 0 NOT NULL,
+    body_sha256 bytea DEFAULT '\x'::bytea NOT NULL,
+    file_set text DEFAULT ''::text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    CONSTRAINT configuration_versions_body_check CHECK ((octet_length(body_sha256) = ANY (ARRAY[0, 32]))),
+    CONSTRAINT configuration_versions_created_by_check CHECK ((created_by <> ''::text)),
+    CONSTRAINT configuration_versions_expiry_check CHECK (((upload_expires_at_ms = 0) OR (((upload_expires_at_ms - created_at_ms) >= 1) AND ((upload_expires_at_ms - created_at_ms) <= 900000)))),
+    CONSTRAINT configuration_versions_file_set_check CHECK (((state = 'uploaded'::text) = (file_set <> ''::text))),
+    CONSTRAINT configuration_versions_id_check CHECK ((id <> ''::text)),
+    CONSTRAINT configuration_versions_pending_check CHECK (((state = 'pending'::text) = (octet_length(body_sha256) = 0))),
+    CONSTRAINT configuration_versions_reason_check CHECK (((state = 'errored'::text) = (reason <> ''::text))),
+    CONSTRAINT configuration_versions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'uploaded'::text, 'errored'::text]))),
+    CONSTRAINT configuration_versions_upload_digest_check CHECK ((octet_length(upload_digest) = 32))
+);
+
 CREATE TABLE drift_results (
     unit_id text NOT NULL,
     namespace_id text NOT NULL,
@@ -1580,6 +1604,23 @@ CREATE TABLE registry_releases (
     CONSTRAINT registry_releases_stored_files_check CHECK (((octet_length(stored_files_json) <= 1048576) AND ((stored_files_json = ''::text) OR pg_input_is_valid(stored_files_json, 'jsonb'::text))))
 );
 
+CREATE TABLE remote_runs (
+    id text NOT NULL,
+    workspace_id text NOT NULL,
+    configuration_version_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    message text NOT NULL,
+    end_state text DEFAULT ''::text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    ended_at_ms bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT remote_runs_created_by_check CHECK ((created_by <> ''::text)),
+    CONSTRAINT remote_runs_end_state_check CHECK ((end_state = ANY (ARRAY[''::text, 'errored'::text, 'canceled'::text]))),
+    CONSTRAINT remote_runs_ended_at_ms_check CHECK (((end_state = ''::text) = (ended_at_ms = 0))),
+    CONSTRAINT remote_runs_id_check CHECK ((id <> ''::text)),
+    CONSTRAINT remote_runs_reason_check CHECK (((end_state = ''::text) = (reason = ''::text)))
+);
+
 CREATE TABLE roles (
     id text NOT NULL,
     name text NOT NULL,
@@ -2310,6 +2351,12 @@ ALTER TABLE ONLY collections
 ALTER TABLE ONLY collections
     ADD CONSTRAINT collections_pkey PRIMARY KEY (namespace, name_key);
 
+ALTER TABLE ONLY configuration_versions
+    ADD CONSTRAINT configuration_versions_id_workspace_id_key UNIQUE (id, workspace_id);
+
+ALTER TABLE ONLY configuration_versions
+    ADD CONSTRAINT configuration_versions_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY drift_results
     ADD CONSTRAINT drift_results_pkey PRIMARY KEY (unit_id);
 
@@ -2622,6 +2669,9 @@ ALTER TABLE ONLY registry_keys
 ALTER TABLE ONLY registry_releases
     ADD CONSTRAINT registry_releases_pkey PRIMARY KEY (namespace_id, kind, name, system, version);
 
+ALTER TABLE ONLY remote_runs
+    ADD CONSTRAINT remote_runs_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY roles
     ADD CONSTRAINT roles_pkey PRIMARY KEY (id);
 
@@ -2827,6 +2877,8 @@ CREATE INDEX collection_members_collection ON collection_members USING btree (na
 
 CREATE UNIQUE INDEX drift_results_job ON drift_results USING btree (job_id);
 
+CREATE INDEX configuration_versions_workspace ON configuration_versions USING btree (workspace_id, state);
+
 CREATE INDEX drift_results_namespace ON drift_results USING btree (namespace_id);
 
 CREATE INDEX durable_heartbeats_at ON durable_heartbeats USING btree (at_ms);
@@ -3026,6 +3078,8 @@ CREATE INDEX stack_tags_name_value ON stack_tags USING btree (name, value, stack
 
 CREATE UNIQUE INDEX stacks_id ON stacks USING btree (id);
 
+CREATE INDEX remote_runs_workspace ON remote_runs USING btree (workspace_id, created_at_ms DESC, id DESC);
+
 CREATE INDEX state_versions_workspace_finalized ON state_versions USING btree (workspace_id, finalized_at_ms DESC);
 
 CREATE INDEX state_versions_workspace_id ON state_versions USING btree (workspace_id);
@@ -3108,6 +3162,9 @@ ALTER TABLE ONLY collection_members
 
 ALTER TABLE ONLY collections
     ADD CONSTRAINT collections_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
+
+ALTER TABLE ONLY configuration_versions
+    ADD CONSTRAINT configuration_versions_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 
 ALTER TABLE ONLY drift_results
     ADD CONSTRAINT drift_results_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
@@ -3327,6 +3384,12 @@ ALTER TABLE ONLY stack_tags
 
 ALTER TABLE ONLY stacks
     ADD CONSTRAINT stacks_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
+
+ALTER TABLE ONLY remote_runs
+    ADD CONSTRAINT remote_runs_configuration_version_id_workspace_id_fkey FOREIGN KEY (configuration_version_id, workspace_id) REFERENCES configuration_versions(id, workspace_id);
+
+ALTER TABLE ONLY remote_runs
+    ADD CONSTRAINT remote_runs_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 
 ALTER TABLE ONLY state_versions
     ADD CONSTRAINT state_versions_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);

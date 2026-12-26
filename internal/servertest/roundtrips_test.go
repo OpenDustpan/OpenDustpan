@@ -2319,8 +2319,8 @@ func restoreModel() costModel {
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips - remoteRunTableTrips +
+			endedBackupMinimumTrips + endedSessionsTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2603,6 +2603,14 @@ const profileLabelTrips = 2
 // fewer than perTable gives, as for profile_tags. The count does not grow with
 // the units.
 const profileRetractionTrips = 2
+
+// remoteRunTableTrips is the change in the fixed part for the two tables of the
+// remote runs, configuration_versions and remote_runs. No workspace of this
+// test has a remote run, so the tables hold no row. Each adds 9 round trips, 2
+// fewer than perTable gives, as for profile_tags. The restore adds 1 for the
+// statement that ends the upload capabilities of the backup. The count does not
+// grow with the units.
+const remoteRunTableTrips = 2 + 2 - 1
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the

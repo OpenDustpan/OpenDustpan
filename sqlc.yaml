@@ -19,6 +19,8 @@ sql:
             go_type: bool
           - column: checkpoints.invalid
             go_type: bool
+          - column: configuration_versions.speculative
+            go_type: bool
           - column: state_versions.force
             go_type: bool
           - column: state_versions.sealed
