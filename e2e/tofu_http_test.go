@@ -513,6 +513,28 @@ func runTofuHTTPForceUnlock(t *testing.T, env *e2e.Env, backendEnv []string) {
 	}
 
 	checkTofuHTTPForceUnlockAudit(t, env)
+	checkSwitchAudit(t, env, "namespace:set-overrides", e2e.Namespace)
+	checkSwitchAudit(t, env, "unit:set-overrides", "opentofu:"+e2e.Namespace+"/"+e2e.Workspace)
+}
+
+// checkSwitchAudit proves that a change of the override switches of object
+// wrote a successful change entry with the action.
+func checkSwitchAudit(t *testing.T, env *e2e.Env, action, object string) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(t.Context(), env, e2e.Namespace)
+	if err != nil {
+		t.Fatalf("list %s audit entries: %v", e2e.Namespace, err)
+	}
+
+	for i := range entries {
+		e := entries[i]
+		if e.Action == action && e.Object == object && e.Kind == "change" && e.Outcome == "success" {
+			return
+		}
+	}
+
+	t.Fatalf("no change entry of %s on %s", action, object)
 }
 
 // checkTofuHTTPForceUnlockAudit proves that the force-unlock of the http

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
@@ -52,7 +53,7 @@ const (
 	// key, size and checksum, about 200 bytes for each blob, and the server
 	// sets no limit on the blob count. 64 MiB holds about 300,000 blobs and
 	// still stops a hostile or broken server.
-	MaxManifestAnswerBytes = 64 << 20
+	MaxManifestAnswerBytes = servertext.MaxAnswer
 )
 
 // Sentinel errors of the backup subcommand. Each error text names what
@@ -213,7 +214,7 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	token, err := BackupToken()
+	token, err := BackupToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -254,14 +255,14 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 // file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func BackupToken() (string, error) {
-	return backupTokenFor("run opendustpan backup again")
+func BackupToken(ctx context.Context) (string, error) {
+	return backupTokenFor(ctx, "run opendustpan backup again")
 }
 
 // backupTokenFor is BackupToken with the one command that helps given by the
 // caller, so that the error of each command names that command.
-func backupTokenFor(rerun string) (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+func backupTokenFor(ctx context.Context, rerun string) (string, error) {
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}

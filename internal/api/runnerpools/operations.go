@@ -106,7 +106,7 @@ func (h *Handler) Operations() []apidesc.Operation {
 			// of the path.
 			NamespaceActions: actions,
 			Public:           false,
-			IdempotencyKey:   false,
+			IdempotencyKey:   route.takesKey(),
 		})
 	}
 

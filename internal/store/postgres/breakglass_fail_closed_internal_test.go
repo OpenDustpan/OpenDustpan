@@ -458,10 +458,15 @@ type scriptTx struct {
 	ran   []string
 }
 
-// Exec records the statement and fails the scripted one.
+// Exec records the statement and fails the scripted one. The statement of the
+// server audit lock answers the one row of a lock that it took.
 func (d *scriptTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if d.record(sql) {
 		return pgconn.CommandTag{}, errScriptedStatement
+	}
+
+	if statementName(sql) == "LockServerAuditScope" {
+		return pgconn.NewCommandTag("SELECT 1"), nil
 	}
 
 	return pgconn.CommandTag{}, nil

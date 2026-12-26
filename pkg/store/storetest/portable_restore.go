@@ -408,10 +408,11 @@ func testRestoreJournalBlob(t *testing.T, newStore RestoreFactory) {
 
 // testRestoreRoundTrip restores a portable export and exports the restored
 // store again: every table holds the rows it held, and every table file except
-// the namespaces file, the audit sink cursors and the tables that a restore
-// normalizes is byte-identical. The namespaces file changes, because the apply
-// moves every namespace to a new failover version. The apply resets the audit
-// sink cursors, so the restored store holds none (ADR 60 decision 13).
+// the namespaces file, the audit sink cursors, the sign-in requests and the
+// tables that a restore normalizes is byte-identical. The namespaces file
+// changes, because the apply moves every namespace to a new failover version.
+// The apply resets the audit sink cursors and deletes the sign-in requests, so
+// the restored store holds none.
 func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
@@ -454,6 +455,11 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 		wantRows[sinkCursorTable] = 0
 	}
 
+	// The restore deletes the pending sign-in of the seed and writes one audit
+	// entry for it.
+	wantRows[signInRequestTable] = 0
+	wantRows[auditEntryTable]++
+
 	if !maps.Equal(sum2.RowCounts, wantRows) || !slices.EqualFunc(sum2.Blobs, sum.Blobs, sameBlobRef) {
 		t.Fatalf("restored summary rows = %v, want %v", sum2.RowCounts, wantRows)
 	}
@@ -463,16 +469,16 @@ func testRestoreRoundTrip(t *testing.T, newStore RestoreFactory) {
 }
 
 // requireTablesRestored proves that every table of the second export holds the
-// rows of the first export. The namespaces table and the sink cursors differ by
-// design. A table whose rows a restore normalizes is compared with the
-// normalization applied to both sides.
+// rows of the first export. The namespaces table, the sink cursors and the
+// sign-in requests differ by design. A table whose rows a restore normalizes is
+// compared with the normalization applied to both sides.
 func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 	t.Helper()
 
 	for _, table := range backup.Tables {
 		path := backup.PortablePath(table)
 
-		if table == "namespaces" || table == sinkCursorTable {
+		if table == "namespaces" || table == sinkCursorTable || table == signInRequestTable {
 			continue
 		}
 
@@ -506,18 +512,23 @@ func requireTablesRestored(t *testing.T, sink, again *portableSink) {
 // table, so the round trip compares its rows after the normalization instead of
 // its bytes.
 func restoredTableNormalized(table string) bool {
-	return table == "workspaces" || table == "inventory" || table == "state_versions"
+	return table == "workspaces" || table == "inventory" || table == "state_versions" || table == auditEntryTable
 }
 
 // normalizedRestoredRows returns the rows of a table with the normalization
 // that a restore applies: a workspace lock is released, and the
-// client-encryption bit of a state version is cleared.
+// client-encryption bit of a state version is cleared. It takes out the audit
+// entry that a restore writes for the sessions that it ended.
 func normalizedRestoredRows(table string, rows []map[string]any) []map[string]any {
 	switch table {
 	case "workspaces", "inventory":
 		return releaseWorkspaceLocks(rows)
 	case "state_versions":
 		return clearClientEncryption(rows)
+	case auditEntryTable:
+		return slices.DeleteFunc(rows, func(row map[string]any) bool {
+			return row["action"] == backup.ActionEndedSessions
+		})
 	default:
 		return rows
 	}
@@ -566,6 +577,14 @@ func checkRestoredSuspendedMember(t *testing.T, dst RestoreStore) {
 // sinkCursorTable is the table of the audit sink cursors, which the apply
 // of a restore empties.
 const sinkCursorTable = "audit_sink_cursors"
+
+// signInRequestTable is the table of the pending sign-ins, which the apply of a
+// restore empties.
+const signInRequestTable = "sign_in_requests"
+
+// auditEntryTable is the table of the audit log, to which the apply of a
+// restore appends the entry of the ended sessions.
+const auditEntryTable = "audit_entries"
 
 // writeBackupStacksTask adds total stacks for one writer, calling signal after
 // the first stack, so the caller can start the export while the remaining
