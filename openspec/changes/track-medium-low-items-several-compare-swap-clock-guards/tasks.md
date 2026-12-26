@@ -12,7 +12,7 @@
 ## 2. The limit of an audit entry
 
 - [x] 2.1 Exercise the user agent byte limit through Store.Append on SQLite and PostgreSQL. Verify the exact limit, refusal one byte over it, unchanged chain head, next sequence and chain verification.
-- [ ] 2.2 Give each other text field of `audit.Entry` a byte limit in `Entry.Validate`. Check: a test walks the fields of the type, sets each one to one byte over its limit and gets `ErrInvalidEntry`, so a new field without a limit fails it. The suite appends such an entry to both stores and finds the head unchanged.
+- [x] 2.2 Give each other text field of `audit.Entry` a byte limit in `Entry.Validate`. Check: a test walks the fields of the type, sets each one to one byte over its limit and gets `ErrInvalidEntry`, so a new field without a limit fails it. The suite appends such an entry to both stores and finds the head unchanged.
 
 ## 3. The lease of a Pulumi update (#670 item M23)
 
