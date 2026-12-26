@@ -355,7 +355,9 @@ func (v *Vault) sealTar(
 	hash := sha256.New()
 	// One byte above the size shows a tar file that is too long, and the read
 	// stops there.
-	plain := &counter{src: io.LimitReader(io.TeeReader(tar, hash), rec.Tar.Size+1), n: 0}
+	var size counter
+
+	plain := io.TeeReader(io.LimitReader(tar, rec.Tar.Size+1), io.MultiWriter(hash, &size))
 
 	sealed, err := v.cfg.Items.SealContent(ctx, item, tarBinding(at.key), plain)
 	if err != nil {
@@ -368,7 +370,7 @@ func (v *Vault) sealTar(
 		return blob.Digest{}, fmt.Errorf("store file set: %w", err)
 	}
 
-	if plain.n != rec.Tar.Size || hex.EncodeToString(hash.Sum(nil)) != rec.Tar.SHA256 {
+	if int64(size) != rec.Tar.Size || hex.EncodeToString(hash.Sum(nil)) != rec.Tar.SHA256 {
 		return blob.Digest{}, fmt.Errorf("%w: the tar file does not match the manifest", ErrCorrupt)
 	}
 
@@ -483,17 +485,13 @@ func tarBinding(key blob.Key) []byte {
 	return []byte(tarLabel + hex.EncodeToString(sum[:]))
 }
 
-// counter counts the bytes that a reader gave.
-type counter struct {
-	src io.Reader
-	n   int64
-}
+// counter counts the bytes that a writer gets.
+type counter int64
 
-func (c *counter) Read(p []byte) (int, error) {
-	n, err := c.src.Read(p)
-	c.n += int64(n)
+func (c *counter) Write(p []byte) (int, error) {
+	*c += counter(len(p))
 
-	return n, err //nolint:wrapcheck // The caller names the error of its source.
+	return len(p), nil
 }
 
 // tarReader closes the opened stream and the blob below it.

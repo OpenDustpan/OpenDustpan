@@ -2280,6 +2280,7 @@ const pkg/secret.DefaultMaxBatchBytes untyped int = 33554432
 const pkg/secret.ItemKeyAttemptDeadline time.Duration = 1800000000000
 const pkg/secret.ItemKeyBlobClockSkew time.Duration = 900000000000
 const pkg/secret.ItemKeyBlobGracePeriod time.Duration = 3600000000000
+const pkg/secret.ItemKindFileSet pkg/secret.ItemKind = "file-set"
 const pkg/secret.ItemKindJobLog pkg/secret.ItemKind = "job-log"
 const pkg/secret.ItemKindPlan pkg/secret.ItemKind = "plan"
 const pkg/secret.ItemKindState pkg/secret.ItemKind = "state"

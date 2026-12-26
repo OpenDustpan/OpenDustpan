@@ -439,7 +439,7 @@ type canceledStore struct{ blob.Store }
 
 func (s canceledStore) Delete(ctx context.Context, key blob.Key) error {
 	if err := ctx.Err(); err != nil {
-		return err //nolint:wrapcheck // The fake answers as a store does.
+		return fmt.Errorf("delete: %w", err)
 	}
 
 	return s.Store.Delete(ctx, key)

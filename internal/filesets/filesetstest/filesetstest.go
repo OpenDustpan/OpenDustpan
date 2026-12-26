@@ -360,6 +360,10 @@ func (w *world) raw(t *testing.T, key blob.Key) []byte {
 		t.Fatalf("read blob: %v", err)
 	}
 
+	if len(raw) == 0 {
+		t.Fatalf("blob %s is empty", key)
+	}
+
 	return raw
 }
 
