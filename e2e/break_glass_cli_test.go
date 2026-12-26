@@ -18,9 +18,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// recoverySubject is the service principal that a break-glass account makes for
+// breakGlassCLISubject is the service principal that a break-glass account makes for
 // a CLI in an emergency.
-const recoverySubject = "recovery-cli"
+const breakGlassCLISubject = "recovery-cli"
 
 // TestBreakGlassCLI follows the steps of the guide of the break-glass accounts
 // for an emergency that needs a CLI. The account gets no token of its own. Its
@@ -142,7 +142,7 @@ func makeRecoveryToken(t *testing.T, c localClient, session localAuth) (string, 
 	t.Helper()
 
 	made := c.send(t, http.MethodPost, "/api/server/principals",
-		`{"subject":"`+recoverySubject+`","kind":"service"}`, session)
+		`{"subject":"`+breakGlassCLISubject+`","kind":"service"}`, session)
 	made.want(t, "make the service principal", http.StatusCreated, "")
 
 	var service struct {
@@ -215,7 +215,7 @@ func checkRecoveryEntries(t *testing.T, env *e2e.Env, service, token string) {
 		{byAccount("principal:manage-tokens"), "the token", server},
 		{byAccount("namespace:manage-access"), "the grant", inNamespace},
 		{func(e audit.Entry) bool {
-			return e.Subject == recoverySubject && e.TokenID == token && e.Outcome == audit.OutcomeSuccess
+			return e.Subject == breakGlassCLISubject && e.TokenID == token && e.Outcome == audit.OutcomeSuccess
 		}, "the work of a CLI", inNamespace},
 	} {
 		if !slices.ContainsFunc(tc.entries, tc.match) {
