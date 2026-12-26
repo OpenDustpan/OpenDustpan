@@ -18,7 +18,9 @@ const gateRoutesNamespace = "gateroutes"
 const (
 	gateRoutesGate = `{"decisionPoint":"state.write","condition":"context.operation.kind == \"lock\"",` +
 		`"outcome":"deny","message":"Locks are frozen","mode":"enforce"}`
-	gateRoutesLimit = `{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}`
+	gateRoutesRule    = `{"count":1,"approvers":{"groups":[],"users":[],"unitOwners":true}}`
+	gateRoutesDefault = `{"count":1,"approvers":{"groups":[],"users":[],"unitOwners":true}}`
+	gateRoutesLimit   = `{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}`
 )
 
 // TestGateRoutes proves the gate and access limit routes of a namespace, a
@@ -101,6 +103,15 @@ func runGateRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		gateRoutesLifecycle(ctx, t, env, gateRoutesCase{
 			level: level, list: scope + "/access-limits", doc: gateRoutesLimit,
 		})
+	}
+
+	for _, c := range []gateRoutesCase{
+		{level: "gate", list: base + "/gates/once", doc: gateRoutesGate},
+		{level: "access limit", list: base + "/access-limits/once", doc: gateRoutesLimit},
+		{level: "approval rule", list: base + "/approval-rules/once", doc: gateRoutesRule},
+		{level: "approval default", list: base + "/approval-default", doc: gateRoutesDefault},
+	} {
+		gateRoutesCreateOnly(ctx, t, env, c)
 	}
 
 	gateRoutesRefusals(ctx, t, env, base)
@@ -207,7 +218,8 @@ func gateRoutesCall(ctx context.Context, t *testing.T, env *e2e.Env, s principal
 }
 
 // gateRoutesCase is one kind of object at one scope level: the list path and
-// the request body that makes an object.
+// the request body that makes an object. For gateRoutesCreateOnly, list is the
+// path of the object.
 type gateRoutesCase struct {
 	level, list, doc string
 }
@@ -248,6 +260,37 @@ func gateRoutesLifecycle(ctx context.Context, t *testing.T, env *e2e.Env, c gate
 	step(http.MethodDelete, item, "", http.StatusNoContent)
 	step(http.MethodGet, item, "", http.StatusNotFound)
 	step(http.MethodDelete, item, "", http.StatusNotFound)
+}
+
+// gateRoutesCreateOnly proves that a PUT with If-None-Match: * makes the object
+// c.list one time, and that a second one answers 412 and changes nothing.
+func gateRoutesCreateOnly(ctx context.Context, t *testing.T, env *e2e.Env, c gateRoutesCase) {
+	t.Helper()
+
+	put := func(ifMatch string, want int, parts ...string) {
+		t.Helper()
+
+		status, body := env.FreshAdminHeaderedStatus(ctx, t, e2e.HeaderedSessionRequest{
+			Method: http.MethodPut, Path: c.list, Body: c.doc,
+			IfMatch: ifMatch, IfNoneMatch: "*", UserAgent: "",
+		})
+		if status != want {
+			t.Fatalf("create-only put of the %s = %d (%s), want %d", c.level, status, body, want)
+		}
+
+		wantBodyHas(t, "create-only put of the "+c.level, body, parts...)
+	}
+
+	put(`"1"`, http.StatusBadRequest, "request.if-none-match-invalid")
+	gateRoutesCall(ctx, t, env, principalStep{http.MethodGet, c.list, "", http.StatusNotFound})
+
+	put("", http.StatusOK, `"version":1`)
+	put("", http.StatusPreconditionFailed, "gate.object-exists")
+
+	read := gateRoutesCall(ctx, t, env, principalStep{http.MethodGet, c.list, "", http.StatusOK})
+	wantBodyHas(t, c.level+" after the refused put", read, `"version":1`)
+
+	gateRoutesCall(ctx, t, env, principalStep{http.MethodDelete, c.list, "", http.StatusNoContent})
 }
 
 // gateRoutesRefusals sends requests that the server must refuse, and proves
