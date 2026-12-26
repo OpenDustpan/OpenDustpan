@@ -8,6 +8,7 @@ Changed by:
 - ADR 310 extends decision 4: the run options target, replace and refresh-only.
 - ADR 310 extends decision 5: per-run values.
 - ADR 350 changes decision 4: no `tfc-agent`, the TFE agent token routes refuse creation, and a later RFC covers the agent pool routes.
+- ADR 452 changes decisions 1, 7, 9 and 10: the server serves the apply, the saved cloud plan and the `remote` backend.
 
 ## Context
 

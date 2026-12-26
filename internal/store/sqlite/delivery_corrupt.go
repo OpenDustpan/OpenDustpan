@@ -25,6 +25,8 @@ func refuseCorruptDelivery(
 		return trigger.ErrNotFound
 	}
 	entry := triggerstore.CorruptDeliveryEntry(fence.Namespace, nowMS)
+	// Defense in depth: the entry takes its namespace from the fence, and the
+	// update compares the fence. This check does not rely on either.
 	if err := checkFencedEntry(fence, entry); err != nil {
 		return namespace.ErrUnavailable
 	}
@@ -45,4 +47,29 @@ func refuseCorruptDelivery(
 		return namespace.ErrUnavailable
 	}
 	return nil
+}
+
+// refuseBadHistory ends a locked row with a damaged history and reports
+// whether it did. ClaimDelivery does not see these columns, and the expiry
+// statement skips such a row. An aged row would then stay the oldest one and
+// stop the other deliveries of its namespace. So call this before
+// ClaimDelivery, in the same transaction and under the namespace audit lock.
+func refuseBadHistory(
+	ctx context.Context,
+	q *db.Queries,
+	fence namespace.Fence,
+	row db.FollowsDelivery,
+	nowMS int64,
+) (bool, error) {
+	history := triggerstore.DeliveryHistory{
+		Reason: row.Reason, LimitName: row.LimitName, LimitValue: row.LimitValue,
+		StartedBy: row.StartedBy, EndedAtMS: row.EndedAtMs,
+	}
+	if history.Valid() {
+		return false, nil
+	}
+	if err := refuseCorruptDelivery(ctx, q, fence, row, nowMS); err != nil {
+		return false, err
+	}
+	return true, nil
 }

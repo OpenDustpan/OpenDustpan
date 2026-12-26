@@ -204,15 +204,29 @@ func sendLoopJoin(
 ) (*session.Response, ed25519.PrivateKey) {
 	t.Helper()
 
+	target := loopJoinTarget{env: env, rec: rec, poolID: poolID}
+
+	return target.send(t, token, "loop-runner")
+}
+
+type loopJoinTarget struct {
+	env    *e2e.Env
+	rec    *loopRecorder
+	poolID string
+}
+
+func (target loopJoinTarget) send(t *testing.T, token, name string) (*session.Response, ed25519.PrivateKey) {
+	t.Helper()
+
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate the key of the runner: %v", err)
 	}
 
 	raw, err := json.Marshal(protocol.JoinRequest{
-		Token: token, Pool: poolID, Name: "loop-runner", Kind: string(runner.KindMachine),
+		Token: token, Pool: target.poolID, Name: name, Kind: string(runner.KindMachine),
 		Isolation: string(runner.IsolationGVisor), Labels: nil, PublicKey: pub,
-		Proof: ed25519.Sign(priv, runner.JoinChallenge(env.URL, poolID, "loop-runner", token)),
+		Proof: ed25519.Sign(priv, runner.JoinChallenge(target.env.URL, target.poolID, name, token)),
 	})
 	if err != nil {
 		t.Fatalf("encode the join request: %v", err)
@@ -221,11 +235,17 @@ func sendLoopJoin(
 	// The join proof follows the clock of the server, as the client of the
 	// harness does: a slow start of the env must not make the proof too old.
 	var now func() time.Time
-	if env.SharesClock() {
-		now = env.Clock(t).Now
+	if target.env.SharesClock() {
+		now = target.env.Clock(t).Now
 	}
 
-	joinClient := &session.Client{Server: env.URL, Transport: rec.inner, Release: loopRelease, Now: now, StepUser: nil}
+	joinClient := &session.Client{
+		Server:    target.env.URL,
+		Transport: target.rec.inner,
+		Release:   loopRelease,
+		Now:       now,
+		StepUser:  nil,
+	}
 
 	resp, err := joinClient.Send(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,

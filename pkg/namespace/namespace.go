@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -85,6 +86,26 @@ func ParseName(s string) (Name, error) {
 	return Name(s), nil
 }
 
+// ParseNewName validates s as the name of a new namespace: the rule of
+// ParseName, and not the form of a namespace ID. An address can hold a name or
+// an ID, so a name with the form of an ID could reach another namespace. A
+// namespace that already has such a name stays readable: a read uses ParseName.
+func ParseNewName(s string) (Name, error) {
+	name, err := ParseName(s)
+	if err != nil {
+		return "", err
+	}
+
+	if HasIDForm(s) {
+		return "", fmt.Errorf(
+			"%w: %q has the form of a namespace ID (%q and 20 lowercase letters or digits): use another name",
+			ErrInvalidName, s, idPrefix,
+		)
+	}
+
+	return name, nil
+}
+
 // String returns the name as a plain string.
 func (n Name) String() string {
 	return string(n)
@@ -92,6 +113,9 @@ func (n Name) String() string {
 
 // idPrefix starts every namespace ID.
 const idPrefix = "ns-"
+
+// idFormRE is the form of the IDs that NewID makes.
+var idFormRE = regexp.MustCompile(`^` + idPrefix + `[a-z0-9]{20}$`)
 
 // ID is the stable, opaque identifier of a namespace ("ns-..."). The server
 // makes it when it creates the namespace, on the primary installation, and it never
@@ -104,6 +128,13 @@ type ID string
 // letters and digits.
 func NewID() ID {
 	return ID(ident.NewID(idPrefix))
+}
+
+// HasIDForm reports whether s has the exact form of an ID that NewID makes: the
+// prefix "ns-" and 20 lowercase letters and digits. A path that accepts an ID
+// or a name uses it to tell the two apart. ParseID accepts more values.
+func HasIDForm(s string) bool {
+	return idFormRE.MatchString(s)
 }
 
 // ParseID validates s as a namespace ID: the prefix "ns-", then ASCII
@@ -194,10 +225,6 @@ type Store interface {
 	CreateNamespace(ctx context.Context, ns Namespace) error
 	// GetNamespace returns the namespace called name, or ErrNotFound.
 	GetNamespace(ctx context.Context, name Name) (Namespace, error)
-	// SetOverrides replaces the override switches of the namespace called
-	// name. It checks fence in the same transaction, and returns ErrFenced when
-	// the fence is stale, and ErrNotFound when the namespace does not exist.
-	SetOverrides(ctx context.Context, name Name, ov Overrides, fence Fence) error
 	// ListNamespaces returns every namespace, ordered by name.
 	ListNamespaces(ctx context.Context) ([]Namespace, error)
 	// Ping returns nil when the database answers within ctx. It returns
@@ -344,8 +371,16 @@ func NewService(cfg Config) (*Service, error) {
 // service's installation as primary installation, at failover version 1,
 // created now. The create time is in UTC at millisecond precision, the precision that the store keeps, so the
 // answer of a create equals a later read. It stores nothing, so a caller can
-// store it with other rows in one transaction.
-func (s *Service) New(name Name) Namespace {
+// store it with other rows in one transaction. It returns ErrInvalidName for a
+// name that ParseNewName refuses.
+func (s *Service) New(name Name) (Namespace, error) {
+	// Defense in depth: the HTTP handler and the access service check the name
+	// too. This check stays so that a new caller cannot make a namespace whose
+	// name has the form of an ID. It does not rely on them.
+	if _, err := ParseNewName(name.String()); err != nil {
+		return Namespace{}, err
+	}
+
 	return Namespace{
 		CreatedAt:           s.now().UTC().Truncate(time.Millisecond),
 		ID:                  NewID(),
@@ -353,14 +388,17 @@ func (s *Service) New(name Name) Namespace {
 		PrimaryInstallation: s.installation,
 		FailoverVersion:     1,
 		Overrides:           Overrides{Forced: false, Unlocked: false},
-	}
+	}, nil
 }
 
 // Create creates a namespace whose primary installation is the service's installation, at failover version 1.
 func (s *Service) Create(ctx context.Context, name Name) (Namespace, error) {
-	ns := s.New(name)
+	ns, err := s.New(name)
+	if err != nil {
+		return Namespace{}, fmt.Errorf("create namespace: %w", err)
+	}
 
-	if err := s.store.CreateNamespace(ctx, ns); err != nil {
+	if err = s.store.CreateNamespace(ctx, ns); err != nil {
 		return Namespace{}, fmt.Errorf("create namespace %q: %w", name, err)
 	}
 
@@ -375,21 +413,6 @@ func (s *Service) Get(ctx context.Context, name Name) (Namespace, error) {
 	}
 
 	return ns, nil
-}
-
-// SetOverrides replaces the override switches of the namespace called name
-// and returns the namespace as stored.
-func (s *Service) SetOverrides(ctx context.Context, name Name, ov Overrides) (Namespace, error) {
-	current, err := s.store.GetNamespace(ctx, name)
-	if err != nil {
-		return Namespace{}, fmt.Errorf("set overrides of namespace %q: %w", name, err)
-	}
-
-	if err := s.store.SetOverrides(ctx, name, ov, current.Fence()); err != nil {
-		return Namespace{}, fmt.Errorf("set overrides of namespace %q: %w", name, err)
-	}
-
-	return s.Get(ctx, name)
 }
 
 // List returns every namespace, ordered by name.

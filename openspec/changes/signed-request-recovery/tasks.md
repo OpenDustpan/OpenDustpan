@@ -1,7 +1,6 @@
 ## 0. Confirm against the code first
 
 - [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
-- [ ] 0.2 Run the adversarial second pass of `openspec/project.md` with a model of another provider. Put each answer in proposal.md, answered or as an open question. Check: proposal.md lists the answers, and "Open questions" still reads "none", or the change stops.
 
 ## 1. Failing tests first
 

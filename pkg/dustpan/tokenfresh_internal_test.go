@@ -22,7 +22,7 @@ func TestTokenFreshCheck(t *testing.T) {
 
 	signedIn := func(at time.Time) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
-			return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{At: at, Provider: "test"})
+			return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "test"})
 		}
 	}
 
@@ -32,7 +32,7 @@ func TestTokenFreshCheck(t *testing.T) {
 		refuse bool
 	}{
 		{name: "no session", with: func(ctx context.Context) context.Context { return ctx }, refuse: true},
-		{name: "session with no sign-in", with: sessionauth.WithSession, refuse: true},
+		{name: "session with no sign-in", with: signedIn(time.Time{}), refuse: true},
 		{
 			name: "sign-in with no session", refuse: true,
 			with: func(ctx context.Context) context.Context {

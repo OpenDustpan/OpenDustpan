@@ -453,7 +453,7 @@ func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request, _ identi
 func (h *Handler) servedVersions(
 	ctx context.Context, ns namespace.Name, name string,
 ) (map[string]bool, error) {
-	rels, err := h.service.ServableReleases(ctx, ns, name)
+	rels, err := h.service.ServableReleases(ctx, ns, name, "")
 	if errors.Is(err, registry.ErrNotFound) {
 		return map[string]bool{}, nil
 	}

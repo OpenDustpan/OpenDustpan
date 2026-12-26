@@ -577,7 +577,14 @@ func TestHelperServerFailsClosed(t *testing.T) {
 		client, server := pair.client, pair.server
 
 		// The request waits in the socket; the peer is gone before the answer.
+		// A process that another test starts holds a copy of the socket until its
+		// exec, so the close alone does not end the connection. The shutdown does.
 		sendAll(client, []byte(tofuLine))
+
+		if err := client.CloseRead(); err != nil {
+			t.Fatalf("shut down the read side of the client: %v", err)
+		}
+
 		closeTestConn(t, client)
 
 		s.serve(server)

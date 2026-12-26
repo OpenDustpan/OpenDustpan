@@ -3,12 +3,15 @@ package storetest
 import (
 	"errors"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // ClaimWrite applies the proposed claim to the selected snapshot.
-type ClaimWrite func(old DueRow, now int64, claim string, next int64) (int64, error)
+type ClaimWrite func(fence namespace.Fence, old DueRow, now int64, claim string, next int64) (int64, error)
 
-// ClaimTx locks a due row and runs the check on that transaction.
+// ClaimTx locks a due row under DeliveryFence and runs the check on that
+// transaction.
 type ClaimTx func(func(DueRow, ClaimWrite) error) error
 
 const (
@@ -18,6 +21,19 @@ const (
 )
 
 var errUndoClaim = errors.New("roll back the claim")
+
+// DeliveryFence is the fence of the namespace that holds the delivery.
+func DeliveryFence() namespace.Fence {
+	return namespace.Fence{Namespace: "team", FailoverVersion: 1}
+}
+
+// otherFences returns a stale version and another namespace.
+func otherFences() []namespace.Fence {
+	stale, foreign := DeliveryFence(), DeliveryFence()
+	stale.FailoverVersion++
+	foreign.Namespace = "remote"
+	return []namespace.Fence{stale, foreign}
+}
 
 // CheckClaimWrite uses a retry. The claim must preserve the previous reason,
 // limit and notification. Only the claim ID, count and next try can change.
@@ -31,7 +47,7 @@ func (f DeliveryDue) CheckClaimWrite(t *testing.T, tx ClaimTx) {
 		limit          = 3
 	)
 	r := DueRow{
-		NamespaceID:    "one",
+		NamespaceID:    "ns-claim",
 		TriggerID:      "trigger",
 		SourceUnitID:   "src",
 		VersionID:      "v",
@@ -52,6 +68,8 @@ func (f DeliveryDue) CheckClaimWrite(t *testing.T, tx ClaimTx) {
 		OutageSinceMs:  outage,
 		NotifiedAtMs:   notified,
 	}
+	f.Seed(`INSERT INTO namespaces(name,id,primary_installation,failover_version,created_at_ms)
+ VALUES ('team','ns-claim','eu-west',1,1),('remote','ns-remote','eu-west',1,1)`)
 	f.insert(r)
 	ended := r
 	ended.VersionID = endedVersion
@@ -102,10 +120,10 @@ func applyClaim(t *testing.T, tx ClaimTx, r DueRow, next int64) DueRow {
 		if got != r {
 			t.Fatal("unexpected candidate before commit")
 		}
-		if n, err := write(got, DueNow, id, next); err != nil || n != 1 {
+		if n, err := write(DeliveryFence(), got, DueNow, id, next); err != nil || n != 1 {
 			t.Fatalf("claim changed %d rows, %v, want 1", n, err)
 		}
-		if n, err := write(got, DueNow, id, next); err != nil || n != 0 {
+		if n, err := write(DeliveryFence(), got, DueNow, id, next); err != nil || n != 0 {
 			t.Fatalf("replay changed %d rows, %v, want 0", n, err)
 		}
 		return nil
@@ -126,7 +144,7 @@ func staleDeliveryRows(r DueRow, check func(string, DueRow)) {
 		name   string
 		change func(*DueRow)
 	}{
-		{"namespace", func(old *DueRow) { old.NamespaceID = "two" }},
+		{"namespace", func(old *DueRow) { old.NamespaceID = "ns-remote" }},
 		{"trigger", func(old *DueRow) { old.TriggerID = other }},
 		{"version", func(old *DueRow) { old.VersionID = other }},
 		{"nonpending", func(old *DueRow) { old.VersionID = endedVersion }},
@@ -162,15 +180,22 @@ func checkClaimConditions(t *testing.T, r DueRow, write ClaimWrite) {
 		{"claim reuse", DueNow, r.ClaimID, claimNext},
 		{"no wait", DueNow, newClaim, DueNow},
 	} {
-		if n, err := write(r, tc.now, tc.id, tc.next); err != nil || n != 0 {
+		if n, err := write(DeliveryFence(), r, tc.now, tc.id, tc.next); err != nil || n != 0 {
 			t.Fatalf("%s changed %d rows, %v, want 0", tc.name, n, err)
+		}
+	}
+
+	// The transaction holds the right fence. The write must refuse another one.
+	for _, fence := range otherFences() {
+		if n, err := write(fence, r, DueNow, newClaim, claimNext); err != nil || n != 0 {
+			t.Fatalf("fence %+v changed %d rows, %v, want 0", fence, n, err)
 		}
 	}
 }
 
 func (write ClaimWrite) take(t *testing.T, old DueRow, name string, want int64) {
 	t.Helper()
-	if n, err := write(old, DueNow, newClaim, claimNext); err != nil || n != want {
+	if n, err := write(DeliveryFence(), old, DueNow, newClaim, claimNext); err != nil || n != want {
 		t.Fatalf("%s changed %d rows, %v, want %d", name, n, err, want)
 	}
 }
