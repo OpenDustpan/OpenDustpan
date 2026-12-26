@@ -461,11 +461,11 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := deriveUnitState(ctx, tx, live, s.logger); err != nil {
+	if err := s.deriveRestored(ctx, tx, live); err != nil {
 		return err
 	}
 
-	if err := deriveClaimTouches(ctx, tx, live); err != nil {
+	if err := endRestoredSelfService(ctx, srv.q, names.restore); err != nil {
 		return err
 	}
 
@@ -477,6 +477,16 @@ func (s *Store) finishSwap(
 	kept.Jobs = ended
 
 	return nil
+}
+
+// deriveRestored writes, in tx, the rows of the restored schema live that come
+// from its other rows: the unit states, and the touches of the claims.
+func (s *Store) deriveRestored(ctx context.Context, tx pgx.Tx, live string) error {
+	if err := deriveUnitState(ctx, tx, live, s.logger); err != nil {
+		return err
+	}
+
+	return deriveClaimTouches(ctx, tx, live)
 }
 
 // keepControlTablesWithFactors runs the step of the second factors, copies the
