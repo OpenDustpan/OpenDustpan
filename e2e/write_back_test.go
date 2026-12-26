@@ -276,8 +276,14 @@ func (w *writeBackWorld) wait(t *testing.T, id string, want job.State) writeBack
 	tick := time.NewTicker(realRunTick)
 	defer tick.Stop()
 
+	last := "not read"
+
 	for {
 		status, body, err := w.env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, id), "")
+		if ctx.Err() != nil {
+			t.Fatalf("the job is %s after %v, want %s", last, realRunLimit, want)
+		}
+
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("read the job = %d, %v: %s", status, err, body)
 		}
@@ -295,10 +301,12 @@ func (w *writeBackWorld) wait(t *testing.T, id string, want job.State) writeBack
 			t.Fatalf("the job ended %s (%s), want %s", doc.State, doc.Reason, want)
 		}
 
+		last = doc.State
+
+		// The next read reports the end of the wait.
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatalf("the job is %s after %v, want %s", doc.State, realRunLimit, want)
 		}
 	}
 }
