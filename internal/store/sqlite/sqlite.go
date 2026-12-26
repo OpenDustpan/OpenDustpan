@@ -29,6 +29,7 @@ import (
 	// the driver package.
 	_ "github.com/ncruces/go-sqlite3/driver"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
@@ -151,7 +152,10 @@ type Store struct {
 	queries *db.Queries
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
-	path string
+	// signInFacts are the values of the configuration that decide who can sign
+	// in (see SetSignInFacts).
+	signInFacts signinpath.Facts
+	path        string
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
 	// database file. Lock order: stagingMu, then mu, then enterGate. No path
@@ -446,6 +450,7 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 	s := &Store{
 		starts:                   startsignal.Hub{},
 		conn:                     conn,
+		signInFacts:              signinpath.NewFacts(nil, nil),
 		queries:                  db.New(conn),
 		path:                     path,
 		allowWideFileMode:        false,
