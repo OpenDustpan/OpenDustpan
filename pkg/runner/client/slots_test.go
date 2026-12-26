@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,6 +39,8 @@ type slotServer struct {
 	// renewals of each operation.
 	beats   []protocol.Heartbeat
 	renewed map[string]int
+	// lease is the lease of each renewal.
+	lease time.Duration
 	// polls is the number of open polls, and maxPolls the highest one.
 	polls, maxPolls int
 }
@@ -77,12 +80,14 @@ func (s *slotServer) Do(ctx context.Context, req *session.Request) (*client.Answ
 
 		s.renewed[strings.Split(req.Path, "/")[4]]++
 
-		return ok(protocol.RenewResponse{
-			ExpiresAt:   testNow().Add(time.Hour),
-			Lease:       protocol.FromStd(runner.DefaultLease),
-			Canceled:    false,
-			SessionOpen: false,
-		}).send()
+		return ok(
+			protocol.RenewResponse{
+				ExpiresAt:   testNow().Add(time.Hour),
+				Lease:       protocol.FromStd(s.lease),
+				Canceled:    false,
+				SessionOpen: false,
+			},
+		).send()
 	}
 }
 
@@ -153,9 +158,15 @@ func (s *slotServer) next() *answer {
 
 // send returns a as the answer of a transport.
 func (a answer) send() (*client.Answer, error) {
-	raw, err := json.Marshal(a.body)
-	if err != nil {
-		return nil, fmt.Errorf("encode the answer: %w", err)
+	raw := a.raw
+
+	if raw == nil {
+		body, err := json.Marshal(a.body)
+		if err != nil {
+			return nil, fmt.Errorf("encode the answer: %w", err)
+		}
+
+		raw = body
 	}
 
 	return &client.Answer{
@@ -167,6 +178,7 @@ func (a answer) send() (*client.Answer, error) {
 type slotRun struct {
 	srv  *slotServer
 	loop *client.Loop
+	logs logCapture
 	// cancel ends the context of the loop, and done gets the result of Run.
 	cancel context.CancelFunc
 	done   chan error
@@ -190,9 +202,9 @@ func startSlots(t *testing.T, n int, ops ...string) *slotRun {
 		srv: &slotServer{
 			mu: sync.Mutex{}, queue: ops, pollEnd: nil, before: nil,
 			beat:  ok(protocol.HeartbeatResponse{Cancel: nil, Lost: nil, RotateKey: false, Draining: false}),
-			beats: nil, renewed: map[string]int{}, polls: 0, maxPolls: 0,
+			beats: nil, renewed: map[string]int{}, lease: runner.MinLease, polls: 0, maxPolls: 0,
 		},
-		loop: nil, cancel: nil, done: make(chan error, 1), mu: sync.Mutex{}, running: nil,
+		loop: nil, logs: newLogCapture(), cancel: nil, done: make(chan error, 1), mu: sync.Mutex{}, running: nil,
 		ended: map[string][]error{}, finish: map[string]chan error{}, deaf: map[string]bool{},
 	}
 
@@ -202,7 +214,7 @@ func startSlots(t *testing.T, n int, ops ...string) *slotRun {
 
 	cfg := testConfig(t, nil, newFakeTicks())
 	cfg.Transport, cfg.Ticker, cfg.Wait, cfg.Lease = r.srv, nil, 0, runner.MinLease
-	cfg.Concurrency, cfg.Logger = n, slog.New(slog.DiscardHandler)
+	cfg.Concurrency, cfg.Logger = n, slog.New(r.logs)
 
 	loop, err := client.New(cfg)
 	if err != nil {
@@ -734,4 +746,394 @@ func TestLateHeartbeatLeavesANewClaim(t *testing.T) {
 		r.cancel()
 		r.wantEnd(t, nil)
 	})
+}
+
+// TestLoopStopsTheWorkWhenTheLeaseEnds proves that the work of a claim ends with
+// its lease when no renewal succeeds: another runner can get the operation then.
+// The other claim goes on.
+//
+// Removal test: remove the timer of renewals.
+func TestLoopStopsTheWorkWhenTheLeaseEnds(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]func(ctx context.Context) *client.Answer{
+		"no answer": func(ctx context.Context) *client.Answer {
+			<-ctx.Done()
+
+			return nil
+		},
+		"no connection": func(context.Context) *client.Answer { return nil },
+		"server fault": func(context.Context) *client.Answer {
+			return &client.Answer{Status: http.StatusBadGateway, RetryAfter: 0, Body: nil}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := startSlots(t, 2, "op-a", "op-b")
+				r.srv.set(func() {
+					r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+						if !strings.Contains(path, "op-a") {
+							return nil, false
+						}
+
+						return answer(ctx), true
+					}
+				})
+				r.want(t, runner.MinLease-1, "op-a", "op-b")
+				r.want(t, 1, "op-b")
+
+				if got := r.ended["op-a"]; len(got) != 1 || !errors.Is(got[0], client.ErrClaimLost) {
+					t.Errorf("end of op-a = %v, want ErrClaimLost", got)
+				}
+
+				r.want(t, time.Hour, "op-b")
+				r.cancel()
+				r.wantEnd(t, nil)
+			})
+		})
+	}
+}
+
+// TestLoopLeaseStartsAgainWithARenewal proves that the lease counts from the
+// last renewal that succeeded, from the time of its request.
+//
+// Removal test: do not reset the timer, or reset it to the full lease.
+func TestLoopLeaseStartsAgainWithARenewal(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const slow = 2 * time.Second
+
+		r := startSlots(t, 1, "op-a")
+		renewals := 0
+
+		r.srv.set(func() {
+			r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") {
+					return nil, false
+				}
+
+				renewals++
+
+				if renewals > 1 {
+					return nil, true
+				}
+
+				<-time.NewTimer(slow).C
+
+				return nil, false
+			}
+		})
+		r.want(t, runner.RenewEvery(runner.MinLease)+runner.MinLease-1, "op-a")
+		r.want(t, 1)
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopLeavesTheWorkOfAnOpenSession proves that the lease timer ends when the
+// launcher renews its own claim.
+//
+// Removal test: do not stop the timer at the end of renewals.
+func TestLoopLeavesTheWorkOfAnOpenSession(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+
+		r.srv.set(func() {
+			r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") {
+					return nil, false
+				}
+
+				a, err := ok(protocol.RenewResponse{
+					ExpiresAt:   testNow().Add(time.Minute),
+					Lease:       0,
+					Canceled:    false,
+					SessionOpen: true,
+				}).send()
+
+				return a, err == nil
+			}
+		})
+		r.want(t, time.Hour, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopHeartbeatWithNoAnswer proves that a heartbeat with no answer does not
+// stop the next ones: they carry the cancel of a claim.
+//
+// Removal test: send the heartbeat with no time limit.
+func TestLoopHeartbeatWithNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+		first := true
+
+		r.srv.set(func() {
+			r.srv.beat = beatAnswer(nil, []string{"op-a"}, false)
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if path != protocol.PathHeartbeat || !first {
+					return nil, false
+				}
+
+				first = false
+
+				<-ctx.Done()
+
+				return nil, true
+			}
+		})
+		r.want(t, runner.HeartbeatEvery+time.Second, "op-a")
+		r.want(t, 2*runner.HeartbeatEvery)
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopRenewsAfterARenewalWithNoAnswer proves that one renewal with no answer
+// does not cost the claim: the loop sends the next one before the lease ends.
+//
+// Removal test: send the renewal with no time limit.
+func TestLoopRenewsAfterARenewalWithNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+		first := true
+
+		r.srv.set(func() {
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") || !first {
+					return nil, false
+				}
+
+				first = false
+
+				<-ctx.Done()
+
+				return nil, true
+			}
+		})
+		r.want(t, time.Hour, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopTakesAnAnswerAfterTheWaitOfAPoll proves that the loop still reads an
+// answer that comes a few seconds after the wait of the poll. Without this time,
+// a claim that the server gives at the last moment has no runner until its lease
+// ends.
+//
+// Removal test: limit the poll to its wait.
+func TestLoopTakesAnAnswerAfterTheWaitOfAPoll(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1)
+		first := true
+
+		r.srv.set(func() {
+			r.srv.before = func(ctx context.Context, path string) (*client.Answer, bool) {
+				if path != protocol.PathPoll || !first {
+					return nil, false
+				}
+
+				first = false
+
+				select {
+				case <-time.NewTimer(protocol.MaxPollWait + 5*time.Second).C:
+				case <-ctx.Done():
+					return nil, true
+				}
+
+				a, err := ok(slotWork("op-a")).send()
+
+				return a, err == nil
+			}
+		})
+		// The open poll ends first, and the next one is the slow one.
+		r.want(t, protocol.MaxPollWait+time.Second)
+		r.want(t, protocol.MaxPollWait+5*time.Second, "op-a")
+		r.cancel()
+		r.wantEnd(t, nil)
+	})
+}
+
+// TestLoopFollowsTheLeaseOfARenewal proves that the loop takes the lease of a
+// renewal for the next renewals and for the end of the work: an administrator
+// can change the lease of a pool while a claim runs. The server then keeps the
+// claim for the new lease only.
+//
+// Removal test: keep the lease of the poll for the timer, or for the ticker.
+func TestLoopFollowsTheLeaseOfARenewal(t *testing.T) {
+	t.Parallel()
+
+	for name, leases := range map[string][2]time.Duration{
+		"shorter": {runner.MaxLease, runner.MinLease},
+		"longer":  {runner.MinLease, runner.MaxLease},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				before, after := leases[0], leases[1]
+				r := startSlots(t, 1)
+				r.srv.set(func() {
+					r.srv.lease = after
+					r.srv.before = pollOnce(before)
+				})
+
+				// The open poll has the old answer. The next one gives the claim.
+				r.want(t, protocol.MaxPollWait, "op-a")
+				r.want(t, runner.RenewEvery(before), "op-a")
+
+				if got := r.srv.renewals("op-a"); got != 1 {
+					t.Fatalf("renewals after a third of the lease = %d, want 1", got)
+				}
+
+				r.want(t, runner.RenewEvery(after), "op-a")
+
+				if got := r.srv.renewals("op-a"); got != 2 {
+					t.Fatalf("renewals after a third of the new lease = %d, want 2", got)
+				}
+
+				r.srv.set(func() {
+					r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+						return nil, strings.Contains(path, "op-a")
+					}
+				})
+				r.want(t, after-1, "op-a")
+				r.want(t, 1)
+				r.cancel()
+				r.wantEnd(t, nil)
+			})
+		})
+	}
+}
+
+// pollOnce answers the first poll with op-a and the lease.
+func pollOnce(lease time.Duration) func(context.Context, string) (*client.Answer, bool) {
+	var once atomic.Bool
+
+	return func(_ context.Context, path string) (*client.Answer, bool) {
+		if path != protocol.PathPoll || once.Swap(true) {
+			return nil, false
+		}
+
+		w := slotWork("op-a")
+		w.Lease = protocol.FromStd(lease)
+
+		a, err := ok(w).send()
+
+		return a, err == nil
+	}
+}
+
+// renewals returns the number of the renewals of op.
+func (s *slotServer) renewals(op string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.renewed[op]
+}
+
+// TestLoopRefusesTheLeaseOfARenewal proves that a renewal with no lease, or with
+// a lease that no pool can have, stops the work of this claim only.
+//
+// Removal test: remove the check of the lease from renewed.
+func TestLoopRefusesTheLeaseOfARenewal(t *testing.T) {
+	t.Parallel()
+
+	for _, lease := range []time.Duration{0, -time.Second, runner.MinLease - 1, runner.MaxLease + time.Millisecond} {
+		t.Run(lease.String(), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := startSlots(t, 1, "op-a")
+				r.srv.set(func() { r.srv.lease = lease })
+				r.want(t, runner.RenewEvery(runner.MinLease))
+
+				if got := r.ended["op-a"]; len(got) != 1 || !errors.Is(got[0], client.ErrInvalid) {
+					t.Errorf("end of op-a = %v, want ErrInvalid", got)
+				}
+
+				r.wantRuns(t)
+				r.cancel()
+				r.wantEnd(t, nil)
+			})
+		})
+	}
+}
+
+// TestLoopLetsClaimsEndAfterAnUnknownHeartbeatAnswer proves that a heartbeat
+// answer that the loop does not know stops no work: a proxy can send it. The
+// loop takes no more work, the heartbeats go on, and Run returns the error after
+// the claims end.
+//
+// Removal test: end the context of the loop in heartbeatFailed, or remove the
+// call of endAfterWork.
+func TestLoopLetsClaimsEndAfterAnUnknownHeartbeatAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		beat answer
+		want error
+	}{
+		"a page of a proxy":   {rawAnswer(http.StatusForbidden, []byte("<html></html>")), client.ErrRefused},
+		"no content":          {rawAnswer(http.StatusNoContent, []byte{}), client.ErrInvalid},
+		"a body too large":    {rawAnswer(http.StatusOK, make([]byte, protocol.MaxBody+1)), client.ErrInvalid},
+		"a code of the tests": {refusal(http.StatusConflict, "code-of-the-tests", 0), client.ErrRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := startSlots(t, 3, "op-a", "op-b")
+				r.srv.set(func() { r.srv.beat = tc.beat })
+				r.want(t, runner.HeartbeatEvery, "op-a", "op-b")
+
+				// The open poll ends, and the loop sends no poll after it.
+				r.srv.set(func() { r.srv.beat = beatAnswer(nil, []string{"op-a"}, false) })
+				r.want(t, protocol.MaxPollWait, "op-b")
+				r.srv.add("op-c")
+				r.want(t, time.Hour, "op-b")
+				r.wantRuns(t)
+
+				r.finish["op-b"] <- nil
+				r.wantEnd(t, tc.want)
+			})
+		})
+	}
+}
+
+// TestLoopStopsClaimsWhenAHeartbeatRefusesTheRunner proves that an answer about
+// the runner itself still stops each claim at once.
+//
+// Removal test: remove the check of refusesRunner from heartbeatFailed.
+func TestLoopStopsClaimsWhenAHeartbeatRefusesTheRunner(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []string{protocol.ErrorRetired, protocol.ErrorBadProof, protocol.ErrorKeyExpired} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				r := startSlots(t, 2, "op-a", "op-b")
+				r.srv.set(func() { r.srv.beat = refusal(http.StatusForbidden, code, 0) })
+				r.want(t, runner.HeartbeatEvery)
+
+				if err := <-r.done; err == nil || !strings.Contains(err.Error(), code) {
+					t.Fatalf("Run = %v, want the code %s", err, code)
+				}
+			})
+		})
+	}
 }

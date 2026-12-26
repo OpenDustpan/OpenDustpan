@@ -289,7 +289,10 @@ func TestLoopPollsAndRenewsAfterAThirdOfTheLease(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease))},
 		protocol.PathClaimRenew: {ok(protocol.RenewResponse{
-			ExpiresAt: testNow().Add(lease), Lease: 0, Canceled: false, SessionOpen: false,
+			ExpiresAt:   testNow().Add(lease),
+			Lease:       protocol.FromStd(runner.DefaultLease),
+			Canceled:    false,
+			SessionOpen: false,
 		})},
 	})
 	ticks := newFakeTicks()
