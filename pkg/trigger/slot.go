@@ -176,8 +176,7 @@ func (c Claim) Validate() error {
 // slot is next, at the time now of the clock of the store. It returns the slot
 // that follows c.Slot, which becomes the next slot. It returns:
 //   - ErrInvalid when c fails Validate, when t is not a valid schedule trigger,
-//     when next is the zero time (an enabled schedule trigger always has a
-//     slot), and when c.Slot is not a time that the schedule gives,
+//     or when either next or c.Slot is not a slot of the schedule,
 //   - ErrDisabled when t is off,
 //   - ErrInvalid when c.Slot is later than now plus MaxClaimSkew,
 //   - ErrNotDue when c.Slot is before next: a claim took that slot or a later
@@ -213,6 +212,12 @@ func CheckClaim(c Claim, t Trigger, next, now time.Time) (time.Time, error) {
 	// checks, so the claim fails closed.
 	if next.IsZero() {
 		return time.Time{}, fmt.Errorf("%w: the trigger has no next slot", ErrInvalid)
+	}
+
+	// Defense in depth: check the stored slot independently of restore
+	// validation. A valid later claim could otherwise hide a damaged cursor.
+	if !IsSlot(t, next) {
+		return time.Time{}, fmt.Errorf("%w: the stored time is not a slot of the schedule", ErrInvalid)
 	}
 
 	if !IsSlot(t, c.Slot) {

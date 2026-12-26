@@ -72,7 +72,55 @@ func CheckClaimRollback(t *testing.T, store trigger.Store, fence namespace.Fence
 func checkClaimEntry(t *testing.T, got, want audit.Entry) {
 	t.Helper()
 	if got.Namespace != want.Namespace || got.Action != want.Action || got.ObjectID != "b" ||
-		got.Outcome != audit.OutcomeSuccess {
-		t.Fatal("retry did not audit the claim of the stored unit")
+		got.Subject != want.Subject || got.Reason != want.Reason || got.Outcome != audit.OutcomeSuccess {
+		t.Fatal("did not audit the claim of the stored unit")
 	}
+}
+
+// StoredSlotFixture controls the cursor of the hourly schedule s1 for unit b.
+type StoredSlotFixture struct {
+	SetSlot func(time.Time)
+	Entries func() []audit.Entry
+}
+
+// CheckClaimStoredSlot claims 02:00 UTC on the first day of the epoch. Only
+// the stored time changes between the refusal and the valid catch-up claim.
+func CheckClaimStoredSlot(t *testing.T, store trigger.Store, fence namespace.Fence, entry audit.Entry,
+	fixture StoredSlotFixture,
+) {
+	t.Helper()
+
+	ctx := t.Context()
+	first := time.UnixMilli(time.Hour.Milliseconds()).UTC()
+	between := first.Add(time.Minute)
+	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", Slot: first.Add(time.Hour)}
+	entry.Action = "trigger:claim"
+	entry.ObjectID = "wrong-unit"
+	before := len(fixture.Entries())
+
+	fixture.SetSlot(between)
+	err := store.ClaimDue(ctx, claim, fence, entry)
+	if !errors.Is(err, trigger.ErrInvalid) {
+		t.Fatalf("claim with a stored time between slots = %v, want ErrInvalid", err)
+	}
+	if got, readErr := store.NextSlot(ctx, claim.Namespace, claim.Trigger); readErr != nil || !got.Equal(between) {
+		t.Fatalf("next slot = %v, %v, want unchanged %v", got, readErr, between)
+	}
+	if n := len(fixture.Entries()) - before; n != 0 {
+		t.Fatalf("refusal appended %d entries, want none", n)
+	}
+
+	fixture.SetSlot(first)
+	if claimErr := store.ClaimDue(ctx, claim, fence, entry); claimErr != nil {
+		t.Fatalf("catch-up claim: %v", claimErr)
+	}
+	want := claim.Slot.Add(time.Hour)
+	if got, readErr := store.NextSlot(ctx, claim.Namespace, claim.Trigger); readErr != nil || !got.Equal(want) {
+		t.Fatalf("next slot = %v, %v, want %v", got, readErr, want)
+	}
+	log := fixture.Entries()
+	if n := len(log) - before; n != 1 {
+		t.Fatalf("catch-up claim appended %d entries, want one", n)
+	}
+	checkClaimEntry(t, log[before], entry)
 }

@@ -637,6 +637,24 @@ func TestApplyClaimMovesTheSlotOnce(t *testing.T) {
 	}
 }
 
+func TestApplyClaimRefusesStoredTimeBetweenSlots(t *testing.T) {
+	t.Parallel()
+
+	tx := newMemTx(hourly())
+	tx.clock = claimSlot()
+	row := tx.rows["s1"]
+	row.NextSlotMs = tx.clock.Add(-time.Minute).UnixMilli()
+	tx.rows["s1"] = row
+
+	id, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(tx.clock))
+	if !errors.Is(err, trigger.ErrInvalid) || id != "" || tx.moves != 0 {
+		t.Fatalf("claim = %q, %v, moves %d, want no unit, ErrInvalid and no move", id, err, tx.moves)
+	}
+	if err.Error() != "claim trigger: invalid trigger: the stored time is not a slot of the schedule" {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+}
+
 func TestApplyClaimMoveThatChangesNoRow(t *testing.T) {
 	t.Parallel()
 
