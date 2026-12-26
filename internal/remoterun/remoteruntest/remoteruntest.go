@@ -3,7 +3,9 @@
 package remoteruntest
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -85,6 +87,7 @@ func RunStore(t *testing.T, newBackend BackendFactory) {
 		{"configuration version of another namespace", runConfigOtherNamespace},
 		{"limit of the versions that wait", runConfigLimit},
 		{"TestUploadTokenOnce", runUploadTokenOnce},
+		{"TestUploadGuess", runUploadGuess},
 		{"TestUploadTokenExpired", runUploadTokenExpired},
 		{"refused upload", runUploadRefused},
 		{"hostile uploads", runUploadHostile},
@@ -181,7 +184,7 @@ func seedRunNamespace(
 func (w *runWorld) config(id remoterun.ConfigVersionID) remoterun.ConfigVersion {
 	return remoterun.ConfigVersion{
 		CreatedAt: now(), UploadExpiresAt: now().Add(remoterun.UploadWindow),
-		UploadedAt: time.Time{}, Upload: w.capability.Digest(), Body: [sha256.Size]byte{},
+		UploadedAt: time.Time{}, Upload: w.capability.Digest(), BodyMAC: remoterun.BodyMAC{},
 		ID: id, Workspace: w.wsAcme, CreatedBy: principal, Status: remoterun.ConfigPending,
 		FileSet: "", Reason: "", Speculative: true,
 	}
@@ -330,7 +333,7 @@ func runConfigHostile(t *testing.T, w *runWorld) {
 		"uploaded":             func(cv *remoterun.ConfigVersion) { cv.Status = remoterun.ConfigUploaded },
 		"file set":             func(cv *remoterun.ConfigVersion) { cv.FileSet = "sha256:00" },
 		"reason":               func(cv *remoterun.ConfigVersion) { cv.Reason = reason },
-		"body":                 func(cv *remoterun.ConfigVersion) { cv.Body[0] = 1 },
+		"body":                 func(cv *remoterun.ConfigVersion) { cv.BodyMAC[0] = 1 },
 		"time of an upload":    func(cv *remoterun.ConfigVersion) { cv.UploadedAt = now() },
 	}
 
@@ -430,13 +433,55 @@ func runConfigLimit(t *testing.T, w *runWorld) {
 	}
 }
 
+// macOf returns the MAC that a store must keep for the upload u.
+func macOf(u *remoterun.Upload) remoterun.BodyMAC {
+	h := hmac.New(sha256.New, []byte(u.Capability.Reveal()))
+	h.Write(u.Body[:])
+
+	return remoterun.BodyMAC(h.Sum(nil))
+}
+
+// runUploadGuess proves that the stored version does not tell whether a guess of
+// the content is right: neither the hash of the content nor a MAC with a key that
+// the version holds is in it.
+func runUploadGuess(t *testing.T, w *runWorld) {
+	t.Helper()
+
+	w.mustConfig(t, runConfig)
+	u := w.upload(runConfig, "content")
+
+	got, err := w.FinishConfigUpload(t.Context(), u, w.acme)
+	if err != nil {
+		t.Fatalf("finish upload: %v", err)
+	}
+
+	raw := sha256.Sum256([]byte("content"))
+	guesses := map[string][]byte{"the hash of the content": raw[:]}
+
+	for name, key := range map[string][]byte{
+		"an empty key": nil, "the stored digest as the key": got.Upload[:],
+		"the text of the stored digest as the key": fmt.Appendf(nil, "%x", got.Upload[:]),
+		"the ID as the key":                        []byte(got.ID),
+	} {
+		h := hmac.New(sha256.New, key)
+		h.Write(raw[:])
+		guesses[name] = h.Sum(nil)
+	}
+
+	for name, guess := range guesses {
+		if bytes.Equal(guess, got.BodyMAC[:]) {
+			t.Errorf("the stored version confirms the content with %s", name)
+		}
+	}
+}
+
 // runUploadTokenOnce proves that one capability takes one content.
 func runUploadTokenOnce(t *testing.T, w *runWorld) {
 	t.Helper()
 
 	want := w.mustConfig(t, runConfig)
 	first := w.upload(runConfig, "content")
-	want.Status, want.Body, want.UploadedAt = remoterun.ConfigUploaded, first.Body, first.At
+	want.Status, want.BodyMAC, want.UploadedAt = remoterun.ConfigUploaded, macOf(&first), first.At
 	want.FileSet = first.FileSet
 
 	if got, err := w.FinishConfigUpload(t.Context(), first, w.acme); err != nil || got != want {
@@ -500,7 +545,7 @@ func runUploadRefused(t *testing.T, w *runWorld) {
 	want := w.mustConfig(t, runConfig)
 	u := w.upload(runConfig, "bad content")
 	u.FileSet, u.Reason = "", "entry 3 is a device"
-	want.Status, want.Body, want.UploadedAt, want.Reason = remoterun.ConfigErrored, u.Body, u.At, u.Reason
+	want.Status, want.BodyMAC, want.UploadedAt, want.Reason = remoterun.ConfigErrored, macOf(&u), u.At, u.Reason
 
 	for range 2 {
 		if got, err := w.FinishConfigUpload(t.Context(), u, w.acme); err != nil || got != want {
@@ -599,7 +644,7 @@ func runUploadParallel(t *testing.T, w *runWorld) {
 	}
 
 	got, err := w.GetConfigVersion(t.Context(), runConfig)
-	if want := sha256.Sum256(fmt.Appendf(nil, "content %d", won)); err != nil || got.Body != want {
+	if winner := w.upload(runConfig, fmt.Sprintf("content %d", won)); err != nil || got.BodyMAC != macOf(&winner) {
 		t.Errorf("stored body is not the body of the upload %d that won (error %v)", won, err)
 	}
 }

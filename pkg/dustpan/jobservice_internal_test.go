@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -621,9 +622,13 @@ func checkStepNames(t *testing.T, steps []job.Step) {
 		t.Errorf("step names = %q, %q; want init, plan", steps[0].Name, steps[1].Name)
 	}
 
-	if len(steps[0].Outputs) != 0 || len(steps[1].Outputs) != 1 ||
-		steps[1].Outputs[0] != (job.Output{Kind: job.OutputPlanApply, Path: "tfplan"}) {
-		t.Errorf("outputs = %+v, %+v; want the apply plan on the plan step only", steps[0].Outputs, steps[1].Outputs)
+	want := []job.Output{
+		{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil},
+		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show", "-json", "tfplan"}},
+	}
+	if len(steps[0].Outputs) != 0 || !reflect.DeepEqual(steps[1].Outputs, want) {
+		t.Errorf("outputs = %+v, %+v; want both parts of the plan on the plan step only", steps[0].Outputs,
+			steps[1].Outputs)
 	}
 }
 

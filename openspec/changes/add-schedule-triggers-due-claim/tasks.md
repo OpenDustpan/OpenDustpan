@@ -24,7 +24,7 @@
 - [ ] 2.2 Start the plan as the run-as principal. #5788 lets a schedule trigger name one. Check the enabled service and its grant by its stable ID again in the transaction that creates the job (`job.Store.CreateForDelivery`). Removal tests: the cases that pause before the commit and then rebind, change the frequency, disable or revoke find a job without the check. One more case runs the worker before the tick after an outage and finds one job, for the latest slot. Without the check of the next slot in the try, and then in the commit, it finds two. One case removes the grants of the last saver, and the plan starts. A PostgreSQL test runs the claim, the commit, a grant write and a `PutBound` save at the same time and finds no deadlock. Until task 2.3, keep the `ErrRunAs` refusal of the dispatcher, its one `trigger.run-as-denied` entry, and the refusals in the job starter and in `pkg/job/trigger.go`.
 - [ ] 2.3 Start the durable `trigger.schedule` tick, remove `Dispatcher.Scheduled` and open the schedule start in the job starter, in one pull request. Do this last. Check: the durable suite proves one tick each minute and one job after an outage. A case with 1000 due triggers in one namespace and 1 in another claims the one in the first pass and each of the 1000 in later passes. The start for a forge event stays refused.
 - [ ] 2.3a Add the terms "Slot (of a schedule trigger)" and "Pause (of a schedule trigger)" to `GLOSSARY.md`, each with its _Avoid_ line, and extend the term "Delivery (of a follows trigger)" to both kinds. Check: `make docs-lint` passes.
-- [ ] 2.4 Add the docs page for schedule triggers in the NEW file docs/guides/schedule-triggers.md. Check: `make docs-lint` passes
+- [x] 2.4 Add the docs page for schedule triggers in the NEW file docs/guides/schedule-triggers.md. Check: `make docs-lint` passes
 
 ## 3. Side effects (computed from main)
 
@@ -32,7 +32,7 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Check the trigger routes declare their actions, and that the tick has no public route. Check: Route test lists the actions
+- [x] 4.1 Check the trigger routes declare their actions, and that the tick has no public route. Check: Route test lists the actions
 - [ ] 4.2 Add an e2e step in the NEW file e2e/schedule_trigger_test.go: save a daily trigger with `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` with a personal token of a namespace administrator, then read the job with `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`. Check: e2e step shows one plan job with source kind schedule.
-- [ ] 4.3 Agent pre-run (human run-through in person-steps (add-schedule-triggers-due-claim 4.3)): Run a usability check of the docs page, with each error naming one command. Check: The persona follows the page alone. Record the transcript in the pull request body.
+- [x] 4.3 Agent pre-run (human run-through in person-steps (add-schedule-triggers-due-claim 4.3)): Run a usability check of the docs page, with each error naming one command. Check: The persona follows the page alone. Record the transcript in the pull request body.
 - [ ] 4.4 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

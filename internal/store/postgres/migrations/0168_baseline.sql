@@ -265,15 +265,15 @@ CREATE TABLE configuration_versions (
     upload_digest bytea NOT NULL,
     upload_expires_at_ms bigint NOT NULL,
     uploaded_at_ms bigint DEFAULT 0 NOT NULL,
-    body_sha256 bytea DEFAULT '\x'::bytea NOT NULL,
+    body_mac bytea DEFAULT '\x'::bytea NOT NULL,
     file_set text DEFAULT ''::text NOT NULL,
     reason text DEFAULT ''::text NOT NULL,
-    CONSTRAINT configuration_versions_body_check CHECK ((octet_length(body_sha256) = ANY (ARRAY[0, 32]))),
+    CONSTRAINT configuration_versions_body_check CHECK ((octet_length(body_mac) = ANY (ARRAY[0, 32]))),
     CONSTRAINT configuration_versions_created_by_check CHECK ((created_by <> ''::text)),
     CONSTRAINT configuration_versions_expiry_check CHECK (((upload_expires_at_ms = 0) OR (((upload_expires_at_ms - created_at_ms) >= 1) AND ((upload_expires_at_ms - created_at_ms) <= 900000)))),
     CONSTRAINT configuration_versions_file_set_check CHECK (((state = 'uploaded'::text) = (file_set <> ''::text))),
     CONSTRAINT configuration_versions_id_check CHECK ((id <> ''::text)),
-    CONSTRAINT configuration_versions_pending_check CHECK (((state = 'pending'::text) = (octet_length(body_sha256) = 0))),
+    CONSTRAINT configuration_versions_pending_check CHECK (((state = 'pending'::text) = (octet_length(body_mac) = 0))),
     CONSTRAINT configuration_versions_reason_check CHECK (((state = 'errored'::text) = (reason <> ''::text))),
     CONSTRAINT configuration_versions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'uploaded'::text, 'errored'::text]))),
     CONSTRAINT configuration_versions_upload_digest_check CHECK ((octet_length(upload_digest) = 32))
@@ -706,6 +706,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     cidr  text NOT NULL,
     port  integer NOT NULL,
     http  integer NOT NULL DEFAULT 0
+);
+
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BYTEA NOT NULL CHECK (length(ciphertext) > 0)
 );
 
 -- Usage survives a restore that discards probe state.
@@ -1574,6 +1579,15 @@ CREATE TABLE redaction_targets (
     CONSTRAINT redaction_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
 );
 
+CREATE TABLE registry_blob_holds (
+    namespace_id text NOT NULL,
+    sha256 text NOT NULL,
+    holder text NOT NULL,
+    purpose text NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT registry_blob_holds_purpose_check CHECK ((purpose = ANY (ARRAY['publish'::text, 'delete'::text])))
+);
+
 CREATE TABLE registry_keys (
     namespace_id text NOT NULL,
     fingerprint text NOT NULL,
@@ -1851,7 +1865,6 @@ CREATE TABLE sign_in_providers (
     authorization_url text DEFAULT ''::text NOT NULL,
     token_url text DEFAULT ''::text NOT NULL,
     userinfo_url text DEFAULT ''::text NOT NULL,
-    subject_claim text DEFAULT ''::text NOT NULL,
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
@@ -1971,6 +1984,7 @@ CREATE TABLE triggers (
     source_namespace text NOT NULL,
     source_tool text NOT NULL,
     source_unit_id text NOT NULL,
+    paths text NOT NULL,
     enabled bigint NOT NULL,
     last_saver_subject text NOT NULL,
     last_saver_id text NOT NULL,
@@ -2663,6 +2677,9 @@ ALTER TABLE ONLY quota_reservation_keys
 ALTER TABLE ONLY quota_reservations
     ADD CONSTRAINT quota_reservations_pkey PRIMARY KEY (namespace_id, id);
 
+ALTER TABLE ONLY registry_blob_holds
+    ADD CONSTRAINT registry_blob_holds_pkey PRIMARY KEY (namespace_id, sha256, holder);
+
 ALTER TABLE ONLY registry_keys
     ADD CONSTRAINT registry_keys_pkey PRIMARY KEY (namespace_id, fingerprint);
 
@@ -3333,6 +3350,9 @@ ALTER TABLE ONLY redaction_targets
 
 ALTER TABLE ONLY redactions
     ADD CONSTRAINT redactions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY registry_blob_holds
+    ADD CONSTRAINT registry_blob_holds_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY registry_keys
     ADD CONSTRAINT registry_keys_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
