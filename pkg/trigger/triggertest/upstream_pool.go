@@ -27,7 +27,7 @@ func caseUpstreamPool(t *testing.T, h Harness, rec *Recorder) {
 	if len(entries) != 1 {
 		t.Fatalf("got %d refusals, want one", len(entries))
 	}
-	if entries[0].Reason != "trigger.run-as-denied" || entries[0].Version != event.Version {
+	if entries[0].Reason != runAsDenied || entries[0].Version != event.Version {
 		t.Fatal("wrong automatic refusal")
 	}
 }
@@ -88,7 +88,7 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 // run-as refusal, that names the trigger.
 func checkScheduleRefusal(t *testing.T, e audit.Entry, id trigger.ID) {
 	t.Helper()
-	if e.Reason != "trigger.run-as-denied" || e.Outcome != audit.OutcomeDenied ||
+	if e.Reason != runAsDenied || e.Outcome != audit.OutcomeDenied ||
 		e.Subject != "system" || e.Action != string(trigger.StartAction) || e.Version != "" {
 		t.Fatalf("incorrect schedule refusal: %+v", e)
 	}

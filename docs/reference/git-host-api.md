@@ -30,7 +30,7 @@ whose version matches the current version answers 200.
 | `GET /namespaces/{namespace}/git-host-connections` | `namespace:read-git-host-connections` | the namespace | The connections |
 | `POST /namespaces/{namespace}/git-host-connections` | `namespace:manage-git-host-connections` | the namespace | A new connection |
 | `GET /namespaces/{namespace}/git-host-connections/{id}` | `namespace:read-git-host-connections` | the namespace | One connection |
-| `DELETE /namespaces/{namespace}/git-host-connections/{id}` | `namespace:manage-git-host-connections` | the namespace | No body |
+| `DELETE /namespaces/{namespace}/git-host-connections/{id}` | `namespace:manage-git-host-connections` | the namespace | No body. 409 for the default connection while the namespace has another one, and for a connection in use |
 | `POST /namespaces/{namespace}/git-host-connections/{id}/make-default` | `namespace:manage-git-host-connections` | the namespace | The connection |
 | `POST /namespaces/{namespace}/git-host-connections/{id}/check` | `namespace:manage-git-host-connections` | the namespace | The account, the capabilities and what each feature misses |
 
@@ -39,7 +39,7 @@ admin has the actions of a namespace. The role maintainer has
 `namespace:read-git-host-connections` and `namespace:use-git-host-connection`.
 
 The action `namespace:use-git-host-connection` lets a person name a connection
-in the settings of a unit, in addition to the action on the unit. It lets the
+in the settings of a unit or in the start of a job, in addition to the action on the unit. It lets the
 person point a unit at the credentials of the connection. See the
 [unit settings API](unit-settings-api.md).
 
@@ -126,7 +126,7 @@ GitHub" for the permissions of the app.
 | 400 | `If-Match` is not one version in quotes. The error code is `request.if-match-invalid` |
 | 404 | An object that does not exist, or no registration |
 | 409 | `confirm-rotation` when no rotation window is open |
-| 409 | A conflict. Examples: a second connection to one installation, the default connection, a registration in use, no registration for a new connection. Also the installation that the operator did not assign to the namespace, for create and for check. Also a check when the server cannot open the stored key of the app. Also a check when the address rules refuse the address of the app |
+| 409 | A conflict. Examples: a second connection to one installation, the default connection, a registration in use, no registration for a new connection. Also a delete of a connection that a stack, a workspace or an open job names: the error code is `git-host.connection-in-use`. Also the installation that the operator did not assign to the namespace, for create and for check. Also a check when the server cannot open the stored key of the app. Also a check when the address rules refuse the address of the app |
 | 412 | `If-Match` does not match the version |
 | 413 | The body is larger than 64 KiB |
 | 422 | GitHub refused the credential |
