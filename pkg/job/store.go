@@ -219,12 +219,13 @@ type defaultStore interface {
 	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
 	// and ErrInvalid for an incompatible gate or no increase.
 	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
-	// HoldDefaults keeps the queued job at WaitApprovalDefaults and appends
-	// e, the denied entry of the recheck, in one transaction. It changes no
-	// gate and no approval. It returns ErrConflict for a stale job or a job
-	// that is not queued, ErrNotFound outside the fence, and ErrInvalid for
-	// an entry that is not a denied entry of the job.
-	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// Hold keeps the queued job at the wait h and appends e, the denied entry of
+	// the refused dispatch, in one transaction. It changes no gate and no
+	// approval. It returns ErrConflict for a stale job or a job that is not
+	// queued, ErrNotFound outside the fence, and ErrInvalid for a wait that is
+	// not valid (WaitHold.Validate) or an entry that is not a denied entry of
+	// the job.
+	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements
@@ -247,6 +248,9 @@ type defaultStore interface {
 // Every method that writes returns namespace.ErrFenced for a stale fence,
 // and changes nothing on an error: its audit entries roll back with it.
 type Store interface {
+	ResultStore
+	Lookup
+
 	// Create persists j as queued with its wait reason j.Wait, with e, and
 	// returns it. When dispatch is not nil, the job starts dispatched and
 	// the store starts the durable operation in the same transaction, with
@@ -258,16 +262,14 @@ type Store interface {
 	// stores the job whatever manual lock covers the unit: the lock stops
 	// the dispatch, not the queue. A second create with the
 	// key of j returns the first job and created false, when the spec is
-	// equal. A key names its job for 24 hours from the creation of that job:
+	// equal, or for a job with edits when SameEditStart is true. A key names its job for 24 hours from the creation of
+	// that job:
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
 	// ErrLimit when the unit has MaxOpenPerUnit jobs that
 	// are not terminal, or the namespace MaxOpenPerNamespace.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
-	// Get returns the job id, or ErrNotFound. It returns an error that wraps
-	// ErrDamaged for a row whose body does not decode.
-	Get(ctx context.Context, id ID) (Job, error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
 	// that does not decode is in Page.Damaged, with its job ID, its unit ID
 	// and the kind of the damage, and is not in Page.Jobs: one damaged row
@@ -337,7 +339,10 @@ type Store interface {
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its
-	//     retention ends.
+	//     retention ends. The next EventDispatch of the plan phase starts
+	//     its ended operation again, and the claim token goes on, so no
+	//     claim of the run before is live and no step record is replaced.
+	//     The dispatch of another phase that had a claim is ErrInvalid.
 	//   - c.End: it ends the durable operation of c.End.Claim in the same
 	//     transaction, with the rules of durable.Store.Complete, Fail or
 	//     Release, and checks the token of the claim and its expiry on the
@@ -362,14 +367,9 @@ type Store interface {
 	//     closes the job.
 	//   - EventDelivered of a review request that stays in awaiting-state:
 	//     it starts the operation of KindReviewWatch.
-	//   - EventCancel, EventRejected or EventExpire of a job that delivered:
-	//     it starts the operation of KindAbandon.
+	//   - Each event that ends a job for which Job.NeedsAbandon is true: it
+	//     starts the operation of KindAbandon.
 	Apply(ctx context.Context, c Change, fence namespace.Fence, e []audit.Entry) (Job, error)
-	// SetVerification records the result of the verify operation of the
-	// closed job id, with e. It returns ErrNotFound for an unknown job,
-	// ErrInvalid for a job with no closing state version or for v pending,
-	// and changes nothing when the job has v already.
-	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
 	// Orphans returns at most limit jobs that are dispatched, running or
 	// canceling, but whose durable operation does not exist or ended with
 	// no Finish. A row that does not decode is in the damaged result, with
@@ -460,9 +460,8 @@ type StartRequest struct {
 	BreakGlass *BreakGlass
 	// Trigger names the run trigger that starts the job. Only a feature of the
 	// server sets it: the REST API of jobs never does. The job keeps it.
-	// Source tells how the trigger started the job: a manual fire keeps the
-	// source of the caller, and any other start by a trigger is the start of
-	// the namespace service principal.
+	// The generic start methods accept only a manual fire. The reference
+	// alone cannot authorize an automatic start or select its service.
 	Trigger *TriggerRef
 	// Channel is where the request came from, for the audit entry.
 	Channel audit.Channel
@@ -582,4 +581,32 @@ type RedactRequest struct {
 	// Reason is the reason of the redaction, for the audit entry and the
 	// history model.
 	Reason string
+}
+
+// ResultStore records what a durable operation found after the end of a job. The
+// writes change no state and store no event.
+type ResultStore interface {
+	// SetVerification records the result of the verify operation of the
+	// closed job id, with e. It returns ErrNotFound for an unknown job,
+	// ErrInvalid for a job with no closing state version or for v pending,
+	// and changes nothing when the job has v already.
+	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
+	// SetCleanup records c as the result of the abandon operation of the job
+	// id, with e and the time of the store. It returns ErrNotFound for an
+	// unknown job, and ErrInvalid for a cleanup that fails Validate, for a job
+	// with no intent and for a job for which Job.NeedsAbandon is false. It
+	// changes nothing, and stores no entry, when the job has this result
+	// already.
+	SetCleanup(ctx context.Context, id ID, c Cleanup, fence namespace.Fence, e []audit.Entry) error
+}
+
+// Lookup reads one job.
+type Lookup interface {
+	// Get returns the job id, or ErrNotFound. It returns an error that wraps
+	// ErrDamaged for a row whose body does not decode.
+	Get(ctx context.Context, id ID) (Job, error)
+	// JobOfKey returns the job of the namespace ns that the stored key names
+	// (Job.IdempotencyKey), and false when the key is empty, names no job, or
+	// names a job that is older than the retention of keys. It changes nothing.
+	JobOfKey(ctx context.Context, ns namespace.Name, key string) (Job, bool, error)
 }

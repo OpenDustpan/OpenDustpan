@@ -930,15 +930,51 @@ type ConditionalAppender interface {
 	) (Entry, bool, error)
 }
 
-// NamespaceRecorder creates a namespace and a conditional audit entry in one
-// transaction. The conditional append runs after the create in the same
-// transaction, in the audit scope of the new namespace. A failed append rolls
-// the namespace back. The port is in pkg/audit, not pkg/namespace, because
-// pkg/audit imports pkg/namespace and the other direction is an import cycle.
+// NamespaceRecorder writes a namespace and its audit entry in one transaction,
+// in the audit scope of the namespace. A failed append rolls the write back.
+// The port is in pkg/audit, not pkg/namespace, because pkg/audit imports
+// pkg/namespace and the other direction is an import cycle.
 type NamespaceRecorder interface {
 	// CreateNamespaceRecording persists ns and appends rec in the audit scope
 	// of the new namespace in the same transaction. It returns
 	// namespace.ErrAlreadyExists when the name is taken. A failed conditional
 	// append rolls the whole transaction back.
 	CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec Conditional) error
+	// SetOverridesRecording replaces the override switches of the namespace
+	// called name with ov and appends e in the same transaction. The store adds
+	// OverrideChanges to the changes of e, with the old values that it reads in
+	// that transaction. A write that changes no switch appends no entry. It
+	// returns ErrInvalidEntry if e fails validation or names another namespace
+	// than fence, namespace.ErrFenced if fence is stale or names another
+	// namespace than name, and namespace.ErrNotFound if the namespace does not
+	// exist. On every error nothing changes. The port of a namespace has no
+	// other write of the switches, so no caller can change them without an entry.
+	SetOverridesRecording(
+		ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e Entry,
+	) error
+}
+
+// Keys of the changes of an entry of the override switches.
+const (
+	// ChangeAllowForcedWrites is the key of the forced-write switch.
+	ChangeAllowForcedWrites = "allowForcedWrites"
+	// ChangeAllowUnlockedWrites is the key of the unlocked-write switch.
+	ChangeAllowUnlockedWrites = "allowUnlockedWrites"
+)
+
+// OverrideChanges returns the changes of an entry that records a write of the
+// override switches: each switch with its value before and after the write.
+// It returns both switches, also when only one changes, so that the entry
+// shows the full state that the write leaves.
+func OverrideChanges(from, to namespace.Overrides) []Change {
+	change := func(key string, before, after bool) Change {
+		old := strconv.FormatBool(before)
+
+		return Change{Key: key, Old: &old, New: strconv.FormatBool(after), Layer: "", TakesEffect: ""}
+	}
+
+	return []Change{
+		change(ChangeAllowForcedWrites, from.Forced, to.Forced),
+		change(ChangeAllowUnlockedWrites, from.Unlocked, to.Unlocked),
+	}
 }
