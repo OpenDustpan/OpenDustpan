@@ -248,6 +248,8 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 
 	// The reader needs both unit IDs. No sender, including a custom one,
 	// needs the private source ID.
+	// Defense in depth: the webhook and chat encoders remove it too. This
+	// filter does not rely on them, so that a custom sender never gets it.
 	if n.Type == post.DeliveryDelayed {
 		n.Attributes = post.Attributes(n.Type, n.Attributes)
 	}
