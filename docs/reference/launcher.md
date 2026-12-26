@@ -376,11 +376,6 @@ launcher ends with the exit code 69. Start the job again.
   dustpan-launcher: no content: submodule "modules/net"
   dustpan-launcher: no content: Git LFS file "data/zones.json"
   ```
-
-  The field `failOnDenied` of the [source filter](source-filter-api.md) makes
-  such a job fail. This server release cannot look for submodules and Git LFS
-  files. So with `failOnDenied`, each job of the namespace that gets code fails,
-  also when its commit has none of them.
 - **Credentials.** Before each step of the role `tool`, the launcher asks
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the

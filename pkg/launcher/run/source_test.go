@@ -352,8 +352,7 @@ func TestSourcePhase(t *testing.T) {
 // noSubmodule are the lines in the job log for the submodule of codePack.
 const noSubmodule = "dustpan-launcher: the code of this job is not complete: 1 submodule(s) and 0 Git LFS file(s) " +
 	"have no content. The source filter of the namespace does not allow them, or the server cannot get them. " +
-	"The field failOnDenied of the filter makes such a job fail. In this release it fails each job of the " +
-	"namespace that gets code\n" +
+	"So the result of this job can be wrong: a plan can propose to delete resources that the missing code describes\n" +
 	"dustpan-launcher: no content: submodule \"mod\"\n"
 
 // TestCodeDirectory proves that a step starts in the directory of the code location, and
