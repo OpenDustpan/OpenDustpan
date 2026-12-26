@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher/session"
@@ -68,6 +69,92 @@ func TestSourceWriteError(t *testing.T) {
 
 		if _, err = sess.GetSource(t.Context(), tc.w, 100); !errors.Is(err, tc.want) || errors.Is(err, tc.not) {
 			t.Errorf("%s: GetSource = %v, want %v and not %v", tc.name, err, tc.want, tc.not)
+		}
+	}
+}
+
+// quotingDownloader is a Downloader that gives resp or err.
+type quotingDownloader struct {
+	*fakeServer
+
+	resp *session.Download
+	err  error
+}
+
+// Download implements session.Downloader.
+func (q *quotingDownloader) Download(
+	context.Context, *session.Request, io.Writer, int64,
+) (*session.Download, error) {
+	return q.resp, q.err
+}
+
+// TestSourceErrorsQuoteNoAnswer checks the read of the source against a transport whose
+// error quotes an answer, and against a refusal whose message quotes the request.
+//
+// Guards under test: failedCall in GetSource, and the Format method of SourceFailedError.
+func TestSourceErrorsQuoteNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	refused := func(code string) *session.Download {
+		return &session.Download{
+			Response: session.Response{
+				Status:     409,
+				Body:       []byte(`{"code":"` + code + `","message":"no code for ` + handoff + `"}`),
+				RetryAfter: 0,
+			},
+			Header: func(string) string { return "" }, Written: 0,
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		resp         *session.Download
+		err          error
+		want, reason string
+	}{
+		"no answer":    {nil, quotedError{handoff}, "/runner/v1/session/source", ""},
+		"failed":       {refused("source-failed"), nil, "409 source-failed", "no code for " + handoff},
+		"another code": {refused("conflict"), nil, "409 conflict", ""},
+	} {
+		f := newFake(t, opened(t, nil))
+		c := client(f)
+		c.Transport = &quotingDownloader{fakeServer: f, resp: tc.resp, err: tc.err}
+
+		sess, err := session.Open(t.Context(), c, handoff)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+
+		_, err = sess.GetSource(t.Context(), io.Discard, 100)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: GetSource = %v, want %q", name, err, tc.want)
+		}
+
+		wantNoToken(t, name, err)
+
+		failed, ok := errors.AsType[*session.SourceFailedError](err)
+		if ok != (tc.reason != "") {
+			t.Fatalf("%s: GetSource = %T, want a failed source only with a reason", name, err)
+		}
+
+		if !ok {
+			continue
+		}
+
+		wantNoToken(t, name, failed)
+
+		if text := fmt.Sprintf("%#v", failed); strings.Contains(text, handoff) || failed.Reason() != tc.reason {
+			t.Errorf("%s: the refusal is %s with the reason %q", name, text, failed.Reason())
+		}
+	}
+}
+
+// wantNoToken fails the test when a verb writes the token of the handoff.
+func wantNoToken(t *testing.T, name string, err error) {
+	t.Helper()
+
+	for _, text := range []string{fmt.Sprintf("%v", err), fmt.Sprintf("%+v", err), fmt.Sprintf("%q", err)} {
+		if strings.Contains(text, handoff) {
+			t.Errorf("%s: the error holds the token: %s", name, text)
 		}
 	}
 }

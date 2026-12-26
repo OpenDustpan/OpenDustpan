@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,15 +164,21 @@ func TestCheckoutAnswerForm(t *testing.T) {
 	t.Parallel()
 
 	long, err := json.Marshal(
-		stepchild.CheckoutAnswer{Result: "failed", Reason: "a\n\u202e\u0085\u2028" + strings.Repeat("é", 2000)},
+		stepchild.CheckoutAnswer{
+			Result: "failed",
+			Reason: "a\n\u202e\u0085\u2028" + strings.Repeat("é", 2000),
+			Notes:  slices.Repeat([]string{"b\n"}, 100),
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	got, err := stepchild.ReadCheckoutAnswer(long)
-	if err != nil || !strings.HasPrefix(got.Reason, "a????é") || len(got.Reason) > stepchild.MaxCheckoutReason ||
-		len(got.Reason) < stepchild.MaxCheckoutReason-1 || !utf8.ValidString(got.Reason) {
+	if err != nil || len(got.Notes) != 52 || got.Notes[51] != "b?" || !strings.HasPrefix(got.Reason, "a????é") ||
+		len(got.Reason) > stepchild.MaxCheckoutReason ||
+		len(got.Reason) < stepchild.MaxCheckoutReason-1 ||
+		!utf8.ValidString(got.Reason) {
 		t.Errorf(
 			"answer = %d bytes, %v; want one line of at most %d",
 			len(got.Reason),
@@ -221,7 +228,7 @@ func TestWriteCheckoutRefusesALink(t *testing.T) {
 
 	in, files := checkoutInput(link), packFiles(t)
 
-	err := stepchild.WriteCheckout(t.Context(), &in, files[3], files[4])
+	_, err := stepchild.WriteCheckout(t.Context(), &in, files[3], files[4])
 	if err == nil || !strings.Contains(err.Error(), "open the directory") {
 		t.Errorf("checkout in a link = %v, want a refusal of the directory", err)
 	}

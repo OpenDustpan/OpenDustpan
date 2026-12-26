@@ -395,6 +395,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0)
+) STRICT;
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -650,7 +655,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -1332,6 +1337,19 @@ CREATE TABLE person_preferences (
     updated_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The holds on the content blobs of the registry. A publish holds the blobs that
+-- its release names, and a delete of the registry sweep holds the blob that it
+-- deletes. A live hold of one kind refuses the other. A backup leaves the table
+-- out and a restore empties it: a publish from before the restore then fails.
+CREATE TABLE registry_blob_holds (
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    sha256        TEXT    NOT NULL,
+    holder        TEXT    NOT NULL,
+    purpose       TEXT    NOT NULL CHECK (purpose IN ('publish', 'delete')),
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, sha256, holder)
+) STRICT;
+
 CREATE TABLE registry_releases (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     kind             TEXT    NOT NULL,
@@ -1514,6 +1532,9 @@ CREATE TABLE triggers (
     source_namespace   TEXT    NOT NULL,
     source_tool        TEXT    NOT NULL,
     source_unit_id     TEXT    NOT NULL,
+    -- The paths filter of a review-request-push trigger, one pattern on each line.
+    -- It is empty for a trigger with no filter of its own.
+    paths              TEXT    NOT NULL,
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,

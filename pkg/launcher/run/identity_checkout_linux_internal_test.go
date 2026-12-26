@@ -49,10 +49,12 @@ func checkoutBy(ctx context.Context, t *testing.T, e childEnv, body string) erro
 
 	defer spool.close()
 
-	return e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
+	_, err = e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: "", Format: "", PackSHA256: "", PackSize: 0, Limits: stepchild.DefaultCheckoutLimits(), Millis: 0,
 		Directory: "/checkout", Code: "", Outputs: nil,
 	}, pack.read, spool.write)
+
+	return err
 }
 
 // pidPipe is the path of the pipe that gets the process ID of the child.
