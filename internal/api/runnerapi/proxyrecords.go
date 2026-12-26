@@ -120,7 +120,12 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 
 	if err != nil {
-		if refused = recordsRefusalOf(err, in.seq, late); refused != nil {
+		refusalOf := recordsRefusalOf
+		if late {
+			refusalOf = lateRefusalOf
+		}
+
+		if refused = refusalOf(err, in.seq); refused != nil {
 			h.refuseProxyRecords(w, r, c, &sp, refused)
 
 			return
@@ -186,13 +191,16 @@ func (h *Handler) latePhaseOf(r *http.Request, late *runner.LateSession) (sessio
 		return none, err
 	}
 
+	// The session keeps no operation, because its claim ended.
+	var op durable.Operation
+
 	claim := durable.Claim{
 		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
 	}
 
 	return sessionPhase{
 		claim: job.PhaseClaim{Job: job.ID(late.Job), Phase: late.Phase, Claim: claim, Fence: fence},
-		op:    durable.Operation{}, pool: pool, sweep: false,
+		op:    op, pool: pool, sweep: false,
 	}, nil
 }
 
@@ -276,17 +284,22 @@ func recordsOf(in []protocol.ProxyRecord) []proxyrecord.Record {
 	return out
 }
 
-// recordsRefusalOf returns the refusal of the batch seq by the recorder, or nil
-// for an error that is not a refusal of the batch, for example a lost claim. A
-// lost claim of a late batch is a refusal: the time for the last records passed.
-func recordsRefusalOf(err error, seq int, late bool) *recordsRefusalError {
-	if late && errors.Is(err, job.ErrClaimLost) {
+// lateRefusalOf is recordsRefusalOf for a batch after the end of the phase. A lost claim
+// is a refusal there: the time for the last records passed.
+func lateRefusalOf(err error, seq int) *recordsRefusalError {
+	if errors.Is(err, job.ErrClaimLost) {
 		return &recordsRefusalError{
 			reason: recordsRefusedLate, status: http.StatusConflict, code: protocol.ErrorClaimLost,
 			message: "the phase ended, and the time for its last proxy records passed",
 		}
 	}
 
+	return recordsRefusalOf(err, seq)
+}
+
+// recordsRefusalOf returns the refusal of the batch seq by the recorder, or nil
+// for an error that is not a refusal of the batch, for example a lost claim.
+func recordsRefusalOf(err error, seq int) *recordsRefusalError {
 	if _, ok := errors.AsType[*job.LogCapError](err); ok {
 		return invalidRecords(recordsRefusedCap, "the proxy log is at its cap")
 	}

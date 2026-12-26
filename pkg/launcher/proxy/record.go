@@ -577,7 +577,8 @@ func (q *recordQueue) mark() error {
 			return fmt.Errorf("end the records with %d missing: %w", missing, err)
 		}
 
-		time.Sleep(q.retry)
+		t := time.NewTimer(q.retry)
+		<-t.C
 	}
 }
 

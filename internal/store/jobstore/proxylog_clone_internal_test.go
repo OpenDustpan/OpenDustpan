@@ -78,7 +78,7 @@ func TestEndProxyLogsRefusesAnEntryThatIsNotValid(t *testing.T) {
 
 		tx := &auditTx{Tx: nil, entries: 0}
 
-		err := endProxyLogs(t.Context(), tx, &cur, &next, nil, time.Unix(1700000000, 0))
+		err := endProxyLogs(t.Context(), tx, &phaseEnd{cur: &cur, next: &next, op: nil, now: time.Unix(1700000000, 0)})
 		if !errors.Is(err, want) || errors.Is(err, job.ErrInvalid) || (want == nil) != (tx.entries == 1) {
 			t.Errorf("operation %q: endProxyLogs = %v with %d entries, want %v", operation, err, tx.entries, want)
 		}

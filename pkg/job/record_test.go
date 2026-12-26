@@ -213,7 +213,11 @@ func TestBeginStepRecord(t *testing.T) {
 			j := recordJob()
 			tt.prepare(j)
 
-			changed, err := job.BeginStepRecord(j, job.StepKey{Phase: tt.phase, Token: token, Name: tt.step, LateAt: time.Time{}}, epoch())
+			changed, err := job.BeginStepRecord(
+				j,
+				job.StepKey{Phase: tt.phase, Token: token, Name: tt.step, LateAt: time.Time{}},
+				epoch(),
+			)
 			if !expect(err, tt.want) || changed != tt.changed {
 				t.Fatalf("BeginStepRecord = %v, %v; want %v, %v", changed, err, tt.want, tt.changed)
 			}
@@ -611,7 +615,13 @@ func TestPlanChunkNamesTheRule(t *testing.T) {
 			j := recordJob()
 			withSteps(openRec(token, tt.log))(j)
 
-			_, err := job.PlanChunk(j, job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}, tt.c, newLogRef(), lookup)
+			_, err := job.PlanChunk(
+				j,
+				job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}},
+				tt.c,
+				newLogRef(),
+				lookup,
+			)
 
 			chunkErr, ok := errors.AsType[*job.ChunkError](err)
 			if !ok || chunkErr.Rule != tt.rule || chunkErr.Next != tt.next || !errors.Is(err, tt.want) {

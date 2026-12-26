@@ -382,7 +382,13 @@ func (f *sessionJobs) reserveLog(c job.PhaseClaim, ch *fakeChunk) error {
 	j := f.logJob(c)
 	sum := sha256.Sum256(data)
 
-	reserve := job.ChunkReserve{Seq: seq, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Caps: ch.caps, Newest: time.Time{}}
+	reserve := job.ChunkReserve{
+		Seq:    seq,
+		SHA256: hex.EncodeToString(sum[:]),
+		Size:   int64(len(data)),
+		Caps:   ch.caps,
+		Newest: time.Time{},
+	}
 	newLog := testLogRef("jlv-test", 0, 0)
 
 	lookup := func(_ string, at int) (job.ChunkRow, bool, error) {
@@ -398,8 +404,13 @@ func (f *sessionJobs) reserveLog(c job.PhaseClaim, ch *fakeChunk) error {
 		}, true, nil
 	}
 
-	plan, err := reserve.Caps.PlanChunk(&j, job.StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step, LateAt: time.Time{}},
-		reserve, newLog, lookup)
+	plan, err := reserve.Caps.PlanChunk(
+		&j,
+		job.StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step, LateAt: time.Time{}},
+		reserve,
+		newLog,
+		lookup,
+	)
 	if err != nil {
 		return err
 	}

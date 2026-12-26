@@ -119,7 +119,11 @@ func TestLateWritesTrustNoKey(t *testing.T) {
 			t.Errorf("%s: CheckLateRecords = %v, want ok %v", name, err, tt.ok)
 		}
 
-		if err := job.CountProxyRecords(&j, k, proxyrecord.RecordCounts{Allowed: 1, Refused: 0}); (err == nil) != tt.ok {
+		if err := job.CountProxyRecords(
+			&j,
+			k,
+			proxyrecord.RecordCounts{Allowed: 1, Refused: 0},
+		); (err == nil) != tt.ok {
 			t.Errorf("%s: CountProxyRecords = %v, want ok %v", name, err, tt.ok)
 		}
 
@@ -127,7 +131,12 @@ func TestLateWritesTrustNoKey(t *testing.T) {
 			t.Errorf("%s: LateProxyEntry = %v, want an entry %v", name, e, tt.ok)
 		}
 
-		if _, err := job.MarkProxyLogRecord(&j, k, "rps-1", job.ProxyLogMark{Batches: 0, Missing: 0}); (err == nil) != tt.ok {
+		if _, err := job.MarkProxyLogRecord(
+			&j,
+			k,
+			"rps-1",
+			job.ProxyLogMark{Batches: 0, Missing: 0},
+		); (err == nil) != tt.ok {
 			t.Errorf("%s: MarkProxyLogRecord = %v, want ok %v", name, err, tt.ok)
 		}
 	}

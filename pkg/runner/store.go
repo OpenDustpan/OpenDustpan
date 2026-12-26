@@ -142,6 +142,23 @@ type MemberStore interface {
 	Retire(ctx context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error
 }
 
+// SessionReader is the part of SessionStore that reads a job session for a request.
+type SessionReader interface {
+	// Session returns the session id, or ErrNotFound. It returns
+	// ErrClaimLost when the claim of the session is no longer live, so a
+	// launcher of a claim that another claim replaced writes nothing, and
+	// ErrRetired when an administrator retired the runner of the session.
+	Session(ctx context.Context, id string) (Session, error)
+	// LateProxySession returns the session id of a job proxy whose claim ended its
+	// operation, with the job and the phase of the claim. It is only for the records
+	// that a job proxy sends after the end of its phase: the caller checks the time.
+	// It returns ErrNotFound for an unknown session, and ErrRetired when an
+	// administrator retired the runner. It returns ErrClaimLost for a session of
+	// another kind, for an operation that did not end, and for a claim that a later
+	// claim of the operation replaced.
+	LateProxySession(ctx context.Context, id string) (LateSession, error)
+}
+
 // SessionStore is the persistence port for handoff tokens and job sessions.
 //
 // The claim time of a claim of a runner is the database time of its
@@ -236,19 +253,7 @@ type SessionStore interface {
 	// finish, so its claim must stay live until then, but only for
 	// SessionCancelBound. It returns ErrInvalid for a d that is not positive.
 	SessionRenew(ctx context.Context, id string, fence namespace.Fence, d time.Duration) (durable.Claim, error)
-	// Session returns the session id, or ErrNotFound. It returns
-	// ErrClaimLost when the claim of the session is no longer live, so a
-	// launcher of a claim that another claim replaced writes nothing, and
-	// ErrRetired when an administrator retired the runner of the session.
-	Session(ctx context.Context, id string) (Session, error)
-	// LateProxySession returns the session id of a job proxy whose claim ended its
-	// operation, with the job and the phase of the claim. It is only for the records
-	// that a job proxy sends after the end of its phase: the caller checks the time.
-	// It returns ErrNotFound for an unknown session, and ErrRetired when an
-	// administrator retired the runner. It returns ErrClaimLost for a session of
-	// another kind, for an operation that did not end, and for a claim that a later
-	// claim of the operation replaced.
-	LateProxySession(ctx context.Context, id string) (LateSession, error)
+	SessionReader
 
 	// UseNonce records the nonce of a proof of subject, a runner ID, a
 	// session ID or the hash of a handoff token, and keeps it until

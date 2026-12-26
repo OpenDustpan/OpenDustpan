@@ -38,10 +38,13 @@ type recordsAnswer struct {
 	ErrorCode   string         `json:"errorCode"`
 	Records     []recordAnswer `json:"records"`
 	// Completeness is null for a phase with no job proxy.
-	Completeness *struct {
-		State   string `json:"state"`
-		Missing *int64 `json:"missing"`
-	} `json:"completeness"`
+	Completeness *completenessAnswer `json:"completeness"`
+}
+
+// completenessAnswer says if records are missing.
+type completenessAnswer struct {
+	State   string `json:"state"`
+	Missing *int64 `json:"missing"`
 }
 
 // recordAnswer is one record of the answer.
@@ -124,6 +127,7 @@ func proxiedJob(t *testing.T, versions ...string) job.Job {
 			RulesDigest: strings.Repeat("ab", 32),
 			OpenedAt:    log.CreatedAt,
 			EndedAt:     log.ClosedAt,
+			EndedPhase:  false,
 			Counts:      proxyrecord.RecordCounts{Allowed: 2, Refused: 1},
 			Log:         &log,
 			Mark:        &job.ProxyLogMark{Batches: 1, Missing: int64(i)},
@@ -202,15 +206,22 @@ func TestProxyRecordsPages(t *testing.T) {
 				tt.want, tt.last, tt.more)
 		}
 
-		if !got.Proxied || got.Allowed != 4 || got.Refused != 2 ||
-			got.RulesDigest != "sha256:"+strings.Repeat("ab", 32) {
-			t.Errorf("%q: the phase = %+v, want 4 allowed, 2 refused and the digest", tt.query, got)
-		}
+		checkTwoLogs(t, tt.query, &got)
+	}
+}
 
-		// The second job proxy said that one record is missing.
-		if c := got.Completeness; c == nil || c.State != "not-complete" || c.Missing == nil || *c.Missing != 1 {
-			t.Errorf("%q: completeness = %+v, want not-complete with 1", tt.query, c)
-		}
+// checkTwoLogs checks what each page of the phase with two proxy logs says of the phase.
+func checkTwoLogs(t *testing.T, query string, got *recordsAnswer) {
+	t.Helper()
+
+	if !got.Proxied || got.Allowed != 4 || got.Refused != 2 ||
+		got.RulesDigest != "sha256:"+strings.Repeat("ab", 32) {
+		t.Errorf("%q: the phase = %+v, want 4 allowed, 2 refused and the digest", query, got)
+	}
+
+	// The second job proxy said that one record is missing.
+	if c := got.Completeness; c == nil || c.State != "not-complete" || c.Missing == nil || *c.Missing != 1 {
+		t.Errorf("%q: completeness = %+v, want not-complete with 1", query, c)
 	}
 }
 

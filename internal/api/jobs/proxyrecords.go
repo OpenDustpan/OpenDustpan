@@ -182,8 +182,14 @@ func (h *Handler) readProxyRecords(
 	ctx context.Context, t *target, p *job.Phase, q recordsQuery,
 ) (*proxyRecordsResponse, error) {
 	page := &recordsPage{q: q, seq: 0, past: 0, open: nil, out: &proxyRecordsResponse{
-		Proxied: len(p.ProxyLogs) > 0, RulesDigest: "", Allowed: 0, Refused: 0,
-		Records: []proxyRecordResponse{}, Last: q.after, More: false, Completeness: proxyRecordsCompleteness(&t.job, p, h.clock()),
+		Proxied:      len(p.ProxyLogs) > 0,
+		RulesDigest:  "",
+		Allowed:      0,
+		Refused:      0,
+		Records:      []proxyRecordResponse{},
+		Last:         q.after,
+		More:         false,
+		Completeness: proxyRecordsCompleteness(&t.job, p, h.clock()),
 	}}
 
 	for i := range p.ProxyLogs {

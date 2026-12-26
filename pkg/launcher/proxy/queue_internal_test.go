@@ -353,6 +353,27 @@ func closeAfterFinal(t *testing.T, r queued, final, before error) error {
 	return e.q.close()
 }
 
+// addFour adds four records with the IDs 1 to 4 in one step, so that they make one batch.
+func (e *queueEnv) addFour() {
+	e.t.Helper()
+
+	for range 4 {
+		if err := e.q.reserve(1); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+
+	e.q.mu.Lock()
+	defer e.q.mu.Unlock()
+
+	for id := range int64(4) {
+		var r Record
+
+		r.ID = id + 1
+		e.q.add(queued{rec: r, to: toHost, size: 0})
+	}
+}
+
 // TestQueueLateRequest checks that one request after the end of the phase loses only the
 // records from that request on.
 //
@@ -374,22 +395,7 @@ func TestQueueLateRequest(t *testing.T) {
 			e.sink.lateID = tt.lateID
 			e.sink.mu.Unlock()
 
-			for range 4 {
-				if err := e.q.reserve(1); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			e.q.mu.Lock()
-
-			for id := range int64(4) {
-				var r Record
-
-				r.ID = id + 1
-				e.q.add(queued{rec: r, to: toHost, size: 0})
-			}
-
-			e.q.mu.Unlock()
+			e.addFour()
 
 			if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
 				t.Errorf("%s: close = %v, want %v", name, err, ErrRecordsLost)
@@ -667,32 +673,37 @@ func TestARequestWithNoRecordIsMissed(t *testing.T) {
 			return false
 		},
 	} {
-		for _, final := range []error{nil, ErrRecordsEnded} {
-			synctest.Test(t, func(t *testing.T) {
-				e := newQueueEnv(t, 0, nil)
+		synctest.Test(t, func(t *testing.T) {
+			e := newQueueEnv(t, 0, nil)
+			checkMissed(t, name, e, call, 1)
+		})
+		synctest.Test(t, func(t *testing.T) {
+			e := newQueueEnv(t, 0, nil)
 
-				want := 1
-				if final != nil {
-					want = 0
+			e.q.mu.Lock()
+			e.q.end(ErrRecordsEnded)
+			e.q.mu.Unlock()
 
-					e.q.mu.Lock()
-					e.q.end(final)
-					e.q.mu.Unlock()
-				}
+			checkMissed(t, name+" after the end", e, call, 0)
+		})
+	}
+}
 
-				if call(recordProxy(e.q)) {
-					t.Errorf("%s: a request passed with no free slot", name)
-				}
+// checkMissed checks that call passes no request, and that the queue of e then counts want
+// missing records.
+func checkMissed(t *testing.T, name string, e *queueEnv, call func(p *Proxy) bool, want int) {
+	t.Helper()
 
-				if e.q.missed != want {
-					t.Errorf("%s with the final error %v: %d missed, want %d", name, final, e.q.missed, want)
-				}
+	if call(recordProxy(e.q)) {
+		t.Errorf("%s: a request passed with no free slot", name)
+	}
 
-				if err := e.q.close(); err != nil {
-					t.Errorf("%s: close = %v", name, err)
-				}
-			})
-		}
+	if e.q.missed != want {
+		t.Errorf("%s: %d missed, want %d", name, e.q.missed, want)
+	}
+
+	if err := e.q.close(); err != nil {
+		t.Errorf("%s: close = %v", name, err)
 	}
 }
 

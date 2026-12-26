@@ -79,7 +79,11 @@ func (oneMember) Runner(context.Context, string) (runner.Runner, error) {
 	return rn, nil
 }
 
-func (onePool) Pool(context.Context, string) (runner.Pool, error) { return runner.Pool{}, nil }
+func (onePool) Pool(context.Context, string) (runner.Pool, error) {
+	var p runner.Pool
+
+	return p, nil
+}
 
 func (n homeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
 	var ns namespace.Namespace
@@ -121,9 +125,9 @@ func TestRecordsPhaseOfALateSession(t *testing.T) {
 		h.namespaces = service
 
 		if tt.mod != nil {
-			late, err := endedSessions{SessionStore: nil}.LateProxySession(t.Context(), "rps-1")
-			if err != nil {
-				t.Fatal(err)
+			late, lateErr := endedSessions{SessionStore: nil}.LateProxySession(t.Context(), "rps-1")
+			if lateErr != nil {
+				t.Fatal(lateErr)
 			}
 
 			tt.mod(&late)

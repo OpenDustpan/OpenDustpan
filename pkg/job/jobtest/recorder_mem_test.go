@@ -544,13 +544,11 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	}
 
 	if changed {
-		if countErr := job.CountProxyRecords(&next, key, c.Counts); countErr != nil {
-			return false, countErr
-		}
+		err = m.countRecords(&next, key, c.Counts)
+	}
 
-		m.appendLate(&next, key, c.Counts, nil)
-
-		m.store(&next, time.Now().UTC())
+	if err != nil {
+		return false, err
 	}
 
 	row.Confirmed = true
@@ -558,6 +556,19 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	m.records.chunks[c.Version][c.Seq] = row
 
 	return true, nil
+}
+
+// countRecords counts the records n of a chunk in the proxy log of k and stores next. The
+// caller holds m.mu.
+func (m *memDB) countRecords(next *job.Job, k job.StepKey, n proxyrecord.RecordCounts) error {
+	if err := job.CountProxyRecords(next, k, n); err != nil {
+		return err
+	}
+
+	m.appendLate(next, k, n, nil)
+	m.store(next, time.Now().UTC())
+
+	return nil
 }
 
 // guardLog is guard for a write to the log of step. For the proxy log it also takes the

@@ -1594,6 +1594,44 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 	return jobSessionOf(&row)
 }
 
+// endedClaim returns the claim of the proxy session row, when the claim ended its
+// operation and no later claim replaced it.
+func endedClaim(ctx context.Context, q *db.Queries, row *db.GetRunnerSessionRow) (db.GetRunnerClaimRow, error) {
+	var none db.GetRunnerClaimRow
+
+	if row.Kind != string(runner.SessionKindProxy) {
+		return none, runner.ErrClaimLost
+	}
+
+	if row.RunnerRetiredAtMs != 0 {
+		return none, runner.ErrRetired
+	}
+
+	op, err := q.GetDurableOperation(ctx, row.OperationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, runner.ErrClaimLost
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select durable operation: %w", err)
+	}
+
+	if !durable.State(op.State).Terminal() || op.ClaimToken != row.Token {
+		return none, runner.ErrClaimLost
+	}
+
+	claim, err := q.GetRunnerClaim(ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token})
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, runner.ErrClaimLost
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select claim: %w", err)
+	}
+
+	return claim, nil
+}
+
 // LateProxySession implements runner.SessionStore.
 func (r *Runners) LateProxySession(ctx context.Context, id string) (runner.LateSession, error) {
 	var (
@@ -1616,37 +1654,9 @@ func (r *Runners) LateProxySession(ctx context.Context, id string) (runner.LateS
 			return fmt.Errorf("select job session: %w", err)
 		}
 
-		if row.Kind != string(runner.SessionKindProxy) {
-			return runner.ErrClaimLost
-		}
+		claim, err = endedClaim(ctx, q, &row)
 
-		if row.RunnerRetiredAtMs != 0 {
-			return runner.ErrRetired
-		}
-
-		op, err := q.GetDurableOperation(ctx, row.OperationID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return runner.ErrClaimLost
-		}
-
-		if err != nil {
-			return fmt.Errorf("select durable operation: %w", err)
-		}
-
-		if !durable.State(op.State).Terminal() || op.ClaimToken != row.Token {
-			return runner.ErrClaimLost
-		}
-
-		claim, err = q.GetRunnerClaim(ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token})
-		if errors.Is(err, sql.ErrNoRows) {
-			return runner.ErrClaimLost
-		}
-
-		if err != nil {
-			return fmt.Errorf("select claim: %w", err)
-		}
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return runner.LateSession{}, err

@@ -45,10 +45,8 @@ func TestProxyRecordsAfterThePhase(t *testing.T) {
 	p.jobs.mu.Lock()
 	defer p.jobs.mu.Unlock()
 
-	if want := []job.ProxyLogMark{
-		{Batches: 1, Missing: 4},
-	}; len(p.jobs.batches) != 1 ||
-		!slices.Equal(p.jobs.marks, want) {
+	want := []job.ProxyLogMark{{Batches: 1, Missing: 4}}
+	if len(p.jobs.batches) != 1 || !slices.Equal(p.jobs.marks, want) {
 		t.Errorf("stored %d batches and the marks %+v, want 1 and %+v", len(p.jobs.batches), p.jobs.marks, want)
 	}
 
