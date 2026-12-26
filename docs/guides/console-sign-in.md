@@ -328,7 +328,15 @@ the limits and the reasons for a failure are in
 - `POST /api/server/sign-out` ends the session.
 
 The session policy sets the idle limit and the maximum length: 15 minutes
-and 12 hours by default.
+and 12 hours by default. A request with the cookie of a session that ended
+only because of one of these limits gets `401` with the code
+`session.ended-by-time`. The cookie does not work again. For each
+other cause, a cookie that does not sign in gets `401` with the code
+`auth.unauthenticated` and one same text, also when the session is past its time
+too. Examples are a sign-out, the end of all sessions of the person and an unknown
+cookie. The code `mfa.fresh-step-required` does not say that the
+session ended. After a restore, the server knows only the
+sessions of the backup, with the last use that the backup holds.
 
 A request with the session cookie must send the CSRF value in the
 `X-Dustpan-CSRF` header, unless its method is GET, HEAD or OPTIONS. The
@@ -338,7 +346,7 @@ server also refuses a request with the cookie from another site. An
 
 A console on another origin sends a preflight request. For an origin in
 `--allowed-origins`, the server allows the headers `Authorization`,
-`Content-Type`, `Dustpan-Channel`, `Idempotency-Key`, `If-Match` and
+`Content-Type`, `Dustpan-Channel`, `Idempotency-Key`, `If-Match`, `If-None-Match` and
 `X-Dustpan-CSRF`, and the methods GET, POST, PUT, PATCH and DELETE, with
 credentials. It caches the answer for 600 seconds. On an answer to a request,
 the server sets `Access-Control-Expose-Headers: Retry-After, ETag, Idempotent-Replayed`,
@@ -400,7 +408,11 @@ again, also after a new sign-in.
 
 A session of the password sign-in has no start route. Its `reauthenticate`
 field is `/api/dustpan/v1/sign-in/password`: the person signs in again with
-the password, through a `POST` to that path.
+the password, through a `POST` to that path. For an LDAP provider, the field is
+`/api/dustpan/v1/sign-in/providers/{id}/password`. When the change needs a factor
+and the person has none, no new sign-in helps, and the message says how to
+enroll a passkey. The answer then has no `reauthenticate` field, except for the
+approval or the confirmation of a job, which names the sign-in with a passkey.
 
 A person with a passkey, who did not sign in through an OpenID, SAML or CAS
 provider, gets the `reauthenticate` field

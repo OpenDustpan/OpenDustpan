@@ -56,8 +56,9 @@ func userCases() []storeCase {
 			testCreateBadName,
 		),
 		runCase("a second user with the same name fails with ErrAlreadyExists", testCreateSameName),
-		runCase("a second user for the same principal fails with ErrAlreadyExists", testCreateSamePrincipal),
-		runCase("a user for a principal that is not a person fails with principal.ErrNotFound", testCreateNotPerson),
+		runCase("a second user for the same principal fails with principal.ErrAlreadyExists", testCreateSamePrincipal),
+		runCase("creates of the same name at the same time leave one person", testCreateSameNameAtOnce),
+		runCase("a user with a principal that is not its person fails and stores nothing", testCreateNotPerson),
 		runCase("an unknown name is ErrNotFound", testUnknownName),
 		runCase("a user delete keeps the principal, deletes the reset codes and adds 1 to the session generation",
 			testDelete),
@@ -248,10 +249,10 @@ func mustCreate(t *testing.T, s Store, p principal.Principal) {
 	}
 }
 
-// mustPrincipal creates the principal id of kind with the subject subject.
-func mustPrincipal(t *testing.T, s Store, id, subject string, kind principal.Kind) {
+// mustPrincipal creates the person id with the subject subject.
+func mustPrincipal(t *testing.T, s Store, id, subject string) {
 	t.Helper()
-	mustCreate(t, s, principalOf(id, subject, kind))
+	mustCreate(t, s, principalOf(id, subject, principal.KindPerson))
 }
 
 // newUser returns a local user record of the principal principalID.
@@ -268,16 +269,45 @@ func newUser(id, principalID, name string) localuser.User {
 	}
 }
 
+// personEntry returns the entry of the new person of u.
+func personEntry(u localuser.User, when time.Time) audit.Entry {
+	return entry(principal.Ref(u.PrincipalID), when)
+}
+
+// userEntry returns the entry of the new user u.
+func userEntry(u localuser.User, when time.Time) audit.Entry {
+	return entry("local-user:"+u.ID, when)
+}
+
+// createUser stores u with its new person.
+func createUser(t *testing.T, s Store, u localuser.User) error {
+	t.Helper()
+
+	p := principalOf(u.PrincipalID, principal.LocalSubjectPrefix+u.ID, principal.KindPerson)
+
+	return s.CreateUser(t.Context(), p, u, personEntry(u, at(1)), userEntry(u, at(1)))
+}
+
+// wantNoPerson fails the test when the principal id exists or has an entry.
+func wantNoPerson(t *testing.T, s Store, id string) {
+	t.Helper()
+
+	if _, err := s.GetPrincipal(t.Context(), id); !errors.Is(err, principal.ErrNotFound) {
+		t.Fatalf("person %s after a refused create: err = %v, want principal.ErrNotFound", id, err)
+	}
+
+	wantEntries(t, s, principal.Ref(id), 0)
+}
+
 // mustUser creates the person prn-<n> and its local user lus-<n> with the
 // user name user<n>, and returns the user.
 func mustUser(t *testing.T, s Store, n int) localuser.User {
 	t.Helper()
 
 	id := strconv.Itoa(n)
-	mustPrincipal(t, s, "prn-"+id, "local:lus-"+id, principal.KindPerson)
 
 	u := newUser("lus-"+id, "prn-"+id, "user"+id)
-	if err := s.CreateUser(t.Context(), u, entry("local-user:lus-"+id, at(1))); err != nil {
+	if err := createUser(t, s, u); err != nil {
 		t.Fatalf("create user %d: %v", n, err)
 	}
 
@@ -398,7 +428,17 @@ func testCreateReads(t *testing.T, s Store) {
 		t.Fatalf("user by principal = %+v, want %+v", byPrincipal, u)
 	}
 
+	person, err := s.GetPrincipal(t.Context(), "prn-1")
+	if err != nil {
+		t.Fatalf("get the person: %v", err)
+	}
+
+	if person.Subject != principal.LocalSubjectPrefix+"lus-1" || person.Kind != principal.KindPerson {
+		t.Fatalf("person = %+v, want the person of lus-1", person)
+	}
+
 	wantEntries(t, s, "local-user:lus-1", 1)
+	wantEntries(t, s, principal.Ref("prn-1"), 1)
 }
 
 func testCreateNoPassword(t *testing.T, s Store) {
@@ -419,19 +459,19 @@ func testCreateNoPassword(t *testing.T, s Store) {
 func testCreateBadName(t *testing.T, s Store) {
 	t.Helper()
 
-	mustPrincipal(t, s, "prn-1", "local:lus-1", principal.KindPerson)
-
 	for _, name := range []string{
 		"", "Alice", "-alice", ".alice", "_alice", "al ice", "alice\n", "al\x00ice", "alicé", "al/ice",
 		strings.Repeat("a", localuser.UserNameMaxLength+1),
 	} {
-		err := s.CreateUser(t.Context(), newUser("lus-1", "prn-1", name), entry("local-user:lus-1", at(1)))
+		err := createUser(t, s, newUser("lus-1", "prn-1", name))
 		wantErr(t, "create user "+strconv.Quote(name), err, localuser.ErrInvalid)
 	}
 
 	if _, err := s.UserByPrincipal(t.Context(), "prn-1"); !errors.Is(err, localuser.ErrNotFound) {
 		t.Fatalf("user by principal after refused creates: err = %v, want ErrNotFound", err)
 	}
+
+	wantNoPerson(t, s, "prn-1")
 
 	wantEntries(t, s, "local-user:", 0)
 }
@@ -440,11 +480,49 @@ func testCreateSameName(t *testing.T, s Store) {
 	t.Helper()
 
 	mustUser(t, s, 1)
-	mustPrincipal(t, s, "prn-2", "local:lus-2", principal.KindPerson)
 
-	err := s.CreateUser(t.Context(), newUser("lus-2", "prn-2", "user1"), entry("local-user:lus-2", at(1)))
+	err := createUser(t, s, newUser("lus-2", "prn-2", "user1"))
 	wantErr(t, "create a second user1", err, localuser.ErrAlreadyExists)
 	wantEntries(t, s, "local-user:lus-2", 0)
+	wantNoPerson(t, s, "prn-2")
+}
+
+// testCreateSameNameAtOnce creates users with the same name at the same time.
+// One create makes its person, and each other one leaves nothing.
+func testCreateSameNameAtOnce(t *testing.T, s Store) {
+	t.Helper()
+
+	const creates = 4
+
+	errs := make([]error, creates)
+
+	var wg sync.WaitGroup
+
+	for i := range creates {
+		wg.Go(func() {
+			id := strconv.Itoa(i)
+			errs[i] = createUser(t, s, newUser("lus-"+id, "prn-"+id, "same"))
+		})
+	}
+
+	wg.Wait()
+
+	made := 0
+
+	for i, err := range errs {
+		if err == nil {
+			made++
+
+			continue
+		}
+
+		wantErr(t, "create the same name at the same time", err, localuser.ErrAlreadyExists)
+		wantNoPerson(t, s, "prn-"+strconv.Itoa(i))
+	}
+
+	if made != 1 {
+		t.Fatalf("creates that passed = %d, want 1: %v", made, errs)
+	}
 }
 
 func testCreateSamePrincipal(t *testing.T, s Store) {
@@ -452,26 +530,45 @@ func testCreateSamePrincipal(t *testing.T, s Store) {
 
 	mustUser(t, s, 1)
 
-	err := s.CreateUser(t.Context(), newUser("lus-2", "prn-1", "other"), entry("local-user:lus-2", at(1)))
-	wantErr(t, "create a second user of prn-1", err, localuser.ErrAlreadyExists)
+	err := createUser(t, s, newUser("lus-2", "prn-1", "other"))
+	wantErr(t, "create a second user of prn-1", err, principal.ErrAlreadyExists)
+	wantEntries(t, s, "local-user:lus-2", 0)
+	wantEntries(t, s, principal.Ref("prn-1"), 1)
 }
 
 func testCreateNotPerson(t *testing.T, s Store) {
 	t.Helper()
 
-	mustPrincipal(t, s, "prn-svc", "svc", principal.KindService)
+	u := newUser("lus-1", "prn-1", "alice")
+	own := principal.LocalSubjectPrefix + u.ID
+	unknown := principalOf("prn-1", own, principal.KindPerson)
+	unknown.Source = "unknown"
 
-	err := s.CreateUser(t.Context(), newUser("lus-1", "prn-svc", "svc"), entry("local-user:lus-1", at(1)))
-	wantErr(t, "create a user of a service principal", err, principal.ErrNotFound)
+	cases := map[string]struct {
+		want   error
+		person principal.Principal
+	}{
+		"a service principal":        {principal.ErrInvalid, principalOf("prn-1", own, principal.KindService)},
+		"an agent principal":         {principal.ErrInvalid, principalOf("prn-1", own, principal.KindAgent)},
+		"a source that is not known": {principal.ErrInvalid, unknown},
+		"the subject of another user": {
+			principal.ErrReservedSubject,
+			principalOf("prn-1", principal.LocalSubjectPrefix+"lus-2", principal.KindPerson),
+		},
+		"a subject with no prefix": {
+			principal.ErrReservedSubject, principalOf("prn-1", "alice", principal.KindPerson),
+		},
+		"another principal": {localuser.ErrInvalid, principalOf("prn-2", own, principal.KindPerson)},
+	}
 
-	// An agent principal has no password: the store refuses a user for it.
-	mustPrincipal(t, s, "prn-agent", principal.AgentSubject, principal.KindAgent)
+	for name := range cases {
+		c := cases[name]
 
-	err = s.CreateUser(t.Context(), newUser("lus-3", "prn-agent", "agent"), entry("local-user:lus-3", at(1)))
-	wantErr(t, "create a user of an agent principal", err, principal.ErrNotFound)
+		err := s.CreateUser(t.Context(), c.person, u, personEntry(u, at(1)), userEntry(u, at(1)))
+		wantErr(t, "create a user with "+name, err, c.want)
+		wantNoPerson(t, s, c.person.ID)
+	}
 
-	err = s.CreateUser(t.Context(), newUser("lus-2", "prn-missing", "ghost"), entry("local-user:lus-2", at(1)))
-	wantErr(t, "create a user of a missing principal", err, principal.ErrNotFound)
 	wantEntries(t, s, "local-user:", 0)
 }
 
@@ -597,10 +694,16 @@ func testOtherScope(t *testing.T, s Store) {
 	)
 	wantErr(t, "set password with an entry of a namespace", err, audit.ErrInvalidEntry)
 
-	mustPrincipal(t, s, "prn-2", "local:lus-2", principal.KindPerson)
+	u2 := newUser("lus-2", "prn-2", "user2")
+	p2 := principalOf("prn-2", principal.LocalSubjectPrefix+"lus-2", principal.KindPerson)
 
-	err = s.CreateUser(t.Context(), newUser("lus-2", "prn-2", "user2"), otherScope("local-user:lus-2", at(3)))
-	wantErr(t, "create user with an entry of a namespace", err, audit.ErrInvalidEntry)
+	err = s.CreateUser(t.Context(), p2, u2, personEntry(u2, at(3)), otherScope("local-user:lus-2", at(3)))
+	wantErr(t, "create user with a user entry of a namespace", err, audit.ErrInvalidEntry)
+	wantNoPerson(t, s, "prn-2")
+
+	err = s.CreateUser(t.Context(), p2, u2, otherScope(principal.Ref("prn-2"), at(3)), userEntry(u2, at(3)))
+	wantErr(t, "create user with a person entry of a namespace", err, audit.ErrInvalidEntry)
+	wantNoPerson(t, s, "prn-2")
 
 	if h := storedHash(t, s, "user1"); h != "" {
 		t.Fatalf("hash after a refused set = %q, want none", h)
@@ -664,7 +767,7 @@ func testAppendFails(t *testing.T, s Store) {
 func testGenerationStart(t *testing.T, s Store) {
 	t.Helper()
 
-	mustPrincipal(t, s, "prn-1", "alice", principal.KindPerson)
+	mustPrincipal(t, s, "prn-1", "alice")
 
 	if got := generation(t, s, "prn-1"); got != 1 {
 		t.Fatalf("session generation of a new person = %d, want 1", got)
@@ -720,7 +823,7 @@ func testSetPasswordBumps(t *testing.T, s Store) {
 	t.Helper()
 
 	u := mustUser(t, s, 1)
-	mustPrincipal(t, s, "prn-other", "other", principal.KindPerson)
+	mustPrincipal(t, s, "prn-other", "other")
 
 	mustPassword(t, s, u, 1)
 	mustPassword(t, s, u, 2)
@@ -925,10 +1028,9 @@ func mustBreakGlassUser(t *testing.T, s Store) localuser.User {
 
 	p := principalOf("prn-bg", "local:lus-bg", principal.KindPerson)
 	p.BreakGlass = true
-	mustCreate(t, s, p)
 
 	u := newUser("lus-bg", "prn-bg", "breakglass")
-	if err := s.CreateUser(t.Context(), u, entry("local-user:lus-bg", at(1))); err != nil {
+	if err := s.CreateUser(t.Context(), p, u, personEntry(u, at(1)), userEntry(u, at(1))); err != nil {
 		t.Fatalf("create the user of a break-glass person: %v", err)
 	}
 
@@ -971,7 +1073,7 @@ func mustDemo(t *testing.T, s Store, kind installation.Kind) {
 		t.Fatalf("claim kind %s: %v", kind, err)
 	}
 
-	mustPrincipal(t, s, "prn-demo", localuser.DemoSubject, principal.KindPerson)
+	mustPrincipal(t, s, "prn-demo", localuser.DemoSubject)
 
 	if kind != installation.KindDev {
 		return
@@ -1057,7 +1159,7 @@ func testSeedMakesRecord(t *testing.T, s Store) {
 	err := s.SeedDemoPassword(t.Context(), hash(1), entry("local-user:demo", at(2)))
 	wantErr(t, "seed with no demo person", err, principal.ErrNotFound)
 
-	mustPrincipal(t, s, "prn-demo", localuser.DemoSubject, principal.KindPerson)
+	mustPrincipal(t, s, "prn-demo", localuser.DemoSubject)
 
 	if _, readErr := s.UserByPrincipal(t.Context(), "prn-demo"); !errors.Is(readErr, localuser.ErrNotFound) {
 		t.Fatalf("demo user before the seed: err = %v, want ErrNotFound", readErr)
@@ -1096,7 +1198,7 @@ func testSeedProduction(t *testing.T, s Store) {
 func testSeedNoKind(t *testing.T, s Store) {
 	t.Helper()
 
-	mustPrincipal(t, s, "prn-demo", localuser.DemoSubject, principal.KindPerson)
+	mustPrincipal(t, s, "prn-demo", localuser.DemoSubject)
 
 	err := s.SeedDemoPassword(t.Context(), hash(1), entry("local-user:demo", at(2)))
 	wantErr(t, "seed before the kind is claimed", err, localuser.ErrDemoOnly)
