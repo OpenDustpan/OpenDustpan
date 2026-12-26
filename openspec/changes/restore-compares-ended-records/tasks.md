@@ -5,7 +5,7 @@ Each scenario of the delta spec names its test. Write the test first, and show i
 ## 1. Domain
 
 - [ ] 1.1 `pkg/backup/restore_comparison.go`: `LiveComparison`, its constructors and the list of kinds. Check: `TestLiveComparisonRefusesHostileValues` has a row for a negative count, an unknown kind, a double kind and `no-live-data` with kinds. Each row fails when its guard is removed.
-- [ ] 1.2 `pkg/ipallow`: `List.Overlaps` and `AfterRestore`. Check: `TestListOverlaps` (IPv4, IPv6, one address, the range of all addresses, two empty lists) and `TestAfterRestore` (lock on, lock off, no lock).
+- [ ] 1.2 `pkg/ipallow`: `List.Overlaps`, `List.AllowsBeyond` and `AfterRestore`. Check: `TestListOverlaps` and `TestAllowsBeyond` (IPv4, IPv6, one address, the range of all addresses, two empty lists, and two lists with the same ranges and another text) and `TestAfterRestore` (lock on, lock off, no lock).
 - [ ] 1.3 `pkg/backup`: the one function that selects the allowlist warning. Check: `TestAllowlistWarning` has each row of the table in the design, and an unknown address.
 
 ## 2. Stores
@@ -16,6 +16,7 @@ Each scenario of the delta spec names its test. Write the test first, and show i
 - [ ] 2.4 The count at the end of the swap in both stores. Check: a case changes the live data between the check and the swap, and the result has the count of the swap. A case ends a token in maintenance mode, and the token does not count.
 - [ ] 2.5 The length bound of a list value. Check: a case with a value of 10 MB gives `ip-allowlist-excludes-everyone`. The case fails when the bound is removed.
 - [ ] 2.6 The kinds and the table of ended records agree. Check: a test fails when a record that has no carry step has no kind and no reason for that.
+- [ ] 2.7 The IP allowlists of the installation, the namespaces and the tokens. Check: one conformance case for each scope and each direction, one with the same ranges in another text, and one where a restore that keeps the access tables has no line for tokens.
 
 ## 3. Service, API and CLI
 

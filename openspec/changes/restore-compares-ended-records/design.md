@@ -8,7 +8,9 @@
 
 **A value that cannot lie.** `backup.LiveComparison` has unexported fields. `NewLiveComparison(takenAt, kinds)` and `NoLiveData(takenAt)` are the only constructors. `NewLiveComparison` refuses a negative count, an unknown kind and a kind that is there twice. `NoLiveData` has no kind. So no caller can report a zero for an installation with no live data. The decoder of the stored result uses the same constructors.
 
-**The state after the restore in one place.** `ipallow.AfterRestore(live, backup, lock)` gives the switch and the list that apply after the restore. Today it takes both from the backup and applies the lock. The warnings read only its result and the live list. After a yes to question 5 of ADR 461, only this function and one text change.
+**The state after the restore in one place.** `ipallow.AfterRestore(live, backup, lock)` gives the switch and the list that apply after the restore. Today it takes both from the backup and applies the lock. The warnings read only its result and the live list. After a yes to question 5 of ADR 461, it takes both from the live data, and no other code changes.
+
+**Ranges, not text.** `ipallow.List` gets one method, `AllowsBeyond(other List) bool`: it reports whether the list allows an address that the other does not. It works on the merged ranges. The two directions are two calls of the same method, so they cannot use different rules.
 
 ## Where the counts are taken
 
@@ -24,7 +26,7 @@ The check and the swap can disagree on whether the access tables are replaced, b
 
 ## Cost
 
-- The read joins on the primary keys. It adds one statement to the check and one to the swap, and one read of the IP allowlist settings to each. The round trips do not grow with the data.
+- The read joins on the primary keys. It adds one statement to the check and one to the swap, and one read of the IP allowlists to each. The second read gives only the pairs whose text differs, one row at a time. The round trips do not grow with the data.
 - The swap transaction holds its locks during the read. The task 4.4 measures the time with 100,000 records of the largest kind, and the pull request gives the number.
 
 ## Security: the layers
@@ -33,7 +35,7 @@ A backup is input from outside. A person who can write to the backup target can 
 
 | Layer | Rule | Hostile case |
 | --- | --- | --- |
-| Read | The database counts. No text of a row comes back, except the two values of the IP allowlist | A name with control characters in each kind: the result holds only numbers |
+| Read | The database counts. No text of a row comes back, except the values of the IP allowlists | A name with control characters in each kind: the result holds only numbers |
 | Read of a list value | The read returns the value only when its length is at most the bound of a full list. A longer value counts as a list that does not decode | A list value of 10 MB |
 | Decode | `ipallow.DecodeList`. A value that does not decode gives an empty list, which denies each address | A list with a bad entry, with 65 entries, with the range of all addresses |
 | Constructor | `NewLiveComparison` checks the kind and the count | A stored result with a negative count, an unknown kind, a double kind, or `no-live-data` with kinds |
@@ -71,6 +73,15 @@ func NoLiveData(takenAt ComparisonMoment) LiveComparison
 func (c LiveComparison) Kinds() []KindCount
 func (c LiveComparison) TakenAt() ComparisonMoment
 func (c LiveComparison) HasLiveData() bool
+func (c LiveComparison) Allowlists() []AllowlistCount
+
+// AllowlistCount holds the counts of the lists of one scope that differ, in
+// both directions.
+type AllowlistCount struct {
+	Scope            AllowlistScope
+	LiveAllowsMore   int64
+	BackupAllowsMore int64
+}
 
 // RestoreStaging gets one more method. It returns ErrCorrupt when the staging
 // area is missing.
@@ -95,6 +106,10 @@ Authorization action: `server:restore` on `@server`, as today. No new status cod
     "kinds": [
       {"kind": "output-sharing-rules", "endedSinceBackup": 1, "setSinceBackup": 0},
       {"kind": "freezes", "endedSinceBackup": 0, "setSinceBackup": 2}
+    ],
+    "ipAllowlists": [
+      {"scope": "installation", "liveAllowsMore": 0, "backupAllowsMore": 1},
+      {"scope": "namespace", "liveAllowsMore": 3, "backupAllowsMore": 0}
     ]
   },
   "warnings": [
@@ -105,7 +120,8 @@ Authorization action: `server:restore` on `@server`, as today. No new status cod
 ```
 
 - `comparison` is missing until the check of the server is complete, and for a restore from before this change.
-- `state` is `compared` or `no-live-data`. With `no-live-data`, `kinds` is `[]`.
+- `state` is `compared` or `no-live-data`. With `no-live-data`, `kinds` and `ipAllowlists` are `[]`.
+- `ipAllowlists` holds one line for each scope that the restore replaces, also with two zeros. The counts are lists, not addresses.
 - `takenAt` is `check` or `swap`. A check-only restore and a restore that failed before the swap have `check`.
 - `kinds` holds each kind that the restore replaces, in the order of the proposal, also with two zeros.
 
@@ -135,13 +151,14 @@ Two lists have an address in common when one entry of the first contains one ent
 
 ### Audit entry
 
-Action `restore:compare-with-live-data`, object `@server`, actor the server, with the ID of the restore. The changes hold the state and, for each kind with a count above zero, the two counts. The server writes it one time for each swap, also when each count is zero. A check-only restore writes none.
+Action `restore:compare-with-live-data`, object `@server`, actor the server, with the ID of the restore. The changes hold the state and, for each kind and each scope of the IP allowlists with a count above zero, the two counts. The server writes it one time for each swap, also when each count is zero. A check-only restore writes none.
 
 ### Output of `opendustpan restore`
 
 ```text
 ended after the backup, works again: 1 output-sharing-rules, 2 triggers
 set after the backup, gone: 2 freezes
+IP allowlists: the backup allows more in 1 installation; the live data allows more in 3 namespaces
 ```
 
 With `--check-only`, "would work again" and "would be gone". With no live data: `compared with the live data: not possible, the installation was empty`. The command prints each warning when it first appears in the answer, so the lines of the check come before the swap.

@@ -48,6 +48,34 @@ The server SHALL count the records in the database. The memory that the comparis
 - **WHEN** a changed backup holds an IP allowlist value above the length of a full list
 - **THEN** the server does not read the value, treats the list as one that does not decode, and gives the warning `ip-allowlist-excludes-everyone` when the switch is on after the restore
 
+### Requirement: The comparison shows both directions of an IP allowlist
+
+For each scope of an IP allowlist that the restore replaces, the server SHALL count the lists where the live side allows an address that the backup does not, and the lists where the backup allows an address that the live side does not. The server SHALL compare the address ranges and not the text. The answer SHALL NOT hold an address.
+
+#### Scenario: The live list is wider
+- **WHEN** somebody adds a range to the list of the installation after the backup
+- **THEN** the check-only answer has the scope `installation` with `liveAllowsMore` 1 and `backupAllowsMore` 0
+
+#### Scenario: The live list is narrower
+- **WHEN** somebody takes a range off the list of a namespace after the backup
+- **THEN** the check-only answer has the scope `namespace` with `liveAllowsMore` 0 and `backupAllowsMore` 1
+
+#### Scenario: Other text, same ranges
+- **WHEN** the backup holds `10.0.0.0/8` and the live list holds `10.0.0.0/9` and `10.128.0.0/9`
+- **THEN** both counts are 0
+
+#### Scenario: The switch is on only in the live data
+- **WHEN** somebody turns the lists on after the backup
+- **THEN** the check-only answer has the scope `installation` with `backupAllowsMore` 1
+
+### Requirement: The result counts the stacks and workspaces that change their collection
+
+The server SHALL count each stack and workspace that the restore puts into another collection than its live collection, in each restore.
+
+#### Scenario: A restore that replaces the access tables
+- **WHEN** somebody moves a workspace to another collection after the backup, and a site administrator restores the backup and replaces the access tables
+- **THEN** the workspace is in the collection of the backup, the grants are those of the backup, and the check and the final answer have the kind `collection-members` with `endedSinceBackup` 1
+
 ### Requirement: The check warns about an IP allowlist that shuts people out
 
 Before a restore replaces the data, the server SHALL compare the IP allowlist that applies after the restore with the live list and with the address of the caller. A warning SHALL name the start option `--ip-allowlists=false`. The server SHALL give at most one of these warnings, and none when the lists do not apply after the restore.
