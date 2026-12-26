@@ -232,10 +232,30 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 
 	j := job.Job{
 		Intent: nil, Cleanup: nil,
-		ID: job.ID(ident.NewID(job.IDPrefix)), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 0,
-		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
-		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		WaitsFor:       "",
+		Reason:         "",
+		Current:        0,
+		StartedBy:      "al",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		NamespaceID:    "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{
@@ -455,6 +475,9 @@ func unitStateTofuForceUnlock(
 		t.Fatalf("CreateStateVersion = %v", createErr)
 	}
 
+	scope := releaseScope{current: current.ID, fence: fence, unit: unit}
+	scope.check(t, s, released, fenceVersion)
+
 	err = s.FenceAndUnlock(t.Context(), released, fenceVersion, current.ID, fence, stateOriginEntry(unit))
 	if err != nil {
 		t.Fatalf("FenceAndUnlock = %v", err)
@@ -582,21 +605,7 @@ func unitStateFinalize(
 ) workspace.StateVersion {
 	t.Helper()
 
-	ns, err := s.GetNamespace(t.Context(), fence.Namespace)
-	if err != nil {
-		t.Fatalf("GetNamespace = %v", err)
-	}
-
-	sv.Status = workspace.StatusFinalized
-	sv.FinalizedAt = time.UnixMilli(unitStateWriteAtMs + 1000).UTC()
-	sv.ClientEncrypted = workspace.ClientEncryptedNo
-	sv.Content = blob.Key("namespaces/" + ns.ID.String() + "/tofu/" + sv.Workspace.String() + "/" +
-		sv.ID.String() + "/a1")
-	sv.Size = int64(len(unitStateContent))
-
-	if _, err := s.RecordUploadAttempt(t.Context(), sv.ID, sv.Content, fence); err != nil {
-		t.Fatalf("RecordUploadAttempt = %v", err)
-	}
+	sv = publicationAttempt(t, s, sv, fence)
 
 	if expect == "" {
 		if err := s.FinalizeStateVersion(t.Context(), sv, fence); err != nil {

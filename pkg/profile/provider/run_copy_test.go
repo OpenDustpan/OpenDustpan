@@ -162,7 +162,7 @@ func TestRunGivesEachBlockACopy(t *testing.T) {
 			Use:     "secrets/test",
 			Inputs:  provider.Value{"path": {Value: "p", Secret: false}},
 			Login:   "a",
-			Timeout: 0,
+			Timeout: 0, Origin: noOrigin(),
 		},
 	}, provider.Call{Claims: claims, Tokens: nil, Late: ignoreLate, Limit: 0})
 	if err != nil {

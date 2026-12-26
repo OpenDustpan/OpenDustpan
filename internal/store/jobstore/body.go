@@ -40,6 +40,8 @@ type locationBody struct {
 type outputBody struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
+	// Args is empty for an output with a path.
+	Args []string `json:"args,omitempty"`
 }
 
 type stepBody struct {
@@ -237,6 +239,7 @@ type triggerBody struct {
 type jobBody struct {
 	Spec         specBody          `json:"spec"`
 	Reason       string            `json:"reason"`
+	WaitsFor     string            `json:"waitsFor,omitempty"`
 	Phases       []phaseBody       `json:"phases"`
 	StartedBy    string            `json:"startedBy"`
 	StartedByID  string            `json:"startedByID,omitempty"`
@@ -297,7 +300,7 @@ func encodeSpec(s *job.Spec) specBody {
 		}
 
 		for _, o := range st.Outputs {
-			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path})
+			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, sb)
@@ -345,7 +348,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, st)
@@ -623,6 +626,7 @@ func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
 		Spec:         encodeSpec(&j.Spec),
 		Reason:       j.Reason,
+		WaitsFor:     j.WaitsFor,
 		Phases:       nil,
 		StartedBy:    j.StartedBy,
 		StartedByID:  j.StartedByID,
@@ -722,6 +726,12 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("starter ID: %w", sentinel)
 	}
 
+	// Defense in depth: Hold checks the holder too. This check stays so that a
+	// restore, or another writer, cannot put text into the answer.
+	if !job.ValidWaitsFor(b.WaitsFor) {
+		return fmt.Errorf("waitsFor: %w", sentinel)
+	}
+
 	return nil
 }
 
@@ -796,6 +806,12 @@ func decodeBody(body string, j *job.Job) error {
 	j.Spec, j.Reason, j.StartedBy, j.Agent, j.AgentMode = spec, b.Reason, b.StartedBy, b.Agent, job.AgentMode(
 		b.AgentMode,
 	)
+	// The cancel of a job that this version cannot read changes the row and not the
+	// body, so a job with no wait never shows the holder that its body kept.
+	if j.Wait != job.WaitNone {
+		j.WaitsFor = b.WaitsFor
+	}
+
 	j.StartedByID = b.StartedByID
 	j.Source = job.SourceKind(b.Source)
 	j.Closed, j.Verification = closed, job.Verification(b.Verification)

@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"sync"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -64,11 +63,11 @@ type Host interface {
 // Files reads the repository.
 type Files interface {
 	Head(ctx context.Context, repo, ref string) (forge.Commit, error)
-	contents
+	Reader
 }
 
-// contents reads the files of a commit.
-type contents interface {
+// Reader reads the files of a commit. It writes nothing.
+type Reader interface {
 	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (forge.File, error)
 	Tree(ctx context.Context, repo, commit, dir string, limit int) ([]forge.TreeEntry, error)
 }
@@ -178,7 +177,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Service{cfg: cfg, starts: &budget{mu: sync.Mutex{}, used: map[string]usage{}}}, nil
+	return &Service{cfg: cfg, starts: newBudget(startsPerWindow, ErrTooManyStarts)}, nil
 }
 
 // Kind implements job.Executor.
@@ -194,7 +193,7 @@ func (s *Service) Base(ctx context.Context, spec *job.Spec) (string, error) {
 
 	ns := spec.Unit.Namespace()
 
-	err := s.starts.take(ns.String()+"/"+spec.Location.Connection, s.cfg.Now())
+	err := s.starts.take(connectionKey(ns, spec.Location.Connection), s.cfg.Now())
 	if err != nil {
 		return "", err
 	}

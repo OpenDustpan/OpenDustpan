@@ -422,6 +422,12 @@ func sharedFlag(ptr string, o object, ref any, op *model.Operation) error {
 		return unsupported(rptr, "$ref outside the shared parameters")
 	}
 
+	if name == createOnlyParameter {
+		op.CreateOnly = true
+
+		return nil
+	}
+
 	header, ifMatch, known := sharedParameter(name)
 	if !known {
 		return unsupported(rptr, "shared parameter "+name)
