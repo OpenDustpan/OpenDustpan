@@ -6,7 +6,7 @@ Issue: #1037.
 
 ## Why
 
-**Persona: runner operator.** A runner operator sets up pools and runners and must trust that each management route works with a real runner. The operator today cannot see that proof because no e2e step drives the routes with a real runner.
+**Persona: runner operator.** An operator needs to know when to drain a runner and when to retire it. The signed join and retired key test covers part of the flow. It does not show what happens to a live claim in the full launcher flow.
 
 The user path this change must make work:
 
@@ -19,13 +19,14 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Caller without the pool read grant lists pools. | 403 with the runner forbidden code. Run `make e2e` to show the missing grant. | `make e2e` |
-| Join with a revoked or unknown join token fails. | 404 with the no-such-token code. Run `make e2e` to show the join refusal. | `make e2e` |
-| Retire of a runner that still holds a claim fails. | 409 with the runner-busy code. Run `make e2e` to show the open claim. | `make e2e` |
+| Join with a revoked or used token. | 401 `token-used`. Use a fresh token. | `make e2e` |
+| Join with an unknown token. | 404 `not-found`. Check the token source. | `make e2e` |
+| Send a signed heartbeat after retirement. | 403 `retired`. Stop the runner. | `make e2e` |
 
 Evidence for the claims above:
 
-- Runner management routes live under the old prefix on main. Proof: internal/api/runnerapi/routes.go:76:	poolsPath       = "/api/runners/{namespace}/pools"
-- Drain and retire are sub-paths on main. Proof: internal/api/runnerapi/routes.go:81:	drainPath       = "/api/runners/{namespace}/runners/{runner}/drain"
+- Management uses `/api/dustpan/v1/namespaces/{namespace}`. Create a pool with POST to `runner-pools`. Drain and retire use POST to `runners/{runner}/drain` and `runners/{runner}/retire` (`internal/api/runnerpools/routes.go:64-70,106-107`).
+- A signed join uses `POST /runner/v1/join` (`internal/api/runnerapi/routes.go:74`).
 - No ServedRoutes symbol exists in pkg, internal or cmd outside tests. Proof: rg -n -F --glob '!*_test.go' 'e2e.ServedRoutes' pkg internal cmd matches 0
 
 ## What Changes
@@ -54,21 +55,33 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - The operator still repeats pool, token and runner id across four calls; one worked example with copyable commands lowers that cost.
-- Drain and retire errors must name the one command that shows the open claim, or the operator guesses.
+- Drain to let current work finish. Retire to revoke access now. The guide must show how to check for open work before retirement. Retirement returns 204 even with a live claim. It expires claims in the same transaction and ends job sessions. The takeover rules apply.
 
 ## What main already does
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Runner management pool, join-token, runner, drain and retire handlers are declared in the runner API route file. (`internal/api/runnerapi/routes.go:76`)
-- Drain handler path is declared in the runner API route file. (`internal/api/runnerapi/routes.go:81`)
-- ServedRoutes function defines the covered route list. (`e2e/coverage.go:42`)
-- Retired runner refusal has a hostile test. (`internal/api/runnerapi/refusal_test.go:261`)
-- Runner management in maintenance mode has a test. (`pkg/dustpan/runners_maintenance_test.go:102`)
+- `TestRunnerRefusesRevokedJoinAndRetiredKey` checks a revoked token and the runner list before a fresh join. It retires an idle runner (`e2e/runner_real_flow_test.go:20`).
+- `TestJoinIsRefused` distinguishes used and unknown tokens. `TestRetiredRunnerIsRefused` polls for work before retirement and checks the next heartbeat (`internal/api/runnerapi/refusal_test.go:186,278`).
+- `Retire` expires claims in both stores (`internal/store/sqlite/runner.go:897`, `internal/store/postgres/runner.go:864`). `testRetireEndsSessions` checks session lookup (`pkg/runner/runnertest/cases.go:841`).
+- `TestRunnerControlRepeatedKey` checks two 204 responses and one retirement event. This does not prove stored replay (`internal/api/runnerapi/flow_test.go:1338`).
+- See `ServedRoutes` (`e2e/coverage.go:43`) and `TestRunnerManagementInMaintenanceMode` (`pkg/dustpan/runners_maintenance_test.go:104`).
 
 ## ADR check
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
+
+**ADR 133, decisions 2 (owner), 3 and 8.** ADRs 204, 350 and 386 extend ADR 133. Decision 8 still applies.
+
+- "The token is good for one join."
+- "A retired runner authenticates nothing."
+- "The retire expires its claims in the same transaction, and the takeover rules apply."
+- The join tests supply the HTTP responses. Retirement needs no prior drain.
+
+**ADR 138, decision 4 (owner).** ADR 210 changes the routes. ADRs 247 and 286 follow ADR 210. The audit rule still applies.
+
+- "Each of these writes one audit entry in the transaction of the change (`runner.AuditRules`):"
+- Check one `runner-retired` change for the principal with `namespace:manage-runners`.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (owner-tagged: decision 6).
 
@@ -111,7 +124,7 @@ Questions considered and answered:
 - Does this part move the pool and runner routes? No. The split scope states this part does not change routes. The route move ships in the pool-route-move dependency under ADR 210 decisions 1, 3 and 5. This part only drives the moved routes.
 - Does the runner protocol move too? No. ADR 210 decision 2 keeps a protocol endpoint that a runner stores outside the versioned prefix. The e2e flow drives the protocol where it is.
 - Is an alias for the old prefix needed? ADR 73 decision 4 answers it: no shim, alias, second read path or conversion for a shape that no tag shipped.
-- Do drain, retire and join-token calls need Idempotency-Key? Yes for tool-neutral mutating routes only. ADR 210 decision 6 requires Idempotency-Key on each mutating tool-neutral route. The flow sends the header on drain and retire and checks the replay answer. Join with a token uses the runner protocol outside the versioned prefix, so the header does not apply there.
+- Does ADR 210 decision 6 require Idempotency-Key? Yes for management writes, including token creation, drain and retire. The signed join uses the runner protocol. Stored replay on drain and retire remains a requirement. The handlers do not use the key (task 2.1a).
 - Does the pinned runner count as a new dependency that needs the owner? No new dependency. The pin names the released runner artifact that the e2e suite already downloads. No package, module or phone-home destination is added.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

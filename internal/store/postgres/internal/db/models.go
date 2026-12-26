@@ -386,6 +386,29 @@ type FirstAdministratorCode struct {
 	ExpiresAtMs int64
 }
 
+type FollowsDelivery struct {
+	NamespaceID    string
+	TriggerID      string
+	SourceUnitID   string
+	VersionID      string
+	TargetUnitID   string
+	RunAsID        string
+	Outcome        string
+	Reason         string
+	LimitName      string
+	LimitValue     int64
+	JobID          string
+	StartedBy      string
+	NewerVersionID string
+	PublishedAtMs  int64
+	EndedAtMs      int64
+	AttemptCount   int64
+	NextAttemptMs  int64
+	ClaimID        string
+	OutageSinceMs  int64
+	NotifiedAtMs   int64
+}
+
 type ForgeAccountLink struct {
 	Kind        string
 	Host        string
@@ -1805,6 +1828,9 @@ type Update struct {
 	TokenID               string
 	JournalRecordsChanged bool
 	JobID                 string
+	JobOperation          string
+	JobClaim              int64
+	JobFence              int64
 	GitHead               string
 	CliVersion            string
 }
@@ -1865,6 +1891,7 @@ type Workspace struct {
 	LockJobID             string
 	LockedAtMs            int64
 	CurrentStateVersionID string
+	StateGeneration       int64
 	CreatedAtMs           int64
 	UpdatedAtMs           int64
 	AllowForcedWrites     bool

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1059,4 +1061,172 @@ func TestProcessGoneSkipsAnEndedProcess(t *testing.T) {
 			}
 		})
 	}
+}
+
+// inRemovalStat is a stat file that Linux gave for a task in removal: -1 for
+// the process group and for the session.
+const inRemovalStat = "7 (true) X 0 -1 -1 0 -1 4227084 57 0 0 0 0 0 0 0 20 0 0 0 6325"
+
+// TestSettledStatReadsATaskInRemovalAgain gives the read of a stat file a task
+// in removal. The read never ends with the first answer: it gives the process
+// that continues with the pid, or the error of a pid that is gone. A file that
+// stays at -1 comes back as it is, and parseStat refuses it.
+//
+// Removal test: remove the loop of settledStat, and the first four rows fail.
+// Look at only one of the two fields in inRemoval, and a row with one field at
+// -1 fails.
+func TestSettledStatReadsATaskInRemovalAgain(t *testing.T) {
+	t.Parallel()
+
+	const (
+		live         = "7 (step) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		onlyGroup    = "7 (step) S 1 -1 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		onlySession  = "7 (step) S 1 42 -1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		hostileName  = "7 (a) X 0 -1 -1 0) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"
+		shortRemoval = "7 (true) X 0 -1 -1 0"
+	)
+
+	tests := []struct {
+		name  string
+		stats []string // the last one repeats; "" is ENOENT
+		reads int
+		want  string
+	}{
+		{"the process ends", []string{inRemovalStat, ""}, 2, ""},
+		{"the process ends later", []string{inRemovalStat, inRemovalStat, inRemovalStat, ""}, 4, ""},
+		{"the process continues after an exec", []string{inRemovalStat, live}, 2, live},
+		{"it stays in removal", []string{inRemovalStat}, statReads, inRemovalStat},
+		{"a process that runs", []string{live}, 1, live},
+		{"only the group", []string{onlyGroup}, 1, onlyGroup},
+		{"only the session", []string{onlySession}, 1, onlySession},
+		{"a name that looks like a removal", []string{hostileName}, 1, hostileName},
+		{"a short file", []string{shortRemoval}, 1, shortRemoval},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			reads := 0
+			raw, err := settledStat(func() ([]byte, error) {
+				stat := tt.stats[min(reads, len(tt.stats)-1)]
+				reads++
+
+				if stat == "" {
+					return nil, os.ErrNotExist
+				}
+
+				return []byte(stat), nil
+			})
+
+			if reads != tt.reads || string(raw) != tt.want || processGone(err) != (tt.want == "") {
+				t.Fatalf("settledStat = %q, %v after %d reads, want %q after %d", raw, err, reads, tt.want, tt.reads)
+			}
+		})
+	}
+}
+
+// TestScanFailsOnATaskThatStaysInRemoval checks that the scan never skips a
+// process whose stat file stays at -1: nobody knows if it is a member, so the
+// scan fails and gives no list. The scan then never hides a possible member.
+//
+// Removal test: let the scan skip a stat file of a task in removal, and this
+// test fails.
+func TestScanFailsOnATaskThatStaysInRemoval(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	if err = root.Mkdir("7", 0o700); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	if err = root.WriteFile("7/stat", []byte(inRemovalStat), 0o600); err != nil {
+		t.Fatalf("write the stat file: %v", err)
+	}
+
+	members, err := scanGroupMembers(root, 42)
+	if !errors.Is(err, ErrStepState) || processGone(err) || members != nil {
+		t.Fatalf("scanGroupMembers = %v, %v, want ErrStepState and no list", members, err)
+	}
+
+	// The same holds for the identity of one process, which endOrphan reads for
+	// the leader of the step.
+	if _, err = identityIn(root, "0123abcd-0000", 7); !errors.Is(err, ErrStepState) || processGone(err) {
+		t.Fatalf("identityIn = %v, want ErrStepState and not a process that is gone", err)
+	}
+}
+
+// TestScanFindsAMemberAfterItsRemovalRead checks that the scan reads the file of
+// the process again: the first read shows a task in removal, and the next read
+// shows a live member of the group. The stat file is a FIFO at first. Its writer
+// opens it only when the scan has opened it, and puts the file of the live
+// process in its place before the first read ends, so the order is fixed.
+//
+// Removal test: read the file in readStat only one time, and this test fails.
+func TestScanFindsAMemberAfterItsRemovalRead(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	stat, live := filepath.Join(dir, "7", "stat"), filepath.Join(dir, "7", "live")
+
+	if err := os.Mkdir(filepath.Join(dir, "7"), 0o700); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	if err := syscall.Mkfifo(stat, 0o600); err != nil {
+		t.Fatalf("make the FIFO: %v", err)
+	}
+
+	content := strings.Replace(inRemovalStat, " -1 -1 ", " 42 42 ", 1)
+	if err := os.WriteFile(live, []byte(content), 0o600); err != nil {
+		t.Fatalf("write the live stat file: %v", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	written := make(chan error, 1)
+
+	go func() { written <- removalThenLive(root, "7/stat", "7/live") }()
+
+	members, err := scanGroupMembers(root, 42)
+	if writeErr := <-written; writeErr != nil {
+		t.Fatalf("write the FIFO: %v", writeErr)
+	}
+
+	if err != nil || !slices.Equal(members, []int{7}) {
+		t.Fatalf("scanGroupMembers = %v, %v, want the member 7", members, err)
+	}
+}
+
+// removalThenLive waits for a reader of the FIFO stat, moves live to its name,
+// and then gives the reader the content of a task in removal.
+func removalThenLive(root *os.Root, stat, live string) error {
+	fifo, err := root.OpenFile(stat, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("open the FIFO: %w", err)
+	}
+
+	renameErr := root.Rename(live, stat)
+	_, writeErr := fifo.WriteString(inRemovalStat)
+
+	return errors.Join(renameErr, writeErr, fifo.Close())
 }

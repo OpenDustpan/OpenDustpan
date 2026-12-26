@@ -5,19 +5,21 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/store/keptaccess"
 	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // ApplyStagingKeepingAccess implements backup.AccessKeepingApplier: it keeps
 // the current rows of the access tables, replaces the other tables with the
 // staged backup, fences every namespace, and swaps the staged file live. The
-// staged file passed every check in StagePortable. A kept grant or principal
-// that names a namespace or a unit the staged backup does not hold reports
-// ErrRestoreAccessMismatch and changes nothing.
+// staged file passed every check in StagePortable. A kept row that names
+// an entity that is not the same one in the staged backup reports an error that
+// matches ErrRestoreAccessMismatch and changes nothing.
 func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAccessResult, error) {
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
@@ -39,10 +41,11 @@ func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAcces
 }
 
 // keepLiveAccessTables replaces the access tables of the staged file at path
-// with the current live rows. The caller holds the write lock. Before any
-// write it checks that every kept grant and every kept namespace-scoped
-// principal names a namespace and a unit the staged backup holds: a mismatch
-// reports ErrRestoreAccessMismatch and changes nothing.
+// with the current live rows. The caller holds the write lock from here to the
+// end of the swap, so no write changes the live rows after they are read.
+// Before any write it checks that every current kept row names an entity that
+// is the same one in the staged backup: a mismatch reports an error that
+// matches ErrRestoreAccessMismatch and changes nothing.
 func (s *Store) keepLiveAccessTables(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("keep access tables: %w", err)
@@ -59,7 +62,7 @@ func (s *Store) keepLiveAccessTables(ctx context.Context, path string) error {
 		s.keepAccessHook(ctx)
 	}
 
-	if err := checkKeptAccessReferences(ctx, path, live); err != nil {
+	if err := s.compareKeptAccess(ctx, path); err != nil {
 		return err
 	}
 
@@ -180,238 +183,100 @@ func scanAllRows(rows *sql.Rows, table string) ([][]any, error) {
 	return out, nil
 }
 
-// checkKeptAccessReferences reports ErrRestoreAccessMismatch when a kept
-// current grant names a namespace or a unit the staged backup does not hold,
-// or when a kept namespace-scoped principal names a namespace the staged
-// backup does not hold. Only current grants and principals count: revoked
-// grants and deleted principals are history and need no target.
-func checkKeptAccessReferences(ctx context.Context, path string, live accessRows) error {
-	staged, err := readStagedNamespacesAndUnits(ctx, path)
+// compareKeptAccess compares the kept rows of the live database with the staged
+// file at path, by stable ID.
+func (s *Store) compareKeptAccess(ctx context.Context, path string) error {
+	staged, err := openStagedAccess(ctx, path)
 	if err != nil {
 		return err
 	}
 
-	if err := checkKeptGrants(staged, live); err != nil {
-		return err
+	checkErr := keptaccess.Check(ctx, keptaccess.Sides{Live: keptAccessRead(s.conn), Staged: keptAccessRead(staged)})
+	if closeErr := staged.Close(); checkErr == nil && closeErr != nil {
+		return fmt.Errorf("close the staged database: %w", backup.ErrExportRead)
 	}
 
-	return checkKeptPrincipals(staged.namespaceIDs, live)
+	return checkErr
 }
 
-// stagedRefs holds the namespace names, the namespace IDs and the unit IDs
-// of a staged backup: the namespaces table and the stack and workspace IDs.
-type stagedRefs struct {
-	namespaces   map[string]bool
-	namespaceIDs map[string]bool
-	units        map[string]bool
-}
-
-// readStagedNamespacesAndUnits returns the namespace names, the namespace IDs
-// and the unit IDs (stack and workspace IDs) of the staged file at path.
-func readStagedNamespacesAndUnits(ctx context.Context, path string) (stagedRefs, error) {
-	conn, err := openStagedAccess(ctx, path)
-	if err != nil {
-		return stagedRefs{}, err
-	}
-
-	defer func() {
-		_ = conn.Close() //nolint:errcheck // Read-only check handle.
-	}()
-
-	namespaces, err := stringSet(ctx, conn, "namespaces", `SELECT name FROM namespaces`)
-	if err != nil {
-		return stagedRefs{}, err
-	}
-
-	namespaceIDs, err := stringSet(ctx, conn, "namespaces", `SELECT id FROM namespaces`)
-	if err != nil {
-		return stagedRefs{}, err
-	}
-
-	stacks, err := stringSet(ctx, conn, "stacks", `SELECT id FROM stacks`)
-	if err != nil {
-		return stagedRefs{}, err
-	}
-
-	workspaces, err := stringSet(ctx, conn, "workspaces", `SELECT id FROM workspaces`)
-	if err != nil {
-		return stagedRefs{}, err
-	}
-
-	units := map[string]bool{}
-	for id := range stacks {
-		units[id] = true
-	}
-
-	for id := range workspaces {
-		units[id] = true
-	}
-
-	return stagedRefs{namespaces: namespaces, namespaceIDs: namespaceIDs, units: units}, nil
-}
-
-// stringSet returns the distinct text values of a one-column query over the
-// staged what. A failure maps to ErrExportRead without driver text.
-func stringSet(ctx context.Context, conn *sql.DB, what, query string) (map[string]bool, error) {
-	rows, err := statementOf(query).query(ctx, conn)
-	if err != nil {
-		return nil, fmt.Errorf("read staged %s: %w", what, backup.ErrExportRead)
-	}
-
-	defer func() {
-		_ = rows.Close() //nolint:errcheck // Read-only check handle.
-	}()
-
-	out := map[string]bool{}
-
-	for rows.Next() {
-		var value string
-
-		if scanErr := rows.Scan(&value); scanErr != nil {
-			return nil, fmt.Errorf("read staged %s: %w", what, backup.ErrExportRead)
+// keptAccessRead returns the reads of the check on conn. A failure maps to
+// ErrExportRead without driver text.
+func keptAccessRead(conn queryRunner) keptaccess.Read {
+	return func(ctx context.Context, q keptaccess.Query) ([][]*string, error) {
+		quoted := make([]string, 0, len(q.Columns))
+		for _, column := range q.Columns {
+			quoted = append(quoted, `"`+column+`"`)
 		}
 
-		out[value] = true
+		query := "SELECT " + strings.Join(quoted, ", ") + // #nosec G202 // Constant names of the check.
+			` FROM "` + q.Table + `"`
+		if q.Unset != "" {
+			query += ` WHERE "` + q.Unset + `" IS NULL`
+		}
+
+		rows, err := statementOf(query).query(ctx, conn)
+		if err != nil {
+			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
+		}
+
+		defer func() {
+			if closeErr := rows.Close(); closeErr != nil {
+				// The rows are read to their end, and scanTexts reports each
+				// read error.
+				_ = closeErr
+			}
+		}()
+
+		out, err := scanTexts(rows, len(q.Columns))
+		if err != nil {
+			return nil, fmt.Errorf("read table %q: %w", q.Table, backup.ErrExportRead)
+		}
+
+		return out, nil
+	}
+}
+
+// scanTexts reads all rows of n columns as text. A NULL is nil.
+func scanTexts(rows *sql.Rows, n int) ([][]*string, error) {
+	var out [][]*string
+
+	for rows.Next() {
+		values := make([]*string, n)
+		pointers := make([]any, n)
+
+		for i := range values {
+			pointers[i] = &values[i]
+		}
+
+		if err := rows.Scan(pointers...); err != nil {
+			return nil, fmt.Errorf("scan a row: %w", err)
+		}
+
+		out = append(out, values)
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read staged %s: %w", what, backup.ErrExportRead)
+		return nil, fmt.Errorf("read the rows: %w", err)
 	}
 
 	return out, nil
 }
 
-// grantColumns holds the column indexes of the kept grants check.
-type grantColumns struct {
-	ns      int
-	target  int
-	revoked int
-	id      int
-}
-
-// checkKeptGrants reports ErrRestoreAccessMismatch when a current kept grant
-// names a namespace or a unit the staged backup does not hold.
-func checkKeptGrants(staged stagedRefs, live accessRows) error {
-	columns := live.columns[backup.TableGrants]
-	cols := grantColumns{
-		ns:      columnIndex(columns, `"namespace"`),
-		target:  columnIndex(columns, `"target"`),
-		revoked: columnIndex(columns, `"revoked_at_ms"`),
-		id:      columnIndex(columns, `"id"`),
-	}
-
-	if cols.ns < 0 || cols.target < 0 || cols.revoked < 0 || cols.id < 0 {
-		return fmt.Errorf("check kept grants: %w", backup.ErrExportRead)
-	}
-
-	for _, row := range live.rows[backup.TableGrants] {
-		if row[cols.revoked] != nil {
-			continue
-		}
-
-		if err := checkOneKeptGrant(staged, cols, row); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// checkOneKeptGrant reports ErrRestoreAccessMismatch when one current kept
-// grant names a namespace or a unit the staged backup does not hold.
-func checkOneKeptGrant(staged stagedRefs, cols grantColumns, row []any) error {
-	id, err := accessString(row, cols.id, backup.TableGrants, "id")
+// CheckKeptAccess implements backup.RestoreStaging.
+func (s *Store) CheckKeptAccess(ctx context.Context, a backup.StagingArea) error {
+	path, err := s.areaPath(a)
 	if err != nil {
 		return err
 	}
 
-	ns, err := accessString(row, cols.ns, backup.TableGrants, "namespace")
-	if err != nil {
-		return err
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if _, statErr := os.Stat(path); statErr != nil {
+		return fmt.Errorf("check staging area %s: %w", a, backup.ErrCorrupt)
 	}
 
-	target, err := accessString(row, cols.target, backup.TableGrants, "target")
-	if err != nil {
-		return err
-	}
-
-	if ns != "" && !staged.namespaces[ns] {
-		return fmt.Errorf(
-			"kept grant %q names missing namespace %q: %w",
-			id,
-			ns,
-			backup.ErrRestoreAccessMismatch,
-		)
-	}
-
-	if unitID, ok := strings.CutPrefix(target, "unit:"); ok && !staged.units[unitID] {
-		return fmt.Errorf(
-			"kept grant %q names missing unit %q: %w",
-			id,
-			target,
-			backup.ErrRestoreAccessMismatch,
-		)
-	}
-
-	return nil
-}
-
-// checkKeptPrincipals reports ErrRestoreAccessMismatch when a current kept
-// namespace-scoped principal names a namespace ID the staged backup does not
-// hold. The check reads the ID, not the name: a staged namespace of the same
-// name with another ID is another namespace.
-func checkKeptPrincipals(stagedNSIDs map[string]bool, live accessRows) error {
-	columns := live.columns[backup.TablePrincipals]
-	nsIdx := columnIndex(columns, `"namespace_id"`)
-	deletedIdx := columnIndex(columns, `"deleted_at_ms"`)
-	idIdx := columnIndex(columns, `"id"`)
-
-	if nsIdx < 0 || deletedIdx < 0 || idIdx < 0 {
-		return fmt.Errorf("check kept principals: %w", backup.ErrExportRead)
-	}
-
-	for _, row := range live.rows[backup.TablePrincipals] {
-		if row[deletedIdx] != nil {
-			continue
-		}
-
-		id, err := accessString(row, idIdx, backup.TablePrincipals, "id")
-		if err != nil {
-			return err
-		}
-
-		// A principal of the installation has a NULL namespace ID.
-		if row[nsIdx] == nil {
-			continue
-		}
-
-		ns, err := accessString(row, nsIdx, backup.TablePrincipals, "namespace_id")
-		if err != nil {
-			return err
-		}
-
-		if !stagedNSIDs[ns] {
-			return fmt.Errorf(
-				"kept principal %q names missing namespace ID %q: %w",
-				id,
-				ns,
-				backup.ErrRestoreAccessMismatch,
-			)
-		}
-	}
-
-	return nil
-}
-
-// accessString returns the text of the NOT NULL column at i of a live
-// access row. A value of another type reports ErrExportRead.
-func accessString(row []any, i int, table, column string) (string, error) {
-	value, ok := row[i].(string)
-	if !ok {
-		return "", fmt.Errorf("read live access table %q column %q: %w", table, column, backup.ErrExportRead)
-	}
-
-	return value, nil
+	return s.compareKeptAccess(ctx, path)
 }
 
 // overwriteStagedAccessTables replaces the access tables of the staged file
