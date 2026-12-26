@@ -361,7 +361,7 @@ func sortedInstances(inst instanceObjects) []any {
 func hasDataResource(doc map[string]any) bool {
 	entries, _ := tofuStateResources(doc)
 	for _, e := range entries {
-		if tofuField(e.obj, "mode") == "data" {
+		if tofuField(e.obj, "mode") == modeData {
 			return true
 		}
 	}
