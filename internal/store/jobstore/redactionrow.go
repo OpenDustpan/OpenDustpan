@@ -117,8 +117,7 @@ func CheckRedactionPage(limit int) error {
 }
 
 // PendingTargets returns the shred targets of a new record: LiveTarget, then
-// each name in targets, all pending
-// with the time at as the next try.
+// each name in targets. All are pending, and their next try is due at the time at.
 func PendingTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
 	out = append(out, history.PendingShredTarget(history.LiveTarget, at))

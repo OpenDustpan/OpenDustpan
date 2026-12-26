@@ -22,6 +22,10 @@ var ErrShredDone = errors.New("the shred target is done")
 // nothing about the blobs that are there now.
 var ErrShredSuperseded = errors.New("another try or a requeue came after this try of the shred target")
 
+// ErrShredNotDue reports a try on a target before its next try is due: another
+// try runs, or the pause after a failure did not end.
+var ErrShredNotDue = errors.New("the next try of the shred target is not due")
+
 // ShredTryID is the random ID of one try, with the prefix "sht-". It is random
 // and not a number, because a restore brings back an old number.
 type ShredTryID string
@@ -101,6 +105,11 @@ func (r ShredReason) waits() bool {
 	return r == ShredBackupRunning || r == ShredRestoreRunning
 }
 
+// ShredLease is the shortest time from the start of a try to the next one. It is
+// longer than the longest try. So no other try starts while one runs, and a
+// server that stops during a try delays the target by this time at most.
+const ShredLease = 20 * time.Minute
+
 // ShredPause returns the pause after the failures-th failure in a row:
 // ShredFirstPause for the first one, two times that for each more, and
 // ShredMaxPause at most.
@@ -126,6 +135,9 @@ type ShredStart struct {
 	// store adds each one to the record before the try erases it, because a
 	// delete marker can hide it from the next try.
 	KeyBlobs []blob.Key
+	// TryID is empty for a new try. A try that runs gives its own ID when it
+	// found one more key blob: then the start renews it.
+	TryID ShredTryID
 }
 
 // Validate returns ErrInvalidRedaction for a start with no time or with a key
@@ -227,18 +239,32 @@ func PendingShredTarget(name string, due time.Time) ShredTarget {
 	}
 }
 
-// Start returns t with one more try at the time at. The next try is stored as if
-// this one fails, so a server that stops during the try leaves a target that is
-// tried again. It returns ErrShredDone for a target that is done.
-func (t ShredTarget) Start(at time.Time) (ShredTarget, ShredTry, error) {
+// Start returns t with a try at the time at. An empty ID starts a new try, and
+// the ID of the current try renews it with the same number. The next try is
+// stored as if this one fails, and ShredLease later at least. So a server that
+// stops during the try leaves a target that is tried again. It returns
+// ErrShredDone for a target that is done, ErrShredNotDue for a new try before the
+// time of the next one, and ErrShredSuperseded for the ID of another try.
+func (t ShredTarget) Start(at time.Time, current ShredTryID) (ShredTarget, ShredTry, error) {
 	if t.State == ShredDone {
 		return t, ShredTry{}, ErrShredDone
 	}
 
-	t.Attempts = oneMore(t.Attempts)
-	t.LastTryAt = at
-	t.NextTryAt = at.Add(ShredPause(oneMore(t.Failures)))
-	t.TryID = newShredTryID()
+	if current != "" && current != t.TryID {
+		return t, ShredTry{}, ErrShredSuperseded
+	}
+
+	if current == "" && t.NextTryAt.After(at) {
+		return t, ShredTry{}, ErrShredNotDue
+	}
+
+	if current == "" {
+		t.Attempts = oneMore(t.Attempts)
+		t.LastTryAt = at
+		t.TryID = newShredTryID()
+	}
+
+	t.NextTryAt = at.Add(max(ShredPause(oneMore(t.Failures)), ShredLease))
 
 	return t, ShredTry{Number: t.Attempts, ID: t.TryID, Erased: t.Erased}, nil
 }
@@ -275,7 +301,8 @@ func (t ShredTarget) Finish(try ShredTryID, at time.Time) (ShredTarget, bool, er
 // Fail returns t after the failure f. The caller checked f with Validate. The
 // boolean reports whether the store writes the audit entry: not for a target
 // that is done, and not for a wait that keeps its reason. It returns
-// ErrShredSuperseded for a try that started and is not the current one.
+// ErrShredSuperseded for a try that started and is not the current one, and
+// ErrShredNotDue for one that did not start while another try runs.
 func (t ShredTarget) Fail(f ShredFailure) (ShredTarget, bool, error) {
 	if t.State == ShredDone {
 		return t, false, nil
@@ -283,6 +310,10 @@ func (t ShredTarget) Fail(f ShredFailure) (ShredTarget, bool, error) {
 
 	if f.Started && f.TryID != t.TryID {
 		return t, false, ErrShredSuperseded
+	}
+
+	if !f.Started && t.TryID != "" && t.NextTryAt.After(f.At) {
+		return t, false, ErrShredNotDue
 	}
 
 	waited := !f.Started && f.Reason.waits()
@@ -350,11 +381,11 @@ type ShredLog interface {
 	// next try comes first, then the order of the ID. The shred operation reads
 	// it. It returns ErrInvalidRedaction for a limit that is not valid.
 	DueShreds(ctx context.Context, target string, now time.Time, limit int) ([]DueShred, error)
-	// StartShred starts one try, with ShredTarget.Start: it counts the try,
-	// stores the time of the next one, adds the key blobs to the record and
+	// StartShred starts or renews one try, with ShredTarget.Start: it stores the time of the next one, adds the key
+	// blobs to the record and
 	// appends the audit entry e, in one transaction. The caller deletes nothing
 	// before it returned nil. The time of e is the time of s. It returns the
-	// error of ShredStart.Validate, ErrShredDone for a target that is done,
+	// error of ShredStart.Validate, the errors of ShredTarget.Start,
 	// ErrRedactionNotFound, ErrTargetNotFound, audit.ErrInvalidEntry for an
 	// entry of another namespace, and namespace.ErrFenced when the fence is
 	// stale.
@@ -363,14 +394,15 @@ type ShredLog interface {
 	// the audit entry e with the time of f, in one transaction. For a target
 	// that is done, it keeps the first time, writes no entry and answers nil.
 	// It returns the error of ShredFinish.Validate, ErrShredSuperseded for a
-	// try that is not the current one, and the other errors of StartShred without ErrShredDone.
+	// try that is not the current one, ErrRedactionNotFound, ErrTargetNotFound,
+	// audit.ErrInvalidEntry and namespace.ErrFenced.
 	FinishShred(ctx context.Context, f ShredFinish, e audit.Entry, fence namespace.Fence) error
 	// NoteShredFailure stores the result f of a try that did not end the
 	// target, with ShredTarget.Fail, and appends the audit entry e with the time
 	// of f, in one transaction. It writes no entry for a wait that keeps the
 	// stored reason. A call on a done target changes nothing, writes no entry
-	// and answers nil. It returns the error of ShredFailure.Validate, and the
-	// other errors of FinishShred.
+	// and answers nil. It returns the errors of ShredFailure.Validate and
+	// ShredTarget.Fail, and the other errors of FinishShred.
 	NoteShredFailure(ctx context.Context, f ShredFailure, e audit.Entry, fence namespace.Fence) error
 	// RequeueShreds sets each shred target named in names, of every record
 	// of the namespace of the fence, to pending again, as

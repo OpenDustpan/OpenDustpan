@@ -75,7 +75,7 @@ func StartShred(
 		return history.ShredTry{}, err
 	}
 
-	next, try, err := target.Start(s.At)
+	next, try, err := target.Start(s.At, s.TryID)
 	if err != nil {
 		return history.ShredTry{}, err
 	}

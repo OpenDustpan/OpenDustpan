@@ -114,13 +114,13 @@ func TestShredTargetStartAfterFailures(t *testing.T) {
 	target := history.PendingShredTarget(history.LiveTarget, at)
 	target.Failures = 3
 
-	got, _, err := target.Start(at)
+	got, _, err := target.Start(at, "")
 	if err != nil || !got.NextTryAt.Equal(at.Add(40*time.Minute)) || got.Failures != 3 {
 		t.Errorf("Start() = %+v, %v, want the next try after 40 minutes and 3 failures", got, err)
 	}
 
 	got.State = history.ShredDone
-	if _, _, err := got.Start(at); !errors.Is(err, history.ErrShredDone) {
+	if _, _, err := got.Start(at, ""); !errors.Is(err, history.ErrShredDone) {
 		t.Errorf("Start() of a done target = %v, want ErrShredDone", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestShredTargetLargeCounts(t *testing.T) {
 	target.Attempts = math.MaxInt
 	target.Failures = math.MaxInt
 
-	started, try, err := target.Start(at)
+	started, try, err := target.Start(at, "")
 	if err != nil || started.Attempts < 1 || !started.NextTryAt.Equal(at.Add(history.ShredMaxPause)) {
 		t.Fatalf("Start() = %+v, %v, want the longest pause and a positive count", started, err)
 	}

@@ -140,7 +140,7 @@ func foreignShreds(
 	e := historytest.ShredEntry(r)
 	e.Namespace = other.Namespace
 
-	start := history.ShredStart{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: nil}
+	start := history.ShredStart{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: nil, TryID: ""}
 	_, startErr := s.StartShred(t.Context(), start, e, other)
 
 	finish := history.ShredFinish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"}

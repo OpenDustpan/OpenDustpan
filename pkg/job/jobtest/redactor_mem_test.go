@@ -519,7 +519,7 @@ func (m *memArtifacts) StartShred(
 
 	err := m.changeShred(shredWrite{at: s.At, id: s.ID, target: s.Target, keys: s.KeyBlobs}, e, f,
 		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
-			next, started, err := t.Start(s.At)
+			next, started, err := t.Start(s.At, s.TryID)
 			try = started
 
 			return next, true, err

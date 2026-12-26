@@ -38,7 +38,7 @@ A reader that already streams the content when the redaction commits can finish:
 4. List the blobs of the item key and build `condemned`. A check that fails ends the try.
 5. `StartShred`: one transaction counts the try, stores the new key blobs and the time of the next try, and appends the audit entry `started`. It returns the ID of the try and the stored `erased_count` of that transaction. The try uses these values and never the ones of step 1, because a requeue can come between the two. If it fails, delete nothing.
 6. Erase the key blobs, and then the content, 8 blobs at a time. Each delete takes a lease with a new holder ID (`blobguard.HoldLease`) and releases it. When a key blob fails, go on with the content.
-7. When each erase answered nil, list the blobs of the item key again. A new one goes back to step 5. With no new one, `FinishShred`. Otherwise `NoteShredFailure` with the first reason in the order of the list below. Each one stores its audit entry in the same transaction.
+7. When each erase answered nil, list the blobs of the item key again. A new one goes back to step 5, with the ID of this try. That renews the try, with the same number. With no new one, `FinishShred`. Otherwise `NoteShredFailure` with the first reason in the order of the list below. Each one stores its audit entry in the same transaction.
 
 A try that ends in step 2 or 4 has one entry with its result and no `started`. It counts as a try. A wait in step 3 does not count. The store writes its entry only when the stored reason changes, and decides that in the transaction. So a long backup does not fill the audit log, and two instances write one entry.
 
@@ -46,7 +46,7 @@ A stop between any two steps leaves the target pending with a next time. The nex
 
 The type `history.ShredTarget` holds the rules of this section in four methods: start, fail, finish and requeue. Each store reads the row, calls the method and stores the result, in one transaction. So no store and no caller has a rule of its own.
 
-The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. The start of a try stores the pause that a failure would give, and does not change `failures`. A failure adds 1 to it, with these exceptions:
+The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. The start of a try stores the pause that a failure would give, and at least 20 minutes (`ShredLease`). It does not change `failures`. A failure adds 1 to it, with these exceptions:
 
 - `backup-running` and `restore-running` give 5 minutes and do not change `failures`. So a target never waits long behind a backup that runs each night.
 - `time-limit` gives 5 minutes and sets `failures` to 0 when `erased_count` rose in the try. Otherwise it is a failure.
@@ -54,13 +54,15 @@ The pause comes from `failures`, the number of failures in a row: 5 minutes for 
 
 A log can have 65,536 chunks. At about 100 ms for each blob and 8 at a time, that is about 14 minutes. So a try stores how many of the sorted content keys it erased with no gap, in `erased_count`, and the next try starts there. It still erases the key blobs each time. A plan starts at 0 each time.
 
-The schedule `history.shred` runs every 5 minutes. One run reads the 1,000 targets with the oldest next try, one time, and ends after 15 minutes. When a backup or a restore runs, the run ends, and its step output says so. Two runs can overlap, like a run and a request.
+The schedule `history.shred` runs every 5 minutes. One run reads the 1,000 targets with the oldest next try, one time, and ends after 15 minutes. When a backup or a restore runs, the run ends, and its step output says so. Two runs can overlap, because a run can take longer than 5 minutes. A run and a request can overlap too.
 
 The first next try of a target is the time of the redaction. So the order is the order of the due times, and many new redactions do not go before a target that waits for its next try. The end of a retention period can redact 1,000 items every 10 minutes. That is less than the 1,000 targets every 5 minutes of this schedule. A requeue sets the next try to 0, so the targets of a restore go first, one time.
 
-The request of a person that redacts an item also makes one try, in the service and not in `Redactor.Redact`. So it does not wait for the schedule. The end of a retention period makes no try and leaves the delete to the schedule. It has 10 seconds, and the end of the request does not stop it. When a call to the store is still open at that time, the reason is `unreachable`. When the store answers but not each blob is gone, it is `time-limit`. The same rule holds for the 15 minutes of a run. A failure changes nothing in the answer but the field `deletion`.
+The request of a person that redacts an item also makes one try, in the service and not in `Redactor.Redact`. So it does not wait for the schedule. The end of a retention period makes no try and leaves the delete to the schedule. The try of the request has 10 seconds, and the end of the request does not stop it. When a call to the store is still open at that time, the reason is `unreachable`. When the store answers but not each blob is gone, it is `time-limit`. The same rule holds for the 15 minutes of a run. A failure changes nothing in the answer but the field `deletion`.
 
-Two instances can try the same redaction at the same time. Both deletes are safe, because a missing blob is no error, and the store never lowers `erased_count` but in a requeue. `FinishShred` on a target that is done changes nothing and writes no entry.
+A try holds its target for `ShredLease`, which is longer than the longest try of 15 minutes. `StartShred` refuses a new try before the next try is due, with `ErrShredNotDue`. `NoteShredFailure` refuses the failure of a try that did not start in the same way. The run then goes on with the next target and writes no entry. Without this rule, two runs could replace the try of each other without end, and a long log would never store its `erased_count`. When a server stops during a try, the target waits for 20 minutes at most, or for its pause.
+
+Two tries can still overlap when one takes longer than the lease, or after a requeue. Both deletes are safe, because a missing blob is no error, and the store never lowers `erased_count` but in a requeue. `FinishShred` on a target that is done changes nothing and writes no entry.
 
 Each `StartShred` gives the try a random ID and stores it in `try_id`. `FinishShred` and `NoteShredFailure` refuse the result of a try with another ID with `ErrShredSuperseded`, and change nothing. A requeue clears the ID, and a result clears it too, so a try stores one result. This stops two errors:
 
@@ -130,6 +132,7 @@ A restore can bring a blob of `@live` back, because it copies blobs before the s
 | Store: the keys of a row | a key outside the namespace, or not a valid key | `RunRedactions`: "stored keys" |
 | Requeue | a try from before a restore that ends after it, with `FinishShred` and with `NoteShredFailure`, also after a second restore of the same backup | `RunRedactions`: "the result of a try from before a requeue is refused" and "a requeue before the start" |
 | Later try | a try that ends after a later try found one more key blob | `RunRedactions`: "the result of a try from before another try is refused" |
+| Long try | another run looks at the target while a try runs | `RunRedactions`: "no other try starts while one runs" |
 | Order | more new targets than one read returns, and one target that waits for its next try | `RunRedactions`: "a retry gets its turn before many new redactions" |
 | Audit chain | tries on many records of one namespace at the same time | `RunRedactions`: "tries on many records at the same time store each entry" |
 | `condemned` | a record with the key of another namespace, of a state, of a checkpoint, of another log version, of another item key, or of a live item | `TestCondemnedHostile` |
@@ -191,6 +194,7 @@ type ShredStart struct {
 	ID       RedactionID
 	Target   string
 	KeyBlobs []blob.Key // added to the record
+	TryID    ShredTryID // empty for a new try, the ID of the current try to renew it
 }
 
 // ShredTry holds the values of the transaction of StartShred.
@@ -235,7 +239,7 @@ LiveShreds(ctx context.Context, items []ItemRef) (map[ItemRef]LiveShred, error)
 RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob.Key, limit int) (RedactionKeyPage, error)
 ```
 
-- `StartShred` returns the number of the try and the stored values of its transaction, and `ErrShredDone` for a target that is done. It adds each key of `KeyBlobs` to the record.
+- `StartShred` returns the number of the try and the stored values of its transaction, `ErrShredDone` for a target that is done, and `ErrShredNotDue` for a new try before the time of the next one. It adds each key of `KeyBlobs` to the record.
 - `FinishShred` and `NoteShredFailure` return `ErrShredSuperseded` for a try that is not the current one. For a target that is done they return nil.
 - `NoteShredFailure` with `Started` false and a wait writes the entry only when the reason changes. For any other call it always writes it.
 - `ReadRedaction` is `GetRedaction` without the keys. The routes use it.

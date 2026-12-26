@@ -182,7 +182,7 @@ func TestFromRedactionTargetRowRefusesHostileRows(t *testing.T) {
 		"negative tries":    func(row *RedactionTargetRow) { row.Attempts = -1 },
 	}
 
-	good := ToRedactionTargetRow(0, history.PendingShredTarget(history.LiveTarget, time.Now()))
+	good := ToRedactionTargetRow(0, history.PendingShredTarget(history.LiveTarget, time.UnixMilli(1)))
 	if _, err := FromRedactionTargetRow(good); err != nil {
 		t.Fatalf("a good row: error = %v, want nil", err)
 	}

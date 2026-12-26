@@ -246,7 +246,7 @@ func seedShredTries(t *testing.T, rig *ItemKeyBackupRig, key blob.Key) history.R
 		t.Fatalf("append redaction: %v", err)
 	}
 
-	start := history.ShredStart{At: now(), ID: r.ID, Target: history.LiveTarget, KeyBlobs: []blob.Key{key}}
+	start := history.ShredStart{At: now(), ID: r.ID, Target: history.LiveTarget, KeyBlobs: []blob.Key{key}, TryID: ""}
 
 	try, err := rig.Store.StartShred(ctx, start, historytest.ShredEntry(r), fence)
 	if err != nil {
@@ -261,6 +261,7 @@ func seedShredTries(t *testing.T, rig *ItemKeyBackupRig, key blob.Key) history.R
 		t.Fatalf("note a failure: %v", err)
 	}
 
+	start.At = now().Add(history.ShredFirstPause)
 	if _, err = rig.Store.StartShred(ctx, start, historytest.ShredEntry(r), fence); err != nil {
 		t.Fatalf("start a second try: %v", err)
 	}
