@@ -302,7 +302,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		ProxyLogs: nil, Refusals: 0,
+		ProxyLogs: nil, Refusals: nil,
 	}
 
 	return job.Job{
@@ -437,7 +437,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		phases[i] = job.Phase{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 			Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			ProxyLogs: nil, Refusals: 0,
+			ProxyLogs: nil, Refusals: nil,
 		}
 	}
 

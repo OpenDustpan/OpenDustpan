@@ -294,6 +294,9 @@ CREATE TABLE durable_operations (
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     required_labels text DEFAULT '{}'::text NOT NULL,
+    avoid_owners text DEFAULT '[]'::text NOT NULL,
+    avoid_until_ms bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT durable_operations_avoid_owners_check CHECK ((jsonb_typeof((avoid_owners)::jsonb) = 'array'::text)),
     CONSTRAINT durable_operations_required_labels_check CHECK ((jsonb_typeof((required_labels)::jsonb) = 'object'::text)),
     CONSTRAINT durable_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'canceled'::text])))
 );

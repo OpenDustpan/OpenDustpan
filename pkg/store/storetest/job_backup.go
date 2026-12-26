@@ -84,7 +84,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Approvals:    nil,
 					StartedAt:    time.Time{},
 					FinishedAt:   time.Time{},
-					Refusals:     0,
+					Refusals:     nil,
 				},
 			},
 			Current: 0, StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
