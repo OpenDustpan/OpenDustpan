@@ -23,7 +23,9 @@ import (
 func checkRouteCoverage(t *testing.T, dir string) {
 	t.Helper()
 
-	runs := readCoverageRuns(t, dir)
+	reports := readCoverageRuns(t, dir)
+	runs := slices.DeleteFunc(slices.Clone(reports), func(run e2e.Run) bool { return len(run.Requests) == 0 })
+
 	if len(runs) == 0 {
 		// No run with requests means no evidence: passing here would let a
 		// broken report step hide every missing e2e step, so fail instead.
@@ -41,7 +43,7 @@ func checkRouteCoverage(t *testing.T, dir string) {
 	served := e2e.ServedRoutes(t)
 	scope := coverageScope(served, runs)
 
-	if inJournal, err := journalRouteInScope(pulumiVersions(runs)); err != nil {
+	if inJournal, err := journalRouteInScope(pulumiVersions(reports)); err != nil {
 		t.Errorf("route coverage: %v", err)
 	} else if !inJournal {
 		scope = slices.DeleteFunc(scope, func(route e2e.RouteRef) bool { return route == journalRoute() })
@@ -93,9 +95,7 @@ func readCoverageRuns(t *testing.T, dir string) []e2e.Run {
 			continue
 		}
 
-		if len(run.Requests) > 0 {
-			runs = append(runs, run)
-		}
+		runs = append(runs, run)
 	}
 
 	return runs
@@ -133,7 +133,8 @@ func journalRoute() e2e.RouteRef {
 	}
 }
 
-// pulumiVersions returns the versions of the Pulumi CLI in runs.
+// pulumiVersions returns the versions of the Pulumi CLI in runs. A run with no
+// requests counts too, so that a CLI that failed early does not hide a route.
 func pulumiVersions(runs []e2e.Run) []string {
 	var out []string
 
@@ -149,7 +150,8 @@ func pulumiVersions(runs []e2e.Run) []string {
 // journalRouteInScope reports whether a Pulumi CLI of one of versions can reach
 // the journal route. The server offers journaling only to a CLI inside the
 // verified range, so a run with only the newest CLI, as in the nightly "latest"
-// job, cannot reach the route. The run of the pinned versions checks it. A
+// job, cannot reach the route. The run of the pinned versions checks it:
+// TestAPinnedPulumiVersionReachesTheJournalRoute keeps one of them in the range. A
 // version that it cannot compare is an error, so that a broken report does not
 // hide the route.
 func journalRouteInScope(versions []string) (bool, error) {
@@ -234,5 +236,35 @@ func TestJournalRouteCoverageScope(t *testing.T) {
 				t.Fatalf("journalRouteInScope = %t, %v, want %t and an error %t", got, err, tc.want, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestAPinnedPulumiVersionReachesTheJournalRoute keeps the journal route in
+// the coverage check of the pinned run: at least one pinned version is in the
+// verified journal range.
+func TestAPinnedPulumiVersionReachesTheJournalRoute(t *testing.T) {
+	t.Parallel()
+
+	pinned := e2e.ExpandVersions(e2e.Pulumi(), e2e.Pinned)
+
+	if inJournal, err := journalRouteInScope(pinned); err != nil || !inJournal {
+		t.Fatalf("journalRouteInScope(%q) = %t, %v, want a version in the verified range", pinned, inJournal, err)
+	}
+}
+
+// TestPulumiVersionsCountARunWithNoRequests proves that the version of a CLI
+// that made no request stays in the list.
+func TestPulumiVersionsCountARunWithNoRequests(t *testing.T) {
+	t.Parallel()
+
+	var pulumi, tofu e2e.Run
+
+	pulumi.Tool, pulumi.Version = e2e.ToolPulumi, "3.250.0"
+	tofu.Tool, tofu.Version = e2e.ToolTofu, "1.13.13"
+
+	runs := []e2e.Run{pulumi, tofu}
+
+	if got := pulumiVersions(runs); !slices.Equal(got, []string{"3.250.0"}) {
+		t.Fatalf("pulumiVersions = %q, want the version of the run with no requests", got)
 	}
 }
