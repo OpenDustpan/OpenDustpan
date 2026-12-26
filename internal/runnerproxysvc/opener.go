@@ -195,6 +195,14 @@ func (c *OpenerClient) openSession(ctx context.Context, token string) (*proxySes
 		Method: methodPost, Path: protocol.PathProxySession, Body: raw, Header: jsonContentType(), NewConn: false,
 	}, nil)
 	if err != nil {
+		// Defense in depth: the session client writes only the safe text of an
+		// error, and the transport of the launcher makes that text from fixed
+		// words. This check does not rely on them, so that a transport whose safe
+		// text quotes the request does not put the token into the error.
+		if strings.Contains(err.Error(), token) {
+			err = session.ErrUnavailable
+		}
+
 		return nil, fmt.Errorf("open the proxy session: %w", err)
 	}
 

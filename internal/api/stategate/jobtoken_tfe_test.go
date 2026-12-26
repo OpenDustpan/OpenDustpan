@@ -22,15 +22,15 @@ func TestOpenTofuJobTokenStateWrites(t *testing.T) {
 	api := jobUnit(t, "opentofu", "api")
 
 	plan := gate.JobClaim{
-		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{web},
+		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{withTestID(web)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 	planOfAPI := gate.JobClaim{
-		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{api},
+		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{withTestID(api)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 	applied := gate.JobClaim{
-		Job: jobID, Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+		Job: jobID, Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(web)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 

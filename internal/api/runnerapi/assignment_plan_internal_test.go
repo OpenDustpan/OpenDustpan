@@ -287,7 +287,7 @@ func TestApplyPathTakesTheOneDeclaredOutput(t *testing.T) {
 
 		return s
 	}
-	apply := func(path string) job.Output { return job.Output{Kind: job.OutputPlanApply, Path: path} }
+	apply := func(path string) job.Output { return job.Output{Kind: job.OutputPlanApply, Path: path, Args: nil} }
 
 	tests := []struct {
 		name  string
@@ -297,7 +297,7 @@ func TestApplyPathTakesTheOneDeclaredOutput(t *testing.T) {
 		{"one output", []job.Step{step(job.PhasePlan), step(job.PhasePlan, apply("infra/tfplan"))}, "infra/tfplan"},
 		{"no step", nil, ""},
 		{"a readable plan only", []job.Step{
-			step(job.PhasePlan, job.Output{Kind: job.OutputPlanDisplay, Path: "plan.json"}),
+			step(job.PhasePlan, job.Output{Kind: job.OutputPlanDisplay, Path: "plan.json", Args: nil}),
 		}, ""},
 		{"an output of the apply phase", []job.Step{step(job.PhaseApply, apply("tfplan"))}, ""},
 		{"two outputs", []job.Step{step(job.PhasePlan, apply("a")), step(job.PhasePlan, apply("b"))}, ""},

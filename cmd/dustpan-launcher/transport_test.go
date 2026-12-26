@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,8 +16,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/callerror"
+	"opendustpan.org/opendustpan/internal/callerror/callerrortest"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -32,7 +36,7 @@ func TestTransport(t *testing.T) {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	tr.client.Transport = srv.Client().Transport
+	tr.client = callerror.NewClient(srv.Client().Transport, callTimeout)
 
 	resp, err := tr.Do(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil,
@@ -42,10 +46,27 @@ func TestTransport(t *testing.T) {
 		t.Fatalf("Do = %+v, %v; want 503 with a wait of 7s", resp, err)
 	}
 
-	for _, path := range []string{"/big", "/redirect", "//elsewhere.example.com/x", "relative", "@evil/x"} {
+	// Each error is a safe one, with no text of the steps between.
+	const notSent = "the request is not valid, so the client did not send it: the path "
+
+	for path, want := range map[string]string{
+		"/big":                       fmt.Sprintf("the answer is larger than the limit of %d bytes", maxAnswer),
+		"/redirect":                  "the server answered a redirect",
+		"//elsewhere.example.com/x":  notSent + `"//elsewhere.example.com/x"`,
+		"relative?token=fake-secret": notSent + `"relative"`,
+		"@evil/x":                    notSent + `"@evil/x"`,
+	} {
 		req := &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil, NewConn: false}
-		if resp, err := tr.Do(t.Context(), req); err == nil {
+
+		resp, err := tr.Do(t.Context(), req)
+		if err == nil {
 			t.Errorf("Do(%q) = %+v, want an error", path, resp)
+
+			continue
+		}
+
+		if _, ok := errors.AsType[session.SafeError](err); !ok || err.Error() != want {
+			t.Errorf("Do(%q) = %T %v, want a safe error with the text %q", path, err, err, want)
 		}
 	}
 
@@ -54,6 +75,98 @@ func TestTransport(t *testing.T) {
 			t.Errorf("newTransport(%q) = nil error", base)
 		}
 	}
+}
+
+// errFile is the error of a local file that quotes a secret.
+var errFile = errors.New("cannot use the file fake-secret")
+
+// failingSink is a writer that fails with errFile.
+type failingSink struct{}
+
+func (failingSink) Write([]byte) (int, error) { return 0, errFile }
+
+// TestStreamGivesSafeErrors checks the text of each failure of a stream.
+//
+// Guards under test: Safe in Stream, and the errors of the transfer.
+func TestStreamGivesSafeErrors(t *testing.T) {
+	t.Parallel()
+
+	tr := streamTransport(t)
+
+	for name, tc := range map[string]struct {
+		path string
+		sink io.Writer
+		want string
+	}{
+		"longer than the limit": {"/plan", io.Discard, "the answer is larger than the limit of 3 bytes"},
+		"redirect":              {"/redirect", io.Discard, "the server answered a redirect"},
+		"another host": {
+			"//elsewhere.example.com/x?token=fake-secret", io.Discard,
+			`the request is not valid, so the client did not send it: the path "//elsewhere.example.com/x"`,
+		},
+		"sink": {"/plan", failingSink{}, callerror.Unknown},
+	} {
+		resp, err := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Body:    nil, Size: 0, Sink: tc.sink, SinkMax: 3,
+		})
+		if err == nil {
+			t.Errorf("%s: Stream = %+v, want an error", name, resp)
+
+			continue
+		}
+
+		if _, ok := errors.AsType[session.SafeError](err); !ok || err.Error() != tc.want {
+			t.Errorf("%s: Stream = %T %v, want a safe error with the text %q", name, err, err, tc.want)
+		}
+	}
+}
+
+// TestAnUploadNamesTheLocalFault checks an upload whose file cannot be read: the
+// text does not blame the server or a proxy.
+func TestAnUploadNamesTheLocalFault(t *testing.T) {
+	t.Parallel()
+
+	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
+		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
+	})
+	if err == nil {
+		t.Fatalf("Stream = %+v, want an error", resp)
+	}
+
+	if want := "the client could not read the content to send"; err.Error() != want || !errors.Is(err, errFile) {
+		t.Errorf("Stream = %v, want %q with its cause", err, want)
+	}
+}
+
+// TestStreamQuotesNoBrokenAnswer streams from each hostile peer into a sink.
+func TestStreamQuotesNoBrokenAnswer(t *testing.T) {
+	t.Parallel()
+
+	callerrortest.Run(t, func(t *testing.T, peer *callerrortest.Peer) string {
+		t.Helper()
+
+		tr, err := newTransport(peer.URL, tlspolicy.Policy{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tr.tr.TLSClientConfig.RootCAs = peer.Roots
+		t.Cleanup(tr.tr.CloseIdleConnections)
+
+		_, err = tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{
+				Method: http.MethodPut, Path: "/plan", Body: nil, Header: map[string]string{"Proof": peer.Secret},
+			},
+			Body: strings.NewReader("a plan"), Size: 6, Sink: io.Discard, SinkMax: maxAnswer,
+		})
+		if err == nil {
+			t.Fatal("Stream gives no error")
+		}
+
+		return err.Error()
+	})
 }
 
 // TestRetryAfterCap checks the wait that the transport reads from a
@@ -70,7 +183,7 @@ func TestRetryAfterCap(t *testing.T) {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	tr.client.Transport = srv.Client().Transport
+	tr.client = callerror.NewClient(srv.Client().Transport, callTimeout)
 
 	cases := []struct {
 		path string
@@ -206,7 +319,7 @@ func streamTransport(t *testing.T) *httpTransport {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	tr.stream.Transport = srv.Client().Transport
+	tr.stream = callerror.NewClient(srv.Client().Transport, streamTimeout)
 
 	return tr
 }
@@ -404,11 +517,7 @@ func TestADeadConnectionIsReplaced(t *testing.T) {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	ht, ok := tr.client.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("transport = %T, want *http.Transport", tr.client.Transport)
-	}
-
+	ht := tr.tr
 	t.Cleanup(ht.CloseIdleConnections)
 
 	roots := x509.NewCertPool()
@@ -543,20 +652,16 @@ func countingTransport(t *testing.T, h2 bool) (*httpTransport, *atomic.Int64) {
 		t.Fatal(err)
 	}
 
-	tr.client.Transport, tr.once.Transport = trusting(t, tr.client, srv), trusting(t, tr.once, srv)
+	tr.client = callerror.NewClient(trusting(t, tr.tr, srv), callTimeout)
+	tr.once = callerror.NewClient(trusting(t, tr.onceTr, srv), callTimeout)
 
 	return tr, conns
 }
 
-// trusting returns the transport of c with the roots and the protocols of the
-// client of srv. It keeps the use of connections of c.
-func trusting(t *testing.T, c *http.Client, srv *httptest.Server) *http.Transport {
+// trusting returns the transport of the client of srv, which trusts srv. It keeps the use of
+// connections of own.
+func trusting(t *testing.T, own *http.Transport, srv *httptest.Server) *http.Transport {
 	t.Helper()
-
-	own, ok := c.Transport.(*http.Transport)
-	if !ok {
-		t.Fatal("the transport has an unknown type")
-	}
 
 	of, ok := srv.Client().Transport.(*http.Transport)
 	if !ok {

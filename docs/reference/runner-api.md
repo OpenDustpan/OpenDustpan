@@ -198,7 +198,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen`. With `sessionOpen`, the server renews nothing and there is no `lease` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -281,6 +281,44 @@ A runner replaces its key before that. After 25 days the heartbeat answer has
 After a restart in the middle of a rotation, the program gives both keys to the
 loop. The loop continues with the key that the server holds. Without a key
 store, the loop writes a warning, and the runner must join again after 30 days.
+
+A runner runs up to `concurrency` phases at a time, with one open poll. The
+runner loop polls only while it has room for one more phase. When one claim is
+lost or canceled, or its work fails, the other claims go on. A drain, from the
+server or from the program, stops the polls: the loop ends after the open
+poll and the running claims end. To stop them too, the program ends the context of the loop.
+
+The program can give the loop a check that runs before each poll, for example
+that the host can start its sandbox. After an error, the loop does not poll. It
+writes a log record, waits and runs the check again. The heartbeats and the
+running claims go on. A drain ends the check. The heartbeat does not tell the
+server why the runner does not poll: read the log of the runner.
+
+The loop renews each claim after a third of its lease, until the launcher opens
+its session and renews the claim itself. When no renewal succeeds for a full
+lease, the loop stops the work of the claim, because another runner can get it
+then. The work can run for a short time more while it stops. A renewal or a
+heartbeat with no answer ends before the next one. For the first lease, the time
+starts at the answer of the poll. If that answer comes late, the work can end
+late by the same time.
+
+An administrator can change the lease of a pool while a claim runs. The next
+renewal uses the new lease and answers it, and the loop uses it from then on. A
+renewal with a lease that is not from 30 to 600 seconds stops the work of its
+claim. If the answer with a shorter lease gets lost, the loop goes on with the
+old lease until the next answer, so the work can run after the claim ends on the
+server. The launcher also takes the new lease from each renewal. Its rules for the
+end of the lease are in the [launcher reference](launcher.md).
+
+When a heartbeat gets a refusal that the protocol does not have, for example an
+error page of a proxy, or an answer that is too large, the loop takes no more work. The running claims end first, and then the
+loop ends with the error. After `retired`, `bad-proof` or `key-expired`, the
+running claims stop at once. An answer of 200 that the loop cannot read writes a
+log record, and the loop goes on.
+
+The loop learns from a renewal that the launcher opened its session. If the
+runner loses its connection just after that, and the launcher keeps its own, the
+loop stops the work after one lease, although the claim is still valid.
 
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
