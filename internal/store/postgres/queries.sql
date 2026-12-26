@@ -6353,6 +6353,26 @@ ON CONFLICT (unit_id) DO UPDATE SET version_id = excluded.version_id,
     final_job = CASE WHEN sqlc.arg(final)::boolean THEN excluded.final_job ELSE unit_state.final_job END,
     final_at_ms = CASE WHEN sqlc.arg(final)::boolean THEN excluded.final_at_ms ELSE unit_state.final_at_ms END;
 
+-- name: SupersedeFollowsDeliveries :execrows
+-- Run after the final workspace write in the same fenced transaction.
+-- Defense in depth: match that publication, not just the caller's source ID.
+-- Version IDs establish identity, even when the clock moved backwards.
+-- Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
+UPDATE follows_deliveries
+SET outcome = 'superseded', newer_version_id = sqlc.arg(newer_version_id),
+    ended_at_ms = sqlc.arg(ended_at_ms), next_attempt_ms = 0, claim_id = '',
+    reason = '', limit_name = '', limit_value = 0, started_by = ''
+WHERE namespace_id = (
+    SELECT n.id FROM namespaces AS n
+    JOIN unit_state AS u ON u.namespace_id = n.id
+    WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version)
+      AND u.unit_id = sqlc.arg(source_unit_id) AND u.unit_id <> ''
+      AND u.final_version_id = sqlc.arg(newer_version_id) AND u.final_version_id <> ''
+      AND u.version_id = u.final_version_id AND u.final_at_ms = sqlc.arg(ended_at_ms)
+)
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND outcome = 'pending' AND version_id <> sqlc.arg(newer_version_id);
+
 -- name: GetPersonPreferences :one
 -- One row for a live person, with the stored preferences when the person has
 -- a row. No row means no live person: a service, a deleted principal or an
