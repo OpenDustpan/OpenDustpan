@@ -28,6 +28,13 @@ const MaxSkew = 2
 // example the mark of the step after which a launcher counts, needs none.
 const AssignmentVersion = 1
 
+// FileSetAssignmentVersion is the version of an assignment with an uploaded
+// file set or with run variables. An older launcher would run such a phase
+// without its files. Each other assignment keeps the version 1, so an older
+// launcher still takes it. This release reads neither field, so
+// AssignmentVersion is lower and no runner of it claims such a phase.
+const FileSetAssignmentVersion = 2
+
 // Release is a release of OpenDustpan: major, minor and patch, and an
 // optional pre-release tag. A runner, a launcher and the server of one
 // release have one Release.

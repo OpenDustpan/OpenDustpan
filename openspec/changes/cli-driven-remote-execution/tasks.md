@@ -35,6 +35,8 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 
 ## 3. The inputs of a job
 
+- [x] 3.0 The wire types of the inputs: `fileSet` and `variables` in the `Assignment`, the three paths of the session and `FileSetAssignmentVersion`. A launcher without part 4 refuses both fields, a source together with a file set, and variables outside a plan phase. Check: `TestUnsupportedAssignments` and `TestAssignmentInputs`.
+- [ ] 3.0a The server gives `FileSetAssignmentVersion` to an operation with a file set or with variables only, in the durable operation and in the answer of the session. It refuses to make an assignment that 3.0 refuses for its shape. Check: a runner that reads version 1 still claims every other job, and never one with a file set.
 - [ ] 3.1 The source kind `cli`, `Spec.FileSet`, `Spec.Variables` and `StartRequest.ID`. Check: a start with a location and a file set answers `ErrInvalid`.
 - [ ] 3.2 SECURITY. The values of the variables are in the sealed blob only. Test: `TestVariablesNowhereElse` starts a job with a marker value and searches the job document, the stored plan display, the audit entries, the decision record, the server log and the plain bytes of the database and the blob store. Removal test: write the values to the spec, and it fails. Denial entry: none.
 - [ ] 3.3 SECURITY. The three session routes read the job from the claim. Test: `TestInputsOfAnotherJob`, with a lost claim and with the session of another job. Removal test: remove the check of the claim, and it fails. Denial entry test: the lost claim writes the entry that the other session routes write.

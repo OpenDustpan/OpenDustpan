@@ -866,6 +866,8 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 				Sweep:          sp.op.Key, // The operation key is the sweep ID
 				ServerURL:      h.serverURL,
 				Source:         nil,
+				FileSet:        nil,
+				Variables:      false,
 				Steps:          nil,
 				Plan:           nil,
 				GitCredentials: gitModeOf(sp.pool.GitCredentials),
@@ -898,7 +900,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		AssignmentVersion: runner.AssignmentVersion,
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
+			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil, FileSet: nil, Variables: false,
 			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,

@@ -2076,6 +2076,7 @@ const pkg/runner.EventRunnerDrained pkg/runner.Event = "runner-drained"
 const pkg/runner.EventRunnerJoined pkg/runner.Event = "runner-joined"
 const pkg/runner.EventRunnerRejoined pkg/runner.Event = "runner-rejoined"
 const pkg/runner.EventRunnerRetired pkg/runner.Event = "runner-retired"
+const pkg/runner.FileSetAssignmentVersion untyped int = 2
 const pkg/runner.GitCredentialsCustom pkg/runner.GitCredentialMode = "custom"
 const pkg/runner.GitCredentialsForge pkg/runner.GitCredentialMode = "forge"
 const pkg/runner.GitCredentialsNone pkg/runner.GitCredentialMode = "none"
@@ -2245,6 +2246,8 @@ const pkg/runner/protocol.PathProxyUpstreamCredential untyped string = "/runner/
 const pkg/runner/protocol.PathRotate untyped string = "/runner/v1/rotate"
 const pkg/runner/protocol.PathSession untyped string = "/runner/v1/session"
 const pkg/runner/protocol.PathSessionCredentials untyped string = "/runner/v1/session/credentials"
+const pkg/runner/protocol.PathSessionFilesManifest untyped string = "/runner/v1/session/files/manifest"
+const pkg/runner/protocol.PathSessionFilesTar untyped string = "/runner/v1/session/files/tar"
 const pkg/runner/protocol.PathSessionFinish untyped string = "/runner/v1/session/finish"
 const pkg/runner/protocol.PathSessionLog untyped string = "/runner/v1/session/steps/{step}/logs/{seq}"
 const pkg/runner/protocol.PathSessionPlanCommit untyped string = "/runner/v1/session/plan/commit"
@@ -2256,6 +2259,7 @@ const pkg/runner/protocol.PathSessionSourceObject untyped string = "/runner/v1/s
 const pkg/runner/protocol.PathSessionStepBegin untyped string = "/runner/v1/session/steps/{step}/begin"
 const pkg/runner/protocol.PathSessionStepEnd untyped string = "/runner/v1/session/steps/{step}/end"
 const pkg/runner/protocol.PathSessionSweepReport untyped string = "/runner/v1/session/sweep-report"
+const pkg/runner/protocol.PathSessionVariables untyped string = "/runner/v1/session/variables"
 const pkg/runner/protocol.Prefix untyped string = "/runner/v1"
 const pkg/runner/protocol.ReleaseReasonImagePullFailed untyped string = "image-pull-failed"
 const pkg/runner/protocol.ReleaseReasonLauncherExit untyped string = "launcher-exit"
@@ -7646,13 +7650,15 @@ type pkg/runner/client.Handler func(ctx context.Context, work pkg/runner/protoco
 type pkg/runner/client.KeyStore interface{Promote(ctx context.Context, key crypto/ed25519.PrivateKey) error; SaveNext(ctx context.Context, next crypto/ed25519.PrivateKey) error}
 type pkg/runner/client.Loop struct{}
 type pkg/runner/client.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/runner/client.Answer, error)}
-type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
+type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; FileSet *pkg/runner/protocol.FileSet "json:\"fileSet,omitempty\""; Variables bool "json:\"variables,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
 type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
+type pkg/runner/protocol.FileSet struct{Digest string "json:\"digest\""; ManifestSize int64 "json:\"manifestSize\""; TarSize int64 "json:\"tarSize\""; Limits pkg/runner/protocol.FileSetLimits "json:\"limits\""}
+type pkg/runner/protocol.FileSetLimits struct{Manifest int64 "json:\"manifest\""; Content int64 "json:\"content\""; File int64 "json:\"file\""; Entries int "json:\"entries\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""; ResourcesLeft *pkg/runner/protocol.ResourcesLeft "json:\"resourcesLeft,omitempty\""}
 type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
@@ -7675,6 +7681,8 @@ type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; 
 type pkg/runner/protocol.RenewResponse struct{ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease,omitempty\""; Canceled bool "json:\"canceled,omitempty\""; SessionOpen bool "json:\"sessionOpen,omitempty\""}
 type pkg/runner/protocol.ResourcesLeft struct{Count *int64 "json:\"count\""; State string "json:\"state\""}
 type pkg/runner/protocol.RotateRequest struct{PublicKey []byte "json:\"publicKey\""; NextProof []byte "json:\"nextProof\""}
+type pkg/runner/protocol.RunVariable struct{Name string "json:\"name\""; Value string "json:\"value\""}
+type pkg/runner/protocol.RunVariables struct{Variables []pkg/runner/protocol.RunVariable "json:\"variables\""}
 type pkg/runner/protocol.SessionRequest struct{HandoffToken string "json:\"handoffToken\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""; Release string "json:\"release\""; StepUser encoding/json.RawMessage "json:\"stepUser,omitempty\""}
 type pkg/runner/protocol.SessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; AssignmentVersion int "json:\"assignmentVersion\""; Assignment pkg/runner/protocol.Assignment "json:\"assignment\""}
 type pkg/runner/protocol.Source struct{Commit string "json:\"commit\""; ObjectFormat string "json:\"objectFormat\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Directory string "json:\"directory\""; Submodules []pkg/runner/protocol.Submodule "json:\"submodules,omitempty\""; LargeFiles []pkg/runner/protocol.LargeFile "json:\"largeFiles,omitempty\""}
