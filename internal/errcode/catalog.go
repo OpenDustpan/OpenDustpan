@@ -144,7 +144,6 @@ func areas() []func() []Spec {
 		viewSpecs,
 		workerSpecs,
 		workspaceSpecs,
-		workspaceDeleteSpecs,
 	}
 }
 

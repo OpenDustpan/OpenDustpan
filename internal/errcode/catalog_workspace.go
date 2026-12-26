@@ -43,7 +43,7 @@ const (
 
 // workspaceSpecs are the codes of the workspaces of the TFE-compatible API.
 func workspaceSpecs() []Spec {
-	return []Spec{
+	return append([]Spec{
 		{
 			Code:    WorkspaceAlreadyExists,
 			Meaning: "a workspace with the same name exists in the namespace",
@@ -109,7 +109,7 @@ func workspaceSpecs() []Spec {
 			Meaning: "the write needs an override that the workspace, its namespace or the permissions of the caller do not allow",
 			Args:    nil,
 		},
-	}
+	}, workspaceDeleteSpecs()...)
 }
 
 // workspaceDeleteSpecs are the codes of the guard of a workspace delete.
