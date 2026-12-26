@@ -285,11 +285,12 @@ func readProxyRecords(number string, body []byte) (proxyBatch, *recordsRefusalEr
 }
 
 // readProxyMark checks the end mark of req, a request with the number seq.
-func readProxyMark(seq int, req *protocol.ProxyRecordsRequest, ignored int) (proxyBatch, *recordsRefusalError) {
+func readProxyMark(seq int, req *recordsBody, ignored int) (proxyBatch, *recordsRefusalError) {
 	var none proxyBatch
 
-	if len(req.Records) != 0 {
-		return none, invalidRecords(recordsRefusedMark, "an end mark has no proxy records")
+	// An absent list can be a list under a misspelled name, so its records would be lost.
+	if req.Records == nil || len(req.Records) != 0 {
+		return none, invalidRecords(recordsRefusedMark, "an end mark needs an empty list of proxy records")
 	}
 
 	// A missing or misspelled number must not read as 0, which says that the records
@@ -308,7 +309,8 @@ func readProxyMark(seq int, req *protocol.ProxyRecordsRequest, ignored int) (pro
 
 // recordsBody is protocol.ProxyRecordsRequest as the server reads it.
 type recordsBody struct {
-	Records []recordBody `json:"records"`
+	Records []recordBody               `json:"records"`
+	Last    *protocol.ProxyRecordsLast `json:"last"`
 }
 
 // recordBody is protocol.ProxyRecord as the server reads it. The server ignores a field that

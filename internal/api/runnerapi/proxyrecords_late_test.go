@@ -132,9 +132,13 @@ func TestProxyRecordsHostileMarks(t *testing.T) {
 		"with records": {
 			"0", []byte(`{"records":[` + goodRecord + `],"last":{"missing":0}}`), "end-mark",
 		},
-		"negative":             {"0", lastOf("-1"), "log-refused"},
-		"not a number":         {"0", lastOf(`"` + marker + `"`), "body-decode"},
-		"above 64 bits":        {"0", lastOf("99999999999999999999"), "body-decode"},
+		"negative":      {"0", lastOf("-1"), "log-refused"},
+		"not a number":  {"0", lastOf(`"` + marker + `"`), "body-decode"},
+		"above 64 bits": {"0", lastOf("99999999999999999999"), "body-decode"},
+		"records under another name": {
+			"0", []byte(`{"recordz":[` + goodRecord + `],"last":{"missing":0}}`), "end-mark",
+		},
+		"null records":         {"0", []byte(`{"records":null,"last":{"missing":0}}`), "end-mark"},
 		"no number":            {"0", []byte(`{"records":[],"last":{}}`), "end-mark"},
 		"null number":          {"0", lastOf("null"), "end-mark"},
 		"a misspelled number":  {"0", []byte(`{"records":[],"last":{"missed":3}}`), "end-mark"},
@@ -160,4 +164,24 @@ func TestProxyRecordsHostileMarks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestProxyMarkDropsUnknownFields checks an end mark with a field of a later release: the
+// server stores the mark without the field.
+func TestProxyMarkDropsUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	p := newRecordsEnv(t)
+	proxy, _ := p.openProxy()
+
+	status, body := proxy.do(recordsCall(proxy, "0", lastOf(`3,"`+marker+`":"`+marker+`"`)))
+	if status != http.StatusNoContent {
+		t.Fatalf("answer = %d %s, want 204", status, body)
+	}
+
+	if want := []job.ProxyLogMark{{Batches: 0, Missing: 3}}; !slices.Equal(p.jobs.marks, want) {
+		t.Errorf("marks = %+v, want %+v", p.jobs.marks, want)
+	}
+
+	checkUnknownFieldLog(t, p)
 }

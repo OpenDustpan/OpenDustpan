@@ -887,6 +887,8 @@ refusal of each window and counts the others in the next entry.
 | `record-invalid` | the batch has no record or more than 1,000, or a field of a record is missing or not valid | `invalid` |
 | `log-cap` | the batch passes a limit of the proxy log | `invalid` |
 | `out-of-order` | the batch is not the next one | `invalid` |
+| `end-mark` | an end mark has records, has no empty list of records, or has no number of missing records | `invalid` |
+| `late` | the time after the end of the phase passed, or a request of the batch started after that end | `claim-lost` or `request-after-end` |
 | `hash-mismatch` | a stored batch with the same number has other records | `conflict` |
 | `log-refused` | the proxy log of the session does not take the batch, for example because it belongs to another session | `invalid` |
 
