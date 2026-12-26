@@ -336,10 +336,17 @@ The body has three fields:
 | `duration` | The life of the session, for example `"90m"`. Empty means 2 hours. From 1 minute to 12 hours. |
 
 A later import wins over an earlier one: a map merges key by key, a list or
-a scalar replaces, and a `null` deletes. A value that is `$final` in an
-import cannot change: the open answers 422. An expression reads `values`
-only: any other name answers 422. A profile with a provider block answers
-422, because no provider runs yet.
+a scalar replaces, and a `null` deletes. A `null` for a part of a map that an
+expression computed answers 400: set `null` for the whole map. A value that is
+`$final` in an import cannot change: the open answers 422. An expression reads
+`values` only: any other name answers 422. A profile with a provider block
+answers 422, because no provider runs yet.
+
+An import with `@<tag>` or `@<number>`, or with `at` in a map, reads that
+revision. An import with no revision reads the newest one. A revision that
+does not exist answers 404, and a retracted one answers 400. An import with
+`merge: false` is not supported yet: the save answers 400, and so does the open
+of a revision that an earlier build stored.
 
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
