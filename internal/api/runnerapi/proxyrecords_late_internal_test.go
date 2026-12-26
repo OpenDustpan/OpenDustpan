@@ -218,8 +218,14 @@ func TestLatePhaseOfARestoredJob(t *testing.T) {
 		h.namespaces = service
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 
-		if _, _, err = h.recordsPhase(r, c); !errors.Is(err, tt.want) || !errors.Is(err, runner.ErrClaimLost) {
+		_, late, err := h.recordsPhase(r, c)
+		if !errors.Is(err, tt.want) || !errors.Is(err, runner.ErrClaimLost) {
 			t.Errorf("%s: recordsPhase = %v, want %v and a lost claim", name, err, tt.want)
+		}
+
+		// The late lookup refuses too, so only the mark shows which check did.
+		if late != tt.late {
+			t.Errorf("%s: late %t, want %t", name, late, tt.late)
 		}
 	}
 }
