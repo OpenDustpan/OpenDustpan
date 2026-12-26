@@ -186,15 +186,13 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
-	wsID, unit, fence := target.id, target.unit, target.fence
-
 	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
 	}
 
-	h.noteIgnored(ctx, slog.String("workspace", string(wsID)), ignored)
+	h.noteIgnored(ctx, slog.String("workspace", string(target.id)), ignored)
 
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
@@ -212,7 +210,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	claim, err := h.claims.Register(ctx, &workspace.RegisterClaimRequest{
-		WorkspaceID: wsID,
+		WorkspaceID: target.id,
 		Base:        workspace.StateVersionID(req.Base),
 		Addresses:   req.Addresses,
 		Replace:     req.Replace,
@@ -220,10 +218,10 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		JobID:       req.JobID,
 		Trigger:     req.Trigger,
 		ViaJobToken: caller.viaJobToken(),
-		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
-	}, fence)
+		Audit:       h.claimEntry(r, target.fence.Namespace, caller.principal, target.unit),
+	}, target.fence)
 	if err != nil {
-		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, fence))
+		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, target.fence))
 
 		return
 	}
