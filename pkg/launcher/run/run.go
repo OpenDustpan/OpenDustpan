@@ -515,6 +515,12 @@ func (r *phaseRun) prepareDirs() error {
 			return fmt.Errorf("create %s: %w", filepath.Base(dir), err)
 		}
 
+		// A step of an earlier launcher on this work directory can leave a link, and
+		// the files would then go to its target.
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory: delete it", errWorkDir, filepath.Base(dir))
+		}
+
 		if err := os.Chmod(dir, launcher.ModeDir); err != nil {
 			return fmt.Errorf("set the mode of %s: %w", filepath.Base(dir), err)
 		}
@@ -678,6 +684,11 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 	case v > runner.AssignmentVersion:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
 			v, runner.AssignmentVersion), launcher.ExitOK
+	case !knownPhase(job.PhaseKind(a.Phase)):
+		// Defense in depth: the server knows the kind of each phase; this check stays so
+		// that a phase of another release, which could change resources, passes none of
+		// the checks below.
+		return "this launcher release does not know the kind of the phase", launcher.ExitOK
 	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
 		// Defense in depth: the server refuses such a job before a runner claims it; this
 		// check stays so that a server with a fault cannot start a change with no code.
@@ -688,6 +699,16 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "the assignment has no step", launcher.ExitOK
 	default:
 		return "", launcher.ExitOK
+	}
+}
+
+// knownPhase reports whether this release knows the kind k.
+func knownPhase(k job.PhaseKind) bool {
+	switch k {
+	case job.PhasePlan, job.PhaseApply, job.PhaseDeliver:
+		return true
+	default:
+		return false
 	}
 }
 
