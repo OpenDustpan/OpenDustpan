@@ -8,7 +8,7 @@ the change, and one path of the job ends it. So an end that nobody thought of le
 | Event | Transaction | Effect on the row |
 | --- | --- | --- |
 | The begin record of a step that changes resources | the write of the record (`BeginStep`) | insert, one row for each job and phase |
-| A signed success of the phase, in time, with no `leaseLost`, when each changing step that began ended by itself | the end of the phase (`effects`) | set `ended_at`, with the end `confirmed` |
+| A signed success of the phase, in time, with no `leaseLost`, when each changing step that began ended by itself and `opened_at` is not set | the end of the phase (`effects`) | set `ended_at`, with the end `confirmed` |
 | A signed failure, in time, under the same condition | the same | the same |
 | A second changing step of the phase | the write of the record | the row stays, and `opened_at` is never cleared |
 | Each other end: `leaseLost`, release, takeover, reconcile, the end of a canceled phase | the same, when the path passes there | set `opened_at` and the reason |
@@ -20,6 +20,9 @@ installation never saw. A purge of the unit deletes its rows, so a backup from b
 released hold back. That is the strict side, and the docs page says it.
 
 A step ended by itself when its end record has an exit code that is not -1 and not 129 to 159.
+
+A row with `opened_at` never gets the end `confirmed`. After a restore, the lease from before it can still be
+live, and a result over the old state must not end the hold.
 
 The request of a cancel does not open the hold. The phase can still end with a signed success.
 
@@ -93,6 +96,10 @@ before it passes.
 - For a stack, it ends the update that the job left as running, and invalidates its lease.
 - While another holder has a state lock or a live apply claim, the release answers 409 and names that holder.
   A new lineage would refuse the last upload of that holder, and its state would be lost.
+- A crashed run of another person can leave its state lock on a held unit. Then the force-unlock of the
+  TFE-compatible API with a reason removes that lock as it does today, and the hold stays. The person releases
+  the hold after it. The text of `change-hold.in-use` names this command. A live claim needs no such way out:
+  it ends with its lease or its job.
 - `tofu force-unlock` sends no reason. On a unit with an open hold it answers 409 and names the command
   of the release. The force-unlock route of the TFE-compatible API with a reason does the same as the
   release route. The HTTP backend has no field for a reason, so it always gets the 409.

@@ -131,6 +131,16 @@ The server SHALL release a change hold only for a person with `unit:write-forced
 - **WHEN** another apply has a live claim or a state lock on the held unit
 - **THEN** the server refuses the release with 409, names that holder and changes nothing
 
+#### Scenario: Old lock of another holder
+
+- **WHEN** a held unit has the state lock of another holder, and a person with `unit:write-forced` sends the force-unlock with a reason
+- **THEN** that lock is gone, the hold stays, and the person can release the hold next
+
+#### Scenario: Result after a restore
+
+- **WHEN** a restore opened the hold, and the signed success of the old job arrives while its lease is live
+- **THEN** the hold stays open
+
 #### Scenario: Unlock of a tool
 
 - **WHEN** a person runs `tofu force-unlock` or `pulumi cancel` on a held unit

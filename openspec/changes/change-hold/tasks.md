@@ -2,11 +2,11 @@
 
 - [x] 0.1 Get the answers to the open questions of `proposal.md`, and write them there.
 - [x] 0.3 Write ADR 474 with the scope, the restore and the release route, each with the tag "(lead)". Check: `make adr-index` and `make docs-lint` pass.
-- [ ] 0.2 Get an independent security review of `design.md`, with the table of the write paths compared with the code.
+- [x] 0.2 Get an independent security review of `design.md`, with the table of the write paths compared with the code.
 
 ## 1. Store and domain
 
-- [ ] 1.1 SECURITY. Add the table and the port, with a conformance suite: insert at the recorded start, one row for each job and phase, an end at a signed result, open at each other end. Check: a test for each way that a job can end, on both stores, and one for a job whose lease ended with no other event.
+- [ ] 1.1 SECURITY. Add the table and the port, with a conformance suite: insert at the recorded start, one row for each job and phase, an end at a signed result only while the row is not open, open at each other end. Check: a test for each way that a job can end, on both stores, and one for a job whose lease ended with no other event.
 - [ ] 1.2 SECURITY. Add the function that says if a row blocks, with hostile cases: missing job, damaged row, claim ended before the job, clock at the end of the lease, a live job that holds only a claim. Check: each guard has a test that fails without it.
 - [ ] 1.3 SECURITY. Refuse on each path of the table in `design.md`. Check: one table test for all paths and both stores, the test of the list of routes, and a race of a new lock and the opening of a hold.
 - [ ] 1.4 Concurrent applies: a runner job and a claim of the local wrapper, because the index `jobs_one_change` allows one changing job for each unit. Check: the wrapper claim that was live before the hold saves its state, and a new claim is refused.
@@ -18,7 +18,7 @@
 
 ## 2. Release and report
 
-- [ ] 2.0 SECURITY. Write a version with a new lineage at a release when no state lock exists, and refuse the release while another holder has a lock or a live claim. Check: both cases on both stores, and an old state file after the release.
+- [ ] 2.0 SECURITY. Write a version with a new lineage at a release when no state lock exists, and refuse the release while another holder has a lock or a live claim. Check: both cases on both stores, an old state file after the release, and an old state lock of another holder, which the force-unlock with a reason removes while the hold stays.
 - [ ] 2.1 SECURITY. Add the release route, the service and the CLI command. Check: a hostile table for each layer, and a denied audit entry for each refusal.
 - [ ] 2.2 SECURITY. Refuse the force-unlock without a reason and the cancel of a Pulumi update on a held unit. Check: the real CLIs show the command of the release.
 - [ ] 2.3 Add the fields of the job document and the unit document, the wait reason and the notification. Check: each opening gives one event and one audit entry.
