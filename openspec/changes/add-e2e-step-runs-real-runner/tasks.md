@@ -5,14 +5,14 @@
 ## 1. Failing e2e tests first
 
 - [x] 1.1 Check the operator lists on SQLite and PostgreSQL in `e2e/runner_real_test.go`. `TestRunnerE2EPoolJoinTokenList` uses the token of the bootstrap administrator to list pools at `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` and to list `/{pool}/join-tokens` and `/{pool}/runners` under that path. It checks scope, token redaction and membership before and after a signed `POST /runner/v1/join` with a join token. A wrong pool returns 400 and reuse returns 401. Neither refusal changes the listed tokens or membership.
-- [ ] 1.1a List the operator and join routes in `ServedRoutes` in `e2e/coverage.go`. The current inventory omits them.
+- [x] 1.1a #5692 added the routes to `e2e.ServedRoutes` through `e2e/coverage_runner.go`. `TestServedRoutesIncludeRunnerManagementAndJoin` checks that each of the 11 management routes and `POST /runner/v1/join` occurs once and has an allowlist entry. It rejects all other routes under `/runner/v1/` in this inventory.
 - [ ] 1.2 Start with a failing e2e test `TestRunnerE2EPlanApplyCancelDrainRetire` in `e2e/runner_real_flow_test.go`. Poll and claim work with a runner key under `/runner/v1`. Use an access token to POST to `/api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain` and its sibling `retire`. Test drain during a plan separately from retirement during a claim.
 
 ## 2. Wiring and routes
 
 - [x] 2.1 Check the access token routes through the management handler in `internal/api/runnerapi/flow_test.go`. The declarations are in `internal/api/runnerpools/routes.go`. The paths start with `/api/dustpan/v1/namespaces/{namespace}`. Check read and manage actions on that namespace, refusals and stored effects. With the same Idempotency-Key, POST to `runner-pools` twice with the same name returns 201 then 409. POST to `runners/{runner}/retire` twice returns 204 twice with one retirement. The create route reports no replay. The retire route reports a replay for a repeated key (task 2.1a).
 - [ ] 2.1a (Open: the e2e step.) The drain and retire routes take Idempotency-Key and replay the first answer, with tests in internal/api/runnerapi/flow_test.go and pkg/runner/runnertest/completion.go. An e2e step that repeats a drain and a retire with one key is not built. The step checks the stored answer, `Idempotent-Replayed: true` and a fresh authorization check under ADR 210 decision 6.
-- [ ] 2.2 Verify the moved management paths in `internal/api/runnerpools/routes.go` against prefix lists, `e2e.ServedRoutes` and `TestRunnerManagementInMaintenanceMode`. Keep the protocol under `/runner/v1`. Change no path.
+- [x] 2.2 Verified the paths in `internal/api/runnerpools/routes.go` against `runnerAPIPrefix`, `internal/reducingroute` and `e2e.ServedRoutes`. Management stays under `/api/dustpan/v1/namespaces/{namespace}`. On SQLite, `TestRunnerManagementInMaintenanceMode` returned 204 for POST retire and revoke, and 503 for the other nine management calls. A malformed `POST /runner/v1/join` returned 503 with the runner protocol code `unavailable`. No path changed.
 
 ## 3. Side effects (computed from main)
 
