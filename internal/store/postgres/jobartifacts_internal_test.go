@@ -322,6 +322,10 @@ SELECT 'jlv-1', n.id, 'job-1', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
 				t.Fatalf("check of the namespaces = %v, want ErrCorrupt", err)
 			}
 
+			if !strings.Contains(err.Error(), "-1") {
+				t.Fatalf("check of the namespaces = %v, want the ID of the row", err)
+			}
+
 			insertJobRow(t, s, `{}`)
 
 			err = checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s))
@@ -454,6 +458,29 @@ func TestPgIdentQuotes(t *testing.T) {
 		if got := pgIdent(tc.in); got != tc.want {
 			t.Errorf("pgIdent(%q) = %s, want %s", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestCheckStagedPlansRefusesAMissingNamespace proves that the check of the plans refuses
+// a valid plan of a namespace that the backup does not hold, without the checks before it.
+func TestCheckStagedPlansRefusesAMissingNamespace(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	seedItemKey(t, s)
+	for _, stmt := range []string{
+		`ALTER TABLE job_plans DROP CONSTRAINT job_plans_namespace_id_fkey`,
+		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+VALUES ('pln-1', 'ns-gone', 'job-1', '` + planBodyJSON("pln-1", `[]`) + `', 1, 0)`,
+	} {
+		if _, execErr := s.pool.Exec(t.Context(), stmt); execErr != nil {
+			t.Fatalf("%s: %v", stmt, execErr)
+		}
+	}
+
+	err := checkStagedPlans(t.Context(), s.pool, currentSchema(t, s))
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("check = %v, want ErrCorrupt for the namespace", err)
 	}
 }
 

@@ -342,6 +342,10 @@ SELECT 'jlv-1', n.id, 'job-1', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
 				t.Fatalf("check of the namespaces = %v, want ErrCorrupt", err)
 			}
 
+			if !strings.Contains(err.Error(), "-1") {
+				t.Fatalf("check of the namespaces = %v, want the ID of the row", err)
+			}
+
 			insertJobRow(t, s, `{}`)
 
 			err = checkStagedJobArtifacts(t.Context(), s.conn)
@@ -400,6 +404,22 @@ VALUES ('jlv-1', 0, 'ns-gone', 'x', 1, 0)`,
 				t.Fatalf("check = %v, want ErrCorrupt", err)
 			}
 		})
+	}
+}
+
+// TestCheckStagedPlansRefusesAMissingNamespace proves that the check of the plans refuses
+// a valid plan of a namespace that the backup does not hold, without the checks before it.
+func TestCheckStagedPlansRefusesAMissingNamespace(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	seedItemKey(t, s)
+	execWithoutKeys(t, s, `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+VALUES ('pln-1', 'ns-gone', 'job-1', '`+planBodyJSON("pln-1", `[]`)+`', 1, 0)`)
+
+	err := checkStagedPlans(t.Context(), s.conn)
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("check = %v, want ErrCorrupt for the namespace", err)
 	}
 }
 

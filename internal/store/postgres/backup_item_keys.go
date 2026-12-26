@@ -159,6 +159,16 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 		return err
 	}
 
+	return checkStagedPlans(ctx, pool, staging)
+}
+
+// checkStagedPlans checks that each plan of a staged backup names a namespace that the
+// backup holds, and that its body is the plan of its row. It returns backup.ErrCorrupt.
+func checkStagedPlans(ctx context.Context, pool pgQuerier, staging string) error {
+	if err := checkStagingIdent(staging); err != nil {
+		return err
+	}
+
 	query := "SELECT p.id, n.id, p.body, p.expires_at_ms FROM " + stagingTable(
 		staging,
 		"job_plans",
@@ -206,18 +216,20 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 // also of a job proxy, has its job in its own namespace. It returns backup.ErrCorrupt.
 //
 // No foreign key covers this. The server never deletes a job, and an export reads all
-// tables in one snapshot, so a healthy backup holds no such row. The retention reads an item together with its job in
-// one
-// namespace, so it would keep such a row with no trace.
+// tables in one snapshot, so a healthy backup holds no such row. The retention reads an
+// item together with its job in one namespace, so it would keep such a row with no trace.
 func checkStagedJobNamespaces(ctx context.Context, pool pgQuerier, staging string) error {
 	if err := checkStagingIdent(staging); err != nil {
 		return err
 	}
 
 	for _, table := range []string{jobLogsTable, "job_plans"} {
-		var strays int64
+		var (
+			strays int64
+			first  string
+		)
 
-		query := "SELECT COUNT(*) FROM " + stagingTable(
+		query := "SELECT COUNT(*), COALESCE(MIN(t.id), '') FROM " + stagingTable(
 			staging,
 			table,
 		) + " AS t LEFT JOIN " + stagingTable(
@@ -225,13 +237,13 @@ func checkStagedJobNamespaces(ctx context.Context, pool pgQuerier, staging strin
 			"jobs",
 		) +
 			" AS j ON j.id = t.job_id WHERE j.id IS NULL OR j.namespace_id <> t.namespace_id"
-		if err := statementOf(query).queryRow(ctx, pool).Scan(&strays); err != nil {
+		if err := statementOf(query).queryRow(ctx, pool).Scan(&strays, &first); err != nil {
 			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
 		}
 
 		if strays > 0 {
-			return fmt.Errorf("staged %s has %d rows with no job in their namespace: %w",
-				table, strays, backup.ErrCorrupt)
+			return fmt.Errorf("staged %s has %d rows with no job in their namespace, the first is %q: %w",
+				table, strays, first, backup.ErrCorrupt)
 		}
 	}
 

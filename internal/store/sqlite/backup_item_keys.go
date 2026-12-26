@@ -182,22 +182,24 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 // also of a job proxy, has its job in its own namespace. It returns backup.ErrCorrupt.
 //
 // No foreign key covers this. The server never deletes a job, and an export reads all
-// tables in one snapshot, so a healthy backup holds no such row. The retention reads an item together with its job in
-// one
-// namespace, so it would keep such a row with no trace.
+// tables in one snapshot, so a healthy backup holds no such row. The retention reads an
+// item together with its job in one namespace, so it would keep such a row with no trace.
 func checkStagedJobNamespaces(ctx context.Context, conn *sql.DB) error {
 	for _, table := range []string{jobLogsTable, "job_plans"} {
-		var strays int64
+		var (
+			strays int64
+			first  string
+		)
 
-		query := "SELECT COUNT(*) FROM " + table + " AS t LEFT JOIN jobs AS j ON j.id = t.job_id " +
+		query := "SELECT COUNT(*), COALESCE(MIN(t.id), '') FROM " + table + " AS t LEFT JOIN jobs AS j ON j.id = t.job_id " +
 			"WHERE j.id IS NULL OR j.namespace_id <> t.namespace_id"
-		if err := statementOf(query).queryRow(ctx, conn).Scan(&strays); err != nil {
+		if err := statementOf(query).queryRow(ctx, conn).Scan(&strays, &first); err != nil {
 			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
 		}
 
 		if strays > 0 {
-			return fmt.Errorf("staged %s has %d rows with no job in their namespace: %w",
-				table, strays, backup.ErrCorrupt)
+			return fmt.Errorf("staged %s has %d rows with no job in their namespace, the first is %q: %w",
+				table, strays, first, backup.ErrCorrupt)
 		}
 	}
 
