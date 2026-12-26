@@ -253,6 +253,17 @@ func loadPortableTable(
 	return flush()
 }
 
+// rollBackLoad rolls tx back and returns cause, the error that stopped the
+// load. When the rollback fails too, the text says so. The kind of the error
+// stays the kind of cause, and the text holds no driver error.
+func rollBackLoad(tx interface{ Rollback() error }, cause error) error {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return fmt.Errorf("%w; the rollback of the load failed too", cause)
+	}
+
+	return cause
+}
+
 // insertBatch inserts the rows in one transaction, as one multi-row INSERT.
 func insertBatch(ctx context.Context, conn *sql.DB, table backup.PortableTable, rows [][]any) error {
 	tx, err := conn.BeginTx(ctx, nil)
@@ -260,14 +271,8 @@ func insertBatch(ctx context.Context, conn *sql.DB, table backup.PortableTable, 
 		return fmt.Errorf("begin load of table %q: %w", table.Table, backup.ErrExportRead)
 	}
 
-	defer func() {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
-			_ = rollbackErr
-		}
-	}()
-
 	if _, err := statementOf(insertSQL(table, len(rows))).exec(ctx, tx, flatten(rows)...); err != nil {
-		return fmt.Errorf("load rows of table %q: %w", table.Table, backup.ErrCorrupt)
+		return rollBackLoad(tx, fmt.Errorf("load rows of table %q: %w", table.Table, backup.ErrCorrupt))
 	}
 
 	if err := tx.Commit(); err != nil {

@@ -29,6 +29,9 @@ const (
 	// GateRuleFailed is a request that a gate or an access limit refused
 	// because it failed to evaluate.
 	GateRuleFailed = "gate.rule-failed"
+	// SessionEndedByTime is a request with the cookie of a session that ended
+	// only because of its idle limit or its maximum length.
+	SessionEndedByTime = "session.ended-by-time"
 	// SessionCSRF is a request with the session cookie and a missing or wrong
 	// CSRF header.
 	SessionCSRF = "session.csrf"
@@ -59,6 +62,16 @@ func (refusal) Unwrap() error { return identity.ErrDenied }
 // other error that wraps identity.ErrDenied gets access.denied, so check each
 // new one.
 func Refusal(code, reason string) error { return refusal{code: code, reason: reason} }
+
+// Unauthenticated returns the code of the 401 for err: SessionEndedByTime for
+// a console session that ended only by time, else AuthUnauthenticated.
+func Unauthenticated(err error) string {
+	if errors.Is(err, sessionauth.ErrEndedByTime) {
+		return SessionEndedByTime
+	}
+
+	return AuthUnauthenticated
+}
 
 // Forbidden returns the code of a 403 that err causes, or "" when err is none
 // of these causes. It never returns "" for an error that wraps

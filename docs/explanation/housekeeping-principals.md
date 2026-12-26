@@ -40,7 +40,7 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:name-lock-prune` | Deletes old counts of failed sign-ins by name. | `housekeeping-name-lock-prune` | none | Each hour. |
 | `housekeeping:profile-purge` | Purges the deleted profiles whose recovery window ended. | none | `housekeeping-profile-purge` | Each hour. |
 | `housekeeping:saved-view-cleanup` | Deletes the saved views of a deleted owner. | none | `housekeeping-saved-view-cleanup` | Not scheduled in this version. |
-| `housekeeping:temp-admin-expiry` | Ends the temporary administrators whose period ended. | `housekeeping-temp-admin-expiry` | none | Each hour, and at the first use of an ended record. |
+| `housekeeping:temp-admin-expiry` | Ends the temporary administrators whose period ended. Warns before the last site administrator expires. | `housekeeping-temp-admin-expiry` | none | Each hour, and at the first use of an ended record. The warning: each 5 minutes. |
 | `housekeeping:token-sweep` | Disables inactive access tokens and accounts under the token policy. | `housekeeping-token-sweep` | none | Each hour. |
 | `housekeeping:write-back-cleanup` | Closes the review request and deletes the branch of a write-back job that ended without success. | none | `housekeeping-write-back-cleanup` | After the end of such a job. |
 
@@ -80,7 +80,8 @@ Some tasks protect access. When you stop them, expired access stays in the recor
   used.
 - Without `housekeeping:temp-admin-expiry`, the records of ended temporary
   administrators stay. A temporary administrator whose period ended still
-  cannot sign in.
+  cannot sign in. The server also gives no warning before the last site
+  administrator expires.
 - Without `housekeeping:grant-expiry`, expired grants stay in the list. The
   server does not honor an expired grant.
 
