@@ -40,7 +40,7 @@ func gated() []errcodetest.Adapter {
 			},
 			// OpenTofu fixes the plain text errors of the HTTP backend. The
 			// runner protocol has its own codes and its own versions.
-			Skip: []string{"writeMaintenanceHTTPBackend", "writeMaintenanceRunner"},
+			Skip: []string{"writeMaintenanceHTTPBackend", "writeMaintenanceRunner", "writeUnreadableHTTPBackend"},
 		},
 		api("inventory", nil, nil),
 		api("issuer", nil, nil),

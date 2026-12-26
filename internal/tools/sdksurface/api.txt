@@ -123,6 +123,7 @@ const pkg/accesstoken.SweepSubject untyped string = "@server"
 const pkg/accesstoken.WarningImminent pkg/accesstoken.ExpiryWarning = "imminent"
 const pkg/accesstoken.WarningNone pkg/accesstoken.ExpiryWarning = "none"
 const pkg/accesstoken.WarningSoon pkg/accesstoken.ExpiryWarning = "soon"
+const pkg/audit.ActionChangeScheduleInterval untyped string = "server:change-schedule-interval"
 const pkg/audit.ActionEndChain untyped string = "server:end-audit-chain"
 const pkg/audit.ActionSetChain untyped string = "server:set-audit-chain"
 const pkg/audit.ActionStartChain untyped string = "server:start-audit-chain"
@@ -166,6 +167,7 @@ const pkg/audit.MaxChangeValueLen untyped int = 1048576
 const pkg/audit.MaxChanges untyped int = 256
 const pkg/audit.MaxCheckpointCopies untyped int = 16
 const pkg/audit.MaxEntryObjectIDLen untyped int = 512
+const pkg/audit.MaxFieldLen untyped int = 1048576
 const pkg/audit.MaxJobIDLen untyped int = 128
 const pkg/audit.MaxNewCheckpoints untyped int = 256
 const pkg/audit.MaxObjectIDLen untyped int = 128
@@ -196,6 +198,11 @@ const pkg/backup.ActionDroppedTOTPAttempts untyped string = "restore:drop-totp-a
 const pkg/backup.ActionEndedSessions untyped string = "restore:end-sessions"
 const pkg/backup.ActionEndedTOTPDisable untyped string = "restore:end-totp-disable"
 const pkg/backup.ActionEndedTOTPLocks untyped string = "restore:end-totp-locks"
+const pkg/backup.ActionKeptJoinTokenEnded untyped string = "restore:keep-join-token-ended"
+const pkg/backup.ActionKeptRunnerDraining untyped string = "restore:keep-runner-draining"
+const pkg/backup.ActionKeptRunnerKey untyped string = "restore:keep-runner-key"
+const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-retired"
+const pkg/backup.ActionKeptRunnersActive untyped string = "restore:keep-runners-active"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"
@@ -386,6 +393,7 @@ const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "de
 const pkg/backup.WarnDevBackupWouldRemove pkg/backup.RestoreWarningCode = "dev-backup-would-remove"
 const pkg/backup.WarnMissingLiveBlobs pkg/backup.RestoreWarningCode = "missing-live-blobs"
 const pkg/backup.WarnProductionBackupIntoDev pkg/backup.RestoreWarningCode = "production-backup-into-dev"
+const pkg/backup.WarnRunnersActive pkg/backup.RestoreWarningCode = "restored-runners-active"
 const pkg/backup/blobguard.Backup pkg/backup/blobguard.Kind = "backup"
 const pkg/backup/blobguard.LeaseTTL time.Duration = 60000000000
 const pkg/backup/blobguard.Restore pkg/backup/blobguard.Kind = "restore"
@@ -2973,6 +2981,8 @@ func (*pkg/gate.Service).Evaluate(ctx context.Context, c pkg/gate.Change) (pkg/g
 func (*pkg/gate.Service).GuardJobWrite(ctx context.Context, w pkg/gate.StateWrite) error
 func (*pkg/gate.Service).GuardStateWrite(ctx context.Context, w pkg/gate.StateWrite) (pkg/gate.Decision, error)
 func (*pkg/gate.UnitRef).UnmarshalText(text []byte) error
+func (*pkg/gate.UnrecordedRefusalError).Error() string
+func (*pkg/gate.UnrecordedRefusalError).Unwrap() error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
 func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text string) error
 func (*pkg/gate/cedargo.Engine).Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error)
@@ -3757,6 +3767,7 @@ func (pkg/backup.Record).RequireSucceeded() error
 func (pkg/backup.RestoreID).String() string
 func (pkg/backup.RestoreRecord).Warnings() []pkg/backup.RestoreWarning
 func (pkg/backup.RestoreState).String() string
+func (pkg/backup.RunnerChanges).Empty() bool
 func (pkg/backup.StagingArea).String() string
 func (pkg/backup/blobguard.WaitCounter).Count(err error)
 func (pkg/backup/blobguard.Work).String() string
@@ -3833,6 +3844,7 @@ func (pkg/durable.ClaimRequest).WithLabels(labels map[string]string) pkg/durable
 func (pkg/durable.Operation).Step(name string) (pkg/durable.StepRecord, bool)
 func (pkg/durable.Schedule).Wait() time.Duration
 func (pkg/durable.ScheduleSpec).Validate() error
+func (pkg/durable.ScheduleSpec).ValidateEnsure(by string) error
 func (pkg/durable.StartClaim).Validate() error
 func (pkg/durable.StartRequest).Labels() map[string]string
 func (pkg/durable.StartRequest).Validate() error
@@ -4478,7 +4490,9 @@ func pkg/accesstoken.WarningFor(expiresAt time.Time, now time.Time) pkg/accessto
 func pkg/accesstoken.WithTokenAddress(ctx context.Context, addr net/netip.Addr, enabled bool) context.Context
 func pkg/accesstoken/accesstokentest.AllowFixture(context.Context, pkg/access.ReachReads) error
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
+func pkg/audit.ApproveWait(rec pkg/audit.ChainRecord, started pkg/audit.ChainChange, at time.Time) (pkg/audit.ChainRecord, error)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
+func pkg/audit.ChangeOf(rec pkg/audit.ChainRecord) pkg/audit.ChainChange
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
 func pkg/audit.CheckObjectID(id string) error
 func pkg/audit.CheckScopes(ctx context.Context, store pkg/audit.Store, scopes []pkg/namespace.Name) (int, error)
@@ -4497,7 +4511,7 @@ func pkg/audit.LogAgrees(ctx context.Context, store pkg/audit.ChainStore, scopes
 func pkg/audit.MarkerDone(last *pkg/audit.Entry, state pkg/audit.ChainState) bool
 func pkg/audit.MarshalCheckpoint(c pkg/audit.Checkpoint) ([]byte, error)
 func pkg/audit.MarshalEpoch(e pkg/audit.EpochRecord) ([]byte, error)
-func pkg/audit.MigrateChain(ctx context.Context, store pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange) error
+func pkg/audit.MigrateChain(ctx context.Context, store pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange, started pkg/audit.ChainChange) error
 func pkg/audit.NewAttempt() (string, error)
 func pkg/audit.NewChainWalk(scope pkg/audit.ChainScope) *pkg/audit.ChainWalk
 func pkg/audit.NewCheckpoints(cfg pkg/audit.CheckpointsConfig) *pkg/audit.Checkpoints
@@ -4509,22 +4523,27 @@ func pkg/audit.OverrideChanges(from pkg/namespace.Overrides, to pkg/namespace.Ov
 func pkg/audit.ParseChainSetting(raw string) (pkg/audit.ChainSetting, error)
 func pkg/audit.ParseVerifyKey(raw string) (crypto/ed25519.PublicKey, error)
 func pkg/audit.RestoredChainRecord(lastSet *pkg/audit.Entry) pkg/audit.ChainRecord
+func pkg/audit.ScheduleIntervalEntry(ensured pkg/durable.EnsuredSchedule, by string) pkg/audit.Entry
 func pkg/audit.ServerFence() pkg/namespace.Fence
 func pkg/audit.SinkLeaseKey(sink string) string
 func pkg/audit.StartChanges(d *pkg/audit.Digest) []pkg/audit.Change
 func pkg/audit.ToRecord(e pkg/audit.Entry) pkg/logsink.Record
 func pkg/audit.UnmarshalCheckpoint(raw []byte) (pkg/audit.Checkpoint, error)
 func pkg/audit.UnmarshalEpoch(raw []byte) (pkg/audit.EpochRecord, error)
+func pkg/audit.UpdateChainRecord(ctx context.Context, store pkg/audit.ChainStore, change func(rec pkg/audit.ChainRecord) (pkg/audit.ChainRecord, error)) (pkg/audit.ChainRecord, error)
 func pkg/audit.ValidateReason(reason string) error
 func pkg/audit.WithChannel(ctx context.Context, c pkg/audit.Channel) context.Context
 func pkg/audit/audittest.All(tb testing.TB, s pkg/audit.Store, scope pkg/namespace.Name) []pkg/audit.Entry
+func pkg/audit/audittest.ApproveRecord(ctx context.Context, s pkg/audit.ChainStore, change pkg/audit.ChainChange) error
 func pkg/audit/audittest.CheckEpochChangeStopsWrite(t *testing.T, s pkg/audit/audittest.EntryStore, blobs pkg/blob.Store)
 func pkg/audit/audittest.CheckShipperRefusesLeaselessStore(t *testing.T, s pkg/audit/audittest.FeedStore)
+func pkg/audit/audittest.Migrate(ctx context.Context, s pkg/audit.ChainStore, fences []pkg/namespace.Fence, change pkg/audit.ChainChange) error
 func pkg/audit/audittest.Run(t *testing.T, newStore pkg/audit/audittest.Factory)
 func pkg/audit/audittest.RunChain(t *testing.T, newStore pkg/audit/audittest.ChainFactory)
 func pkg/audit/audittest.RunEntryReader(t *testing.T, newStore pkg/audit/audittest.EntryFactory)
 func pkg/audit/audittest.RunFeed(t *testing.T, newStore pkg/audit/audittest.FeedFactory)
 func pkg/audit/audittest.RunFeedInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/audit/audittest.FeedMaintenanceStore)
+func pkg/audit/audittest.StoreRecord(ctx context.Context, s pkg/audit.ChainStore, rec pkg/audit.ChainRecord) error
 func pkg/backup.AddRestoreEvent(stored string, object string) (string, bool, error)
 func pkg/backup.AttemptOf(token int64) string
 func pkg/backup.Check(ctx context.Context, target pkg/blob.Store, id pkg/backup.ID) error
@@ -4665,6 +4684,7 @@ func pkg/drift.Resolve(unit *pkg/drift.Policy, collection *pkg/drift.Policy, ns 
 func pkg/drift.Statuses() []pkg/drift.Status
 func pkg/drift/drifttest.JobWindow() pkg/drift/drifttest.Window
 func pkg/drift/drifttest.Run(t *testing.T, newHarness pkg/drift/drifttest.Factory)
+func pkg/durable.Ensure(ctx context.Context, store pkg/durable.ScheduleStore, spec pkg/durable.ScheduleSpec, by string, log *log/slog.Logger) error
 func pkg/durable.ErrorClass(err error) string
 func pkg/durable.NewRunner(cfg pkg/durable.RunnerConfig) (*pkg/durable.Runner, error)
 func pkg/durable.NewScheduler(cfg pkg/durable.SchedulerConfig) (*pkg/durable.Scheduler, error)
@@ -5986,6 +6006,7 @@ func pkg/trigger.StoredPaths(text string) pkg/trigger.Paths
 func pkg/trigger.UpstreamKey(id pkg/trigger.ID, version string) string
 func pkg/trigger/jobstarter.New(jobs pkg/trigger/jobstarter.Jobs, units pkg/trigger.Units) (*pkg/trigger/jobstarter.Starter, error)
 func pkg/trigger/triggertest.ActorOf(subject string) pkg/job.Actor
+func pkg/trigger/triggertest.CheckSchedulePoolDeletion(t *testing.T, h pkg/trigger/triggertest.Harness, store pkg/runner.PoolStore)
 func pkg/trigger/triggertest.NewDoubles() *pkg/trigger/triggertest.Doubles
 func pkg/trigger/triggertest.NewRecorder() *pkg/trigger/triggertest.Recorder
 func pkg/trigger/triggertest.Run(t *testing.T, newHarness pkg/trigger/triggertest.Factory)
@@ -6194,7 +6215,7 @@ type pkg/audit.ChainRecord struct{ChangedAt time.Time; ChangedBy string; State p
 type pkg/audit.ChainScope struct{Record pkg/audit.ChainRecord; Start int64}
 type pkg/audit.ChainSetting uint8
 type pkg/audit.ChainState string
-type pkg/audit.ChainStore interface{ChainRecord(ctx context.Context) (pkg/audit.ChainRecord, error); EndChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error); LastEntry(ctx context.Context, scope pkg/namespace.Name) (pkg/audit.Entry, bool, error); SaveChainRecord(ctx context.Context, rec pkg/audit.ChainRecord) error; StartChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error)}
+type pkg/audit.ChainStore interface{ChainRecord(ctx context.Context) (pkg/audit.ChainRecord, error); EndChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error); LastEntry(ctx context.Context, scope pkg/namespace.Name) (pkg/audit.Entry, bool, error); StartChain(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (bool, error); SwapChainRecord(ctx context.Context, old pkg/audit.ChainRecord, next pkg/audit.ChainRecord) error}
 type pkg/audit.ChainWalk struct{}
 type pkg/audit.Change struct{Key string "json:\"key\""; Old *string "json:\"old,omitempty\""; New string "json:\"new\""; Layer string "json:\"layer,omitempty\""; TakesEffect string "json:\"takesEffect,omitempty\""}
 type pkg/audit.Channel string
@@ -6232,7 +6253,7 @@ type pkg/audit.Signer struct{}
 type pkg/audit.SinkLeaser interface{AcquireSinkLease(ctx context.Context, sink string, holder string, ttl time.Duration) (pkg/durable.Claim, error); ReleaseSinkLease(ctx context.Context, claim pkg/durable.Claim) error}
 type pkg/audit.SinkStatus struct{Name string; Kind string; Cursors map[string]int64; LagSeconds float64; LastError string}
 type pkg/audit.Store interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error); Check(ctx context.Context, ns pkg/namespace.Name) (pkg/audit.CheckResult, error); List(ctx context.Context, ns pkg/namespace.Name, page pkg/audit.Page) (pkg/audit.Listing, error)}
-type pkg/audit/audittest.ChainApprover interface{ApproveChainChange(ctx context.Context, e pkg/audit.Entry, fixed pkg/durable.StartRequest, retryKey string) (pkg/durable.Operation, error)}
+type pkg/audit/audittest.ChainApprover interface{ApproveChainChange(ctx context.Context, e pkg/audit.Entry, started pkg/audit.ChainChange, fixed pkg/durable.StartRequest, retryKey string) (pkg/durable.Operation, error)}
 type pkg/audit/audittest.ChainBreaker interface{BreakAuditAppends(ctx context.Context) error}
 type pkg/audit/audittest.ChainFactory func(t *testing.T) pkg/audit/audittest.ChainTestStore
 type pkg/audit/audittest.ChainOperations interface{DurableOperationsPort() pkg/durable.Store}
@@ -6269,7 +6290,7 @@ type pkg/backup.DevApproverRemoval struct{Kind string "json:\"kind\""; Scope str
 type pkg/backup.DevRemoval struct{Subject string "json:\"subject\""; SubjectCut bool "json:\"subjectCut\""; Counts map[pkg/backup.DevRemovalClass]int64 "json:\"counts\""}
 type pkg/backup.DevRemovalClass string
 type pkg/backup.DevStripMode int
-type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
+type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; Runners *pkg/backup.RunnerChanges "json:\"runners,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
 type pkg/backup.DevStripper interface{StripDevStaged(ctx context.Context, mode pkg/backup.DevStripMode) (pkg/backup.DevStripReport, error)}
 type pkg/backup.Dialect string
 type pkg/backup.DroppedRunnerCredentials struct{HandoffTokens int64; JobSessions int64; Runners []string}
@@ -6284,7 +6305,7 @@ type pkg/backup.InstallationKeyPeeker interface{PeekPortableInstallationKey(ctx 
 type pkg/backup.IssuerKeysDropped struct{Namespace string; Keys int64}
 type pkg/backup.JobRow struct{ID string; Namespace string; NamespaceID string; UnitID string; State string; Wait string; Operation string; Key string; Body string; Seq int64; Phase int64; Version int64; CreatedMs int64; UpdatedMs int64; ChangedMs int64; Changes bool}
 type pkg/backup.JobRowChecker interface{CheckJobRow(row pkg/backup.JobRow) error}
-type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
+type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64; Runners pkg/backup.RunnerChanges}
 type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
@@ -6330,6 +6351,7 @@ type pkg/backup.RestoreStaging interface{ApplyRestoreArea(ctx context.Context, f
 type pkg/backup.RestoreState string
 type pkg/backup.RestoreWarning struct{Code pkg/backup.RestoreWarningCode; Text string}
 type pkg/backup.RestoreWarningCode string
+type pkg/backup.RunnerChanges struct{RetiredRunners int64 "json:\"retiredRunners\""; KeptRunnerKeys int64 "json:\"keptRunnerKeys\""; DrainingRunners int64 "json:\"drainingRunners\""; EndedJoinTokens int64 "json:\"endedJoinTokens\""; ActiveRunners int64 "json:\"activeRunners\""; OpenJoinTokens int64 "json:\"openJoinTokens\""}
 type pkg/backup.Service struct{}
 type pkg/backup.StageOptions struct{BackupKind pkg/installation.Kind; AllowDev bool; RestoreAt time.Time}
 type pkg/backup.StagingArea struct{Restore pkg/backup.RestoreID; Token int64}
@@ -6444,6 +6466,7 @@ type pkg/durable.Backoff struct{Base time.Duration; Max time.Duration}
 type pkg/durable.Beat struct{Owner string; At time.Time; Lease time.Duration; Now time.Time}
 type pkg/durable.Claim struct{Operation pkg/durable.ID; Owner string; Token int64; ExpiresAt time.Time}
 type pkg/durable.ClaimRequest struct{Owner string; Kinds []pkg/durable.Kind; MaxVersions map[pkg/durable.Kind]int; Lease time.Duration; TakeCanceled bool}
+type pkg/durable.EnsuredSchedule struct{Schedule pkg/durable.Schedule; Replaced time.Duration}
 type pkg/durable.Failure struct{Message string; Final bool; RetryAfter time.Duration}
 type pkg/durable.Filter struct{Kind pkg/durable.Kind; States []pkg/durable.State; Limit int}
 type pkg/durable.HeartbeatStore interface{Beat(ctx context.Context, owner string, lease time.Duration) error; LastBeat(ctx context.Context) (pkg/durable.Beat, error)}
@@ -6455,9 +6478,9 @@ type pkg/durable.Runner struct{}
 type pkg/durable.RunnerConfig struct{Store pkg/durable.Store; Owner string; Kinds []pkg/durable.KindSpec; Lease time.Duration; RenewEvery time.Duration; PollEvery time.Duration; MaxAttempts int; ExpiryLimit int; DeadlineReleaseLimit int; Backoff pkg/durable.Backoff; ClaimBackoff pkg/durable.Backoff; WriteTimeout time.Duration; Deferred func(err error) bool; StopOnRenewalError bool; Logger *log/slog.Logger; Rand func() float64}
 type pkg/durable.Schedule struct{Name string; Interval time.Duration; NextRunAt time.Time; LastClaimedAt time.Time; Now time.Time}
 type pkg/durable.ScheduleSpec struct{Name string; Kind pkg/durable.Kind; Version int; Interval time.Duration; Input []byte}
-type pkg/durable.ScheduleStore interface{ClaimTick(ctx context.Context, spec pkg/durable.ScheduleSpec) (pkg/durable.Tick, error); EnsureSchedule(ctx context.Context, spec pkg/durable.ScheduleSpec) (pkg/durable.Schedule, error); GetSchedule(ctx context.Context, name string) (pkg/durable.Schedule, error)}
+type pkg/durable.ScheduleStore interface{ClaimTick(ctx context.Context, spec pkg/durable.ScheduleSpec) (pkg/durable.Tick, error); EnsureSchedule(ctx context.Context, spec pkg/durable.ScheduleSpec, by string) (pkg/durable.EnsuredSchedule, error); GetSchedule(ctx context.Context, name string) (pkg/durable.Schedule, error)}
 type pkg/durable.Scheduler struct{}
-type pkg/durable.SchedulerConfig struct{Store pkg/durable.ScheduleStore; Schedules []pkg/durable.ScheduleSpec; MaxFirstDelay time.Duration; ErrorBackoff pkg/durable.Backoff; Logger *log/slog.Logger; Rand func() float64}
+type pkg/durable.SchedulerConfig struct{Store pkg/durable.ScheduleStore; Schedules []pkg/durable.ScheduleSpec; Owner string; MaxFirstDelay time.Duration; ErrorBackoff pkg/durable.Backoff; Logger *log/slog.Logger; Rand func() float64}
 type pkg/durable.StartClaim struct{Owner string; Lease time.Duration}
 type pkg/durable.StartRequest struct{Key string; Kind pkg/durable.Kind; Version int; Input []byte}
 type pkg/durable.StartSource interface{SubscribeStarts(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
@@ -6478,7 +6501,7 @@ type pkg/durable/durabletest.HeartbeatHarness struct{Open func(t *testing.T, ske
 type pkg/durable/durabletest.Hooks struct{Before func() error; After func() error}
 type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
-type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
+type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore; ServerEntries func(t *testing.T) []pkg/audit.Entry}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
 type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/dustpan.auditStorePorts; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/dustpan.tempAdminStorePorts}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
@@ -6740,6 +6763,7 @@ type pkg/gate.UnitInfo struct{Current pkg/identity.Object; Collection pkg/collec
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
+type pkg/gate.UnrecordedRefusalError struct{Refusal *pkg/gate.RefusalError; Err error}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
 type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
 type pkg/gate/approverdirectorytest.Factory func(t *testing.T) pkg/gate/approverdirectorytest.Fixture
@@ -7169,6 +7193,7 @@ type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy/proxyrecord.Re
 type pkg/launcher/proxy.Records interface{End(missing int64) error; Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Server struct{Host string; Port int}
+type pkg/launcher/proxy.StateConn interface{RequestAnswered(); RequestBegan(); net.Conn}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
 type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; LogMask *pkg/launcher/run.LogMask; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}
@@ -8362,7 +8387,7 @@ type pkg/trigger.Store interface{ClaimDue(ctx context.Context, c pkg/trigger.Cla
 type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Paths pkg/trigger.Paths; Enabled bool; LastSaver string; LastSaverID string; RunAsID string}
 type pkg/trigger.Units interface{Find(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error); Object(ctx context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)}
 type pkg/trigger.Versions interface{LastFinal(ctx context.Context, unit pkg/graph.Unit) (string, bool, error)}
-type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error}
+type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error; PutSchedule(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry) error}
 type pkg/trigger/jobstarter.Jobs interface{Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
 type pkg/trigger/jobstarter.Starter struct{}
 type pkg/trigger/triggertest.Doubles struct{}
@@ -8540,6 +8565,7 @@ var pkg/audit.ErrChainChangeWaits error
 var pkg/audit.ErrChainMigrating error
 var pkg/audit.ErrChainMigrationsStopped error
 var pkg/audit.ErrChainNeedsPerson error
+var pkg/audit.ErrChainRecordChanged error
 var pkg/audit.ErrChainStateMissing error
 var pkg/audit.ErrChainStepRequired error
 var pkg/audit.ErrCheckIncomplete error
@@ -8551,6 +8577,7 @@ var pkg/audit.ErrInvalidEntry error
 var pkg/audit.ErrInvalidEpoch error
 var pkg/audit.ErrInvalidFilter error
 var pkg/audit.ErrInvalidLeaseTiming error
+var pkg/audit.ErrInvalidMigration error
 var pkg/audit.ErrInvalidOrigin error
 var pkg/audit.ErrInvalidPage error
 var pkg/audit.ErrInvalidReason error

@@ -335,7 +335,11 @@ func (r *Runners) Pools(ctx context.Context, ns namespace.Name) ([]runner.Pool, 
 	r.store.mu.RLock()
 	defer r.store.mu.RUnlock()
 
-	rows, err := r.store.queries.ListRunnerPools(ctx, ns.String())
+	return listRunnerPools(ctx, r.store.queries, ns)
+}
+
+func listRunnerPools(ctx context.Context, q *db.Queries, ns namespace.Name) ([]runner.Pool, error) {
+	rows, err := q.ListRunnerPools(ctx, ns.String())
 	if err != nil {
 		return nil, fmt.Errorf("select runner pools: %w", err)
 	}

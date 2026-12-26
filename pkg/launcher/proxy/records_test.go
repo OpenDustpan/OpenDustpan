@@ -837,3 +837,40 @@ func TestInspectNeedsASlot(t *testing.T) {
 		t.Errorf("CONNECT with no slot = %d, want 503", status)
 	}
 }
+
+// plainRules is one rule for plain requests to the test host, with no credential.
+func plainRules(port int) string {
+	return fmt.Sprintf(`{"rules":[{"id":"p","operations":["plan"],"host":%q,"port":%d,`+
+		`"mode":"inspect","methods":["GET"],"paths":["/v1/**"]}]}`, testHost, port)
+}
+
+// TestPlainRequestNeedsASlot checks that a request outside of a tunnel counts too, that it
+// gives its slot back, and that a request in an inspected tunnel needs no second slot.
+//
+// Guards under test: acquire, release and the kind of the target in exchange.
+func TestPlainRequestNeedsASlot(t *testing.T) {
+	t.Parallel()
+
+	limits := noLimits()
+	limits.MaxConnections = 1
+
+	e := newEnv(t, withRules(plainRules), withLimits(limits))
+	target := "http://" + testHost + ":" + portOf(e) + "/v1/x"
+
+	// The host speaks TLS, so its answer to a plain request does not matter here.
+	for range 2 {
+		if status := plainStatus(t, e, target); status == http.StatusServiceUnavailable || status == 0 {
+			t.Errorf("a plain request with a free slot = %d, want the answer of the host", status)
+		}
+	}
+
+	c, br := e.rawTLS(t)
+
+	if status := plainStatus(t, e, target); status != http.StatusServiceUnavailable {
+		t.Errorf("a plain request with no slot = %d, want 503", status)
+	}
+
+	if rep := rawRequest(t, c, br, "GET /v1/x HTTP/1.1\r\n"+hostHeader(e)+"\r\n"); rep.status != http.StatusOK {
+		t.Errorf("a request in the tunnel = %d, want 200", rep.status)
+	}
+}

@@ -93,11 +93,11 @@ type Limits struct {
 	MaxHeaderBytes int
 	// MaxRequestBody is the largest request body.
 	MaxRequestBody int64
-	// MaxConnections is the largest number of tunnels and TLS ends, without the
-	// ones to the server.
+	// MaxConnections is the largest number of tunnels, TLS ends and requests outside
+	// of them, without the ones to the server.
 	MaxConnections int
-	// MaxServerConnections is the largest number of tunnels and TLS ends to the
-	// server.
+	// MaxServerConnections is the largest number of tunnels, TLS ends and requests
+	// outside of them to the server.
 	MaxServerConnections int
 	// HalfClosedTimeout is the idle limit of a tunnel after one of its sides ended.
 	HalfClosedTimeout time.Duration
@@ -368,7 +368,7 @@ func (p *Proxy) Close() error {
 
 // Serve serves the proxy protocol on l until Close or an error of l. The
 // request line and the headers of a client are limited, and a slow client is
-// cut.
+// cut. When a connection of l is a StateConn, Serve tells it each state.
 func (p *Proxy) Serve(l net.Listener) error {
 	return p.run(l, p)
 }
@@ -434,6 +434,19 @@ func (p *Proxy) shut(c io.Closer) {
 	}
 }
 
+// StateConn is a connection that wants to know when it has a request, for example to close
+// a connection with no request before one with a request. The two methods must not wait.
+type StateConn interface {
+	net.Conn
+	// RequestBegan runs when the job proxy starts the work on a request. A tunnel is a
+	// request until its end. The HTTP server refuses some requests itself, for example one
+	// with an unknown Expect header, and this method does not run for them.
+	RequestBegan()
+	// RequestAnswered runs when that request has its answer. The server can still wait
+	// then: it reads up to 256 KiB of a body that nobody read.
+	RequestAnswered()
+}
+
 // newServer builds an http.Server with the limits.
 func (p *Proxy) newServer(h http.Handler) *http.Server {
 	return &http.Server{
@@ -441,7 +454,30 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 		ReadHeaderTimeout: p.cfg.Limits.HeaderTimeout,
 		IdleTimeout:       p.cfg.Limits.IdleTimeout,
 		MaxHeaderBytes:    p.cfg.Limits.MaxHeaderBytes,
-		ErrorLog:          log.New(io.Discard, "", 0),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, c)
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+}
+
+// connKey is the key of the connection in the context of a request.
+type connKey struct{}
+
+// tellConn calls tell with the connection of the request with the context ctx, when the
+// connection wants to know its state.
+func tellConn(ctx context.Context, tell func(StateConn)) {
+	c, ok := ctx.Value(connKey{}).(net.Conn)
+	if !ok {
+		return
+	}
+
+	if ic, idle := c.(*idleConn); idle {
+		c = ic.Conn
+	}
+
+	if sc, wants := c.(StateConn); wants {
+		tell(sc)
 	}
 }
 
@@ -450,6 +486,9 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 // request.
 func (p *Proxy) untilClose(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tellConn(r.Context(), StateConn.RequestBegan)
+		defer tellConn(r.Context(), StateConn.RequestAnswered)
+
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 

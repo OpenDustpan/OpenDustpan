@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -427,11 +428,12 @@ func TestProxyRecordsRateLimit(t *testing.T) {
 	p := newRecordsEnv(t)
 	proxy, _ := p.openProxy()
 
-	// The limit is 50 in one second. The clock of the server goes back to the same
-	// time before each batch, so a slow test does not refill the limit.
+	// The limit is 50 in one second of the clock, and the count starts again in the next
+	// second. The clock of the server goes back to the start of the same second before
+	// each batch, so a slow batch does not reach the next second.
 	const enough = 500
 
-	start := p.clock.now()
+	start := p.clock.now().Truncate(time.Second).Add(time.Second)
 
 	for range enough {
 		p.clock.advance(start.Sub(p.clock.now()))

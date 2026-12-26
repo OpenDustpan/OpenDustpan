@@ -201,16 +201,18 @@ func TestTheTransportQuotesNoProxyStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tr.tr.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
-
-	_, err = tr.Do(
-		t.Context(),
-		&session.Request{Method: http.MethodGet, Path: "/", Body: nil, Header: nil, NewConn: false},
-	)
-
 	want := "the proxy refused the connection with the status 407: check the user and the password of the proxy"
-	if err == nil || err.Error() != want {
-		t.Errorf("Do = %v, want %q", err, want)
+
+	// The second transport sends each request on a new connection.
+	for i, transport := range []*http.Transport{tr.tr, tr.onceTr} {
+		transport.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
+
+		_, err = tr.Do(t.Context(), &session.Request{
+			Method: http.MethodGet, Path: "/", Body: nil, Header: nil, NewConn: i == 1,
+		})
+		if err == nil || err.Error() != want {
+			t.Errorf("Do with a new connection %t = %v, want %q", i == 1, err, want)
+		}
 	}
 }
 

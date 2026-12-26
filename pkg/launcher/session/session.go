@@ -393,17 +393,17 @@ const unknownCode = "unknown"
 // unknownCode. Any other code is text of the server.
 func knownCode(code string) string {
 	switch code {
-	case protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
+	case protocol.ErrorRequestAfterEnd,
+		protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
 		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
-		protocol.ErrorSourceFailed, protocol.ErrorRequestAfterEnd,
 		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
 		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
 		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone, protocol.ErrorIsolationRefused,
 		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimBadBase,
 		protocol.ErrorClaimEmptySet, protocol.ErrorClaimEnded, protocol.ErrorClaimLocked,
 		protocol.ErrorClaimOverlap, protocol.ErrorClaimRequired, protocol.ErrorClaimStaleBase,
-		protocol.ErrorClaimClosureUnproven:
+		protocol.ErrorClaimClosureUnproven, protocol.ErrorSourceFailed:
 		return code
 	default:
 		return unknownCode
