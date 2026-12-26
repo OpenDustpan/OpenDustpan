@@ -134,7 +134,9 @@ adds the second phase and the request to apply.
       one approval gate for each requirement of the record. When the store cannot
       hold a requirement, for example above `MaxApprovalGates`, the phase fails.
       Each later evaluation (decision 3, or after a break-glass) stores the gates
-      of its new requirements with its record too, and the job waits again.
+      of its new requirements with its record too, and the job waits again. An
+      evaluation that passes while each gate is met applies `approved` in the
+      transaction of its record, so that no job waits with nothing left to do.
     - `deny`: the phase that runs fails (`phase-failed`), and the run ends `errored`.
       Its log names the gate and the decision record.
     - An error, or an engine that does not answer: the same transaction ends the
@@ -259,6 +261,8 @@ const ConfirmAuthToken ConfirmAuth = "token"
 // than 0, that means success with changes. 0 means that the step has none.
 // Phase gets the field Decision: the ID of the newest decision record of
 // change.planned. Empty means that no record exists.
+// Job gets the field StartCredential: the kind of the credential of the start.
+// An empty value keeps the check of decision 18.
 
 // RequestApply records the request of a to apply the plan of the job id.
 RequestApply(ctx context.Context, a Actor, id ID, plan PlanBinding) (Job, error)
