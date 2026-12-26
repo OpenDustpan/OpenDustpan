@@ -3506,8 +3506,10 @@ WHERE p.subject = ? AND p.deleted_at_ms IS NULL;
 -- name: CountTempAdminCallers :one
 -- Answers 1 when the subject is a temporary administrator that did not end,
 -- and the token is a live access token of the same person. Defense in depth:
--- the authentication refuses an ended person and an ended token too; the query
--- reads both again in the transaction of the change and does not rely on it.
+-- the authentication refuses an ended person and an ended token too, and the
+-- route checks the role; the query reads all of it again in the transaction of
+-- the change and does not rely on them. The role must be a grant to the person
+-- itself, as the host command makes it.
 SELECT COUNT(*)
 FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
@@ -3515,7 +3517,12 @@ JOIN access_tokens a ON a.principal_id = p.id
 WHERE p.subject = CAST(sqlc.arg('subject') AS TEXT) AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
   AND t.ended_at_ms IS NULL AND t.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)
   AND a.id = CAST(sqlc.arg('token_id') AS TEXT) AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
-  AND a.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER);
+  AND a.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.role = CAST(sqlc.arg('role') AS TEXT)
+      AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.condition IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)));
 
 -- name: ListLastSiteAdministratorExpiries :many
 -- The records of temporary administrators that end after now and at or before

@@ -196,6 +196,9 @@ The rules:
   3. Give the person the role `site-administrator` with no end.
   4. Enable the provider with `"enabled": true`.
 
+  Check the issuer, the client ID and the client secret before step 4. The
+  server cannot check them before the first sign-in.
+
   The rule applies in maintenance mode too, and maintenance mode refuses a new
   passkey and a new account. Leave maintenance mode first, then do the steps.
 
@@ -204,9 +207,6 @@ The rules:
   text in `warnings`, and the audit entry has the reason
   `sign-in-provider.no-administrator-left`. Use it when the provider is broken or
   in wrong hands ([Nobody can sign in](nobody-can-sign-in.md)).
-
-  Check the issuer, the client ID and the client secret before step 4. The
-  server cannot check them before the first sign-in.
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
 - Each create, change or delete of a provider writes an audit entry, and

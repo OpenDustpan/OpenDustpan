@@ -194,29 +194,63 @@ temporary administrator ends.
 
 Only the temporary administrator can disable the provider of the last
 administrator. Each other caller, also the bootstrap admin token, gets the error
-`access.last-site-administrator`. The rule has two limits:
+`access.last-site-administrator`. The server can still refuse the temporary
+administrator with one of these errors:
 
-- With the fresh step on, the server refuses the change with
-  `mfa.fresh-step-required`. Turn it off first, as this step says.
-- In maintenance mode, `opendustpan host create-temp-admin` refuses to make a
-  temporary administrator. [Leave maintenance mode](backup-restore-upgrade.md)
-  first. A temporary administrator that you made before the mode started can
-  still disable the provider.
+- `mfa.fresh-step-required`: the fresh step is on. Turn it off first, as this
+  step says.
+- `local-user.no-sign-in-path`: the password sign-in is off, and this is the last
+  provider. Step 4 needs the password sign-in. Set
+  `signIn.localPassword.enabled` to `true` first.
+
+Both steps also work in maintenance mode: the host command makes the temporary
+administrator, and it can disable the provider.
 
 ### A provider in wrong hands
 
-Use this order when an attacker controls the provider of your administrators:
+Use this order when an attacker controls the provider of your administrators. The
+attacker can hold sessions and access tokens of these people.
 
-1. If the server is in maintenance mode, leave the mode with the bootstrap admin
-   token. Until step 3 is done, the attacker can sign in, so go on at once.
-2. Do steps 1 and 2 of this page. If the fresh step is on, turn it off as above.
-3. Disable the provider with the command above. The server ends each session of
-   the people of the provider in the same step.
-4. Do step 4 of this page. Then add a passkey to the new administrator, or
+1. Let only your own address reach the server, for example with a rule in the
+   firewall or in the proxy. This stops the attacker at once, and it protects the
+   time while the fresh step is off.
+2. If the server is in maintenance mode, stay in it. The mode refuses each new
+   sign-in and each new token.
+3. Do steps 1 and 2 of this page. If the fresh step is on, turn it off as above.
+4. Disable the provider with the command above. The server ends each session of
+   its people in the same step. It does not end their access tokens.
+5. At once, disable each person of the provider that you do not trust, with the
+   first two commands after this list. The disable stops the access tokens and
+   the grants of the person.
+6. If the server is in maintenance mode, leave it now, with the last command
+   after this list.
+7. Do step 4 of this page. Then add a passkey to the new administrator, or
    [make a break-glass account](break-glass-accounts.md).
-5. Revoke the access tokens and the grants of the people of the provider that
-   you do not trust. The disable does not revoke them.
-6. Do step 8. Do not enable the provider again until its owner has it back.
+8. Read the audit log as in step 8. Look for each account, token and grant that
+   these people made for others, because the disable of a person does not end
+   them. Revoke each one that you cannot explain.
+9. Do step 8. Do not enable the provider again until its owner has it back.
+   Remove the rule of item 1 last.
+
+List the people of the provider:
+
+```sh
+temp_api "$SERVER/api/server/principals?prefix=<provider>:&limit=1000" |
+  jq '.principals[] | {id, subject, displayName, disabledAt}'
+```
+
+Disable one person. Replace `<principal ID>`:
+
+```sh
+temp_api -X POST "$SERVER/api/server/principals/<principal ID>/disable" |
+  jq '{id, subject, disabledAt}'
+```
+
+Leave maintenance mode:
+
+```sh
+temp_api -X POST "$SERVER/api/dustpan/v1/maintenance/leave" | jq '{state}'
+```
 
 ## 4. Make a new administrator with a password
 
@@ -465,7 +499,7 @@ user of step 4, the field `subject` in `new-admin.json` holds this value:
 | `sign-in:local` | `sign-in.password-failed` | A sign-in with a wrong password, also before this guide |
 | `sign-in:local` | `password.reset-refused` | 4 and 5: a second use of a code. The object is `local-user:unknown` |
 | `local:lus-` and an ID | `password.reset-created` | 5: the reset code |
-| `local:lus-` and an ID, or `recovery-temp` | `server:manage-principals` | 6 and 8: the deletion of an account |
+| `local:lus-` and an ID, or `recovery-temp` | `server:manage-principals` | 3: the disable of a person of the provider. 6 and 8: the deletion of an account |
 
 A subject that starts with `housekeeping:` is a sweep of the server, not a person.
 

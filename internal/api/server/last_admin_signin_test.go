@@ -33,7 +33,7 @@ func TestSignInProviderKeepsTheLastAdministrator(t *testing.T) {
 	e := newLockoutEnv(t, "beta")
 	subject, sess := e.signInSession(t, e.beta, "beta")
 
-	grantBetaAdministrator(t, e, subject)
+	grantAdministrator(t, e, subject)
 
 	rec := e.sendWithSession(
 		t, http.MethodPatch, sess, "/api/server/sign-in-providers/beta", `{"version":1,"enabled":false}`,
@@ -92,12 +92,14 @@ func recoveryToken(t *testing.T, e lockoutEnv) string {
 		t.Fatalf("create the token: %v", err)
 	}
 
+	grantAdministrator(t, e, "temp")
+
 	return secret
 }
 
-// grantBetaAdministrator makes the person with the subject subject a site
+// grantAdministrator gives the person of subject the role of a site
 // administrator.
-func grantBetaAdministrator(t *testing.T, e lockoutEnv, subject string) {
+func grantAdministrator(t *testing.T, e lockoutEnv, subject string) {
 	t.Helper()
 
 	p, err := e.store.GetPrincipalBySubject(t.Context(), subject)
@@ -107,7 +109,7 @@ func grantBetaAdministrator(t *testing.T, e lockoutEnv, subject string) {
 
 	at := e.clock.Now()
 	grant := access.Grant{
-		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-last",
+		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-" + p.ID,
 		Role: access.RoleSiteAdministrator, CreatedBy: "test",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},
 	}
@@ -128,7 +130,7 @@ func TestTemporaryAdministratorDisablesTheLastProvider(t *testing.T) {
 
 	e := newLockoutEnv(t, "beta")
 	subject, _ := e.signInSession(t, e.beta, "beta")
-	grantBetaAdministrator(t, e, subject)
+	grantAdministrator(t, e, subject)
 
 	token := recoveryToken(t, e)
 
@@ -167,10 +169,34 @@ func TestTemporaryAdministratorDisablesTheLastProvider(t *testing.T) {
 		t.Fatalf("disable = %d %s, want 200 with the warning", rec.Code, rec.Body.String())
 	}
 
+	wantNoAdministratorLeft(t, e)
+}
+
+// wantNoAdministratorLeft fails unless the audit log says that the disable of
+// the temporary administrator left no site administrator who can sign in.
+func wantNoAdministratorLeft(t *testing.T, e lockoutEnv) {
+	t.Helper()
+
 	entries := serverEntries(t, e.store)
 	if !slices.ContainsFunc(entries, func(en audit.Entry) bool {
 		return en.Reason == session.ReasonNoAdministratorLeft && en.Subject == "temp" && en.TokenID == "tok-temp"
 	}) {
 		t.Fatalf("entries = %+v, want the reason %q", entries, session.ReasonNoAdministratorLeft)
+	}
+}
+
+// TestUsualDisableHasNoWarning proves that the answer to a disable warns only
+// when the disable leaves no site administrator who can sign in.
+func TestUsualDisableHasNoWarning(t *testing.T) {
+	t.Parallel()
+
+	e := newLockoutEnv(t, "beta")
+	_, sess := e.signInSession(t, e.beta, "beta")
+
+	rec := e.sendWithSession(
+		t, http.MethodPatch, sess, "/api/server/sign-in-providers/beta", `{"version":1,"enabled":false}`,
+	)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "warnings") {
+		t.Fatalf("disable = %d %s, want 200 with no warnings", rec.Code, rec.Body.String())
 	}
 }

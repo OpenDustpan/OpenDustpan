@@ -346,11 +346,12 @@ func (s *Store) DisableProviderConfig(
 }
 
 // checkTempAdminCaller returns nil when the caller of e is a temporary
-// administrator that did not end, with its own live access token. It returns
+// administrator that did not end, with the role and its own live access token.
+// It returns
 // access.ErrLastSiteAdministrator for each other caller.
 func checkTempAdminCaller(ctx context.Context, q *db.Queries, e audit.Entry) error {
 	n, err := q.CountTempAdminCallers(ctx, db.CountTempAdminCallersParams{
-		Subject: e.Subject, TokenID: e.TokenID, AtMs: codec.Millis(e.At),
+		Subject: e.Subject, TokenID: e.TokenID, AtMs: codec.Millis(e.At), Role: access.RoleSiteAdministrator,
 	})
 	if err != nil {
 		return fmt.Errorf("read the temporary administrator: %w", err)

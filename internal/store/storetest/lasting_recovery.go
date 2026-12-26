@@ -102,6 +102,33 @@ func recoveryCallers() []recoveryCaller {
 	}
 }
 
+// recoveryGrantCallers returns the refused cases of the grant: the temporary
+// administrator does not hold the role on the installation now.
+func recoveryGrantCallers() []recoveryCaller {
+	return []recoveryCaller{
+		{
+			name: "a revoked grant", by: writer{subject: tempSubject, token: tempToken}, passes: false,
+			state: seedExec(`UPDATE grants SET revoked_at_ms = 1 WHERE id = 'grt-prn-temp'`),
+		},
+		{
+			name: "a grant at its expiry", by: writer{subject: tempSubject, token: tempToken}, passes: false,
+			state: seedExec(`UPDATE grants SET expires_at_ms = 1791493200000 WHERE id = 'grt-prn-temp'`),
+		},
+		{
+			name: "a grant with a condition", by: writer{subject: tempSubject, token: tempToken}, passes: false,
+			state: seedExec(`UPDATE grants SET condition = '{}' WHERE id = 'grt-prn-temp'`),
+		},
+		{
+			name: "a grant on another object", by: writer{subject: tempSubject, token: tempToken}, passes: false,
+			state: seedExec(`UPDATE grants SET object_kind = 'principal' WHERE id = 'grt-prn-temp'`),
+		},
+		{
+			name: "a grant of another role", by: writer{subject: tempSubject, token: tempToken}, passes: false,
+			state: seedExec(`UPDATE grants SET role = 'viewer' WHERE id = 'grt-prn-temp'`),
+		},
+	}
+}
+
 // seedRecovery makes the site administrator corp:keeper with the provider corp,
 // and a temporary administrator with an access token.
 func seedRecovery(t *testing.T, h LastingAdministratorHarness) {
@@ -152,7 +179,7 @@ func enterMaintenance(t *testing.T, h LastingAdministratorHarness) {
 func RunLastingAdministratorRecovery(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
 	t.Helper()
 
-	for _, tc := range recoveryCallers() {
+	for _, tc := range slices.Concat(recoveryCallers(), recoveryGrantCallers()) {
 		t.Run("recovery: "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			runRecoveryCaller(t, newHarness(t), &tc)
