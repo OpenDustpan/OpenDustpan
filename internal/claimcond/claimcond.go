@@ -1,7 +1,8 @@
 // Package claimcond checks one condition on a claim of a token: the name of
 // the claim and the values that the claim can have. The workload trust rules
 // use these checks, and the service classification rules of
-// internal/serviceclass do too.
+// internal/serviceclass do too. They are in a package of their own, so that
+// pkg/principal can use them too without an import cycle.
 //
 // Each check takes the sentinel error of its caller as invalid, and each
 // error that it returns wraps that sentinel.

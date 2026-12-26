@@ -589,6 +589,7 @@ func TestCoordinatorRefusedOpenFailsClaim(t *testing.T) {
 		line string
 	}{
 		"rules-not-renderable": {openRefused(protocol.ErrorRulesNotRenderable), "rules-not-renderable"},
+		"isolation-refused":    {openRefused(protocol.ErrorIsolationRefused), "isolation-refused"},
 		"claim-lost":           {openRefused(protocol.ErrorClaimLost), "claim-lost"},
 		"bad proof":            {openRefused(protocol.ErrorBadProof), "bad-proof"},
 		"hostile code":         {openRefused("x\r\nforged " + probeText), "unavailable"},
