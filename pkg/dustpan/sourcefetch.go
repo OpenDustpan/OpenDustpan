@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/gitfetch"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/source"
@@ -114,14 +115,9 @@ func hasSourcePorts(cfg *settings, svc services) bool {
 func newSourceFetch(
 	cfg *settings, svc services, entries audit.Store, modes maintenance.Store, observed *metrics.ServerMetrics,
 ) (*sourcesvc.Fetch, error) {
-	refusals, err := blobRefusals(cfg, sourcesvc.BlobFamily())
+	blobs, err := newSourceBlobs(cfg, svc)
 	if err != nil {
 		return nil, err
-	}
-
-	blobs, err := sourcesvc.NewBlobs(cfg.blobStore, svc.secrets, refusals)
-	if err != nil {
-		return nil, fmt.Errorf("source pack blobs: %w", err)
 	}
 
 	rules, err := gitHostRules(cfg)
@@ -226,4 +222,41 @@ func (s *Server) startSourceFetches(ctx context.Context, sweeps *sync.WaitGroup)
 	for _, runner := range s.sourceFetches {
 		sweeps.Go(func() { runner.Run(ctx) })
 	}
+}
+
+// newSourceBlobs returns the sealed packs of the server.
+func newSourceBlobs(cfg *settings, svc services) (*sourcesvc.Blobs, error) {
+	refusals, err := blobRefusals(cfg, sourcesvc.BlobFamily())
+	if err != nil {
+		return nil, err
+	}
+
+	blobs, err := sourcesvc.NewBlobs(cfg.blobStore, svc.secrets, refusals)
+	if err != nil {
+		return nil, fmt.Errorf("source pack blobs: %w", err)
+	}
+
+	return blobs, nil
+}
+
+// setSourceReader gives the runner protocol the code of the jobs. A server that keeps no
+// code has no reader. Then the source path of a job session answers with the reason.
+func setSourceReader(to *runnerapi.Config, cfg *settings, svc services) error {
+	if cfg.sourceSnapshots.store == nil || cfg.blobStore == nil || svc.secrets == nil {
+		return nil
+	}
+
+	blobs, err := newSourceBlobs(cfg, svc)
+	if err != nil {
+		return err
+	}
+
+	reader, err := sourcesvc.NewReader(cfg.sourceSnapshots.store, blobs)
+	if err != nil {
+		return fmt.Errorf("source reader: %w", err)
+	}
+
+	to.Sources = reader
+
+	return nil
 }
