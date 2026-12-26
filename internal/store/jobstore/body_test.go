@@ -54,7 +54,7 @@ func fullJob(t *testing.T) job.Job {
 		Wait:  job.WaitFrozen, WaitsFor: "",
 		Reason: "because",
 		Phases: []job.Phase{{
-			Kind: job.PhaseDeliver, Operation: "dop-1", Claims: 2, Executor: "runner-1",
+			Kind: job.PhasePlan, Operation: "dop-1", Claims: 2, Executor: "runner-1",
 			Steps: []job.StepRecord{{
 				Name: "plan", Token: 3, ExitCode: 2, StartedAt: at, FinishedAt: at.Add(time.Second),
 				Log: &job.LogRef{
@@ -554,47 +554,111 @@ func TestBodyRefusesDamagedBodies(t *testing.T) {
 	}
 }
 
-// TestBodyRefusesDamagedAttemptCounts proves that the totals of the earlier attempts
-// must be possible: a client uses the step count as a position in the step records.
-// Each case fails when its part of the check in wholeAttempts is removed.
-func TestBodyRefusesDamagedAttemptCounts(t *testing.T) {
+// TestBodyRefusesDamagedAttempts proves that the encode and the decode each refuse an
+// earlier attempt that no replan writes. A client uses the step count as a position in
+// the step records. Each case fails when its part of the check in wholeAttempts is
+// removed.
+func TestBodyRefusesDamagedAttempts(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
-		first, second [2]int
-		whole         bool
+		change func(p *job.Phase)
+		whole  bool
 	}{
-		"rising totals":              {[2]int{1, 0}, [2]int{2, 1}, true},
-		"negative claims":            {[2]int{-7, 0}, [2]int{2, 1}, false},
-		"negative steps":             {[2]int{1, -1}, [2]int{2, 1}, false},
-		"claims that go down":        {[2]int{2, 0}, [2]int{1, 1}, false},
-		"steps that go down":         {[2]int{1, 1}, [2]int{2, 0}, false},
-		"more steps than records":    {[2]int{1, 0}, [2]int{2, 999}, false},
-		"more claims than the phase": {[2]int{1, 0}, [2]int{999, 1}, false},
+		"rising totals":           {func(*job.Phase) {}, true},
+		"negative claims":         {func(p *job.Phase) { p.Earlier[0].Claims = -7 }, false},
+		"negative steps":          {func(p *job.Phase) { p.Earlier[0].Steps = -1 }, false},
+		"claims that go down":     {func(p *job.Phase) { p.Earlier[1].Claims = 0 }, false},
+		"steps that go down":      {func(p *job.Phase) { p.Earlier[0].Steps, p.Earlier[1].Steps = 1, 0 }, false},
+		"more steps than records": {func(p *job.Phase) { p.Earlier[1].Steps = 999 }, false},
+		"more claims than the phase": {
+			func(p *job.Phase) { p.Earlier[1].Claims = 999 }, false,
+		},
+		"no time of the replan": {func(p *job.Phase) { p.Earlier[1].ReplacedAt = time.Time{} }, false},
+		"an apply phase":        {func(p *job.Phase) { p.Kind = job.PhaseApply }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			j := fullJob(t)
 			p := &j.Phases[0]
-			p.Claims = 2
-			first, second := p.Earlier[0], p.Earlier[0]
-			first.Claims, first.Steps = tc.first[0], tc.first[1]
-			second.Claims, second.Steps = tc.second[0], tc.second[1]
-			p.Steps, p.Earlier = p.Steps[:1], []job.PhaseAttempt{first, second}
+			p.Kind, p.Claims, p.Steps = job.PhasePlan, 2, p.Steps[:1]
+			p.Earlier = []job.PhaseAttempt{p.Earlier[0], p.Earlier[0]}
+			p.Earlier[0].Claims, p.Earlier[0].Steps = 1, 0
+			p.Earlier[1].Claims, p.Earlier[1].Steps = 2, 1
 
-			body, err := jobstore.EncodeJobBody(&j)
-			if err != nil {
-				t.Fatalf("EncodeJobBody = %v", err)
+			whole := encodedBody(t, &j)
+
+			tc.change(p)
+
+			if _, err := jobstore.EncodeJobBody(&j); (err == nil) != tc.whole ||
+				!tc.whole && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("EncodeJobBody = %v, want whole = %t", err, tc.whole)
 			}
 
 			var got job.Job
-			if err := jobstore.DecodeJobBody(body, &got); (err == nil) != tc.whole ||
+			if err := jobstore.DecodeJobBody(damageAttempts(t, whole, p), &got); (err == nil) != tc.whole ||
 				!tc.whole && !errors.Is(err, jobstore.ErrDamaged) {
 				t.Fatalf("DecodeJobBody = %v, want whole = %t", err, tc.whole)
 			}
 		})
 	}
+}
+
+// encodedBody returns the stored body of j.
+func encodedBody(t *testing.T, j *job.Job) string {
+	t.Helper()
+
+	body, err := jobstore.EncodeJobBody(j)
+	if err != nil {
+		t.Fatalf("EncodeJobBody = %v", err)
+	}
+
+	return body
+}
+
+// damageAttempts returns body with the kind and the earlier attempts of p in its first
+// phase, as a restore could write it, without the check of the encode.
+func damageAttempts(t *testing.T, body string, p *job.Phase) string {
+	t.Helper()
+
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("read the body: %v", err)
+	}
+
+	phases, ok := doc["phases"].([]any)
+	if !ok {
+		t.Fatal("the body has no phases")
+	}
+
+	phase, ok := phases[0].(map[string]any)
+	if !ok {
+		t.Fatal("the first phase is no object")
+	}
+
+	attempts, ok := phase["earlierAttempts"].([]any)
+	if !ok || len(attempts) != len(p.Earlier) {
+		t.Fatal("the first phase has other attempts")
+	}
+
+	phase["kind"] = string(p.Kind)
+
+	for i := range attempts {
+		a, ok := attempts[i].(map[string]any)
+		if !ok {
+			t.Fatal("an attempt is no object")
+		}
+
+		a["claims"], a["steps"], a["replacedAt"] = p.Earlier[i].Claims, p.Earlier[i].Steps, p.Earlier[i].ReplacedAt
+	}
+
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("write the body: %v", err)
+	}
+
+	return string(raw)
 }
 
 // TestDamageReasonNamesTheKindOnly proves that the reason of a damaged row is

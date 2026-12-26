@@ -869,7 +869,8 @@ func TestJobDocument(t *testing.T) {
 		`"id":"` + testJob + `"`, `"namespace":"acme"`, `"tool":"OpenTofu"`, `"id":"` + testUnit + `"`,
 		`"operation":"apply"`, `"executor":"runner"`, `"state":"running"`, `"current":1`, `"startedBy":"ada"`,
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
-		`"earlierAttempts":[{"claims":2,"steps":3,"executor":"rnr-old","stateVersion":"sv-0","plan":"pln-old","reason":"stale"`,
+		`"earlierAttempts":[{"claims":2,"steps":3,"executor":"rnr-old","stateVersion":"sv-0","plan":"pln-old","reason":"stale",` +
+			`"startedAt":"2026-10-20T09:00:00Z","finishedAt":"2026-10-20T09:00:01Z","replacedAt":"2026-10-20T09:01:00Z"}]`,
 
 		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
@@ -896,6 +897,10 @@ func TestJobDocument(t *testing.T) {
 
 	if strings.Contains(body, "0001-01-01") {
 		t.Errorf("body holds a zero time: %s", body)
+	}
+
+	if n := strings.Count(body, `"earlierAttempts"`); n != 1 {
+		t.Errorf("body names earlier attempts %d times, want only for the phase that ran again: %s", n, body)
 	}
 }
 

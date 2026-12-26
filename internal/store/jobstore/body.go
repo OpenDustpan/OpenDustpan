@@ -578,7 +578,8 @@ func wholeAttempts(b *phaseBody) bool {
 
 	for i := range b.EarlierAttempts {
 		a := &b.EarlierAttempts[i]
-		if a.Claims < claims || a.Steps < steps {
+		// Only a replan writes an attempt: on a plan phase, with its time.
+		if b.Kind != string(job.PhasePlan) || a.ReplacedAt.IsZero() || a.Claims < claims || a.Steps < steps {
 			return false
 		}
 
@@ -769,7 +770,7 @@ func encodeBody(j *job.Job) (string, error) {
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err := checkWrite(&b); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -779,6 +780,18 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	return string(raw), nil
+}
+
+// checkWrite returns an error that wraps job.ErrInvalid for a body that the decode
+// refuses for its enum values or its earlier attempts.
+func checkWrite(b *jobBody) error {
+	for i := range b.Phases {
+		if !wholeAttempts(&b.Phases[i]) {
+			return fmt.Errorf("%w: earlier attempts of phase %d", job.ErrInvalid, i)
+		}
+	}
+
+	return checkEnums(b, job.ErrInvalid)
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an

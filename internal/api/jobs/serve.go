@@ -128,7 +128,8 @@ type phaseResponse struct {
 	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
 	// EarlierAttempts are the attempts of the phase whose plan became stale, the
 	// oldest first. The other fields describe the attempt that goes on, except
-	// Claims and Steps, which cover all attempts.
+	// Claims and Steps, which cover all attempts, and Executor, which names the
+	// runner of the last claim until the next one.
 	EarlierAttempts []phaseAttemptResponse `json:"earlierAttempts,omitempty"`
 }
 
