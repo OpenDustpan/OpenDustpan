@@ -181,7 +181,8 @@ func TestServeGoesOnAfterATemporaryAcceptError(t *testing.T) {
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: newSender(), Log: newLogBuf(),
+		Resolver: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +247,8 @@ func TestServeLimitsConnections(t *testing.T) {
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: newSender(), Log: newLogBuf(),
+		Resolver: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +397,8 @@ func TestServeEndsSilentConnections(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 			TLS:        tlspolicy.Policy{},
-			Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
+			Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: newSender(), Log: newLogBuf(),
+			Resolver: nil,
 		})
 		if err != nil {
 			t.Fatal(err)
