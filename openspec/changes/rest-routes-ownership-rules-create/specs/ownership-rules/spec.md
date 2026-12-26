@@ -101,7 +101,7 @@ When a caller updates an existing ownership rule, the server SHALL check If-Matc
 - **THEN** The server answers 409 gate.version-conflict and the stored rule is unchanged.
 
 #### Scenario: Missing match refused
-- **WHEN** The caller updates or deletes an ownership rule with no If-Match and no If-None-Match.
+- **WHEN** The caller updates an ownership rule with no If-Match and no If-None-Match, or deletes one with no If-Match.
 - **THEN** The server answers 428 and the stored rule is unchanged.
 
 #### Scenario: Hostile rule text refused
