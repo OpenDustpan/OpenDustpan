@@ -38,7 +38,7 @@ func (r *phaseRun) runWithVariables(ctx context.Context) protocol.Finish {
 			message = "run variables: " + oneLine(err.Error())
 		}
 
-		return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil}
+		return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false}
 	}
 
 	r.variables = vars

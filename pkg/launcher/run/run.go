@@ -156,12 +156,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	r := &phaseRun{
-		cfg:             cfg,
-		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
-		mask:            mask,
-		sess:            nil,
-		profile:         "",
-		variables:       nil,
+		cfg:     cfg,
+		log:     slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:    mask,
+		sess:    nil,
+		profile: "", variables: nil,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           &maskAudit{next: cfg.Audit, mask: mask},
