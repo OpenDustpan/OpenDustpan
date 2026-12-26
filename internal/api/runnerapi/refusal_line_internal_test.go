@@ -90,7 +90,7 @@ func refusals() []refusalRow {
 		{errClaimTooLarge, protocol.ErrorUnprocessable, refusedLine, warn},
 		{workspace.ErrClaimInvalid, protocol.ErrorUnprocessable, refusedLine, warn},
 		{workspace.ErrClaimDeleted, protocol.ErrorGone, refusedLine, warn},
-		{errSourceNotReady, protocol.ErrorSourceNotReady, refusedLine, warn},
+		{errSourceNotReady, protocol.ErrorSourceNotReady, refusedLine, debug},
 		{sourceGone(errNoSnapshots), protocol.ErrorSourceFailed, refusedLine, warn},
 	}
 }

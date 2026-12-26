@@ -149,14 +149,15 @@ func refusalText(err error) string {
 // refusedLevel returns the log level of a refusal. It is Debug until a proof or a
 // token of the request verified, whatever the error is, so that a new refusal cannot
 // let a caller without credentials fill the log. After that, it is Debug for a
-// failed sign-in or proof and for an object that does not exist, and Warn for the others.
+// failed sign-in or proof, for an object that does not exist, and for a source that is
+// not ready, because a launcher asks for it again until it is. It is Warn for the others.
 func refusedLevel(ctx context.Context, err error) slog.Level {
 	if !callerVerified(ctx) {
 		return slog.LevelDebug
 	}
 
 	if errors.Is(err, identity.ErrUnauthenticated) || errors.Is(err, runner.ErrBadProof) ||
-		errors.Is(err, runner.ErrNotFound) {
+		errors.Is(err, runner.ErrNotFound) || errors.Is(err, errSourceNotReady) {
 		return slog.LevelDebug
 	}
 
