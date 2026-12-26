@@ -766,8 +766,9 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 	}
 
 	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	// job plans again while it stays queued. A dispatch ends each wait, so the
+	// reason of the wait goes.
+	if to.Terminal() || c.Event == job.EventReplan || c.Event == job.EventDispatch {
 		next.Reason = c.Reason
 	}
 }
@@ -1413,6 +1414,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
 		next.Phases[next.Current].StateVersion = ""
+		next.Phases[next.Current].Plan = nil
 	}
 
 	if f, ok := changes[c.Event]; ok {
@@ -1821,7 +1823,7 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return nil
 	}
 
-	if e := job.EndProxyLogs(next, cur.Current, now); e != nil {
+	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
 		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
 	}
 

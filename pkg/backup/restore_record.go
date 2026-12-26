@@ -128,6 +128,9 @@ type KeepAccessResult struct {
 	// swap expired. Those updates stay running and keep their stack locked
 	// until an operator cancels them.
 	ExpiredUpdateLeases int64
+	// Runners is what the swap changed in the runners and the join tokens of
+	// the backup.
+	Runners RunnerChanges
 }
 
 // Fencer increments the failover version of every namespace, so writes

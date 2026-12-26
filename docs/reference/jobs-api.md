@@ -19,6 +19,10 @@ when the policy supplies a version. The built-in policy writes
 `approval-defaults` even for a plan. The value identifies the policy that
 made the decision. It does not mean that the job needs an approval.
 
+The steps of a job use a job token, not the token of the person who started the job.
+[Jobs and agents](code-rules.md#jobs-and-agents) lists what a job token can do.
+The field `tokenLimit` of [the job document](#the-job-document) shows it for one job.
+
 ## Paths
 
 The paths of the API start with `/api/dustpan/v1`. Each path in this page is
@@ -34,6 +38,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
 | `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
+| `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
 | `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` | The same as for the summary, and `unit:read-secrets` on the stack or workspace of the job | The same summary with the plain values |
 
 The server serves the `POST` route only when it has the stores of runners, the
@@ -271,6 +276,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
+| 503 | `job.check-unavailable` | The server cannot read the unit. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again. |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
 | 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
@@ -405,13 +411,35 @@ The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "ne
 The list `damagedJobs.rows` holds the stored rows that the page read and that the server
 cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
 `state` and `unit`. The field `damaged` is the number of these entries. See
-[damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
+[damaged jobs](../guides/jobs.md#damaged-jobs). For a damaged job whose stack or
+workspace is deleted, `unit` has `"deleted": true`, and `tool` and `name` are
+empty. The answer of a cancel has the same `unit`. The field `nextPageToken`
 is not in the answer of the last page. The token is opaque: the server seals its cursor, so a token never names a job. A token works for the query that made it. A
 token that was changed, or that another query made, gets 400 with the code
 `request.page-token-invalid`. A value that is not valid gets 400 with the code
 `request.invalid-query`. One request reads at most 2,000 jobs from the store. When it
 reaches that limit, the page can hold fewer jobs than `pageSize`, and it still has a
 `nextPageToken`. Continue with the token.
+
+## Read the proxy records of a job
+
+`GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` reads the requests that
+the steps of one phase sent through the job proxy. See
+[Read the requests of a job through the job proxy](../guides/job-proxy-records.md)
+for an example and the fields of the answer.
+
+| Query value | Content |
+| --- | --- |
+| `phase` | `plan`, `apply` or `deliver`. Required. |
+| `after` | The `seq` of the last record that the client has. The default is `0`. |
+| `limit` | The largest number of records on the page, from 1 to 1000. The default is 100. |
+
+A value that is not valid gets 400 with the code `request.invalid-query`. A phase
+that the job does not have gets 404 with the code `job.log-not-available`. Records
+whose retention period ended get 410 with the code `job.log-gone`. A read counts
+as an open stream while it runs, so it has the two limits of open log streams. It also
+has the time limit of a log stream, 10 minutes. At this limit, or when the server
+stops, the answer is 503 with the code `job.records-read-stopped` and no record.
 
 ## Read a job log
 
@@ -463,12 +491,14 @@ of a chunk that failed its check.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `after` value is not valid |
+| 400 | `request.invalid-query` | The `after` value, or the `phase` or the `limit` of the proxy records, is not valid |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-logs` |
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 410 | `job.log-gone` | The retention period of the proxy records ended |
+| 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
 ## Read what a job will change
 
@@ -518,7 +548,7 @@ path of an input starts with `/inputs`, and an option has a path such as
 |---|---|
 | `value` | `value` holds the value |
 | `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, or when the value holds a copy of a sensitive value. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
-| `unknown` | The tool knows the value only after the apply |
+| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value. The reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object |
 | `absent` | This side has no value |
 | `omitted` | The value is larger than 16 KiB, so no answer shows it. `size` is its size in bytes |
 
@@ -605,10 +635,51 @@ runs each tick. The schedule does these steps in this order:
    change freeze is another holder. The dispatch of the job clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
-entry is `@server`, the principal kind is `service`, and the entry holds the
+entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
-the change. A server with no durable store does not run the
+the change.
+
+The server does not wait for the schedule when an approval or a confirmation opens the
+last gate of a job. It then does the dispatch of step 3 for that job at once, with the same checks.
+An entry that it writes has a reason that ends with
+`an approval or confirmation opened the last gate`. Its changes name the last approval:
+`approvedBy`, `approvedAt` and `gate`. A change freeze and approval defaults that the
+server cannot read give a denied entry. So do a busy workspace or stack and a manual lock, when the reason or
+the holder of the wait changes. If the job cannot dispatch, the schedule tries again. The answer to the approval shows the job before this dispatch,
+so read the job again for its state.
+
+A server with no durable store does not run the
 schedule.
+
+## The end of a destroy
+
+A job with the operation `destroy` ends `succeeded` only when each step succeeded
+and the current state of the stack or workspace holds no resource. The server
+counts the resources at the end of the job. It does not count the stack resource of
+Pulumi and the data sources of OpenTofu.
+
+| At the end of the steps | `state` | `reason` |
+| --- | --- | --- |
+| The state holds no resource, or there is no state | `succeeded` | Not there |
+| The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
+| The state holds no resource, but it records a create that did not finish | `failed` | `the server cannot confirm the destroy: the state records a create that did not finish` |
+| The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+
+A create that did not finish is an operation that Pulumi started and that has no
+result, for example after a crash of `pulumi up`. Its resource can exist. Look for
+the resource in the cloud and delete it there. Then run
+`pulumi refresh --clear-pending-creates` and start the destroy again.
+
+When the state holds resources, read it to see which ones. Then start the destroy
+again.
+
+The server cannot count when OpenTofu encrypted the state on the client, when the
+state is damaged, or when the stack or workspace does not exist now. A destroy of a
+workspace with an encrypted state ends `failed`, also when it deleted each
+resource. To check such a workspace, run `tofu state list` with its key.
+
+When the read of the state fails for another reason, the job does not end. The
+launcher gets an error and can send the end of the phase again.
 
 ## The job document
 
@@ -616,13 +687,13 @@ schedule.
 | --- | --- |
 | `id` | The job ID, which starts with `job-` |
 | `namespace` | The name of the namespace |
-| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start) |
+| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start). `deleted` is `true` only for a damaged job whose stack or workspace is deleted |
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
-| `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
+| `reason` | Why a job that ended did end, why a job that plans again did so, or that an approval default added a requirement. The field is not there for a job that the server dispatched or that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |
@@ -641,6 +712,7 @@ schedule.
 | `delivery` | The result of the deliver phase of a write-back job |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
+| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
 | `verification` | `pending`, `verified` or `unverified`, after the job closed |
 | `version` | A number that grows with each change of the job record |
 | `createdAt`, `updatedAt` | Times in RFC 3339 format |
@@ -669,7 +741,7 @@ the item key of a plan or of a log.
 | `executor` | The runner or the instance that holds or held the last claim |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
-| `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
+| `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
