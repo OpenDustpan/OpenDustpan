@@ -55,6 +55,16 @@ A restore SHALL end each open apply, each open destroy and each open write-back 
 - **WHEN** a person reads a job that was open in the backup
 - **THEN** the field `restored` names the time of the restore and the state of the job in the backup
 
+### Requirement: A restore ends the proxy logs of a job that it ends
+
+When a restore ends a job, it SHALL end the open proxy logs of the current phase at the same time, and SHALL write the audit entry of the phase in the same transaction.
+
+#### Scenario: Backup during a phase with a job proxy
+
+- **GIVEN** a backup with a running apply whose proxy log is open
+- **WHEN** an operator restores the backup
+- **THEN** the proxy log has an end time, and the audit log has one entry with the counts of the phase
+
 ### Requirement: A restore starts the cleanup of a write-back that it ends
 
 When a restore ends a write-back that a claim had, whose delivery is a review request, it SHALL start the cleanup of the job in the same transaction, as each other end without success does. The cancel of the operations of the job SHALL NOT end that cleanup. A direct push SHALL stay, and the reason of the job SHALL name its trailer.

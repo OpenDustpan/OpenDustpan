@@ -145,18 +145,21 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	}
 
 	next.State, next.Reason = j.AfterRestore()
-	next.Wait, next.WaitsFor, next.StateChangedAt = job.WaitNone, "", now
+	next.Wait, next.WaitsFor = job.WaitNone, ""
 
 	if next.Current < len(next.Phases) && !next.Phases[next.Current].StartedAt.IsZero() {
 		next.Phases[next.Current].FinishedAt = now
 	}
 
-	t := transition{from: j.State, next: &next, at: now, by: ""}
-	if err := updateAndNotify(ctx, tx, t, j.Version); err != nil {
+	err = moveEffects(ctx, tx, move{cur: &j, next: &next, event: "", at: now}, func() error {
+		return cancelRestored(ctx, tx, j.ID, len(j.Phases))
+	})
+	if err != nil {
 		return "", err
 	}
 
-	if err := replaceOperations(ctx, tx, &next); err != nil {
+	t := transition{from: j.State, next: &next, at: now, by: ""}
+	if err := updateAndNotify(ctx, tx, t, j.Version); err != nil {
 		return "", err
 	}
 
@@ -174,25 +177,9 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	return next.State, tx.AppendAudit(ctx, []audit.Entry{e})
 }
 
-// replaceOperations cancels the operations of the phases of j, a job that the
-// restore ended, and then starts the cleanup of a write-back that needs one.
-// The start key of the cleanup holds the time of this end, so an operation of
-// an earlier end does not stand in for it.
-func replaceOperations(ctx context.Context, tx RestoreTx, j *job.Job) error {
-	if err := cancelRestored(ctx, tx, j.ID, len(j.Phases)); err != nil {
-		return err
-	}
-
-	if !j.NeedsAbandon() {
-		return nil
-	}
-
-	return followUp(ctx, tx, j, job.KindAbandon)
-}
-
 // endDamagedRow ends the open job of r, whose body does not decode. The body
 // stays as it is, so the job gets no mark and no new reason: the audit entry
-// is the record.
+// is the record. Its proxy logs do not decode either, so they stay open.
 func endDamagedRow(ctx context.Context, tx RestoreTx, r *Row, restore string, now time.Time) error {
 	next := *r
 	next.State, next.Wait, next.Version = job.StateFailed, job.WaitNone, r.Version+1

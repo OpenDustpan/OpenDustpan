@@ -128,36 +128,71 @@ type applied struct {
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	cur, next, c := a.cur, a.next, a.change
 
-	if err := endProxyLogs(ctx, tx, cur, next, now); err != nil {
+	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, at: now}, func() error {
+		if err := closeLate(ctx, tx, next, c.Event); err != nil {
+			return err
+		}
+
+		if err := endOperation(ctx, tx, cur, c); err != nil {
+			return err
+		}
+
+		if err := bindClaim(ctx, tx, cur, c); err != nil {
+			return err
+		}
+
+		return cancelPhase(ctx, tx, cur, c.Event)
+	})
+}
+
+// moveTx is the part of a transaction that moveEffects needs.
+type moveTx interface {
+	CloseTx
+	// AppendAudit appends the entries to the audit chain of the namespace.
+	AppendAudit(ctx context.Context, e []audit.Entry) error
+}
+
+// move is a move of a job from cur to next at the time at. event is the event
+// that caused it, or empty for the end of a job by a restore.
+type move struct {
+	cur, next *job.Job
+	event     job.Event
+	at        time.Time
+}
+
+// moveEffects makes the writes that each move of a job needs, whatever caused
+// it, besides the row of the job. A change of the job and a restore that ends it
+// both use it, so a new step here applies to both. operations settles the
+// operations of the phases in the way of the caller, and can still change the
+// state of the job.
+func moveEffects(ctx context.Context, tx moveTx, m move, operations func() error) error {
+	if err := endProxyLogs(ctx, tx, m.cur, m.next, m.at); err != nil {
 		return err
 	}
 
-	if err := closeLate(ctx, tx, next, c.Event); err != nil {
+	if err := operations(); err != nil {
 		return err
 	}
 
-	if err := endOperation(ctx, tx, cur, c); err != nil {
-		return err
+	// operations can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before the follow-up. The follow-up
+	// comes after operations, so a cancel there never ends the cleanup.
+	if m.next.State != m.cur.State {
+		m.next.StateChangedAt = m.at
 	}
 
-	if err := bindClaim(ctx, tx, cur, c); err != nil {
-		return err
+	if k, ok := followUpOf(m.next, m.event); ok {
+		return followUp(ctx, tx, m.next, k)
 	}
 
-	// closeLate can end the job, so the time comes after it. The key of the
-	// cleanup holds this time, so it comes before afterChange.
-	if next.State != cur.State {
-		next.StateChangedAt = now
-	}
-
-	return afterChange(ctx, tx, cur, next, c.Event)
+	return nil
 }
 
 // endProxyLogs ends the proxy logs of the phase that the change of cur to next
 // ends, and appends their audit entry in the transaction tx. A phase ends when
 // the job leaves it or when the job ends. A takeover or a release keeps the
 // phase, so its proxy logs stay open for the entry.
-func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time) error {
+func endProxyLogs(ctx context.Context, tx moveTx, cur, next *job.Job, now time.Time) error {
 	if next.Current == cur.Current && !next.State.Terminal() {
 		return nil
 	}

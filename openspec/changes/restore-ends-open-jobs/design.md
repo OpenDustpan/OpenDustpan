@@ -19,6 +19,10 @@ The restore sets the lock with the holder `housekeeping:restore`. The lock has a
 
 A column for the mark was considered. It would add a value to the schema of both dialects, to both backup formats and to each test value of a lock. It would say the same as the holder, so it would be no new layer.
 
+## One function for each move of a job
+
+A change of a job and the end of a job by a restore share `moveEffects`. It ends the open proxy logs of the phase with their audit entry, settles the operations, sets the time of the new state and starts the follow-up. So a new step there applies to a restore too. The late close, the end of a claimed operation and the check of a claim stay with the change of a job: a restore has no event and no claim.
+
 ## The cleanup of a write-back
 
 `EndRestored` ends a job with no event, so it starts the cleanup itself (`job.KindAbandon`), after it cancels the operations of the phases. The start key holds the time of the end, so an operation of an earlier end does not stand in for it. The cleanup waits while the installation is in maintenance mode.

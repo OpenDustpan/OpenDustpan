@@ -66,7 +66,7 @@ type restoredJobCase struct {
 }
 
 const (
-	reasonStartAgain = "so examine its stack or workspace, then start a new job"
+	reasonStartAgain = job.ReasonRestored
 	reasonNotKnown   = "the result is not known"
 )
 
@@ -520,7 +520,72 @@ func (c *restoredJobCase) job(t *testing.T, unit identity.Object) job.Job {
 		}}
 	}
 
+	if c.proxied() {
+		j.Phases[j.Current].ProxyLogs = openProxyLogs()
+	}
+
 	return j
+}
+
+// proxied reports whether a runner had the job of c in the backup, so its phase
+// has open proxy logs.
+func (c *restoredJobCase) proxied() bool {
+	return c.executor == job.ExecutorRunner && (c.state == job.StateRunning || c.state == job.StateCanceling)
+}
+
+// openProxyLogs returns two proxy logs of a phase that runs: one with a log
+// version, and one with no record.
+func openProxyLogs() []job.ProxyLog {
+	logs := backedUpProxyLogs()
+	for i := range logs {
+		logs[i].EndedAt = time.Time{}
+
+		if logs[i].Log != nil {
+			logs[i].Log.ClosedAt = time.Time{}
+		}
+	}
+
+	return logs
+}
+
+// checkProxyLogs checks that the restore ended each proxy log of the job of c at
+// the time of its end, and wrote one entry for the phase.
+func checkProxyLogs(t *testing.T, store jobEndStore, c *seededJob, got *job.Job) {
+	t.Helper()
+
+	want := 0
+	if c.proxied() {
+		want = 1
+	}
+
+	logs := got.Phases[got.Current].ProxyLogs
+	if (len(logs) != 0) != c.proxied() {
+		t.Errorf("%s: %d proxy logs, want some: %t", c.name, len(logs), c.proxied())
+	}
+
+	for i := range logs {
+		l := &logs[i]
+		if !l.EndedAt.Equal(got.StateChangedAt) || l.Log != nil && !l.Log.ClosedAt.Equal(got.StateChangedAt) {
+			t.Errorf("%s: proxy log %+v, version %+v; want both ended at %s", c.name, l, l.Log, got.StateChangedAt)
+		}
+	}
+
+	listing, err := store.List(t.Context(), c.ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of %s: %v", c.name, err)
+	}
+
+	entries := 0
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Reason == "proxy-phase-ended" {
+			entries++
+		}
+	}
+
+	if entries != want {
+		t.Errorf("%s: %d entries of the end of the proxy logs, want %d", c.name, entries, want)
+	}
 }
 
 // checkRestoredJobs checks the state, the reason, the mark and the audit entry
@@ -554,6 +619,7 @@ func checkRestoredJobs(t *testing.T, b JobBackup, jobs []seededJob) {
 
 		checkRestoreMark(t, c, got.Restored)
 		checkCleanup(t, store, c, got.StateChangedAt)
+		checkProxyLogs(t, store, c, &got)
 	}
 }
 
