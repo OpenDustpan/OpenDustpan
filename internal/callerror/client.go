@@ -98,7 +98,9 @@ func (c *Client) send(req *http.Request, header http.Header) (*http.Response, er
 			err = fmt.Errorf("%w: %w", ErrProxyClosed, err)
 		}
 
-		if failed := phase.handshake.Load(); failed != nil {
+		// A call can take the connection of another call while its own dial still
+		// runs. The handshake of that dial is not the failure of the call.
+		if failed := phase.handshake.Load(); failed != nil && errors.Is(err, *failed) {
 			err = &handshakeError{cause: err, handshake: *failed}
 		}
 
@@ -158,10 +160,10 @@ func (e *handshakeError) Error() string { return e.cause.Error() }
 
 func (e *handshakeError) Unwrap() error { return e.cause }
 
-// Handshake returns the error of the TLS handshake with the server that failed in a
-// call of a Client, or nil. net/http makes that handshake behind a proxy. With no
-// proxy, a transport with its own TLS dial makes it, and Handshake returns nil. The
-// text of the error is not safe: do not write it to a log.
+// Handshake returns the error of the TLS handshake of net/http that ended a call of
+// a Client, or nil. For a transport with its own TLS dial, that is the handshake with
+// the server behind a proxy: the transport makes each other one itself. The text of
+// the error is not safe: do not write it to a log.
 func Handshake(err error) error {
 	if failed, ok := errors.AsType[*handshakeError](err); ok {
 		return failed.handshake
