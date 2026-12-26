@@ -195,7 +195,8 @@ func requestEntry(m *Match, in *audit.Entry, now time.Time, outcome audit.Outcom
 // refusalOf returns why the session m cannot authenticate at now under
 // limits, as fixed text for the audit entry and as the error, or "" and nil.
 func (s *Sessions) refusalOf(m *Match, now time.Time, limits Limits) (string, error) {
-	if status := m.Session.StatusAt(now, limits); status != StatusActive {
+	status := m.Session.StatusAt(now, limits)
+	if status == StatusEnded {
 		return "session " + string(status), fmt.Errorf("%w: %s", ErrUnauthenticated, status)
 	}
 
@@ -215,6 +216,12 @@ func (s *Sessions) refusalOf(m *Match, now time.Time, limits Limits) (string, er
 
 	if s.inactivity != nil && s.inactivity.AccountInactive(m.Owner, m.Accounts, now) {
 		return "account inactive", fmt.Errorf("%w: the user account is inactive", ErrUnauthenticated)
+	}
+
+	// The time limits come last, so that a session with another cause to end
+	// never says that only time ended it.
+	if status != StatusActive {
+		return "session " + string(status), EndedByTimeError{Subject: m.Owner.Subject, Status: status}
 	}
 
 	return "", nil

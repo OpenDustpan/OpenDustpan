@@ -44,6 +44,20 @@ const TouchEvery = time.Minute
 // session of a disabled principal.
 var ErrUnauthenticated = errors.New("session is not valid")
 
+// EndedByTimeError reports a session that ended only because of its idle limit
+// or its maximum length. It wraps ErrUnauthenticated. Subject is the subject of
+// the owner, so that a caller that refuses some owners can refuse them here too.
+type EndedByTimeError struct {
+	Subject string
+	Status  Status
+}
+
+// Error names the limit that ended the session, and never the owner.
+func (e EndedByTimeError) Error() string { return ErrUnauthenticated.Error() + ": " + string(e.Status) }
+
+// Unwrap returns ErrUnauthenticated.
+func (EndedByTimeError) Unwrap() error { return ErrUnauthenticated }
+
 // InactivityRule answers whether the user account of the owner o of a
 // session is past the inactivity period of p at now, by the rule that also
 // refuses an access token of that account: the account disable is on, the
@@ -205,7 +219,8 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 // who is not disabled and whose account is not past the inactivity period.
 // The policies come from the same read as the session. It records the use
 // at most once in TouchEvery. It returns ErrUnauthenticated otherwise, and
-// then records no use.
+// then records no use. The error is an EndedByTimeError when time is the only
+// cause: a session that ended for another cause too does not get it.
 //
 // e holds the facts of the request: the source address, the user agent, the
 // channel, the request ID, and the changes ChangeMethod and ChangeRoute, in

@@ -341,8 +341,9 @@ func TestBreakGlassSignOutIsExempt(t *testing.T) {
 }
 
 // TestBreakGlassRefusedRequestIsRecorded checks that a request of a break-glass
-// session past its limit, and of an ended one, leaves a denied entry, and that
-// a refused session of another person leaves none.
+// session past its limit, and of an ended one, leaves a denied entry, that only
+// the first says that time ended it, and that a refused session of another
+// person leaves none.
 func TestBreakGlassRefusedRequestIsRecorded(t *testing.T) {
 	t.Parallel()
 
@@ -362,10 +363,15 @@ func TestBreakGlassRefusedRequestIsRecorded(t *testing.T) {
 		t.Fatalf("SignOut() = %v", err)
 	}
 
-	for _, secret := range []session.Secret{expired, endedSecret, normalSecret} {
+	for i, secret := range []session.Secret{expired, endedSecret, normalSecret} {
 		_, err := f.svc.Authenticate(t.Context(), secret, requestEntry())
 		if !errors.Is(err, session.ErrUnauthenticated) {
 			t.Fatalf("err = %v, want ErrUnauthenticated", err)
+		}
+
+		// Only the first session ended by time alone.
+		if _, byTime := errors.AsType[session.EndedByTimeError](err); byTime != (i == 0) {
+			t.Errorf("session %d: ended by time = %t, want %t", i, byTime, i == 0)
 		}
 	}
 

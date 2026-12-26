@@ -22,7 +22,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Break-glass sign-in with no typed reason, or a reason that is too long or holds a control character. | 400: A break-glass sign-in needs a reason of 1 to 500 characters with no control character. | `POST /api/dustpan/v1/sign-in/passkey/finish` |
-| Request with an expired break-glass session. | 401 with the code `auth.unauthenticated`, as for each session that is not valid. The guide of the break-glass accounts names the limit. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
+| Request with an expired break-glass session. | 401 with the code `session.ended-by-time`, as for each session that ended only by time. The guide of the break-glass accounts names the limit. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
 | Break-glass sign-in started at the identity provider. | 403: A break-glass sign-in uses a passkey or a hardware key, not the identity provider. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
 | The audit write of a request of the session fails. | 503 with the code `break-glass.request-unrecorded`: The server could not write the audit entry of this request of the break-glass session, so it did no work. Send the request again. | The same request, after the `Retry-After` time |
 
@@ -67,7 +67,7 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - A refused reason says what to type and the limits.
-- An expired session answers the same 401 as each session that is not valid. The guide says why it ended and that the person signs in again with a reason.
+- An expired session answers 401 with the code `session.ended-by-time`. A session with another cause to end answers `auth.unauthenticated`. The guide says why it ended and that the person signs in again with a reason.
 - The stale banner links to the docs page of the test sign-in, so the check costs one sign-in.
 
 ## What main already does

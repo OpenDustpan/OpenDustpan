@@ -10,6 +10,7 @@ import (
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -369,6 +370,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		ctx = withPrincipal(ctx, p)
 		if caller != nil {
 			ctx = context.WithValue(ctx, sessionKey{}, *caller)
+			ctx = sessionauth.WithSignIn(ctx, caller.SignIn())
 			h.reissueAccessCookie(ctx, w, caller)
 		}
 

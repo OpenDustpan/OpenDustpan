@@ -94,6 +94,9 @@ const (
 	ReasonSignOut EndReason = "sign-out"
 	// ReasonEnded is an end by an administrator.
 	ReasonEnded EndReason = "ended"
+	// ReasonRestore is an end by a restore of a backup. Only the swap of a
+	// restore writes it, so ValidEndReason refuses it.
+	ReasonRestore EndReason = "restore"
 )
 
 // Status names where a session is at one time.
@@ -334,6 +337,8 @@ func ValidEndReason(r EndReason) error {
 	switch r {
 	case ReasonSignOut, ReasonEnded:
 		return nil
+	case ReasonRestore:
+		return fmt.Errorf("%w: only a restore gives the end reason %q", ErrInvalid, r)
 	default:
 		return fmt.Errorf("%w: end reason %q", ErrInvalid, r)
 	}

@@ -224,8 +224,21 @@ type recorderCase struct {
 func RunRecorder(t *testing.T, newHarness RecorderFactory) {
 	t.Helper()
 
-	cases := slices.Concat(stepCases(), claimRuleCases(), logCases(), logReadCases(), planCases(), planPartCases(),
-		planReadCases(), reserveBindingCases(), deliveryCases(), keyTxCases(), chunkKeyCases(), logCapCases())
+	cases := slices.Concat(
+		stepCases(),
+		claimRuleCases(),
+		cleanupCases(),
+		logCases(),
+		logReadCases(),
+		planCases(),
+		planPartCases(),
+		planReadCases(),
+		reserveBindingCases(),
+		deliveryCases(),
+		keyTxCases(),
+		chunkKeyCases(),
+		logCapCases(),
+	)
 
 	runRecorderCases(t, newHarness, cases)
 
@@ -713,10 +726,17 @@ func testStepDeliver(t *testing.T, h RecorderHarness) {
 	deliverJob(t, h.Harness, f, "unit-0")
 	a := claimOf(t, h.Harness, "instance-a", time.Minute, job.KindWriteBack)
 
-	for _, name := range []string{job.WriteBackStepCommit, job.WriteBackStepReview} {
-		mustBegin(t, h, a, name)
-		mustEnd(t, h, a, name, 0)
+	if err := h.Recorder.BeginStep(t.Context(), a.Claim, job.WriteBackStepCommit); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("BeginStep of the commit with no intent = %v, want ErrInvalid", err)
 	}
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a)); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	mustEnd(t, h, a, job.WriteBackStepCommit, 0)
+	mustBegin(t, h, a, job.WriteBackStepReview)
+	mustEnd(t, h, a, job.WriteBackStepReview, 0)
 
 	if err := h.Recorder.BeginStep(t.Context(), a.Claim, "plan"); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("BeginStep of a runner step in a deliver phase = %v, want ErrInvalid", err)
