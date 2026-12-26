@@ -135,7 +135,7 @@ func readOperation(path, method string, raw json.RawMessage) (Operation, error) 
 
 	op := Operation{
 		ID: shape.OperationID, Method: upper, Path: path, Tags: shape.Tags, Actions: nil, ActionObjects: nil,
-		Public: false, IdempotencyKey: false, IfMatch: false, IfMatchRequired: false, ETag: false,
+		Public: false, IdempotencyKey: false, IfMatch: false, IfMatchRequired: false, CreateOnly: false, ETag: false,
 		Query: nil, Statuses: nil, Bodies: nil,
 	}
 
@@ -245,6 +245,8 @@ func readParameters(op *Operation, params []parameterShape) error {
 			op.IfMatch = true
 		case param.Ref == "#/components/parameters/"+ifMatchReqName:
 			op.IfMatchRequired = true
+		case param.Ref == "#/components/parameters/"+ifNoneMatchName:
+			op.CreateOnly = true
 		case param.Ref == "" && param.In == "path":
 		case param.Ref == "" && param.In == "query":
 			p, err := readQuery(param)
