@@ -381,6 +381,12 @@ for one write. The denied entry says that the server did not keep the state.
 Repeated refusals of one person in one namespace within one minute give one
 denied entry, which names the first workspace.
 
+When a lock arrives after OpenTofu got its upload URL, the upload gets 409 with
+the code `state-version.upload-locked`. The answer does not name the holder or
+the reason, because the URL gives no permission to read the lock. A person with
+`unit:read` sees the lock in the field `manualLock` of the inventory list. The
+server log names the version and the holder.
+
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A
 removal names the holder, the reason and the time of the lock that it ends.
