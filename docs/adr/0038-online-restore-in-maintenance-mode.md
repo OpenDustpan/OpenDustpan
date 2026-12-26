@@ -16,6 +16,7 @@ Changed by:
 - ADR 212 extends decision 9: the three audit entries of a restore.
 - ADR 248 changes decision 3: the home regions of the manifest read primary
   installations.
+- ADR 461 changes decision 8: the undo of a restore does not undo a revocation.
 
 ## Context
 
