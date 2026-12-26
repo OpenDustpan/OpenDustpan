@@ -2,10 +2,7 @@
 // stream that comes in parts, the launcher has a masker of its own.
 package textmask
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // Replace returns text with mark in place of each value of values. It hides each byte
 // of each place where a value occurs, also when two values overlap, or when one value
@@ -13,16 +10,15 @@ import (
 // values has no effect. An empty value hides nothing, and Replace does not look for
 // values in the marks that it writes.
 //
-// The time grows with the length of text times the number of values, but not with the
-// number of places or with their overlap. The memory grows with the length of text, of
-// the longest value and of the result.
+// The time grows with the length of text times the number of values, and with the length
+// of the result. Values that overlap do not add more. The memory grows with the length
+// of text and of the result.
 func Replace(text, mark string, values []string) string {
 	// ends holds, for each byte of text, the end of the longest value that starts
 	// there, or 0. It is nil until a value occurs.
 	var ends []int
 
-	// The same value two times has the same places, so it is searched for one time.
-	for _, value := range slices.Compact(slices.Sorted(slices.Values(values))) {
+	for _, value := range values {
 		ends = markPlaces(ends, text, value)
 	}
 
