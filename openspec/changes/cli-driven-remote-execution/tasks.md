@@ -8,14 +8,14 @@ Another pull request builds the first refusals of a configuration version (`spec
 
 - [x] 0.1 Read each fact of "What main already does" on main. The section "What main does not have" of the proposal lists what the first version of this change missed.
 
-## 1. The file set (`pkg/source/fileset`)
+## 1. The file set (`internal/source/fileset`)
 
-- [ ] 1.1 Add the package with the Contract of `design.md`, and its `leak_test.go`. Check: `TestGolden` compares the manifest, the digest and each byte of the tar file with a file in `testdata`, and `TestSameBytes` converts one tree from two archives with another order, other owners and other times, and gets one digest.
-- [ ] 1.2 SECURITY. The reader of the archive. Test: `TestConvertHostile`, one row for each refusal: a path that is absolute, has `..`, a backslash, a control character or text that is not UTF-8, a duplicate, a file below a file, a hard link, a device, a FIFO, a sparse file, a link that leaves the tree, a link to a link, and data after the archive. Removal test: remove a rule, and its row fails. Denial entry: none in the package, the handler of part 5 writes it.
-- [ ] 1.3 SECURITY. The limits, each at the limit and one above it. Test: `TestConvertLimits`, with a gzip stream that expands. Removal test: remove a limit, and its row fails. Denial entry: none, as 1.2.
-- [ ] 1.4 SECURITY. `Read` does not trust the manifest. Test: `TestReadHostile`: another digest, a form that is not canonical, an unknown field, and each rule of 1.2 in a manifest with a correct digest. Removal test: as 1.2. Denial entry: none, the launcher ends with exit code 68.
-- [ ] 1.5 SECURITY. `Unpack` does not trust the tar file and writes only below its root. Test: `TestUnpackHostile` and `TestUnpackWriteLayer`. Removal test: as 1.2. Denial entry: none, as 1.4.
-- [ ] 1.6 SECURITY. The fuzz targets `FuzzConvert` and `FuzzRead`. Check: an archive that `Convert` accepts passes `Read` and `Unpack`.
+- [x] 1.1 Add the package with the Contract of `design.md`, and its `leak_test.go`. Check: `TestGolden` compares the manifest, the digest and each byte of the tar file with the files in `testdata`, and `TestSameBytes` converts one tree from two archives with another order, other owners and other times, and gets one digest.
+- [x] 1.2 SECURITY. The reader of the archive. Test: `TestConvertHostile`, one row for each refusal: a path that is absolute, has `..`, a backslash, a control character or text that is not UTF-8, a duplicate, a file below a file, a hard link, a device, a FIFO, a sparse file, a link that leaves the tree, a link to a link, and data after the archive. Removal test: remove a rule, and its row fails. Denial entry: none in the package, the handler of part 5 writes it.
+- [x] 1.3 SECURITY. The limits, each at the limit and one above it. Test: `TestConvertLimits`, with a gzip stream that expands. Removal test: remove a limit, and its row fails. Denial entry: none, as 1.2.
+- [x] 1.4 SECURITY. `Read` does not trust the manifest. Test: `TestReadHostile` and `TestReadDigest`: another digest, a form that is not canonical, an unknown field, and each rule of 1.2 in a manifest with a correct digest. Removal test: as 1.2. Denial entry: none, the launcher ends with exit code 68.
+- [x] 1.5 SECURITY. `Unpack` does not trust the tar file and writes only below its root. Test: `TestUnpackHostile`, `TestUnpackLastChecks`, `TestUnpackWriteLayer` and `TestUnpackLinkLayer`. Removal test: as 1.2. Denial entry: none, as 1.4.
+- [x] 1.6 SECURITY. The fuzz targets `FuzzConvert` and `FuzzRead`. Check: an archive that `Convert` accepts passes `Read` and `Unpack`.
 
 ## 2. The configuration version and the run
 
@@ -43,6 +43,7 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 
 ## 4. The launcher
 
+- [ ] 4.0 The port of the unpack in `pkg/launcher/run`, with its implementation over `internal/source/fileset` in `cmd/dustpan-launcher`. Check: a launcher with no implementation refuses an assignment with a file set, and `make lint` and `make sdk-surface` give no new finding.
 - [ ] 4.1 The download, the check and the unpack as the step user, with exit code 68 and its reason. The SHA-256 of the tar file comes before the first write, and the tree moves from a staging directory in one step. Check: `TestFileSetPhase`, with and without a step user, and with a tar file whose last byte differs.
 - [ ] 4.1a `TF_FORCE_LOCAL_BACKEND` for each step of an OpenTofu job. Check: `TestStepForcesLocalBackend`, and the e2e step counts one run for one `tofu plan`.
 - [ ] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.

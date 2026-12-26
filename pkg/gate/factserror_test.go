@@ -27,7 +27,7 @@ type failingUnits struct{ swUnits }
 
 func (u failingUnits) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
 	if strings.HasSuffix(obj.String(), "/web") {
-		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errReadDetail
+		return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, errReadDetail
 	}
 
 	return u.swUnits.Unit(ctx, obj)
@@ -38,7 +38,7 @@ type unknownWeb struct{ swUnits }
 
 func (u unknownWeb) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
 	if strings.HasSuffix(obj.String(), "/web") {
-		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, gate.ErrNotFound
+		return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, gate.ErrNotFound
 	}
 
 	return u.swUnits.Unit(ctx, obj)
@@ -50,7 +50,7 @@ type otherIDWeb struct{ swUnits }
 func (u otherIDWeb) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
 	info, err := u.swUnits.Unit(ctx, obj)
 	if strings.HasSuffix(obj.String(), "/web") {
-		info.ID = "ws-another"
+		info.Current = info.Current.WithUnitID("ws-another")
 	}
 
 	return info, err
@@ -63,7 +63,7 @@ var errHostile = errors.New("detail\nlevel=ERROR forged\x1b[2J")
 type hostileUnits struct{}
 
 func (hostileUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errHostile
+	return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, errHostile
 }
 
 // isWeb reports whether the unit at index i of c is the unit web.
@@ -388,7 +388,7 @@ type endingUnits struct {
 func (u endingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
 	u.end()
 
-	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errReadDetail
+	return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, errReadDetail
 }
 
 // TestChangePlannedWithoutFactsEndedCall has a call whose context ends while the

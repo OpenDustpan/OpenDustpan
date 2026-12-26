@@ -789,6 +789,7 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 			},
 		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 

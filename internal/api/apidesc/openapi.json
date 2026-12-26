@@ -3906,6 +3906,7 @@
           "state-version.too-complex",
           "state-version.too-large",
           "state-version.upload-denied",
+          "state-version.upload-locked",
           "state-version.whole-unit-locked",
           "state.bad-path",
           "state.read-timeout",
