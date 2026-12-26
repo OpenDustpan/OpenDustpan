@@ -1,6 +1,6 @@
 ## Context
 
-The ports are in `internal/source/source.go`. `source.Checkout` describes the checks of ADR 135 decision 4. The launcher may not import `internal/`, so it cannot implement that Go interface. The new packages `pkg/launcher/internal/gitpack` and `pkg/launcher/checkout` implement its rules, and the interface goes away. The comment of `source.KindFetch` that names the snapshot key as the start key changes with it.
+The ports are in `internal/source/source.go`. `source.Checkout` describes the checks of ADR 135 decision 4. The launcher may not import `internal/`, so it cannot implement that Go interface. The new packages `pkg/launcher/internal/gitpack` and `pkg/launcher/internal/checkout` implement its rules, and the interface goes away. The comment of `source.KindFetch` that names the snapshot key as the start key changes with it.
 
 The code follows the format documents of git: `gitformat-pack` (header, object entries, delta instructions, trailer), `gitformat-index` is not used, and the tree and commit formats of `git-cat-file` and `git-fsck`. No code of git, libgit2 or go-git is copied or imported.
 
@@ -240,7 +240,7 @@ func (p *Pack) Size(id string, t Type) (int64, error)
 func (p *Pack) Open(id string, t Type) (io.ReadCloser, error)
 ```
 
-### `pkg/launcher/checkout` (new)
+### `pkg/launcher/internal/checkout` (new)
 
 ```go
 var (
