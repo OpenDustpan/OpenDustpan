@@ -72,6 +72,10 @@ The server SHALL keep a target pending until each blob is gone. It SHALL try aga
 - **WHEN** a restore copied blobs to the live blob store and then ends without a swap
 - **THEN** the server sets the target of each redaction to `pending` and deletes the blobs again
 
+#### Scenario: A try from before the restore
+- **WHEN** a try started before such a restore and ends after it
+- **THEN** the server stores no result of that try, and the target stays `pending`
+
 ### Requirement: Each try has its record
 
 The server SHALL append an audit entry before the first delete of a try and one with the result after it. When the first entry cannot be stored, it SHALL delete nothing. The entries SHALL hold the redaction ID, the number of the try, the count and the SHA-256 of the keys, and no blob key.
@@ -87,6 +91,14 @@ The API SHALL show the state of the delete with its reason to a caller with `job
 #### Scenario: The state of a file set
 - **WHEN** a caller with `unit:read` reads the redaction record of a file set
 - **THEN** the answer has `deletion` with the state and the reason
+
+#### Scenario: The record of a soft-deleted unit
+- **WHEN** a caller with `unit:read` reads the redaction record of a soft-deleted unit
+- **THEN** the answer has the record
+
+#### Scenario: The record with no permission
+- **WHEN** a caller with no `unit:read` reads the record, or the unit is purged
+- **THEN** the server answers 404 with the code `redaction.not-found`
 
 #### Scenario: The keys of another namespace
 - **WHEN** a caller asks for the keys of a redaction of another namespace

@@ -62,7 +62,7 @@ Next to it: #6092 (a restore applies redactions). The one that lands second adds
 
 **ADR 151: Redaction, and an item key for each history item** (owner-tagged: "The owner approved every decision of this ADR on 2026-10-17").
 
-- Decisions that apply: 4, 8, 15, 16, 18, 21 and 29.
+- Decisions that apply: 4, 8, 15, 16, 18, 21, 28 and 29.
 - Changed by: ADR 154 changes decisions 3, 8, 15, 28 and 29; ADR 210 changes; ADR 217 changes decision 2; ADR 220 changes decision 2; ADR 384 extends decision 29; ADR 420 extends decision 1. Chain to the end: ADR 154, 210, 217, 220, 238, 273, 286, 363, 384, 393, 394, 420, 426, 433.
 - Current rule: this ADR, with ADR 154, 210, 217, 220, 384, 420.
 - Quote (decision 15): "the item key ID, the content blob keys, and one shred row for the live blob store and for each backup target"

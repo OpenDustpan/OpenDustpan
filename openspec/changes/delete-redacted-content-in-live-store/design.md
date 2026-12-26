@@ -16,14 +16,14 @@ golangci-lint does the rest: the `domain` rule keeps drivers out of `internal/hi
 ## Record of the blobs
 
 - The transaction that marks the item also reads its blob rows: the chunks of a log version, the parts of a plan, or the tar file of a file set. It stores the exact keys in `redactions.blob_keys`, in key order.
-- It reads the record of the item key and stores the key of the wrapped key in `redactions.key_blob`. A rewrap of the item key can write one more blob, or stop before it deletes the old one. So each try erases `key_blob` and each blob that `Versions` lists, and lists again before `done`.
+- It reads the record of the item key and stores the key of the wrapped key in `redactions.key_blobs`. A rewrap of the item key can write one more blob, or stop before it deletes the old one. So each try lists `Versions` and adds each new key to `key_blobs`, in the transaction of `StartShred`, before it erases one. Later tries erase the stored keys too. So a delete marker cannot hide a key blob from them. A rewrap that ends after the list finds the shred when it reads the record again, and deletes its own blob.
 - For a file set, the store makes the key from the ID of the namespace, the tool, the stable ID of the unit, the item and the name of the write. So a caller no longer passes it, and `filesets.CheckRedaction` checks only the state of the upload.
 - A log can have 65,536 chunks. So a list of redactions never loads the keys. Only the delete and the route of the keys read them.
 
 A late write cannot bring content back:
 
 - A log version is closed before a redaction, and each write of a chunk has its own key. So no write goes to a deleted key.
-- Two uploads of one plan part have the same key. An upload that hangs can end after the delete. So a try deletes the parts at once, but `FinishShred` comes at the earliest `blob.UnnamedGracePeriod` (1 hour) after the redaction. Until then the reason is `upload-window`. The last try erases each part again. The sweeps use the same period for a write that is late.
+- Two uploads of one plan part have the same key. An upload that hangs can end after the delete. So the upload of a plan part gets a deadline of `blob.AttemptDeadline` (30 minutes) for its whole body, and today it has none. The job ended before the redaction, so no upload starts after it. A try deletes the parts at once. A plan is `done` only by a try that starts at least `blob.UnnamedGracePeriod` (1 hour) after the redaction, and that try erases each part again. Until then the reason is `upload-window`. The 30 minutes between the two times cover a difference between the clocks.
 - An upload of a file set that ends after the redaction gets `history.ErrRedacted`, and the vault deletes its own file. Each write has its own key, so it never writes to a deleted key. If the server stops between the two, no row names the file. The sweep of files that no record names deletes it (`cli-driven-remote-execution`, task 2.6c). Its item key is shredded, so nobody can open it.
 - A log or a plan can also have a blob that no row names: a chunk that was reserved and never confirmed, or an attempt that lost. It is not in `blob_keys`. The sweep `job.artifact-sweep` deletes it. `done` does not cover it, and the guide says so. Its item key is gone.
 
@@ -34,23 +34,30 @@ A reader that already streams the content when the redaction commits can finish:
 1. Read the record and its target `@live`. A target that is done ends the try.
 2. Check the stored grant of `housekeeping:history-shred` for the action `history:shred` on the namespace, and take the fence of the namespace. The object is the namespace, because the grant is there and because the unit can be purged while the target is pending.
 3. Read the guard. A backup or a restore that runs ends the try. It is a wait and not a failure.
-4. `StartShred`: one transaction counts the try, stores the time of the next try and appends the audit entry `started`. If it fails, delete nothing.
-5. Build `condemned`. Erase the key blob, and then the content, 8 blobs at a time. Each delete takes a lease with a new holder ID (`blobguard.HoldLease`) and releases it. When the key blob fails, go on with the content.
-6. When each erase answered nil, `FinishShred`. Otherwise `NoteShredFailure` with the first reason in the order of the list below. Each one stores its audit entry in the same transaction.
+4. List the blobs of the item key and build `condemned`. A check that fails ends the try.
+5. `StartShred`: one transaction counts the try, stores the new key blobs and the time of the next try, and appends the audit entry `started`. If it fails, delete nothing.
+6. Erase the key blobs, and then the content, 8 blobs at a time. Each delete takes a lease with a new holder ID (`blobguard.HoldLease`) and releases it. When a key blob fails, go on with the content.
+7. When each erase answered nil, `FinishShred`. Otherwise `NoteShredFailure` with the first reason in the order of the list below. Each one stores its audit entry in the same transaction.
 
-A try that ends in step 2 has one entry with its result and no `started`. It counts as a try. A wait in step 3 does not count. It has an entry only when it changes the reason, so a long backup does not fill the audit log.
+A try that ends in step 2 or 4 has one entry with its result and no `started`. It counts as a try. A wait in step 3 does not count. The store writes its entry only when the stored reason changes, and decides that in the transaction. So a long backup does not fill the audit log, and two instances write one entry.
 
 A stop between any two steps leaves the target pending with a next time. The next try starts at step 1. A blob that is already gone counts as erased.
 
-The first failure gives a pause of 5 minutes. Each more failure doubles the last pause, up to 24 hours. These reasons always give 5 minutes and do not double: `backup-running`, `restore-running`, and `time-limit` when the try erased at least one blob. So a target never waits behind a backup that runs each night. The reason `upload-window` gives the end of the window.
+The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. `StartShred` stores the pause that a failure would give, and does not change `failures`. `NoteShredFailure` adds 1 to it, with these exceptions:
+
+- `backup-running` and `restore-running` give 5 minutes and do not change `failures`. So a target never waits long behind a backup that runs each night.
+- `time-limit` gives 5 minutes and sets `failures` to 0 when `erased_count` rose in the try. Otherwise it is a failure.
+- `upload-window` gives the end of the window and sets `failures` to 0.
 
 A log can have 65,536 chunks. At about 100 ms for each blob and 8 at a time, that is about 14 minutes. So a try stores how many of the sorted content keys it erased with no gap, in `erased_count`, and the next try starts there. It still erases the key blobs each time. A plan starts at 0 each time.
 
 The schedule `history.shred` runs every 5 minutes. One run reads the 1,000 targets with the oldest next try, one time, and ends after 15 minutes. When a backup or a restore runs, the run ends, and its step output says so. Two runs can overlap, like a run and a request.
 
-The request that redacts an item also makes one try. It has 10 seconds, and the end of the request does not stop it. A failure changes nothing in the answer but the field `deletion`.
+The request that redacts an item also makes one try. It has 10 seconds, and the end of the request does not stop it. When a call to the store is still open at that time, the reason is `unreachable`. When the store answers but not each blob is gone, it is `time-limit`. The same rule holds for the 15 minutes of a run. A failure changes nothing in the answer but the field `deletion`.
 
-Two instances can try the same redaction at the same time. Both deletes are safe, because a missing blob is no error, and `erased_count` never goes down but in a requeue. `FinishShred` on a target that is done changes nothing and writes no entry. A `FinishShred` from before a restore fails: the swap raises the version of the fence.
+Two instances can try the same redaction at the same time. Both deletes are safe, because a missing blob is no error, and the store never lowers `erased_count` but in a requeue. `FinishShred` on a target that is done changes nothing and writes no entry.
+
+A target has a `generation`. A requeue raises it. `StartShred` returns it, and `FinishShred` and `NoteShredFailure` refuse another one with `ErrShredRequeued` and change nothing. So a try that stalls during a whole restore cannot store `done` or an old `erased_count` after it. The fence alone is not enough: a restore that ends without a swap does not raise its version.
 
 After a purge of the unit, the record and its targets stay. The checks of `condemned` need no row of the unit, so the delete still ends.
 
@@ -58,7 +65,7 @@ After a purge of the unit, the record and its targets stay. The checks of `conde
 
 `blob.Eraser` is a port of its own next to `blob.Store`. `Delete` is never used in its place, because it answers nil for a delete marker.
 
-- S3: send HEAD. Not found with no marker is nil. Not found with a delete marker is `ErrVersionsRemain`, with no DELETE. Found: send DELETE, then HEAD again. Found again is `ErrDeleteRefused`. A version ID or a delete marker in any of these answers is `ErrVersionsRemain`. The status 403 is `ErrDeleteRefused`.
+- S3: send HEAD. Not found with no marker is nil. Not found with a delete marker is `ErrVersionsRemain`, with no DELETE. Found: send DELETE, also when the object has a version ID, then HEAD again. Found again is `ErrDeleteRefused`. A version ID or a delete marker in any of these answers is `ErrVersionsRemain`. The status 403 is `ErrDeleteRefused`.
 - A server that never sends these headers can hide an old version. `Erase` cannot see it, and the guide says so. `make test-s3` checks the headers on each server that we support, also for a second `Erase` of the same key.
 - Directory: remove the file, sync the directory, and check that the file is gone.
 - The view of a namespace (`blob.Scoped`) refuses a key outside its directory with `ErrOutOfScope`, before any call to the store.
@@ -79,12 +86,12 @@ The list of reasons is closed, in this order of precedence. The table has a CHEC
 | `delete-refused` | `refused` | The object is still there after the delete, or the store forbids it. |
 | `old-versions-remain` | `refused` | The bucket keeps an old version or a delete marker. |
 | `still-used` | `refused` | A row of another item names the blob. |
-| `not-allowed` | `pending` | The principal has no grant on the unit. |
-| `upload-window` | `pending` | The blobs are gone. A late upload of a plan can still come. |
+| `not-allowed` | `pending` | The principal has no grant on the namespace. |
 | `unreachable` | `pending` | The store does not answer or slows the server down. |
 | `backup-running` | `pending` | A backup runs. |
 | `restore-running` | `pending` | A restore runs. |
-| `time-limit` | `pending` | The try used all its time. |
+| `time-limit` | `pending` | The try used all its time, and the store answered. |
+| `upload-window` | `pending` | Each erase answered nil. A late upload of a plan can still come. |
 
 A redaction has one target for each place. Today a redaction of a log has only `@live`. `@live` can be done while a backup target is still pending. So the API names the field `deletion` for the live blob store only, and never says that each copy is gone.
 
@@ -94,18 +101,16 @@ This rule is built in `cli-driven-remote-execution`, task 2.8, on `LiveShreds`: 
 
 ## Audit and metric
 
-Each entry has the action `history:shred`, the subject `housekeeping:history-shred` and the unit as its object. It holds the redaction ID, the target, the number of the try, the count of the keys and the SHA-256 of the sorted keys, one in each line. The entry of a result adds how many blobs are gone and the reason. No entry holds a blob key. The reason `not-allowed` has the outcome denied.
+Each entry has the action `history:shred`, the subject `housekeeping:history-shred` and the namespace as its object, because a purged unit has no name. It holds the tool and the stable ID of the unit, the redaction ID, the target, the number of the try, the count of the keys and the SHA-256 of the sorted keys, one in each line. The entry of a result adds how many blobs are gone and the reason. No entry holds a blob key. The reason `not-allowed` has the outcome denied.
 
 The metric `dustpan_shred_targets_pending` has the label `reason`.
 
 ## Restore
 
-A restore can bring a blob of `@live` back. It copies blobs before the swap. So `RequeueShreds` runs for `@live` in each namespace in two cases:
+A restore can bring a blob of `@live` back, because it copies blobs before the swap. A requeue sets each target `@live` to `pending`, raises its `generation`, and clears the next time, the reason, `failures` and `erased_count`. The count of the tries stays. There are two cases:
 
-- A restore that copied blobs ends without a swap. This change adds the call.
-- After the swap. `RequeueShreds` sets the target to pending, with no next time, no reason and `erased_count` 0. The count of the tries stays, and the pauses start again at 5 minutes.
-
-After the swap, the server calls `RequeueShreds` for `@live` in each namespace, so the schedule deletes the blob again. The replay of the redactions in the swap covers the kind `file-set` too: it marks the row and shreds its item key. The call after the swap needs #6092. The change that lands second adds the call and the test with a real backup.
+- **The restore ends without a swap.** The store requeues the targets in the transaction that ends the row of the restore: `FinishRestore` with a failure, and `FailEndedRestores` for a server that stopped. So no stop can come between the two. This change adds it. The audit entry of the end of the restore gets the count of the requeued targets.
+- **After the swap.** The server calls `RequeueShreds` for `@live` in each namespace. The replay of the redactions covers the kind `file-set` too: it marks the row and shreds its item key. This case needs #6092. The change that lands second adds the call and the test with a real backup.
 
 ## Layers of the security code
 
@@ -113,6 +118,7 @@ After the swap, the server calls `RequeueShreds` for `@live` in each namespace, 
 | --- | --- | --- |
 | Store: a redaction request with keys | a key of another item | `RunRedactor`: "a caller names a blob" |
 | Store: the keys of a row | a key outside the namespace, or not a valid key | `RunRedactions`: "stored keys" |
+| Requeue | a try from before a restore that ends after it, with `FinishShred` and with `NoteShredFailure` | `RunRedactions`: "an old generation" |
 | `condemned` | a record with the key of another namespace, of a state, of a checkpoint, of another log version, of another item key, or of a live item | `TestCondemnedHostile` |
 | View of the namespace | a key of another namespace, sent straight to `Scoped.Erase` | `blobtest`: "erase out of scope" |
 | Grant at the time of the try | a revoked grant | `TestShredNotAllowed` |
@@ -147,13 +153,15 @@ var (
 type ShredReason string // the closed list above; "" for none
 
 type ShredFailure struct {
-	At      time.Time
-	NextTry time.Time
-	ID      RedactionID
-	Target  string
-	Reason  ShredReason
-	Erased  int  // content keys that are gone with no gap, from the first one
-	Started bool // false: this call counts the try, but not for a wait
+	At         time.Time
+	NextTry    time.Time
+	ID         RedactionID
+	Target     string
+	Reason     ShredReason
+	Failures   int   // the new number of failures in a row
+	Erased     int   // content keys that are gone with no gap; never lowers the stored value
+	Generation int64 // of the StartShred of this try; 0 when Started is false
+	Started    bool  // false: this call counts the try, but not for a wait
 }
 
 type DueShred struct {
@@ -166,32 +174,60 @@ type LiveShred struct {
 	Target ShredTarget
 }
 
+type ShredTry struct {
+	Number     int64
+	Generation int64
+}
+
+// ShredFacts is what the checks of the delete read, in one transaction.
+type ShredFacts struct {
+	Key            secret.ItemKey // zero when the record is missing
+	KeyFound       bool
+	ItemReadable   bool       // the row of the item exists and is not redacted
+	NamedByAnother []blob.Key // the keys that a row of another item names
+}
+
+type RedactionKeyPage struct {
+	Keys     []blob.Key // content keys, in key order
+	KeyBlobs []blob.Key // each known blob of the wrapped item key
+	Count    int64      // of all content keys
+	SHA256   [32]byte   // of all content keys, one in each line
+}
+
 // RedactionLog
-StartShred(ctx context.Context, id RedactionID, target string, next time.Time, e audit.Entry, fence namespace.Fence) (int64, error)
-FinishShred(ctx context.Context, id RedactionID, target string, at time.Time, e audit.Entry, fence namespace.Fence) error
+StartShred(ctx context.Context, id RedactionID, target string, keyBlobs []blob.Key, next time.Time, e audit.Entry, fence namespace.Fence) (ShredTry, error)
+FinishShred(ctx context.Context, id RedactionID, target string, generation int64, at time.Time, e audit.Entry, fence namespace.Fence) error
 NoteShredFailure(ctx context.Context, f ShredFailure, e audit.Entry, fence namespace.Fence) error
 DueShreds(ctx context.Context, now time.Time, limit int) ([]DueShred, error)
-NamedByAnother(ctx context.Context, r Redaction) ([]blob.Key, error)
+ShredFacts(ctx context.Context, r Redaction) (ShredFacts, error)
+ReadRedaction(ctx context.Context, ns namespace.Name, id RedactionID) (Redaction, error)
 LiveShreds(ctx context.Context, items []ItemRef) (map[ItemRef]LiveShred, error)
-RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob.Key, limit int) ([]blob.Key, error)
+RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob.Key, limit int) (RedactionKeyPage, error)
 ```
 
-- `StartShred` returns the number of the try, and `ErrShredDone` for a target that is done.
+- `StartShred` returns the number of the try and the generation, and `ErrShredDone` for a target that is done. It adds each key of `keyBlobs` to the record.
+- `FinishShred` and `NoteShredFailure` return `ErrShredRequeued` for another generation.
+- `NoteShredFailure` with `Started` false and a wait writes the entry only when the reason changes. For any other call it always writes it.
+- `ReadRedaction` is `GetRedaction` without the keys. The routes use it.
 - `FinishShred` on a target that is done returns nil, changes nothing and writes no entry.
 - Each method with a fence returns `ErrRedactionNotFound`, `ErrTargetNotFound` and `namespace.ErrFenced`.
 - `NoteShredFailure` returns `ErrInvalidRedaction` for a reason that is not in the list.
 - `DueShreds` replaces `ListPendingShreds`. It returns the oldest next try first, then by ID, and no key.
 - `LiveShreds` returns the target `@live` of each item that has a redaction, and no key. It takes at most 1,000 items, all of one namespace, and returns `ErrInvalidRedaction` for more.
-- `RedactionKeys` returns the content keys and the key blob in key order, after the key `after`. It returns `ErrRedactionNotFound`, also for the ID of another namespace.
-- `RequeueShreds` also clears the next time, the reason and `erased_count`.
-- `Redaction` gets the field `KeyBlob blob.Key`. `ShredTarget` gets `NextTryAt`, and its `LastError` becomes `Reason ShredReason`.
-- `Redactor.Redact` returns `ErrInvalidRedaction` for a request that has `Blobs` or `KeyBlob`.
+- `RedactionKeys` returns a page of the content keys after the key `after`. The redaction stores their count and hash, so no read loads them all. It returns `ErrRedactionNotFound`, also for the ID of another namespace.
+- `RequeueShreds` also raises the generation and clears the next time, the reason, `failures` and `erased_count`.
+- `Redaction` gets the field `KeyBlobs []blob.Key`. `ShredTarget` gets `NextTryAt`, and its `LastError` becomes `Reason ShredReason`.
+- `Redactor.Redact` returns `ErrInvalidRedaction` for a request that has `Blobs` or `KeyBlobs`.
 
 Schema, in the baseline of each dialect:
 
 | Column | SQLite | PostgreSQL | Rule |
 | --- | --- | --- | --- |
-| `redactions.key_blob` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | empty for a record that a restore found |
+| `redactions.key_blobs` | `TEXT NOT NULL DEFAULT '[]'` | `text NOT NULL DEFAULT '[]'` | a JSON array of strings, like `blob_keys` |
+| `redactions.key_count` | `INTEGER NOT NULL DEFAULT 0` | `bigint NOT NULL DEFAULT 0` | at least 0 |
+| `redactions.keys_sha256` | `BLOB NOT NULL` | `bytea NOT NULL` | 32 bytes |
+| `redaction_targets.generation` | `INTEGER NOT NULL DEFAULT 1` | `bigint NOT NULL DEFAULT 1` | at least 1 |
+| `redaction_targets.failures` | `INTEGER NOT NULL DEFAULT 0` | `bigint NOT NULL DEFAULT 0` | at least 0 |
 | `redaction_targets.next_try_at_ms` | `INTEGER NOT NULL DEFAULT 0` | `bigint NOT NULL DEFAULT 0` | at least 0 |
 | `redaction_targets.erased_count` | `INTEGER NOT NULL DEFAULT 0` | `bigint NOT NULL DEFAULT 0` | at least 0 |
 | `redaction_targets.reason` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | replaces `last_error`; empty or one of the list |
@@ -217,9 +253,29 @@ API:
 
   When the state is `done`, the object has only `state` and `doneAt`. Before the first try it has `state` `pending`, `attempts` 0 and no other field.
 
-- `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}` returns the record: the ID, the item, the cause, the reason of the person, the actor, the time, `deletion` and the count of the keys. It needs `namespace:read` on the namespace and `unit:read` on the unit. An unknown ID, a record of another namespace, a purged unit and a missing `unit:read` give the same 404 with the code `redaction.not-found`.
+- `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}` returns the record. `targets` has one row for each target, with `@live` first. The field `deletion` of a job is that first row without its name.
 
-- `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}/keys?cursor=&limit=`. The action is `namespace:read-audit` on the namespace. The limit is 1 to 1,000, and 1,000 by default. The answer has no ETag. It is `{"redactionID", "count", "sha256", "keys", "nextCursor"}`. The status is 404 with the code `redaction.not-found` for an unknown ID and for the ID of another namespace, and 400 for a limit or a cursor that is not valid.
+```json
+{
+  "id": "rdx-…",
+  "tool": "opentofu",
+  "unitID": "…",
+  "kind": "file-set",
+  "itemID": "…",
+  "cause": "request",
+  "reason": "a password in terraform.tfvars",
+  "by": "principal:…",
+  "at": "2026-12-26T12:00:00Z",
+  "keyCount": 1,
+  "targets": [
+    {"target": "@live", "state": "refused", "reason": "old-versions-remain", "attempts": 1, "lastTryAt": "2026-12-26T12:00:01Z", "nextTryAt": "2026-12-26T12:05:01Z"}
+  ]
+}
+```
+
+  It needs `namespace:read` on the namespace and `unit:read` on the unit. The handler finds the unit by its stable ID, live or soft-deleted. The resolvers of today find a live unit only, so it needs its own. An unknown ID, a record of another namespace, a purged unit and a missing `unit:read` give the same 404 with the code `redaction.not-found`. So after a purge nobody can read the record. The audit log and the metric still show the state, and the guide says so.
+
+- `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}/keys?cursor=&limit=`. The action is `namespace:read-audit` on the namespace. The limit is 1 to 1,000, and 1,000 by default. The answer has no ETag. It is `{"redactionID", "count", "sha256", "keys", "keyBlobs", "nextCursor"}`. `keyBlobs` is on the first page only. The status is 404 with the code `redaction.not-found` for an unknown ID and for the ID of another namespace, and 400 for a limit or a cursor that is not valid.
 
 Role: `housekeeping-history-shred` with the action `history:shred`, granted on each namespace at its creation.
 
@@ -249,3 +305,8 @@ Each test fails on main: there is no delete, no port and no route.
 | The keys of another namespace | `TestRedactionKeysHostile` |
 | Role of the delete | `RunHousekeeping` |
 | A revoked grant | `TestShredNotAllowed` |
+| New namespace | `RunHousekeeping` |
+| Revoked grant stays revoked | `RunHousekeeping` |
+| A try from before the restore | `RunRedactions`, "an old generation" |
+| The record of a soft-deleted unit | `TestRedactionRecord` |
+| The record with no permission | `TestRedactionRecordHostile` |
