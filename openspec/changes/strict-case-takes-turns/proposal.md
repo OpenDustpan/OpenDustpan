@@ -33,7 +33,7 @@ Out of scope:
 
 - The other five strict cases of ADR 302 decision 2. Their guards in the upload stay as they are.
 - A claim of the local `dustpan` wrapper. It has no stored plan on the server, so the server proves nothing about its data sources before the apply. The upload refuses them, as today. A change of the local wrapper must close this gap.
-- A queue for the whole-unit lock. `local-run-without-wrapper` expected one from this change. The accepted requirement "Blocked status is final" leaves no job to queue, so that change now has an open question.
+- A queue for the whole-unit lock. `local-run-without-wrapper` expected one from this change. The accepted requirement "Blocked status is final" leaves no job to queue. The lead decided on 2026-12-22 that nobody builds one for now, and that change no longer expects it.
 - A start of a blocked job by the server. The accepted requirement "Blocked status is final" of `concurrent-claims` stays.
 - A runner that registers its claim by itself, and the start of an apply job. Neither is on main (`rg -l "PathWorkspaceClaims|/runner/v1/workspaces" --glob '*.go' --glob '!*_test.go' .` prints only files of the server in `internal/api`), so the e2e step registers the claim with the job token, as the e2e steps of claims do today.
 - Splitting a plan with `-target`.
