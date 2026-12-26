@@ -387,7 +387,10 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		// Defense in depth: Followers can return a stale selection. Check the
 		// complete row again before we look up the service.
 		current, err := d.load(ctx, t.Unit.Namespace, t.ID)
-		if err != nil || current != *t {
+		if err != nil {
+			return job.Actor{}, reloadRefusal(err)
+		}
+		if current != *t {
 			return job.Actor{}, ErrRunAs
 		}
 
@@ -401,6 +404,16 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 	}
 
 	return job.Actor{}, ErrRunAs
+}
+
+// A missing, disabled or invalid trigger gives a conclusive refusal.
+// Validate can also report a self-follow or an invalid run-as ID.
+func reloadRefusal(err error) error {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrInvalid) ||
+		errors.Is(err, ErrCycle) || errors.Is(err, ErrRunAs) {
+		return ErrRunAs
+	}
+	return dispatchReadError{}
 }
 
 // checkService checks the grants of the run-as principal on the target and on
@@ -440,18 +453,19 @@ func dispatchServiceError(err error) error {
 	if errors.Is(err, ErrRunAs) {
 		return ErrRunAs
 	}
-	return serviceReadError{}
+	return dispatchReadError{}
 }
 
-// serviceReadError keeps the same refusal and audit reason for Upstream.
-// A delivery can also tell that the service check could not run.
-type serviceReadError struct{}
+// dispatchReadError reports that the reload of the trigger, or a service, unit or
+// grant check, could not run. It keeps the refusal and the audit reason of
+// Upstream. It holds no store error and no ID.
+type dispatchReadError struct{}
 
-func (serviceReadError) Error() string { return ErrRunAs.Error() }
+func (dispatchReadError) Error() string { return ErrRunAs.Error() }
 
-func (serviceReadError) Unwrap() error { return ErrRunAs }
+func (dispatchReadError) Unwrap() error { return ErrRunAs }
 
-func (serviceReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+func (dispatchReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
 
 func (d *dispatcher) checkGrant(ctx context.Context, auth identity.Authorizer, service identity.Principal,
 	action identity.Action, unit graph.Unit,
@@ -477,7 +491,7 @@ func grantReadError(err error) error {
 	if errors.Is(err, ErrUnitGone) || errors.Is(err, identity.ErrDenied) {
 		return ErrRunAs
 	}
-	return serviceReadError{}
+	return dispatchReadError{}
 }
 
 // refuse writes the audit entry of a refused start and returns the error of
