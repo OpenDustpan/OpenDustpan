@@ -20,28 +20,23 @@ const (
 func (p *plan) missing() []string {
 	var lines []string
 
-	modules, files := 0, 0
+	count := map[kind]int{}
+	names := map[kind]string{kindModule: "submodule", kindPointer: "Git LFS file"}
 
 	for i := range p.entries {
-		kind := "submodule"
-
-		switch p.entries[i].kind {
-		case kindModule:
-			modules++
-		case kindPointer:
-			files++
-
-			kind = "Git LFS file"
-		default:
+		name, ok := names[p.entries[i].kind]
+		if !ok {
 			continue
 		}
 
+		count[p.entries[i].kind]++
+
 		if len(lines) < maxNamed {
-			lines = append(lines, fmt.Sprintf("no content: %s %s", kind, quote(p.path(i))))
+			lines = append(lines, fmt.Sprintf("no content: %s %s", name, quote(p.path(i))))
 		}
 	}
 
-	all := modules + files
+	all := count[kindModule] + count[kindPointer]
 	if all == 0 {
 		return nil
 	}
@@ -52,7 +47,7 @@ func (p *plan) missing() []string {
 
 	return append([]string{fmt.Sprintf("the code of this job is not complete: %d submodule(s) and %d Git LFS file(s) "+
 		"have no content. The source filter of the namespace does not allow them, or the server cannot get them. "+
-		"The field failOnDenied of the filter makes such a job fail", modules, files)}, lines...)
+		"The field failOnDenied of the filter makes such a job fail", count[kindModule], count[kindPointer])}, lines...)
 }
 
 // headWriter writes to w and keeps the start of the text, as long as pointerStart.

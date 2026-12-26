@@ -323,8 +323,9 @@ func (p *planner) checkObject(e *entry) error {
 		return p.count(e)
 	case kindFile, kindExecutable:
 		return p.count(e)
+	case kindPointer:
+		return p.refuse(e, "no mode of a tree gives its kind")
 	default:
-		// No mode of a tree gives the kind kindPointer.
 		return p.refuse(e, "its mode is not known")
 	}
 }
