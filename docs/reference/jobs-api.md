@@ -669,7 +669,7 @@ schedule.
 | `closed` | The state version that ended a write-back job |
 | `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
 | `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
-| `verificationReason` | For an `unverified` or `unknown` job, the reason |
+| `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |
 | `version` | A number that grows with each change of the job record |
 | `createdAt`, `updatedAt` | Times in RFC 3339 format |
 
@@ -721,7 +721,9 @@ entry with the rule or the reason.
 
 A job can also stay `pending` after a restore of a backup from the time between the close
 and the result, or when the store of the server fails at the last try. The change itself
-is not at risk: `state` stays `succeeded`.
+is not at risk: `state` is `succeeded`. The job ended, so it holds no lock and no other
+job waits for it. There is nothing to cancel. To check the change yourself, see
+[the guide](../guides/unit-config-edits.md).
 
 ### Phases
 

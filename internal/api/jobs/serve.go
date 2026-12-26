@@ -69,7 +69,7 @@ type jobResponse struct {
 	Verification string             `json:"verification,omitempty"`
 	// VerifiedBy is the rule that showed that the commit of the state has the change.
 	VerifiedBy string `json:"verifiedBy,omitempty"`
-	// VerificationReason tells why the job is unverified or its verification is unknown.
+	// VerificationReason tells why the job is not verified.
 	VerificationReason string    `json:"verificationReason,omitempty"`
 	Version            int64     `json:"version"`
 	CreatedAt          time.Time `json:"createdAt"`
@@ -499,9 +499,17 @@ func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
 	}
 }
 
-// verificationNoteOf returns the note of the verification of j, which is empty before the
-// result.
+// reasonPending tells why a job has no result yet, and what to do when it gets none.
+const reasonPending = "the server has no result yet; after 1 day without a result, " +
+	"look for a denial of job:reconcile in the audit log and compare the commits in the repository"
+
+// verificationNoteOf returns the note of the verification of j. A job with no result has
+// a reason too, so that a person can see why.
 func verificationNoteOf(j *job.Job) job.VerificationNote {
+	if j.Verification == job.VerificationPending {
+		return job.VerificationNote{Rule: "", Reason: reasonPending}
+	}
+
 	if j.VerificationNote == nil {
 		return job.VerificationNote{Rule: "", Reason: ""}
 	}

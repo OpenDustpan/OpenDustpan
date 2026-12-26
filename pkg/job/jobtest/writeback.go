@@ -236,6 +236,28 @@ func testMergeAndVerify(t *testing.T, h Harness) {
 	refuseResults(t, h, f, j.ID)
 }
 
+// testPendingHoldsNothing proves that a job that waits for its verification for ever stops
+// nobody: it ended, so a cancel is refused, and the next job of the unit runs to its end.
+func testPendingHoldsNothing(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+	writeState(t, h, f, true)
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateSucceeded || got.Verification != job.VerificationPending {
+		t.Fatalf("closed job = %s, %q; want succeeded, pending", got.State, got.Verification)
+	}
+
+	_, err := h.Jobs.Apply(t.Context(), change(&got, job.EventCancel), f.fence, nil)
+	wantError(t, "cancel of a job that ended", err, job.ErrFinished)
+
+	next := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+	writeState(t, h, f, true)
+	assertState(t, h, next.ID, job.StateSucceeded)
+}
+
 // testSetVerification stores each kind of result, each for a job of its own.
 func testSetVerification(t *testing.T, h Harness) {
 	t.Helper()

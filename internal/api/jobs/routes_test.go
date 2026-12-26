@@ -1274,7 +1274,10 @@ func TestJobDocumentTellsWhyAJobIsVerified(t *testing.T) {
 		note *job.VerificationNote
 		want string
 	}{
-		job.VerificationPending: {nil, `"verification":"pending","version"`},
+		job.VerificationNone: {nil, `"updatedAt"`},
+		job.VerificationPending: {
+			nil, `"verification":"pending","verificationReason":"the server has no result yet; after 1 day`,
+		},
 		job.VerificationVerified: {
 			&job.VerificationNote{Rule: job.RuleMergeCommit, Reason: ""},
 			`"verification":"verified","verifiedBy":"merge-commit","version"`,
