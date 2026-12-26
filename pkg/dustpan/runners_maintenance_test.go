@@ -272,8 +272,8 @@ func checkRunnerMaintenanceRefusal(t *testing.T, rec *httptest.ResponseRecorder,
 		"Cache-Control": "no-store",
 		"Retry-After":   "30",
 	} {
-		if rec.Header().Get(key) != want {
-			t.Errorf("unexpected %s in maintenance refusal", key)
+		if got := rec.Header().Get(key); got != want {
+			t.Errorf("%s in maintenance refusal = %q, want %q", key, got, want)
 		}
 	}
 
@@ -286,7 +286,7 @@ func checkRunnerMaintenanceRefusal(t *testing.T, rec *httptest.ResponseRecorder,
 
 	var got map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !maps.Equal(got, want) {
-		t.Error("maintenance refusal does not match the route's error format")
+		t.Errorf("maintenance refusal = %s (decode error %v), want %v", rec.Body, err, want)
 	}
 }
 
