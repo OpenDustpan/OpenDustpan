@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -203,49 +202,60 @@ func TestNewUpdatesNeedsASealer(t *testing.T) {
 	}
 }
 
-// TestUpdateKeyRefFor sends keys and parts that are not valid to the
-// reference that the stores build.
-func TestUpdateKeyRefFor(t *testing.T) {
+// TestUpdateItem sends parts that are not valid to the reference that the
+// service and the stores build.
+func TestUpdateItem(t *testing.T) {
 	t.Parallel()
 
-	mk := stack.NewItemKeyFunc(func(
-		context.Context, secret.ItemKeyTx, secret.ItemRef, namespace.Fence,
-	) (secret.ItemKey, error) {
-		return secret.ItemKey{
-			CreatedAt: time.Time{}, ShreddedAt: time.Time{},
-			Ref: secret.ItemRef{Scope: secret.Scope{Namespace: "", ID: ""}, Kind: "", Item: ""}, ID: "",
-			WrapperID: "", Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{}, Size: 0, Version: 0, Attempt: ""},
-		}, nil
-	})
-
-	want, err := stack.UpdateItem("acme", "stk-1", "u1")
+	got, err := stack.UpdateItem("acme", "stk-1", "u1")
 	if err != nil {
 		t.Fatalf("item: %v", err)
 	}
 
-	if got, err := (stack.UpdateKey{NewKey: mk}).RefFor("acme", "stk-1", "u1"); err != nil || got != want {
-		t.Fatalf("RefFor = %s, %v; want %s", got, err, want)
-	}
-
-	if want.Kind != secret.ItemKindState || want.Item != "u1" || want.Scope.ID != "stk-1" {
-		t.Fatalf("reference = %s, want the state item u1 of stk-1", want)
+	if got.Kind != secret.ItemKindState || got.Item != "u1" || got.Scope.ID != "stk-1" ||
+		got.Scope.Namespace != "acme" {
+		t.Fatalf("reference = %s, want the state item u1 of stk-1 in acme", got)
 	}
 
 	for name, tc := range map[string]struct {
-		key stack.UpdateKey
 		ns  namespace.Name
 		id  stack.ID
 		upd stack.UpdateID
 	}{
-		"no key function": {stack.UpdateKey{NewKey: nil}, "acme", "stk-1", "u1"},
-		"a bad namespace": {stack.UpdateKey{NewKey: mk}, "", "stk-1", "u1"},
-		"a bad stack ID":  {stack.UpdateKey{NewKey: mk}, "acme", "stk 1", "u1"},
-		"an empty stack":  {stack.UpdateKey{NewKey: mk}, "acme", "", "u1"},
-		"a bad update ID": {stack.UpdateKey{NewKey: mk}, "acme", "stk-1", "u/1"},
-		"an empty update": {stack.UpdateKey{NewKey: mk}, "acme", "stk-1", ""},
+		"a bad namespace": {"", "stk-1", "u1"},
+		"a bad stack ID":  {"acme", "stk 1", "u1"},
+		"an empty stack":  {"acme", "", "u1"},
+		"a bad update ID": {"acme", "stk-1", "u/1"},
+		"an empty update": {"acme", "stk-1", ""},
 	} {
-		if _, err := tc.key.RefFor(tc.ns, tc.id, tc.upd); !errors.Is(err, stack.ErrInvalidUpdateKey) {
-			t.Errorf("RefFor with %s = %v, want ErrInvalidUpdateKey", name, err)
+		if ref, err := stack.UpdateItem(tc.ns, tc.id, tc.upd); err == nil {
+			t.Errorf("UpdateItem with %s = %s, want an error", name, ref)
 		}
+	}
+}
+
+// remadeStacks answers the ID that a stack had before another request deleted
+// it and made it again.
+type remadeStacks struct{ stack.CheckpointStacks }
+
+func (m remadeStacks) GetStack(ctx context.Context, ref stack.Ref) (stack.Stack, error) {
+	st, err := m.CheckpointStacks.GetStack(ctx, ref)
+	st.ID = "stk-before"
+
+	return st, err
+}
+
+// TestCreateOnRemadeStack checks that an update whose key names the stack that
+// was deleted does not land on the new stack of the same name. The client can
+// try again.
+func TestCreateOnRemadeStack(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, answering(), nil, remadeStacks{CheckpointStacks: f.store})
+
+	_, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	if !errors.Is(err, stack.ErrConcurrentModification) || !errors.Is(err, secret.ErrInvalidItemRef) {
+		t.Fatalf("Create on a stack that was made again = %v, want ErrConcurrentModification", err)
 	}
 }

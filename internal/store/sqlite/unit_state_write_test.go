@@ -655,7 +655,7 @@ func unitStatePulumiStart(
 		GitHead: "", RestoredFrom: 0, JournalVersion: journal, CLIVersion: "", CheckpointBytes: 0,
 	}
 
-	if err = s.CreateUpdate(t.Context(), u, storetest.UnrecordedKey(), fence); err != nil {
+	if err = s.CreateUpdate(t.Context(), u, storetest.UpdateKey(t, s, u), fence); err != nil {
 		t.Fatalf("CreateUpdate = %v", err)
 	}
 

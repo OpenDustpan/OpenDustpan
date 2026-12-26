@@ -21,8 +21,8 @@ import (
 // seals content with AES-GCM, with the reference and the binding as the
 // associated data, so a test can check that stored bytes hold no plaintext
 // and that a payload of another item or binding does not open. It writes no
-// record through the transaction that NewItemKey gets, and accepts a nil
-// transaction. A store adapter runs secret.ItemKeySealer in its own suites.
+// blob, and its keys work without a record in a store. A store adapter runs
+// secret.ItemKeySealer in its own suites.
 type MemorySealer struct {
 	keys map[secret.ItemRef]*memoryKey
 	mu   sync.Mutex
@@ -42,49 +42,27 @@ func NewMemorySealer() *MemorySealer {
 	return &MemorySealer{keys: map[secret.ItemRef]*memoryKey{}, mu: sync.Mutex{}}
 }
 
-// NewItemKey implements secret.ItemSealer. It returns namespace.ErrFenced when
-// fence names another namespace than ref, and ErrShredded for a shredded key.
-func (m *MemorySealer) NewItemKey(
-	_ context.Context, _ secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence,
-) (secret.ItemKey, error) {
-	if fence.Namespace != ref.Scope.Namespace {
-		return secret.ItemKey{}, namespace.ErrFenced
+// PrepareItemKey implements secret.ItemSealer. It returns namespace.ErrFenced
+// when ns is another namespace than the one of ref. The attempt starts now. A
+// second prepare of one item returns the key of the first.
+func (m *MemorySealer) PrepareItemKey(
+	ctx context.Context, ref secret.ItemRef, ns namespace.Namespace,
+) (secret.PreparedItemKey, error) {
+	if ns.Name != ref.Scope.Namespace {
+		return secret.PreparedItemKey{}, namespace.ErrFenced
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if k, ok := m.keys[ref]; ok {
-		if k.shredded {
-			return k.record, secret.ErrShredded
-		}
-
-		return k.record, nil
-	}
-
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return secret.ItemKey{}, fmt.Errorf("item key: %w", err)
-	}
-
-	block, err := aes.NewCipher(raw)
+	rec, err := m.recordOf(ref)
 	if err != nil {
-		return secret.ItemKey{}, fmt.Errorf("item key: %w", err)
+		return secret.PreparedItemKey{}, err
 	}
 
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return secret.ItemKey{}, fmt.Errorf("item key: %w", err)
-	}
-
-	rec := secret.ItemKey{
-		CreatedAt: time.Now().UTC(), ShreddedAt: time.Time{}, Ref: ref, ID: secret.NewItemKeyID(),
-		WrapperID: "memory", Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{}, Size: 0, Version: 0, Attempt: ""},
-	}
-	m.keys[ref] = &memoryKey{aead: aead, record: rec, shredded: false}
-
-	return rec, nil
+	return secret.NewPreparedItemKey(rec, secret.AttemptDeadline(ctx, rec.CreatedAt))
 }
+
+// DiscardItemKey implements secret.ItemSealer. The sealer writes no blob, so it
+// does nothing.
+func (m *MemorySealer) DiscardItemKey(context.Context, secret.PreparedItemKey) {}
 
 // Shred marks the item key of ref as shredded. Seal and open then fail with
 // secret.ErrShredded.
@@ -207,6 +185,41 @@ func (m *MemorySealer) OpenContents(
 	}
 
 	return out, nil
+}
+
+// recordOf returns the record of the item key of ref, and makes the key when
+// ref has none. It returns ErrShredded for a shredded key.
+func (m *MemorySealer) recordOf(ref secret.ItemRef) (secret.ItemKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if k, ok := m.keys[ref]; ok {
+		if k.shredded {
+			return k.record, secret.ErrShredded
+		}
+
+		return k.record, nil
+	}
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return secret.ItemKey{}, fmt.Errorf("item key: %w", err)
+	}
+
+	block, err := aes.NewCipher(raw)
+	if err != nil {
+		return secret.ItemKey{}, fmt.Errorf("item key: %w", err)
+	}
+
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return secret.ItemKey{}, fmt.Errorf("item key: %w", err)
+	}
+
+	rec := newItemKeyAt(ref, "memory", time.Now().UTC().Truncate(time.Millisecond))
+	m.keys[ref] = &memoryKey{aead: aead, record: rec, shredded: false}
+
+	return rec, nil
 }
 
 // key returns the item key of ref, with the errors of the port.

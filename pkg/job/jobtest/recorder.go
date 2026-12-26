@@ -38,7 +38,7 @@ type RecorderHarness struct {
 	// Reader is the job.ArtifactReader under test.
 	Reader job.ArtifactReader
 	// Records is the job.RecordStore under the recorder. The cases call its
-	// reserve methods with their own item key function.
+	// reserve methods with their own prepared item keys.
 	Records job.RecordStore
 	// Blobs is the blob store that the recorder writes to. The cases read it
 	// and damage it.
@@ -50,7 +50,7 @@ type RecorderHarness struct {
 	// log versions.
 	Retention history.RetentionSettings
 	// Sealer is the item sealer under the recorder. The cases of the chunk keys
-	// use its item key function to reserve a log version.
+	// prepare the key of a log version with it.
 	Sealer secret.ItemSealer
 }
 

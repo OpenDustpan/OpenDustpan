@@ -168,7 +168,8 @@ type hostileKeys struct {
 }
 
 // CreateItemKey implements secret.ItemKeyTx.
-func (v hostileKeys) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+func (v hostileKeys) CreateItemKey(_ context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
 	v.h.keys[k.Ref] = k
 
 	return k, nil
@@ -186,11 +187,6 @@ func (v hostileKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.I
 	default:
 		return k, nil
 	}
-}
-
-// GetNamespace implements secret.ItemKeyTx.
-func (v hostileKeys) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
-	return namespace.Namespace{}, namespace.ErrNotFound
 }
 
 // hostileRunner runs a write on one hostileTx. Like the runner of an adapter, it

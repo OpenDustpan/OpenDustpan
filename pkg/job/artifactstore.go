@@ -128,16 +128,25 @@ func (a *ArtifactStores) ReplaceLog(ctx context.Context, r LogReplacement) (LogR
 		return LogRef{}, err
 	}
 
+	// The wrapped key goes to the blob store before the transaction, so a slow
+	// blob store never holds the namespace.
+	key, err := a.sealer.PrepareItemKey(ctx, ref, n)
+	if err != nil {
+		return LogRef{}, fmt.Errorf("item key of the log version after %s: %w", r.From, err)
+	}
+
 	reserved, err := a.redactions.ReserveLogVersion(ctx, LogVersionReserve{
-		Namespace: r.Namespace, Fence: r.Fence, Job: rec.Job, From: r.From, ID: next, Ref: ref,
-		NewKey: a.sealer.NewItemKey,
+		Namespace: r.Namespace, Fence: r.Fence, Job: rec.Job, From: r.From, ID: next, Key: key,
 	})
 	if err != nil {
 		return LogRef{}, fmt.Errorf("reserve log version after %s: %w", r.From, err)
 	}
 
 	if reserved.ID != next {
-		// The retry rule of the port: the version that replaces r.From exists.
+		// The retry rule of the port: the version that replaces r.From exists,
+		// and the store did not use the new key.
+		a.sealer.DiscardItemKey(ctx, key)
+
 		return reserved, nil
 	}
 

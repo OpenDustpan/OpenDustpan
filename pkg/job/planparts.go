@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -81,13 +82,24 @@ func PlanIDOf(c PhaseClaim) string {
 
 // BeginPlan implements PlanRecorder.
 func (r *DurableRecorder) BeginPlan(ctx context.Context, c PhaseClaim) (PlanRef, error) {
-	_, p, err := r.reservePlan(ctx, c)
+	res, err := r.reservePlan(ctx, c)
 
-	return p, err
+	return res.plan, err
 }
 
-// reservePlan reserves the plan of c, and returns the job as it read it.
-func (r *DurableRecorder) reservePlan(ctx context.Context, c PhaseClaim) (Job, PlanRef, error) {
+// planReservation is a reserved plan, with the job and the namespace that the
+// recorder read for it.
+type planReservation struct {
+	job  Job
+	plan PlanRef
+	ns   namespace.Namespace
+}
+
+// reservePlan reserves the plan of c, and returns it with the job and the
+// namespace as it read them.
+func (r *DurableRecorder) reservePlan(ctx context.Context, c PhaseClaim) (planReservation, error) {
+	var none planReservation
+
 	// A repeat reserve, or a reserve that loses a race against the first one,
 	// returns the plan of the first. One more try reads that row.
 	var lastErr error
@@ -95,42 +107,67 @@ func (r *DurableRecorder) reservePlan(ctx context.Context, c PhaseClaim) (Job, P
 	for range 2 {
 		j, err := r.jobOf(ctx, c)
 		if err != nil {
-			return Job{}, PlanRef{}, err
+			return none, err
 		}
 
 		if c.Phase < 0 || c.Phase >= len(j.Phases) {
-			return Job{}, PlanRef{}, fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, c.Phase)
+			return none, fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, c.Phase)
 		}
 
 		// A cheap check before the write: the store checks the same in its
 		// transaction.
 		if checkErr := CheckPutPlan(&j, c.Phase, j.Phases[c.Phase].StateVersion); checkErr != nil {
-			return Job{}, PlanRef{}, checkErr
+			return none, checkErr
 		}
 
-		p, err := r.reserveFor(ctx, c, &j)
+		res, err := r.reserveFor(ctx, c, &j)
 		if err == nil {
-			return j, p, nil
+			return res, nil
 		}
 
 		if !errors.Is(err, ErrConflict) {
-			return Job{}, PlanRef{}, err
+			return none, err
 		}
 
 		lastErr = err
 	}
 
-	return Job{}, PlanRef{}, lastErr
+	return none, lastErr
 }
 
 // reserveFor reserves the plan of c for the job j.
-func (r *DurableRecorder) reserveFor(ctx context.Context, c PhaseClaim, j *Job) (PlanRef, error) {
-	planID := PlanIDOf(c)
+func (r *DurableRecorder) reserveFor(ctx context.Context, c PhaseClaim, j *Job) (planReservation, error) {
+	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
+	if err != nil {
+		return planReservation{}, err
+	}
+
+	p, err := r.reserveNew(ctx, c, j, PlanIDOf(c), ns)
+	if err != nil {
+		return planReservation{}, err
+	}
+
+	return planReservation{job: *j, plan: p, ns: ns}, nil
+}
+
+// reserveNew prepares the item key of the plan planID of the job j in the
+// namespace ns, and reserves the plan. The wrapped key goes to the blob store
+// before the transaction, so a slow blob store never holds the namespace. The
+// caller makes its cheap checks first, so a call that they refuse writes no
+// blob.
+func (r *DurableRecorder) reserveNew(
+	ctx context.Context, c PhaseClaim, j *Job, planID string, ns namespace.Namespace,
+) (PlanRef, error) {
 	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: "", Plan: nil, Log: nil, ChunkKeys: nil}
 
 	ref, err := itemRef(&art, secret.ItemKindPlan, planID)
 	if err != nil {
 		return PlanRef{}, err
+	}
+
+	key, err := r.sealer.PrepareItemKey(ctx, ref, ns)
+	if err != nil {
+		return PlanRef{}, fmt.Errorf("item key of plan %s: %w", planID, err)
 	}
 
 	now := r.now().UTC()
@@ -140,11 +177,17 @@ func (r *DurableRecorder) reserveFor(ctx context.Context, c PhaseClaim, j *Job) 
 			ID: planID, ItemKey: "", StateVersion: "", Parts: nil, CreatedAt: now,
 			ExpiresAt: history.ExpiresAt(now, r.retention.Plan), RedactedAt: time.Time{},
 		},
-		Ref:    ref,
-		NewKey: r.sealer.NewItemKey,
+		Key: key,
 	})
 	if err != nil {
+		// The commit can be unknown, so the key blob stays. It is garbage
+		// after the grace period if no record names it.
 		return PlanRef{}, fmt.Errorf("reserve plan %s: %w", planID, err)
+	}
+
+	if p.ItemKey != key.Record().ID {
+		// The reserve of another call won, and its record names another blob.
+		r.sealer.DiscardItemKey(ctx, key)
 	}
 
 	return p, nil
@@ -175,17 +218,17 @@ func (r *DurableRecorder) PutPlanPart(
 		return fmt.Errorf("%w: plan part %q has no content", ErrInvalid, kind)
 	}
 
-	j, plan, err := r.reservePlan(ctx, c)
+	res, err := r.reservePlan(ctx, c)
 	if err != nil {
 		return err
 	}
 
-	at, err := r.planAtOf(ctx, &j, &plan)
+	at, err := res.place()
 	if err != nil {
 		return err
 	}
 
-	key, err := PlanPartKey(j.ID, plan.ID, kind)
+	key, err := PlanPartKey(res.job.ID, res.plan.ID, kind)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
@@ -233,21 +276,16 @@ func (r *DurableRecorder) repeatedPart(ctx context.Context, at *planAt, kind Out
 	return nil
 }
 
-// planAtOf returns the place of the plan p of the job j.
-func (r *DurableRecorder) planAtOf(ctx context.Context, j *Job, p *PlanRef) (*planAt, error) {
-	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: "", Plan: nil, Log: nil, ChunkKeys: nil}
+// place returns the place of the reserved plan.
+func (p *planReservation) place() (*planAt, error) {
+	art := ArtifactRecord{Job: p.job.ID, Unit: p.job.Spec.Unit, Step: "", Plan: nil, Log: nil, ChunkKeys: nil}
 
-	ref, err := itemRef(&art, secret.ItemKindPlan, p.ID)
+	ref, err := itemRef(&art, secret.ItemKindPlan, p.plan.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	nsID, err := namespaceIDOf(ctx, r.namespaces, j.Spec.Unit.Namespace())
-	if err != nil {
-		return nil, err
-	}
-
-	return &planAt{ns: nsID, job: j.ID, plan: p.ID, item: ref}, nil
+	return &planAt{ns: p.ns.ID, job: p.job.ID, plan: p.plan.ID, item: ref}, nil
 }
 
 // A repeat upload needs only the hash. Only a commit checks a declaration.
@@ -394,12 +432,14 @@ func (r *DurableRecorder) CommitPlan(ctx context.Context, c PhaseClaim, named []
 
 // commit reads back the parts, checks them against want, and stores the plan.
 func (r *DurableRecorder) commit(ctx context.Context, c PhaseClaim, want []PlanPart) (PlanRef, error) {
-	j, plan, err := r.reservePlan(ctx, c)
+	res, err := r.reservePlan(ctx, c)
 	if err != nil {
 		return PlanRef{}, err
 	}
 
-	at, err := r.planAtOf(ctx, &j, &plan)
+	plan := res.plan
+
+	at, err := res.place()
 	if err != nil {
 		return PlanRef{}, err
 	}

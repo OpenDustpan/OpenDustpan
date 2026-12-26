@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // seedItemKey makes the namespace acme and one item key in it, and returns the
@@ -489,7 +490,7 @@ func TestInItemKeyTxEndsALateWrite(t *testing.T) {
 
 		waitPast(600 * time.Millisecond)
 
-		_, writeErr = tx.CreateItemKey(context.WithoutCancel(ctx), late)
+		_, writeErr = tx.CreateItemKey(context.WithoutCancel(ctx), secrettest.PreparedKey(t, late.Ref))
 
 		return writeErr
 	})

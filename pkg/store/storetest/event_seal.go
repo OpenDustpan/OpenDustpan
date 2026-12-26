@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strconv"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
-	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
 )
@@ -59,8 +61,10 @@ func RunEventSealing(t *testing.T, newStore EventSealFactory) {
 		{name: "the item key record commits with the update", test: testUpdateKeyCommits},
 		{name: "a preview gets its own item key", test: testPreviewKey},
 		{name: "a failed key write stores no update", test: testUpdateKeyRollsBack},
-		{name: "a key with no function stores no update", test: testUpdateKeyRefused},
-		{name: "the key names the update and the stack that the store resolved", test: testUpdateKeyNamesTheStack},
+		{name: "no key or the key of another item stores no update", test: testUpdateKeyRefused},
+		{name: "a shredded stored key stores no update", test: testUpdateKeyShredded},
+		{name: "a failed key blob write starts no create", test: testUpdateFailedKeyBlob},
+		{name: "a slow blob store does not hold the namespace", test: testUpdateSlowBlobs},
 		{name: "a payload moved to another sequence does not open", test: testEventSwapSequence},
 		{name: "a payload moved to another update does not open", test: testEventSwapUpdate},
 		{name: "a payload moved to an update of another stack does not open", test: testEventSwapStack},
@@ -105,19 +109,27 @@ func newSealRig(t *testing.T, store EventSealStore) *sealRig {
 
 	PlaceStack(t, store, st.Ref)
 
+	return &sealRig{
+		store: store, updates: sealUpdates(t, store, openCaseBlobsIn(t, t.TempDir())), ref: st.Ref, stackID: st.ID,
+		fence: ns.Fence(),
+	}
+}
+
+// sealUpdates builds the update service over store, with the wrapped item keys
+// in keyBlobs.
+func sealUpdates(t *testing.T, store EventSealStore, keyBlobs blob.Store) *stack.Updates {
+	t.Helper()
+
 	nsSvc, err := namespace.NewService(namespace.Config{Store: store, Now: nil, Installation: sealInstallation})
 	if err != nil {
 		t.Fatalf("namespace service: %v", err)
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
-		SupersededGrace: nil,
-		CheckpointSweep: stacktest.CheckpointSweep(t),
-		Membership:      stacktest.PlacedAll(),
-		Sealer: realItemSealer(
-			t,
-			store,
-		),
+		SupersededGrace:    nil,
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
+		Membership:         stacktest.PlacedAll(),
+		Sealer:             realItemSealer(t, store, keyBlobs),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		JobWrites:          nil,
@@ -140,27 +152,15 @@ func newSealRig(t *testing.T, store EventSealStore) *sealRig {
 		t.Fatalf("update service: %v", err)
 	}
 
-	return &sealRig{store: store, updates: updates, ref: st.Ref, stackID: st.ID, fence: ns.Fence()}
+	return updates
 }
 
 // realItemSealer returns a secret.ItemKeySealer over the item key records of
-// store, wrapped key blobs in a fresh directory and a random key-encryption
-// key.
-func realItemSealer(t *testing.T, store EventSealStore) *secret.ItemKeySealer {
+// store, wrapped key blobs in keyBlobs and a fixed key-encryption key.
+func realItemSealer(t *testing.T, store EventSealStore, keyBlobs blob.Store) *secret.ItemKeySealer {
 	t.Helper()
 
-	dir, err := blobfs.Open(t.TempDir())
-	if err != nil {
-		t.Fatalf("open key blob store: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if closeErr := dir.Close(); closeErr != nil {
-			t.Errorf("close key blob store: %v", closeErr)
-		}
-	})
-
-	blobs, err := secret.NewItemKeyBlobs(dir, stacktest.NewRefusals(), itemKeyNoRefusals{})
+	blobs, err := secret.NewItemKeyBlobs(keyBlobs, stacktest.NewRefusals(), itemKeyNoRefusals{})
 	if err != nil {
 		t.Fatalf("item key blobs: %v", err)
 	}
@@ -313,69 +313,151 @@ func testPreviewKey(t *testing.T, r *sealRig) {
 	}
 }
 
-var errKeyWrite = errors.New("key write failed")
+// wantNoUpdate checks that neither the update id nor a record of ref is stored.
+func wantNoUpdate(t *testing.T, r *sealRig, id stack.UpdateID, ref secret.ItemRef) {
+	t.Helper()
 
+	if _, err := r.store.GetUpdate(t.Context(), r.ref, id); !errors.Is(err, stack.ErrUpdateNotFound) {
+		t.Errorf("update after a failed create: err = %v, want ErrUpdateNotFound", err)
+	}
+
+	if _, err := r.store.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+		t.Errorf("key record after a failed create: err = %v, want ErrKeyNotFound", err)
+	}
+}
+
+// testUpdateKeyRollsBack sends a key whose deadline passed. The store refuses it
+// after it wrote the update row, so the row must go with the transaction.
 func testUpdateKeyRollsBack(t *testing.T, r *sealRig) {
 	t.Helper()
 
 	u := newUpdate(r.ref, "rolled", mutating(), "", 0)
-	key := stack.UpdateKey{NewKey: RecordingKey(errKeyWrite)}
+	ref := r.itemOf(t, u.ID)
 
-	if err := r.store.CreateUpdate(t.Context(), u, key, r.fence); !errors.Is(err, errKeyWrite) {
-		t.Fatalf("create update with a failed key: err = %v, want the key error", err)
+	err := r.store.CreateUpdate(t.Context(), u, secrettest.PreparedKeyFor(t, ref, -time.Second), r.fence)
+	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+		t.Fatalf("create update with a late key: err = %v, want ErrItemKeyAttemptExpired", err)
 	}
 
-	if _, err := r.store.GetUpdate(t.Context(), r.ref, u.ID); !errors.Is(err, stack.ErrUpdateNotFound) {
-		t.Fatalf("update after a failed key: err = %v, want ErrUpdateNotFound", err)
-	}
-
-	if _, err := r.store.GetItemKey(t.Context(), r.itemOf(t, u.ID)); !errors.Is(err, secret.ErrKeyNotFound) {
-		t.Fatalf("key record after a failed create: err = %v, want ErrKeyNotFound", err)
-	}
+	wantNoUpdate(t, r, u.ID, ref)
 }
 
+// testUpdateKeyRefused sends the zero key, and valid keys that are not the key
+// of the update of the stack that the transaction resolves. The last case is a
+// key of a stack of the same name that was deleted.
 func testUpdateKeyRefused(t *testing.T, r *sealRig) {
 	t.Helper()
 
 	u := newUpdate(r.ref, "refused", mutating(), "", 0)
+	want := r.itemOf(t, u.ID)
 
-	err := r.store.CreateUpdate(t.Context(), u, stack.UpdateKey{NewKey: nil}, r.fence)
-	if !errors.Is(err, stack.ErrInvalidUpdateKey) {
-		t.Fatalf("create update with no key function: err = %v, want ErrInvalidUpdateKey", err)
-	}
+	otherNamespace, otherKind, otherStack := want, want, want
+	otherNamespace.Scope.Namespace = "another"
+	otherKind.Kind = secret.ItemKindPlan
+	otherStack.Scope.ID = "stk-deleted"
 
-	if _, err := r.store.GetUpdate(t.Context(), r.ref, u.ID); !errors.Is(err, stack.ErrUpdateNotFound) {
-		t.Fatalf("update with no key function: err = %v, want ErrUpdateNotFound", err)
+	var zero secret.PreparedItemKey
+
+	for name, key := range map[string]*secret.PreparedItemKey{
+		"no key":                          &zero,
+		"the key of another update":       new(secrettest.PreparedKey(t, r.itemOf(t, "another"))),
+		"the key of another kind":         new(secrettest.PreparedKey(t, otherKind)),
+		"the key of another namespace":    new(secrettest.PreparedKey(t, otherNamespace)),
+		"the key of a stack that is gone": new(secrettest.PreparedKey(t, otherStack)),
+	} {
+		if err := r.store.CreateUpdate(t.Context(), u, *key, r.fence); !errors.Is(err, secret.ErrInvalidItemRef) {
+			t.Errorf("create update with %s: err = %v, want ErrInvalidItemRef", name, err)
+		}
+
+		wantNoUpdate(t, r, u.ID, want)
+
+		if _, err := r.store.GetItemKey(t.Context(), key.Ref()); err == nil {
+			t.Errorf("create update with %s left a record of that key", name)
+		}
 	}
 }
 
-// testUpdateKeyNamesTheStack checks that the store gives the key function the
-// reference of the update and of the stack that it resolved.
-func testUpdateKeyNamesTheStack(t *testing.T, r *sealRig) {
+// testUpdateKeyShredded checks that an update never gets a key back that was
+// shredded.
+func testUpdateKeyShredded(t *testing.T, r *sealRig) {
 	t.Helper()
 
-	var got secret.ItemRef
+	u := newUpdate(r.ref, "shredded", mutating(), "", 0)
+	ref := r.itemOf(t, u.ID)
 
-	capture := func(
-		ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence,
-	) (secret.ItemKey, error) {
-		got = ref
-
-		return RecordingKey(nil)(ctx, tx, ref, fence)
+	if _, err := r.store.CreateItemKey(t.Context(), secrettest.PreparedKey(t, ref).Record(), r.fence); err != nil {
+		t.Fatalf("create item key: %v", err)
 	}
 
-	u := newUpdate(r.ref, "named", mutating(), "", 0)
-	if err := r.store.CreateUpdate(t.Context(), u, stack.UpdateKey{NewKey: capture}, r.fence); err != nil {
-		t.Fatalf("create update: %v", err)
+	if _, err := r.store.ShredItemKey(t.Context(), ref, now(), r.fence); err != nil {
+		t.Fatalf("shred item key: %v", err)
 	}
 
-	if want := r.itemOf(t, u.ID); got != want {
-		t.Fatalf("key reference = %s, want %s", got, want)
+	err := r.store.CreateUpdate(t.Context(), u, secrettest.PreparedKey(t, ref), r.fence)
+	if !errors.Is(err, secret.ErrShredded) {
+		t.Fatalf("create update with a shredded stored key: err = %v, want ErrShredded", err)
 	}
 
-	if _, err := r.store.GetItemKey(t.Context(), got); err != nil {
-		t.Fatalf("key record of the update: %v", err)
+	if _, err := r.store.GetUpdate(t.Context(), r.ref, u.ID); !errors.Is(err, stack.ErrUpdateNotFound) {
+		t.Errorf("update after a failed create: err = %v, want ErrUpdateNotFound", err)
 	}
+}
+
+// errUpdateKeyBlob is the failure of a blob store that writes no key blob.
+var errUpdateKeyBlob = errors.New("key blob store down")
+
+// failingKeyBlobs is a blob store that refuses each write.
+type failingKeyBlobs struct{ blob.Store }
+
+func (failingKeyBlobs) Put(context.Context, blob.Key, io.Reader) error { return errUpdateKeyBlob }
+
+// countingCreates counts the creates that reach the store.
+type countingCreates struct {
+	EventSealStore
+
+	creates int
+}
+
+func (c *countingCreates) CreateUpdate(
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
+) error {
+	c.creates++
+
+	return c.EventSealStore.CreateUpdate(ctx, u, key, fence)
+}
+
+// testUpdateFailedKeyBlob checks that no record can name a blob that was never
+// written: the service asks the store for nothing.
+func testUpdateFailedKeyBlob(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	store := &countingCreates{EventSealStore: r.store, creates: 0}
+	updates := sealUpdates(t, store, failingKeyBlobs{Store: openCaseBlobsIn(t, t.TempDir())})
+
+	if _, err := updates.Create(t.Context(), r.ref, mutating()); !errors.Is(err, errUpdateKeyBlob) {
+		t.Fatalf("create with a failed key blob write: err = %v, want the failure", err)
+	}
+
+	if store.creates != 0 {
+		t.Errorf("the service created %d updates with no key blob", store.creates)
+	}
+}
+
+// testUpdateSlowBlobs creates an update over a blob store that does not answer.
+// The service writes the wrapped key before the transaction, so another write
+// of the namespace commits meanwhile.
+func testUpdateSlowBlobs(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	secrettest.DuringSlowBlobWrite(t, openCaseBlobsIn(t, t.TempDir()),
+		func(ctx context.Context, slow blob.Store) error {
+			_, err := sealUpdates(t, r.store, slow).Create(ctx, r.ref, mutating())
+
+			return err
+		},
+		func(ctx context.Context) error {
+			return r.store.CreateStack(ctx, newStack(r.ref.Namespace, "web", "other"), r.fence)
+		})
 }
 
 func testEventSwapSequence(t *testing.T, r *sealRig) {

@@ -79,13 +79,16 @@ type LeaseStore interface {
 // namespace.ErrFenced if it is stale.
 type UpdateStore interface {
 	// CreateUpdate persists a new, not-started u with its CreatedBy and
-	// RestoredFrom as given, and calls key.NewKey in the same transaction with
-	// the reference that key.RefFor builds from the stack ID that the
-	// transaction resolves, so the record of the item key of u commits with the
-	// update row. It returns ErrNotFound if the stack does not exist,
-	// ErrInvalidUpdateKey when key.RefFor refuses key, and the error of
-	// key.NewKey. On every error it stores nothing.
-	CreateUpdate(ctx context.Context, u Update, key UpdateKey, fence namespace.Fence) error
+	// RestoredFrom as given, and the record of its item key in the same
+	// transaction. Every update has an item key, a preview too: it seals the
+	// payload of each event. The caller prepares key before the call, and the
+	// transaction reaches the database only. It returns ErrNotFound if the
+	// stack does not exist, secret.ErrInvalidItemRef when key is not the key
+	// that UpdateItem names for the stack ID that the transaction resolves,
+	// secret.ErrItemKeyAttemptExpired when the deadline of key passed before
+	// the commit, and secret.ErrShredded when the stored key of the item is
+	// shredded. On every error it stores nothing.
+	CreateUpdate(ctx context.Context, u Update, key secret.PreparedItemKey, fence namespace.Fence) error
 	// GetUpdate returns the update with its CreatedBy, RestoredFrom and
 	// CheckpointBytes, or ErrUpdateNotFound. CheckpointBytes is the size in
 	// bytes of the checkpoint the update saved, or 0 when it saved none.
@@ -521,9 +524,15 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		return Update{}, err
 	}
 
-	fence, err := s.fence(ctx, ref)
+	ns, err := s.writable(ctx, ref)
 	if err != nil {
 		return Update{}, err
+	}
+
+	// The reference of the item key holds the stable ID of the stack.
+	st, err := s.stacks.GetStack(ctx, ref)
+	if err != nil {
+		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
 	}
 
 	u := Update{
@@ -555,8 +564,28 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		CheckpointBytes: 0,
 	}
 
-	key := UpdateKey{NewKey: s.sealer.NewItemKey}
-	if err := s.updates.CreateUpdate(ctx, u, key, fence); err != nil {
+	item, err := UpdateItem(ref.Namespace, st.ID, u.ID)
+	if err != nil {
+		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
+	}
+
+	// The wrapped key goes to the blob store before the transaction, so a slow
+	// blob store never holds the namespace. The update ID is new, so a create
+	// that succeeds used this key. After an error the commit can be unknown,
+	// so the blob stays: it is garbage after the grace period if no record
+	// names it.
+	key, err := s.sealer.PrepareItemKey(ctx, item, ns)
+	if err != nil {
+		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
+	}
+
+	if err := s.updates.CreateUpdate(ctx, u, key, ns.Fence()); err != nil {
+		if errors.Is(err, secret.ErrInvalidItemRef) {
+			// The transaction resolved another stack ID: the stack was deleted
+			// and made again after the read above.
+			err = fmt.Errorf("%w: the stack was made again: %w", ErrConcurrentModification, err)
+		}
+
 		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
 	}
 

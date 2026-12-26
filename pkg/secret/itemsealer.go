@@ -12,7 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// itemKeyBlobVersion is the version of the blob that NewItemKey writes. The
+// itemKeyBlobVersion is the version of the blob that PrepareItemKey writes. The
 // key-encryption key wraps it directly.
 const itemKeyBlobVersion = 1
 
@@ -27,7 +27,7 @@ type ItemSealerConfig struct {
 	Index ItemKeyIndex
 	Blobs *ItemKeyBlobs
 	// Wrapper holds the key-encryption key. It may be nil when no key is
-	// configured; NewItemKey, SealContent and OpenContent then fail with
+	// configured; PrepareItemKey, SealContent and OpenContent then fail with
 	// ErrKeyNotConfigured.
 	Wrapper    Wrapper
 	Namespaces NamespaceReader
@@ -86,48 +86,91 @@ func checkRef(ref ItemRef) error {
 	return nil
 }
 
-// NewItemKey implements ItemSealer. It writes the wrapped key blob first and
-// the record after it, through tx, so the record commits with the item in the
-// transaction of the caller. A second call for the same item returns the
-// stored record, so two writers of the first save agree on one key. When
-// another writer stored its record first, or the record is not stored, the
-// blob of this call is an orphan, and NewItemKey deletes it. When the caller
-// rolls back after NewItemKey returns, the blob is an orphan that the orphan
-// cleanup deletes after a grace period.
-func (s *ItemKeySealer) NewItemKey(
-	ctx context.Context, tx ItemKeyTx, ref ItemRef, fence namespace.Fence,
-) (ItemKey, error) {
+// PrepareItemKey implements ItemSealer. It reads the index first, so an item
+// that has its record gets no second blob. A failed write can leave a blob: no
+// record names it, so it is garbage after ItemKeyBlobGracePeriod.
+func (s *ItemKeySealer) PrepareItemKey(
+	ctx context.Context, ref ItemRef, ns namespace.Namespace,
+) (PreparedItemKey, error) {
 	if err := checkRef(ref); err != nil {
-		return ItemKey{}, err
-	}
-
-	if tx == nil {
-		return ItemKey{}, fmt.Errorf("%w: item key transaction", ErrMissingDependency)
+		return PreparedItemKey{}, err
 	}
 
 	if s.wrapper == nil {
-		return ItemKey{}, fmt.Errorf("new item key of %s: %w", ref, ErrKeyNotConfigured)
+		return PreparedItemKey{}, fmt.Errorf("prepare item key of %s: %w", ref, ErrKeyNotConfigured)
 	}
 
-	// Defense in depth: the index compares the namespace of the record with
-	// the fence too. This check stays so that no wrapped key is written to the
-	// blob store under a fence of another namespace.
-	if ref.Scope.Namespace != fence.Namespace {
-		return ItemKey{}, fmt.Errorf("%w: item names %q, fence names %q", namespace.ErrFenced,
-			ref.Scope.Namespace, fence.Namespace)
+	// Defense in depth: the store compares the namespace of the record with
+	// its fence too. This check stays so that no wrapped key is written to the
+	// blob scope of another namespace. It does not rely on the store.
+	if ref.Scope.Namespace != ns.Name {
+		return PreparedItemKey{}, fmt.Errorf("%w: item names %q, the caller names %q", namespace.ErrFenced,
+			ref.Scope.Namespace, ns.Name)
 	}
 
-	existing, err := tx.GetItemKey(ctx, ref)
+	// The attempt starts before the blob write, so the time from the write to
+	// the commit is always shorter than the attempt.
+	deadline := AttemptDeadline(ctx, s.now())
+
+	existing, err := s.index.GetItemKey(ctx, ref)
 
 	switch {
 	case err == nil || errors.Is(err, ErrShredded):
-		return existing, err
+		return PreparedItemKey{deadline: deadline, key: existing, ns: ns.ID, stored: true}, nil
 	case !errors.Is(err, ErrKeyNotFound):
-		return ItemKey{}, fmt.Errorf("new item key of %s: %w", ref, err)
+		return PreparedItemKey{}, fmt.Errorf("prepare item key of %s: %w", ref, err)
 	default:
 	}
 
-	return s.createItemKey(ctx, tx, ref)
+	key, err := s.putNewKey(ctx, ref, ns.ID)
+	if err != nil {
+		return PreparedItemKey{}, err
+	}
+
+	return PreparedItemKey{deadline: deadline, key: key, ns: ns.ID, stored: false}, nil
+}
+
+// discardTimeout bounds the delete of the blob of a prepared key that no
+// record names.
+const discardTimeout = 10 * time.Second
+
+// DiscardItemKey implements ItemSealer. The delete survives a canceled
+// request. A failed delete is not an error: the blob is garbage after
+// ItemKeyBlobGracePeriod.
+func (s *ItemKeySealer) DiscardItemKey(ctx context.Context, p PreparedItemKey) {
+	// A stored key wrote no blob, and its record names a blob in use. A value
+	// of NewPreparedItemKey names no namespace, so it has no blob.
+	if p.stored || p.ns == "" {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+
+	// Defense in depth: the caller calls this only for a key that lost. This
+	// check stays so that a wrong call never deletes a blob that a record names:
+	// the content of that item could never open again. When the index does not
+	// answer, the blob stays.
+	rec, err := s.index.GetItemKey(ctx, p.key.Ref)
+	if err != nil && !errors.Is(err, ErrKeyNotFound) && !errors.Is(err, ErrShredded) {
+		return
+	}
+
+	if !errors.Is(err, ErrKeyNotFound) && rec.ID == p.key.ID {
+		return
+	}
+
+	blobKey, err := s.blobs.Key(p.ns, p.key.ID, p.key.Blob.Version, p.key.Blob.Attempt)
+	if err != nil {
+		return
+	}
+
+	// The key is unique to the attempt of p, so the delete never removes a
+	// blob of another write. After a failed delete the blob stays, and it is
+	// garbage after the grace period.
+	if err = s.blobs.Delete(ctx, p.ns, blobKey); err != nil {
+		return
+	}
 }
 
 // SealContent implements ItemSealer.
@@ -348,14 +391,9 @@ func (s *ItemKeySealer) refuseInvalidRecord(ctx context.Context, ref ItemRef, er
 	return s.blobs.RefuseInvalidRecord(ctx, ns.ID, err)
 }
 
-// createItemKey makes a new item key for ref and stores its blob and, through
-// tx, its record.
-func (s *ItemKeySealer) createItemKey(ctx context.Context, tx ItemKeyTx, ref ItemRef) (ItemKey, error) {
-	ns, err := tx.GetNamespace(ctx, ref.Scope.Namespace)
-	if err != nil {
-		return ItemKey{}, fmt.Errorf("new item key of %s: %w", ref, err)
-	}
-
+// putNewKey wraps a new item key for ref, writes its blob in the scope of the
+// namespace ns, and returns the record that names the blob. It writes no record.
+func (s *ItemKeySealer) putNewKey(ctx context.Context, ref ItemRef, ns namespace.ID) (ItemKey, error) {
 	// The ID comes first: the associated data of the wrapped key holds it.
 	id := NewItemKeyID()
 
@@ -367,18 +405,18 @@ func (s *ItemKeySealer) createItemKey(ctx context.Context, tx ItemKeyTx, ref Ite
 	// Each write has its own attempt part, so this write never replaces a
 	// blob of another write, also on a store that does not refuse a second
 	// write to a key. The record names the attempt part.
-	blobKey, attempt, err := s.blobs.NewKey(ns.ID, id, itemKeyBlobVersion)
+	blobKey, attempt, err := s.blobs.NewKey(ns, id, itemKeyBlobVersion)
 	if err != nil {
 		return ItemKey{}, fmt.Errorf("item key blob of %s: %w", ref, err)
 	}
 
-	if err = s.blobs.Put(ctx, ns.ID, blobKey, wrapped); err != nil {
+	if err = s.blobs.Put(ctx, ns, blobKey, wrapped); err != nil {
 		return ItemKey{}, fmt.Errorf("store item key blob of %s: %w", ref, err)
 	}
 
 	digest := blob.DigestBytes(wrapped)
 
-	stored, err := tx.CreateItemKey(ctx, ItemKey{
+	return ItemKey{
 		CreatedAt:  s.now().UTC(),
 		ShreddedAt: time.Time{},
 		Ref:        ref,
@@ -390,19 +428,5 @@ func (s *ItemKeySealer) createItemKey(ctx context.Context, tx ItemKeyTx, ref Ite
 			Size:    digest.Size,
 			MD5:     digest.MD5,
 		},
-	})
-	if err != nil || stored.ID != id {
-		// The record was not stored, or another writer's record won. The
-		// blob of this call is an orphan. Its key is unique to this call, so
-		// the delete never removes a blob that a record names. The orphan
-		// cleanup also deletes it after a grace period, so a failed delete is
-		// not an error.
-		_ = s.blobs.Delete(context.WithoutCancel(ctx), ns.ID, blobKey) //nolint:errcheck // See above.
-	}
-
-	if err != nil {
-		return stored, fmt.Errorf("store item key record of %s: %w", ref, err)
-	}
-
-	return stored, nil
+	}, nil
 }

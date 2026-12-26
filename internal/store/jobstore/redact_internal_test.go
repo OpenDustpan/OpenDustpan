@@ -41,18 +41,13 @@ type redactedKeyRefTx struct {
 type redactedKeyRefKeys struct{}
 
 // CreateItemKey implements secret.ItemKeyTx.
-func (redactedKeyRefKeys) CreateItemKey(context.Context, secret.ItemKey) (secret.ItemKey, error) {
+func (redactedKeyRefKeys) CreateItemKey(context.Context, secret.PreparedItemKey) (secret.ItemKey, error) {
 	return secret.ItemKey{}, errRedactedKeyRefRead
 }
 
 // GetItemKey implements secret.ItemKeyTx.
 func (redactedKeyRefKeys) GetItemKey(context.Context, secret.ItemRef) (secret.ItemKey, error) {
 	return secret.ItemKey{}, errRedactedKeyRefRead
-}
-
-// GetNamespace implements secret.ItemKeyTx.
-func (redactedKeyRefKeys) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
-	return namespace.Namespace{}, namespace.ErrNotFound
 }
 
 // TestRedactedKeyRefRefusesAKeyOfAnotherNamespace calls the key scope check with

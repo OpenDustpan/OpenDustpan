@@ -49,7 +49,9 @@ func RunItemKeys(t *testing.T, newStore ItemKeyFactory) {
 		{name: "a record with a bad blob description is refused", test: testItemKeyBadBlobInfo},
 		{name: "a transaction keeps its record on commit and drops it on rollback", test: testItemKeyTx},
 		{name: "a transaction past its attempt deadline does not commit", test: testItemKeyTxDeadline},
-		{name: "the transaction reads a namespace, and a missing one is ErrNotFound", test: testItemKeyTxNamespace},
+		{name: "a prepared key whose deadline passed writes no record", test: testItemKeyTxLatePrepared},
+		{name: "a commit after the deadline of the prepared key fails", test: testItemKeyTxPreparedDeadline},
+		{name: "the zero value of a prepared key is refused", test: testItemKeyTxZeroPrepared},
 		{name: "list pages the records of one scope by ID", test: testItemKeyList},
 		{name: "wrapper IDs leave out shredded records", test: testItemKeyWrapperIDs},
 	}
@@ -116,8 +118,13 @@ const validAttempt = "abcdefghij0123456789"
 
 // newItemKey returns a record of ref that is not stored yet.
 func newItemKey(ref secret.ItemRef, wrapperID string) secret.ItemKey {
+	return newItemKeyAt(ref, wrapperID, itemKeyTime())
+}
+
+// newItemKeyAt is newItemKey with the creation time at.
+func newItemKeyAt(ref secret.ItemRef, wrapperID string, at time.Time) secret.ItemKey {
 	return secret.ItemKey{
-		CreatedAt:  itemKeyTime(),
+		CreatedAt:  at,
 		ShreddedAt: time.Time{},
 		Ref:        ref,
 		ID:         secret.NewItemKeyID(),
@@ -454,7 +461,7 @@ func testItemKeyOtherNamespaceFence(t *testing.T, s ItemKeyStore) {
 	}
 
 	err = s.InItemKeyTx(t.Context(), other, func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(t.Context(), newItemKey(ref, "builtin-1"))
+		_, createErr := tx.CreateItemKey(t.Context(), PreparedKey(t, ref))
 
 		return createErr
 	})
@@ -510,7 +517,7 @@ func testItemKeyTx(t *testing.T, s ItemKeyStore) {
 	dropped := itemRef(t, "stk-one", secret.ItemKindState, "upd-dropped")
 
 	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		created, createErr := tx.CreateItemKey(t.Context(), newItemKey(kept, "builtin-1"))
+		created, createErr := tx.CreateItemKey(t.Context(), PreparedKey(t, kept))
 		if createErr != nil {
 			return createErr
 		}
@@ -531,7 +538,7 @@ func testItemKeyTx(t *testing.T, s ItemKeyStore) {
 	}
 
 	err = s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		if _, createErr := tx.CreateItemKey(t.Context(), newItemKey(dropped, "builtin-1")); createErr != nil {
+		if _, createErr := tx.CreateItemKey(t.Context(), PreparedKey(t, dropped)); createErr != nil {
 			return createErr
 		}
 
@@ -546,29 +553,80 @@ func testItemKeyTx(t *testing.T, s ItemKeyStore) {
 	}
 }
 
-func testItemKeyTxNamespace(t *testing.T, s ItemKeyStore) {
+// testItemKeyTxLatePrepared sends a prepared key whose deadline passed before
+// the write. The deadline of the transaction itself is far away, so only the
+// check of the deadline of the key refuses the write.
+func testItemKeyTxLatePrepared(t *testing.T, s ItemKeyStore) {
 	t.Helper()
 	fence := itemKeyNamespace(t, s)
+	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-late-key")
 
-	want, err := s.GetNamespace(t.Context(), "acme")
-	if err != nil {
-		t.Fatalf("get namespace: %v", err)
+	var writeErr error
+
+	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
+		_, writeErr = tx.CreateItemKey(t.Context(), PreparedKeyFor(t, ref, -time.Second))
+
+		return writeErr
+	})
+	if !errors.Is(writeErr, secret.ErrItemKeyAttemptExpired) || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+		t.Errorf("write of a late key = %v, transaction = %v, want ErrItemKeyAttemptExpired for both", writeErr, err)
 	}
 
-	err = s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		got, getErr := tx.GetNamespace(t.Context(), "acme")
-		if getErr != nil || got.ID != want.ID || got.Name != want.Name {
-			t.Errorf("namespace inside the transaction = %+v, %v, want %+v", got, getErr, want)
+	if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
+		t.Errorf("a late key left a record: err = %v", getErr)
+	}
+}
+
+// testItemKeyTxPreparedDeadline writes the record in time and holds the
+// transaction open past the deadline of the prepared key. The blob write came
+// before the transaction, so the deadline of the key counts, not the later
+// deadline of the transaction: the commit fails and no record stays.
+// Real time: a store can end the transaction on the clock of its database.
+func testItemKeyTxPreparedDeadline(t *testing.T, s ItemKeyStore) {
+	t.Helper()
+	fence := itemKeyNamespace(t, s)
+	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-late-commit")
+
+	var writeErr error
+
+	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
+		_, writeErr = tx.CreateItemKey(t.Context(), PreparedKeyFor(t, ref, 2*time.Second))
+		if writeErr != nil {
+			return writeErr
 		}
 
-		if _, getErr = tx.GetNamespace(t.Context(), "absent"); !errors.Is(getErr, namespace.ErrNotFound) {
-			t.Errorf("missing namespace inside the transaction err = %v, want namespace.ErrNotFound", getErr)
-		}
+		waitFor(t.Context(), 2500*time.Millisecond)
 
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("transaction: %v", err)
+	if writeErr != nil {
+		t.Fatalf("write in time: %v", writeErr)
+	}
+
+	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+		t.Errorf("commit after the deadline of the key = %v, want ErrItemKeyAttemptExpired", err)
+	}
+
+	if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
+		t.Errorf("a late commit left a record: err = %v", getErr)
+	}
+}
+
+// testItemKeyTxZeroPrepared sends the zero value of a prepared key straight to
+// the store. No record stays.
+func testItemKeyTxZeroPrepared(t *testing.T, s ItemKeyStore) {
+	t.Helper()
+	fence := itemKeyNamespace(t, s)
+
+	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
+		var zero secret.PreparedItemKey
+
+		_, createErr := tx.CreateItemKey(t.Context(), zero)
+
+		return createErr
+	})
+	if err == nil {
+		t.Error("a store accepted the zero key")
 	}
 }
 
@@ -592,7 +650,7 @@ func testItemKeyTxDeadline(t *testing.T, s ItemKeyStore) {
 	defer cancel()
 
 	err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		if _, createErr := tx.CreateItemKey(ctx, newItemKey(late, "builtin-1")); createErr != nil {
+		if _, createErr := tx.CreateItemKey(ctx, PreparedKey(t, late)); createErr != nil {
 			return createErr
 		}
 
@@ -616,7 +674,7 @@ func testItemKeyTxDeadline(t *testing.T, s ItemKeyStore) {
 	defer cancelInTime()
 
 	err = s.InItemKeyTx(inTimeCtx, fence, func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(inTimeCtx, newItemKey(inTime, "builtin-1"))
+		_, createErr := tx.CreateItemKey(inTimeCtx, PreparedKey(t, inTime))
 
 		return createErr
 	})

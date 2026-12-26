@@ -28,10 +28,10 @@ type itemKeyTx struct {
 var _ secret.ItemKeyTx = itemKeyTx{q: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, attempt: nil}
 
 // itemKeyAttempt is the attempt deadline of one transaction that can write an
-// item key record. The writer puts the wrapped key blob inside the
-// transaction, before the record, so the reaper rule holds only when the
-// transaction commits before the deadline. wrote reports that the transaction
-// wrote a record. SQLite runs on the host of the server, so the clock of the
+// item key record. The caller puts the wrapped key blob before the transaction,
+// so the reaper rule holds only when the transaction commits before the deadline
+// of the prepared key. CreateItemKey moves deadline forward to that deadline.
+// wrote reports that the transaction wrote a record. SQLite runs on the host of the server, so the clock of the
 // server is the clock of the database.
 type itemKeyAttempt struct {
 	deadline time.Time
@@ -88,6 +88,11 @@ func (a *itemKeyAttempt) attemptError(parent context.Context, err error) error {
 // first, and fn writes the item row and the record in it. The transaction ends
 // at its attempt deadline.
 func (s *Store) InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
+	return s.runItemKeyTx(ctx, fence, func(tx itemKeyTx) error { return fn(tx) })
+}
+
+// runItemKeyTx is InItemKeyTx with the item key part of this store.
+func (s *Store) runItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(itemKeyTx) error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -110,11 +115,45 @@ func (s *Store) InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(
 	return attempt.attemptError(ctx, err)
 }
 
-// CreateItemKey implements secret.ItemKeyTx. It stores k unless a record for
-// its item exists, and returns the stored record either way, so two writers of
-// the first save of one item agree on one key. It refuses a write after the
-// attempt deadline of the transaction.
-func (t itemKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey implements secret.ItemKeyTx. From here on, the deadline of p
+// bounds the transaction, so the time from the blob write, which came before the
+// transaction, to the commit stays bounded.
+func (t itemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	if p.Stored() {
+		return t.storedItemKey(ctx, p)
+	}
+
+	if t.attempt != nil && p.Deadline().Before(t.attempt.deadline) {
+		t.attempt.deadline = p.Deadline()
+	}
+
+	return t.createRecord(ctx, p.Record())
+}
+
+// GetItemKey implements secret.ItemKeyTx.
+func (t itemKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
+	return shreddedAsError(itemKeyOf(ctx, t.q, ref))
+}
+
+// storedItemKey returns the stored record of the item of p, which had one
+// before the transaction. It writes nothing.
+func (t itemKeyTx) storedItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	// Defense in depth: the caller compares the reference with the item that
+	// it creates. This check stays so that an item of one namespace never gets
+	// the record of another namespace, whoever calls the store.
+	if p.Ref().Scope.Namespace != t.fence.Namespace {
+		return secret.ItemKey{}, fmt.Errorf("%w: item key names %q, fence names %q", namespace.ErrFenced,
+			p.Ref().Scope.Namespace, t.fence.Namespace)
+	}
+
+	return t.GetItemKey(ctx, p.Ref())
+}
+
+// createRecord stores k unless a record for its item exists, and returns the
+// stored record either way, so two writers of the first save of one item agree
+// on one key. It refuses a write after the attempt deadline of the
+// transaction.
+func (t itemKeyTx) createRecord(ctx context.Context, k secret.ItemKey) (secret.ItemKey, error) {
 	// Defense in depth: the transaction checked the failover version of the
 	// namespace of the fence only. This check stays so that a record of one
 	// namespace never lands under the fence of another namespace.
@@ -151,25 +190,6 @@ func (t itemKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.
 	return t.GetItemKey(ctx, k.Ref)
 }
 
-// GetNamespace implements secret.ItemKeyTx.
-func (t itemKeyTx) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
-	row, err := t.q.GetNamespace(ctx, name.String())
-	if errors.Is(err, sql.ErrNoRows) {
-		return namespace.Namespace{}, namespace.ErrNotFound
-	}
-
-	if err != nil {
-		return namespace.Namespace{}, fmt.Errorf("select namespace: %w", err)
-	}
-
-	return codec.FromNamespaceRow(codec.NamespaceRow(row)), nil
-}
-
-// GetItemKey implements secret.ItemKeyTx.
-func (t itemKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
-	return shreddedAsError(itemKeyOf(ctx, t.q, ref))
-}
-
 // shreddedAsError turns a shredded record into secret.ErrShredded, with the
 // record.
 func shreddedAsError(got secret.ItemKey, err error) (secret.ItemKey, error) {
@@ -190,8 +210,8 @@ func shreddedAsError(got secret.ItemKey, err error) (secret.ItemKey, error) {
 func (s *Store) CreateItemKey(ctx context.Context, k secret.ItemKey, fence namespace.Fence) (secret.ItemKey, error) {
 	var stored secret.ItemKey
 
-	err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		got, err := tx.CreateItemKey(ctx, k)
+	err := s.runItemKeyTx(ctx, fence, func(tx itemKeyTx) error {
+		got, err := tx.createRecord(ctx, k)
 		stored = got
 
 		return err

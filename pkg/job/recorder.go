@@ -345,37 +345,23 @@ func (r *DurableRecorder) PutPlan(ctx context.Context, c PhaseClaim, parts []Pla
 		return PlanRef{}, checkErr
 	}
 
-	planID := ident.NewID(PlanIDPrefix)
-	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: "", Plan: nil, Log: nil, ChunkKeys: nil}
-
-	ref, err := itemRef(&art, secret.ItemKindPlan, planID)
+	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
 	if err != nil {
 		return PlanRef{}, err
 	}
-
-	now := r.now().UTC()
 
 	// The reserve commits the plan row and the record of its item key in one
 	// transaction. The parts seal after it, because the sealer reads the
 	// committed record of the key.
-	reserved, err := r.store.ReservePlan(ctx, c, &NewPlan{
-		Plan: PlanRef{
-			ID: planID, ItemKey: "", StateVersion: "", Parts: nil, CreatedAt: now,
-			ExpiresAt: history.ExpiresAt(now, r.retention.Plan), RedactedAt: time.Time{},
-		},
-		Ref:    ref,
-		NewKey: r.sealer.NewItemKey,
-	})
-	if err != nil {
-		return PlanRef{}, fmt.Errorf("reserve plan %s: %w", planID, err)
-	}
-
-	nsID, err := namespaceIDOf(ctx, r.namespaces, c.Fence.Namespace)
+	reserved, err := r.reserveNew(ctx, c, &j, ident.NewID(PlanIDPrefix), ns)
 	if err != nil {
 		return PlanRef{}, err
 	}
 
-	at := &planAt{ns: nsID, job: j.ID, plan: planID, item: ref}
+	at, err := (&planReservation{job: j, plan: reserved, ns: ns}).place()
+	if err != nil {
+		return PlanRef{}, err
+	}
 
 	stored, err := r.storeParts(ctx, at, parts)
 	if err != nil {
@@ -575,7 +561,7 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		return gateErr
 	}
 
-	newLog, err := r.newLogVersion(j, c, step, seq)
+	newLog, err := r.newLogVersion(ctx, j, c, step, seq)
 	if err != nil {
 		return err
 	}
@@ -588,7 +574,14 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		newLog,
 	)
 	if err != nil {
+		// The commit can be unknown, so the key blob of newLog stays. It is
+		// garbage after the grace period if no record names it.
 		return err
+	}
+
+	if newLog != nil && plan.Version != newLog.Log.ID {
+		// Another call created the log of the step first.
+		r.sealer.DiscardItemKey(ctx, newLog.Key)
 	}
 
 	if plan.Duplicate {
@@ -865,10 +858,13 @@ func (r *DurableRecorder) jobOf(ctx context.Context, c PhaseClaim) (Job, error) 
 }
 
 // newLogVersion returns the log version that chunk 0 of a step with no log
-// creates, with the function that makes its item key in the transaction of
-// the store. It returns nil when the step has a log or the chunk is not chunk
-// 0: the store then decides.
-func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq int) (*NewLog, error) {
+// creates, with its prepared item key. The wrapped key goes to the blob store
+// here, before the transaction, so a slow blob store never holds the namespace.
+// It returns nil, and writes no blob, when the step has a log or the chunk is
+// not chunk 0: the store then decides.
+func (r *DurableRecorder) newLogVersion(
+	ctx context.Context, j *Job, c PhaseClaim, step string, seq int,
+) (*NewLog, error) {
 	if seq != 0 || !openWithNoLog(j, StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step}) {
 		return nil, nil //nolint:nilnil // The store decides a chunk that is not a first chunk.
 	}
@@ -882,6 +878,16 @@ func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq i
 		return nil, err
 	}
 
+	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	key, err := r.sealer.PrepareItemKey(ctx, ref, ns)
+	if err != nil {
+		return nil, fmt.Errorf("item key of log version %s: %w", version, err)
+	}
+
 	now := r.now().UTC()
 
 	return &NewLog{
@@ -891,9 +897,18 @@ func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq i
 			ReplacedBy: "", Matches: 0,
 			Replaces: "",
 		},
-		Ref:    ref,
-		NewKey: r.sealer.NewItemKey,
+		Key: key,
 	}, nil
+}
+
+// namespaceOf reads the namespace ns.
+func (r *DurableRecorder) namespaceOf(ctx context.Context, ns namespace.Name) (namespace.Namespace, error) {
+	n, err := r.namespaces.GetNamespace(ctx, ns)
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("read namespace %s: %w", ns, err)
+	}
+
+	return n, nil
 }
 
 // storeChunk seals the chunk ref and stores its blob under ref.BlobKey, and

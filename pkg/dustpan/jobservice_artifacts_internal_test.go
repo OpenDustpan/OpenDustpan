@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 const (
@@ -325,17 +326,7 @@ func sealArtifactRouteLog(t *testing.T, env artifactEnv) (job.LogRef, job.LogChu
 		t.Fatalf("key ref: %v", err)
 	}
 
-	var key secret.ItemKey
-
-	err = env.store.InItemKeyTx(t.Context(), env.ns.Fence(), func(tx secret.ItemKeyTx) error {
-		k, newErr := parts.sealer.NewItemKey(t.Context(), tx, ref, env.ns.Fence())
-		key = k
-
-		return newErr
-	})
-	if err != nil {
-		t.Fatalf("new item key: %v", err)
-	}
+	key := secrettest.StoreNewKey(t, env.store, parts.sealer, ref, env.ns)
 
 	chunkKey, err := job.LogChunkAttemptKey(artifactRouteJob, artifactRouteLog, 0, job.LogAttemptIDPrefix+"seed")
 	if err != nil {

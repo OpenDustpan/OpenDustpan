@@ -115,7 +115,7 @@ func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
 		JobID:           "",
 		GitHead:         "",
 	}
-	if err := f.store.CreateUpdate(ctx, u, storetest.UnrecordedKey(), f.fence); err != nil {
+	if err := f.store.CreateUpdate(ctx, u, storetest.UpdateKey(t, f.store, u), f.fence); err != nil {
 		t.Fatalf("create update %s: %v", id, err)
 	}
 

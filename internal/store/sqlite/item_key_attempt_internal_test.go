@@ -120,7 +120,7 @@ func lateCommitOnTheContext(t *testing.T) {
 	defer cancel()
 
 	err := s.inFencedTx(txCtx, fence, func(q *db.Queries) error {
-		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).CreateItemKey(txCtx, late); err != nil {
+		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).createRecord(txCtx, late); err != nil {
 			return err
 		}
 
@@ -179,7 +179,7 @@ func TestCreateItemKeyNeedsAnAttempt(t *testing.T) {
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	err := s.inFencedTx(t.Context(), fence, func(q *db.Queries) error {
-		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).CreateItemKey(t.Context(), late)
+		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).createRecord(t.Context(), late)
 
 		return err
 	})

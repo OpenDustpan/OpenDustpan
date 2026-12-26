@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -108,13 +109,23 @@ type memKeyTx struct {
 }
 
 // CreateItemKey implements secret.ItemKeyTx.
-func (t *memKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+func (t *memKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
+
 	if k.Ref.Scope.Namespace != t.fence.Namespace {
 		return secret.ItemKey{}, namespace.ErrFenced
 	}
 
 	if have, err := t.GetItemKey(ctx, k.Ref); err == nil || errors.Is(err, secret.ErrShredded) {
 		return have, err
+	}
+
+	if p.Stored() {
+		return secret.ItemKey{}, secret.ErrKeyNotFound
+	}
+
+	if err := secret.CheckAttemptDeadline(p.Deadline(), time.Now()); err != nil {
+		return secret.ItemKey{}, err
 	}
 
 	t.staged[k.Ref] = k
@@ -129,11 +140,6 @@ func (t *memKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.I
 	}
 
 	return t.idx.GetItemKey(ctx, ref)
-}
-
-// GetNamespace implements secret.ItemKeyTx. The memDB is locked already.
-func (t *memKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	return t.idx.db.namespaceLocked(name)
 }
 
 // commit stores the staged records.
@@ -441,11 +447,7 @@ func (m *memDB) ReserveLogChunk(
 
 		log := newLog.Log
 
-		key, keyErr := m.newKey(
-			ctx,
-			pc.Fence,
-			&memNewItem{mk: newLog.NewKey, ref: newLog.Ref, kind: secret.ItemKindJobLog, id: log.ID},
-		)
+		key, keyErr := m.newKey(ctx, pc.Fence, job.LogItem(memUnit(&next), log.ID), newLog.Key)
 		if keyErr != nil {
 			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", keyErr)
 		}
@@ -603,33 +605,35 @@ type memGate struct {
 	stale error
 }
 
-// memNewItem names a new plan or log version and its item key function.
-type memNewItem struct {
-	mk   job.NewItemKeyFunc
-	ref  secret.ItemRef
-	kind secret.ItemKind
-	id   string
+// memUnit returns the unit of the items of the job j.
+func memUnit(j *job.Job) history.Unit {
+	return history.Unit{Namespace: j.Spec.Unit.Namespace(), Tool: j.Spec.Unit.Tool(), ID: j.Spec.Unit.UnitID()}
 }
 
-// newKey makes the item key of a new item with mk in a transaction of the key
-// index, and commits the transaction when mk succeeds. The caller holds m.mu.
-func (m *memDB) newKey(ctx context.Context, fence namespace.Fence, n *memNewItem) (secret.ItemKey, error) {
-	mk, ref := n.mk, n.ref
-	if mk == nil || ref.Kind != n.kind || ref.Item != n.id || ref.Scope.Namespace != fence.Namespace {
-		return secret.ItemKey{}, fmt.Errorf("%w: the item key function or reference does not fit the new item",
-			job.ErrInvalid)
+// newKey stores the record of the prepared key of the new item. The caller holds
+// m.mu.
+func (m *memDB) newKey(
+	ctx context.Context, fence namespace.Fence, item history.ItemRef, key secret.PreparedItemKey,
+) (secret.ItemKey, error) {
+	want, err := item.KeyRef()
+	if err != nil {
+		return secret.ItemKey{}, fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if err = key.CheckItem(want); err != nil {
+		return secret.ItemKey{}, fmt.Errorf("%w: %w", job.ErrInvalid, err)
 	}
 
 	keyTx := m.itemKeys.begin(fence)
 
-	key, err := mk(ctx, keyTx, ref, fence)
+	stored, err := keyTx.CreateItemKey(ctx, key)
 	if err != nil {
 		return secret.ItemKey{}, err
 	}
 
 	keyTx.commit()
 
-	return key, nil
+	return stored, nil
 }
 
 // ReservePlan implements job.RecordStore.
@@ -658,11 +662,7 @@ func (m *memDB) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 		return e.plan, nil
 	}
 
-	key, err := m.newKey(
-		ctx,
-		pc.Fence,
-		&memNewItem{mk: np.NewKey, ref: np.Ref, kind: secret.ItemKindPlan, id: np.Plan.ID},
-	)
+	key, err := m.newKey(ctx, pc.Fence, job.PlanItem(memUnit(&next), np.Plan.ID), np.Key)
 	if err != nil {
 		return job.PlanRef{}, fmt.Errorf("reserve plan: %w", err)
 	}

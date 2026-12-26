@@ -61,11 +61,7 @@ func attempt(t *testing.T, r *secrettest.SealerRig, store blob.Store) uploadstag
 	if err != nil {
 		t.Fatal(err)
 	}
-	fence := r.Acme.Fence()
-	requireOK(t, r.Index.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		_, keyErr := r.Sealer.NewItemKey(t.Context(), tx, a.Ref(), fence)
-		return keyErr
-	}))
+	secrettest.StoreNewKey(t, r.Index, r.Sealer, a.Ref(), r.Acme)
 	return a
 }
 

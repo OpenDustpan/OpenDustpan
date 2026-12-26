@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -32,7 +33,7 @@ var (
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -53,9 +54,17 @@ func (s *Store) CreateUpdate(
 		// The reference names the stack that this transaction resolved, so
 		// a rename of the stack cannot give the key of the update to
 		// another stack.
-		item, keyErr := key.RefFor(u.Ref.Namespace, stack.ID(stackID), u.ID)
+		item, keyErr := stack.UpdateItem(u.Ref.Namespace, stack.ID(stackID), u.ID)
 		if keyErr != nil {
 			return keyErr
+		}
+
+		// Defense in depth: the service prepares the key for the same update.
+		// This check stays so that a key of another item, or of a stack of the
+		// same name that was deleted, never commits with this row. It does not
+		// rely on the service.
+		if keyErr = key.CheckItem(item); keyErr != nil {
+			return fmt.Errorf("item key of update %s: %w", u.ID, keyErr)
 		}
 
 		row, rowErr := codec.ToUpdateRow(u, stack.ID(stackID))
@@ -100,7 +109,7 @@ func (s *Store) CreateUpdate(
 
 		// The record of the item key commits with the update row: a failed
 		// key write rolls the update back.
-		if _, err := key.NewKey(ctx, itemKeyTx{q: q, fence: fence, attempt: attempt}, item, fence); err != nil {
+		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).CreateItemKey(ctx, key); err != nil {
 			return fmt.Errorf("item key of update %s: %w", u.ID, err)
 		}
 

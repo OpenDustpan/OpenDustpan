@@ -518,8 +518,12 @@ func checkLogVersionReserve(p *job.LogVersionReserve) error {
 		return fmt.Errorf("%w: the next version must replace a version", job.ErrInvalid)
 	case !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) || p.ID == p.From:
 		return fmt.Errorf("%w: the next version has no ID of a log version", job.ErrInvalid)
-	case p.NewKey == nil:
-		return fmt.Errorf("%w: no item key function", job.ErrInvalid)
+	case p.Key.Ref().Kind != secret.ItemKindJobLog || p.Key.Ref().Item != p.ID:
+		// Defense in depth: the transaction compares the whole reference with
+		// the unit of the job. This check stays so that a request with no key
+		// opens no transaction.
+		return fmt.Errorf("%w: %w: the item key is not the key of the next version", job.ErrInvalid,
+			secret.ErrInvalidItemRef)
 	}
 
 	return nil
@@ -624,17 +628,7 @@ func reserveLogVersion(ctx context.Context, tx Tx, p *job.LogVersionReserve) (jo
 func storeReservation(
 	ctx context.Context, tx Tx, p *job.LogVersionReserve, j *job.Job, spot *logSpot,
 ) (job.LogRef, error) {
-	// Defense in depth: the service builds the reference from the same item, and
-	// the sealer checks the namespace against the fence. This check stays so that
-	// the key of the new version is always the key of an item of the unit of this
-	// job.
-	want, err := job.LogItem(jobHistoryUnit(j), p.ID).KeyRef()
-	if err != nil || want != p.Ref {
-		return job.LogRef{}, fmt.Errorf("%w: the item key reference does not name the new log version %s",
-			job.ErrInvalid, p.ID)
-	}
-
-	// The key function does not fail for a key that exists, so the row of the ID
+	// The write of the key does not fail for a key that exists, so the row of the ID
 	// is the check that a version is reserved or stored only once.
 	_, taken, err := tx.Log(ctx, p.Namespace, p.ID)
 	if err != nil {
@@ -645,9 +639,7 @@ func storeReservation(
 		return job.LogRef{}, fmt.Errorf("%w: log version %s exists already", job.ErrConflict, p.ID)
 	}
 
-	key, err := newItemKey(ctx, tx, p.Fence, &newItem{
-		ref: p.Ref, mk: p.NewKey, kind: secret.ItemKindJobLog, id: p.ID,
-	})
+	key, err := newItemKey(ctx, tx, p.Fence, job.LogItem(jobHistoryUnit(j), p.ID), p.Key)
 	if err != nil {
 		return job.LogRef{}, err
 	}

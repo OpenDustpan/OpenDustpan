@@ -84,9 +84,49 @@ func (m *memItemKeys) Ping(context.Context) error {
 type memItemKeyTx struct {
 	m     *memItemKeys
 	fence namespace.Fence
+	// deadline is the attempt deadline of the transaction.
+	deadline *time.Time
 }
 
-func (t memItemKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+func (t memItemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	if p.Stored() {
+		if p.Ref().Scope.Namespace != t.fence.Namespace {
+			return secret.ItemKey{}, namespace.ErrFenced
+		}
+
+		return t.GetItemKey(ctx, p.Ref())
+	}
+
+	if err := p.CheckItem(p.Ref()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if p.Deadline().Before(*t.deadline) {
+		*t.deadline = p.Deadline()
+	}
+
+	if err := secret.CheckAttemptDeadline(*t.deadline, t.m.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	return t.createRecord(p.Record())
+}
+
+func (t memItemKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
+	k, ok := t.m.keys[ref]
+	if !ok {
+		return secret.ItemKey{}, secret.ErrKeyNotFound
+	}
+
+	if k.Shredded() {
+		return k, secret.ErrShredded
+	}
+
+	return k, nil
+}
+
+// createRecord stores k unless a record for its item exists.
+func (t memItemKeyTx) createRecord(k secret.ItemKey) (secret.ItemKey, error) {
 	if k.Ref.Scope.Namespace != t.fence.Namespace {
 		return secret.ItemKey{}, namespace.ErrFenced
 	}
@@ -109,56 +149,11 @@ func (t memItemKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret
 	return k, nil
 }
 
-func (t memItemKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	ns, ok := t.m.namespaces[name]
-	if !ok {
-		return namespace.Namespace{}, namespace.ErrNotFound
-	}
-
-	return ns, nil
-}
-
-func (t memItemKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
-	k, ok := t.m.keys[ref]
-	if !ok {
-		return secret.ItemKey{}, secret.ErrKeyNotFound
-	}
-
-	if k.Shredded() {
-		return k, secret.ErrShredded
-	}
-
-	return k, nil
-}
-
 // InItemKeyTx runs fn on a copy of the records and keeps the copy only when fn
 // returns nil before the attempt deadline, so a failed or late function leaves
 // no record.
 func (m *memItemKeys) InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
-	deadline := secret.AttemptDeadline(ctx, m.now())
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.checkFence(fence); err != nil {
-		return err
-	}
-
-	before := maps.Clone(m.keys)
-
-	if err := fn(memItemKeyTx{m: m, fence: fence}); err != nil {
-		m.keys = before
-
-		return err
-	}
-
-	if err := secret.CheckAttemptDeadline(deadline, m.now()); err != nil {
-		m.keys = before
-
-		return err
-	}
-
-	return nil
+	return m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error { return fn(tx) })
 }
 
 func (m *memItemKeys) CreateItemKey(
@@ -166,8 +161,8 @@ func (m *memItemKeys) CreateItemKey(
 ) (secret.ItemKey, error) {
 	var stored secret.ItemKey
 
-	err := m.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		got, err := tx.CreateItemKey(ctx, k)
+	err := m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error {
+		got, err := tx.createRecord(k)
 		stored = got
 
 		return err
@@ -258,6 +253,34 @@ func (m *memItemKeys) ListItemKeyWrapperIDs(context.Context) ([]string, error) {
 	slices.Sort(ids)
 
 	return ids, nil
+}
+
+// runItemKeyTx is InItemKeyTx with the transaction of this store.
+func (m *memItemKeys) runItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(memItemKeyTx) error) error {
+	deadline := secret.AttemptDeadline(ctx, m.now())
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	before := maps.Clone(m.keys)
+
+	if err := fn(memItemKeyTx{m: m, fence: fence, deadline: &deadline}); err != nil {
+		m.keys = before
+
+		return err
+	}
+
+	if err := secret.CheckAttemptDeadline(deadline, m.now()); err != nil {
+		m.keys = before
+
+		return err
+	}
+
+	return nil
 }
 
 // checkFence answers namespace.ErrFenced for a fence older than the

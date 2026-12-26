@@ -525,7 +525,6 @@ pkg/job: LogVersionCommit is not reachable
 pkg/job: LogVersionReserve is not reachable
 pkg/job: NamespaceReader is not reachable
 pkg/job: NewArtifactBlobs names internal/scopeaudit.Recorder
-pkg/job: NewItemKeyFunc is not reachable
 pkg/job: NewLog is not reachable
 pkg/job: NewPlan is not reachable
 pkg/job: NoopClaimObserver is not reachable
