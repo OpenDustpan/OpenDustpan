@@ -103,6 +103,7 @@ func checkReaderByStableID(t *testing.T, st stubStores) {
 		authz: stubAuthz{allow: map[string]bool{
 			subject + "|" + notify.ActionRead + "|" + "acme":                                true,
 			subject + "|" + string(identity.ActionUnitRead) + "|" + "opentofu:acme/network": true,
+			subject + "|" + string(identity.ActionJobRead) + "|" + "opentofu:acme/network":  true,
 		}, err: nil},
 		denials: denials,
 	}

@@ -317,7 +317,8 @@ func applyOnlyActionsWanted() []identity.Action {
 // Add a new action here to leave it out on purpose, or to a list of the rule.
 func refusedActionsWanted() []identity.Action {
 	return []identity.Action{
-		"agent:start-run", "agent:use", "blueprint:read", "blueprint:set-context",
+		"agent:start-run", "agent:use", "blueprint:publish", "blueprint:read", "blueprint:retire",
+		"blueprint:set-context",
 		"caller:manage-agent-opt-ins", "caller:manage-git-host-links", "caller:manage-preferences",
 		"caller:manage-sign-in", "caller:read", "caller:redeem-first-administrator", "changeorder:author",
 		"changeorder:read", "collection:create", "collection:create-unit", "collection:delete",

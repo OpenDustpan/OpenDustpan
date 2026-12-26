@@ -176,9 +176,13 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 
 // Manual implements Dispatcher.
 func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequest) (job.ID, error) {
-	t, err := d.load(ctx, req.Namespace, req.Trigger)
+	t, err := readManual(ctx, d.store, req.Namespace, req.Trigger)
 	if err != nil {
 		return "", err
+	}
+
+	if enabledErr := checkEnabled(&t, req.Trigger); enabledErr != nil {
+		return "", enabledErr
 	}
 
 	// The key of the caller wins, so a retry across a minute boundary gives the
@@ -253,17 +257,25 @@ func (d *dispatcher) load(ctx context.Context, ns namespace.Name, id ID) (Trigge
 		return Trigger{}, fmt.Errorf("trigger %s: %w", quote(string(id)), err)
 	}
 
-	// Defense in depth: the store checked the trigger at save, and this check
-	// stays for a row that another version wrote or a restore brought back.
-	if err := t.Validate(); err != nil {
-		return Trigger{}, fmt.Errorf("trigger %s: %w", id, err)
-	}
-
-	if !t.Enabled {
-		return Trigger{}, ErrDisabled
+	if enabledErr := checkEnabled(&t, id); enabledErr != nil {
+		return Trigger{}, enabledErr
 	}
 
 	return t, nil
+}
+
+func checkEnabled(t *Trigger, id ID) error {
+	// Defense in depth: the store checked the trigger at save, and this check
+	// stays for a row that another version wrote or a restore brought back.
+	if err := t.Validate(); err != nil {
+		return fmt.Errorf("trigger %s: %w", id, err)
+	}
+
+	if !t.Enabled {
+		return ErrDisabled
+	}
+
+	return nil
 }
 
 // startPlan is what one start needs besides the trigger. A nil actor means
@@ -369,8 +381,8 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		return *given, nil
 	}
 
-	// Only a follows trigger can hold a run-as ID: Validate refuses it for
-	// every other kind. So a schedule start always gets ErrRunAs here.
+	// A schedule trigger can hold a run-as ID too, but the selection permits
+	// no start. So a schedule start always gets ErrRunAs here.
 	if t.Kind == KindFollows && t.Enabled && d.follows != nil && t.RunAsID != "" {
 		// Defense in depth: Followers can return a stale selection. Check the
 		// complete row again before we look up the service.

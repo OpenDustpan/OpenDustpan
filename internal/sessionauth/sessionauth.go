@@ -43,6 +43,11 @@ var (
 	ErrCSRF      = fmt.Errorf("%w: the X-Dustpan-CSRF header is missing or wrong", identity.ErrDenied)
 )
 
+// ErrEndedByTime reports a session that ended only because of its idle limit or
+// its maximum length. It wraps identity.ErrUnauthenticated, so it authorizes
+// nothing.
+var ErrEndedByTime = fmt.Errorf("%w: the session ended by time", identity.ErrUnauthenticated)
+
 // errNoSessions reports a Checker with no session service.
 var errNoSessions = errors.New("sessionauth: no session service")
 
@@ -63,6 +68,8 @@ type Checker struct {
 	onRefused func(ctx context.Context, subject string)
 	// sealer opens the access cookie. Nil gives no fresh fact.
 	sealer session.Sealer
+	// methods finds the sign-in method of a session. See WithStepMethods.
+	methods StepMethods
 }
 
 // Option changes a Checker.
@@ -96,7 +103,10 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 		return nil, errNoSessions
 	}
 
-	c := &Checker{sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil}
+	c := &Checker{
+		sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil,
+		methods: nil,
+	}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -113,11 +123,19 @@ type Caller struct {
 	Match  session.Match
 	Secret session.Secret
 	Fresh  FreshFact
+	// checker is the Checker that authenticated the session.
+	checker *Checker
+}
+
+// SignIn returns the sign-in of the session of c.
+func (c *Caller) SignIn() SignIn {
+	return SignIn{At: c.Match.Session.AuthTime, Provider: c.Match.Session.Provider, checker: c.checker}
 }
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
 // a request with no cookie or a cookie of the wrong form, and a session
-// that Sessions refuses return identity.ErrUnauthenticated. A request from
+// that Sessions refuses return identity.ErrUnauthenticated. A session that ended
+// only by time returns ErrEndedByTime, which wraps it. A request from
 // another site returns ErrOtherSite, and a missing or wrong CSRF value on a
 // method that can change state returns ErrCSRF. The returned principal is
 // not an administrator and has no token ID.
@@ -147,6 +165,15 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 	}
 
 	m, err := c.sessions.Authenticate(r.Context(), secret)
+	if ended, ok := errors.AsType[session.EndedByTimeError](err); ok {
+		// An owner that no session can act as gets the refusal of an active session.
+		if refuseErr := c.refuseOwner(r.Context(), ended.Subject); refuseErr != nil {
+			return identity.Principal{}, none, refuseErr
+		}
+
+		return identity.Principal{}, none, fmt.Errorf("%w: %w", ErrEndedByTime, err)
+	}
+
 	if errors.Is(err, session.ErrUnauthenticated) {
 		return identity.Principal{}, none, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
 	}
@@ -171,7 +198,7 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 
 	access, fresh := c.freshFact(r, &m)
 
-	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
+	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh, checker: c}, nil
 }
 
 // Now returns the time of the clock of the session service, or the system
@@ -304,9 +331,11 @@ func changesState(method string) bool {
 type sessionKey struct{}
 
 // WithSession returns ctx marked as the context of a request that the
-// session cookie authenticated.
-func WithSession(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sessionKey{}, true)
+// session cookie authenticated, with the sign-in in of that session. The
+// sign-in is an argument so that no caller marks a session without it: the
+// refusal of an old sign-in names its path from this value.
+func WithSession(ctx context.Context, in SignIn) context.Context {
+	return WithSignIn(context.WithValue(ctx, sessionKey{}, true), in)
 }
 
 // FromSession reports whether WithSession marked ctx.
@@ -333,6 +362,9 @@ func AuditChannel(r *http.Request, header string) audit.Channel {
 type SignIn struct {
 	At       time.Time
 	Provider string
+	// checker finds the sign-in method of Provider. A SignIn that no Checker
+	// made has none.
+	checker *Checker
 }
 
 // signInKey carries the SignIn of the session of a request.
@@ -343,7 +375,7 @@ func WithSignIn(ctx context.Context, in SignIn) context.Context {
 	return context.WithValue(ctx, signInKey{}, in)
 }
 
-// SignInFrom returns the SignIn that WithSignIn set, and false for a context
+// SignInFrom returns the SignIn that WithSession or WithSignIn set, and false for a context
 // that has none, for example the context of a request with an access token.
 func SignInFrom(ctx context.Context) (SignIn, bool) {
 	in, ok := ctx.Value(signInKey{}).(SignIn)
