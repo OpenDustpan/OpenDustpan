@@ -941,7 +941,9 @@ func (s *Store) failEndedRestore(
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
 // end of the restore end.ID with the error text of its operation.
-func (s *Store) failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEnd) (backup.RestoreRecord, bool, error) {
+func (s *Store) failEndedRestoreIn(
+	ctx context.Context, q *db.Queries, end backup.RestoreEnd,
+) (backup.RestoreRecord, bool, error) {
 	var none backup.RestoreRecord
 
 	id := end.ID

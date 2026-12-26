@@ -5883,6 +5883,7 @@ func pkg/store/storetest.DevTOTPFactorRow(id string, personID string) map[string
 func pkg/store/storetest.DevTempAdminRow(principalID string, subject string) map[string]any
 func pkg/store/storetest.DevTokenRow(id string, principalID string) map[string]any
 func pkg/store/storetest.EmptyPortableNamespaces(t *testing.T, files map[string][]byte, descs []pkg/backup.PortableFile, sum pkg/backup.Summary) (map[string][]byte, []pkg/backup.PortableFile, pkg/backup.Summary)
+func pkg/store/storetest.EndRestoreWhileAChangeWaits(t *testing.T, s pkg/store/storetest.RestoreStore) pkg/backup.RestoreID
 func pkg/store/storetest.GrantWrite(tb testing.TB, s pkg/namespace.Store, obj pkg/identity.Object, at time.Time, object string) (pkg/namespace.Fence, pkg/audit.Entry)
 func pkg/store/storetest.KeepSetPortNames() []string
 func pkg/store/storetest.NewBreakableCounter(inner internal/authgate.FailureCounter) *pkg/store/storetest.BreakableCounter
