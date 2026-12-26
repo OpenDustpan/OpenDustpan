@@ -20,10 +20,10 @@ const (
 	// publishing it as a version. A publish that names a source principal
 	// also needs principal:manage-tokens on that principal. Its object is a
 	// blueprint, or the namespace for a new one.
-	ActionBlueprintPublish identity.Action = "blueprint:publish"
+	ActionBlueprintPublish = identity.ActionBlueprintPublish
 	// ActionBlueprintRetire allows retiring a version. Its object is a
 	// blueprint.
-	ActionBlueprintRetire identity.Action = "blueprint:retire"
+	ActionBlueprintRetire = identity.ActionBlueprintRetire
 	// ActionSelfServiceRequest allows submitting a create from a blueprint,
 	// and, for a create, reading the options of its choices, checking a
 	// document with no submit and rendering a document from git. Its object

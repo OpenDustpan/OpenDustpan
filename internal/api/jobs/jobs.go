@@ -69,6 +69,9 @@ type Config struct {
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
+	// Edits shows the values of the edits of a write-back job. Nil serves no
+	// route for them: the server then starts no write-back job.
+	Edits EditViewer
 	// Principals checks the stable ID of the requester on each confirmation verdict.
 	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
@@ -148,6 +151,7 @@ type Handler struct {
 	cursors     secret.Wrapper
 	approvers   gate.ApproverPolicy
 	starter     job.Starter
+	edits       EditViewer
 	principals  job.PrincipalIDs
 	freezes     job.FreezeStore
 	workers     admit.Source
@@ -203,7 +207,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logs:        logLimits(cfg.Logs),
 		streams:     nil, cursors: cfg.Cursors,
 		approvers: cfg.Approvers,
-		starter:   cfg.Starter, principals: cfg.Principals,
+		edits:     cfg.Edits, starter: cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
@@ -360,6 +364,9 @@ func classifyStart(err error) (problem.Problem, bool) {
 	case errors.Is(err, errRefProtectedField):
 		return problem.RefusedText("Unknown field refProtected. The server sets this fact.",
 			http.StatusBadRequest, errcode.JobInvalid), true
+	case errors.Is(err, errDeliveryField):
+		return problem.RefusedText("Unknown field delivery. The settings of the unit give the delivery "+
+			"(writeBack.delivery).", http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, errBody):
 		return problem.Refused(err, http.StatusBadRequest, errcode.RequestBodyInvalid), true
 	case errors.Is(err, idempotency.ErrInvalidKey):
@@ -388,7 +395,7 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
 		return problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
-			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "job-start")), true
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", poolFeature(err))), true
 	case errors.Is(err, job.ErrUnsupported):
 		return problem.RefusedText(problem.Detail(err, job.ErrUnsupported),
 			http.StatusUnprocessableEntity, errcode.JobUnsupported), true
@@ -417,7 +424,7 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze and a limit that hold a job back. An error
+// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
 // that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
 	switch {
@@ -425,6 +432,10 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
 	case errors.Is(err, job.ErrLimit):
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
+	}
+
+	if p, ok := classifyGitHost(err); ok {
+		return p, true
 	}
 
 	return classifyApproval(err)

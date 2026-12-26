@@ -211,6 +211,9 @@ A restore of the database outside the backup feature, for example from a
 snapshot of the volume or a restore to a point in time, brings back the ring
 of that time. Run `retireAll` after such a restore.
 
+Before such a restore, end each `tofu` and `pulumi` command, then stop every
+runner, then stop every server. See [Before you put a database back outside the backup feature](backup-restore-upgrade.md#before-you-put-a-database-back-outside-the-backup-feature).
+
 ## A server that does not start
 
 The server does not start when a stored version does not unwrap with the

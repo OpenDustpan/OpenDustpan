@@ -222,6 +222,8 @@ type signInState struct {
 	devAdmin          identity.Principal
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
+	// methods finds the sign-in method of a session.
+	methods sessionauth.StepMethods
 	// configured is the switch of the providers of the configuration, or nil.
 	configured ProviderSwitch
 }
@@ -299,7 +301,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, err
 	}
 
-	opts := []sessionauth.Option{sessionauth.WithSealer(cfg.Sealer)}
+	opts := []sessionauth.Option{sessionauth.WithSealer(cfg.Sealer), sessionauth.WithStepMethods(cfg.StepMethod)}
 	if kind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(cfg.OnDevRefused))
 	}
@@ -324,6 +326,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		checker:           checker,
 		sealer:            cfg.Sealer,
 		configured:        cfg.Switch,
+		methods:           cfg.StepMethod,
 		devCode:           cfg.DevCode,
 		devAdmin:          cfg.DevAdmin,
 	}, nil
