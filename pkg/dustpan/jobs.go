@@ -240,15 +240,6 @@ func (w *statusWriter) FlushError() error {
 // deadlines. Without it, a deadline that a handler sets has no effect.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// SetReadDeadline limits the time of the next reads of the request body.
-func (w *statusWriter) SetReadDeadline(t time.Time) error {
-	if err := http.NewResponseController(w.ResponseWriter).SetReadDeadline(t); err != nil {
-		return fmt.Errorf("set read deadline: %w", err)
-	}
-
-	return nil
-}
-
 // pollStop tells the waiting polls of the runner protocol that the HTTP server
 // shuts down. It comes after the drain, not at its start: a runner polls again
 // at once after an answer, and this instance still serves in the drain.
