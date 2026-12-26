@@ -88,7 +88,9 @@ func claimsJobToken(p identity.Principal) bool {
 //
 // Defense in depth: this check does not rely on the check of the create, or on
 // ownUpdate, which refuses the update of another principal. Without the three, a
-// job that may only plan could save state through the update of a person. Any other credential starts an update that met the gates at its create.
+// job that may only plan could save state through the update of a person.
+//
+// Any other credential starts an update that met the gates at its create.
 func (h *Handler) guardJobStart(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) bool {
