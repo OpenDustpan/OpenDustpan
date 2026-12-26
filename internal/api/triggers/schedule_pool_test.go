@@ -18,13 +18,26 @@ import (
 
 func TestScheduleTriggerRefusedWithoutRunnerPool(t *testing.T) {
 	t.Parallel()
-	for _, method := range []string{http.MethodPost, http.MethodPut} {
-		t.Run(method, func(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		stage  string
+	}{
+		{http.MethodPost, "preflight"},
+		{http.MethodPut, "preflight"},
+		{http.MethodPost, "write"},
+		{http.MethodPut, "write"},
+	} {
+		t.Run(tc.method+"/"+tc.stage, func(t *testing.T) {
+			method := tc.method
 			t.Parallel()
 			records := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 			r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
 				guardOptions{records: records, limiter: writingLimiter()})
-			r.pools.Rows = nil
+			if tc.stage == "write" {
+				r.store.putErr = runner.ErrPoolRequired
+			} else {
+				r.pools.Rows = nil
+			}
 			path := basePath
 			pattern := method + " /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers"
 			if method == http.MethodPut {
