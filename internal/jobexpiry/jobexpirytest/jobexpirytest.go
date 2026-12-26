@@ -256,8 +256,9 @@ func expiredAt(kind secret.ItemKind, now time.Time) jobexpiry.Query {
 	}
 }
 
-// wantExpired checks the IDs of the items that q finds.
-func wantExpired(t *testing.T, f Fixture, q jobexpiry.Query, want ...string) []jobexpiry.Item {
+// wantExpired checks the IDs of the items that q finds. It returns the last item, or the
+// zero item when q finds none.
+func wantExpired(t *testing.T, f Fixture, q jobexpiry.Query, want ...string) jobexpiry.Item {
 	t.Helper()
 
 	items, err := f.ListExpired(t.Context(), q)
@@ -265,16 +266,18 @@ func wantExpired(t *testing.T, f Fixture, q jobexpiry.Query, want ...string) []j
 		t.Fatalf("ListExpired(%+v) = %v", q, err)
 	}
 
+	last := jobexpiry.Item{ID: "", ExpiresMs: 0}
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ID)
+		last = item
 	}
 
 	if !slices.Equal(ids, want) {
 		t.Fatalf("ListExpired(%+v) = %v, want %v", q, ids, want)
 	}
 
-	return items
+	return last
 }
 
 func testExpiredPlan(t *testing.T, f Fixture) {
@@ -292,9 +295,9 @@ func testExpiredPlan(t *testing.T, f Fixture) {
 	other.Namespace = "beta"
 	wantExpired(t, f, other)
 
-	items := wantExpired(t, f, expiredAt(secret.ItemKindPlan, plan.ExpiresAt), planID)
-	if items[0].ExpiresMs != plan.ExpiresAt.UnixMilli() {
-		t.Errorf("end of the period = %d, want %d", items[0].ExpiresMs, plan.ExpiresAt.UnixMilli())
+	last := wantExpired(t, f, expiredAt(secret.ItemKindPlan, plan.ExpiresAt), planID)
+	if last.ExpiresMs != plan.ExpiresAt.UnixMilli() {
+		t.Errorf("end of the period = %d, want %d", last.ExpiresMs, plan.ExpiresAt.UnixMilli())
 	}
 }
 
@@ -335,8 +338,8 @@ func testExpiredLogs(t *testing.T, f Fixture) {
 	page := expiredAt(secret.ItemKindJobLog, first.ExpiresAt)
 	page.Limit = 1
 
-	page.After = wantExpired(t, f, page, second.ID)[0]
-	page.After = wantExpired(t, f, page, first.ID)[0]
+	page.After = wantExpired(t, f, page, second.ID)
+	page.After = wantExpired(t, f, page, first.ID)
 	wantExpired(t, f, page)
 
 	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, second.ExpiresAt), second.ID)
@@ -423,9 +426,9 @@ func testExpiredLogReserved(t *testing.T, f Fixture) {
 		t.Fatalf("CommitLogVersion = %v", err)
 	}
 
-	items := wantExpired(t, f, expiredAt(secret.ItemKindJobLog, next.ExpiresAt), versionOne, versionTwo)
-	if items[1].ExpiresMs != next.ExpiresAt.UnixMilli() {
-		t.Errorf("end of the period = %d, want %d", items[1].ExpiresMs, next.ExpiresAt.UnixMilli())
+	last := wantExpired(t, f, expiredAt(secret.ItemKindJobLog, next.ExpiresAt), versionOne, versionTwo)
+	if last.ExpiresMs != next.ExpiresAt.UnixMilli() {
+		t.Errorf("end of the period = %d, want %d", last.ExpiresMs, next.ExpiresAt.UnixMilli())
 	}
 }
 

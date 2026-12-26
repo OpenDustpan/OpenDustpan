@@ -1330,6 +1330,15 @@ CREATE TABLE placement_rules (
     CONSTRAINT placement_rules_position_check CHECK (("position" >= 1))
 );
 
+CREATE TABLE plan_upload_attempts (
+    attempt_id   TEXT NOT NULL PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    display_key  TEXT NOT NULL UNIQUE,
+    apply_key    TEXT NOT NULL UNIQUE,
+    created_at_ms BIGINT NOT NULL CHECK (created_at_ms > 0)
+);
+
 CREATE TABLE principal_groups (
     id text NOT NULL,
     name text NOT NULL,
@@ -1412,6 +1421,18 @@ CREATE TABLE profile_retractions (
     retracted_by text NOT NULL,
     retracted_at_ms bigint NOT NULL,
     CONSTRAINT profile_retractions_check CHECK (((replacement <> number) AND (reason <> ''::text) AND (retracted_by <> ''::text)))
+);
+
+CREATE TABLE profile_revision_units (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    number bigint NOT NULL,
+    block text NOT NULL,
+    unit_key text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    unit_name text NOT NULL,
+    CONSTRAINT profile_revision_units_check CHECK (((block <> ''::text) AND (unit_key <> ''::text) AND (tool <> ''::text) AND (unit_id <> ''::text) AND (unit_name <> ''::text)))
 );
 
 CREATE TABLE profile_revisions (
@@ -2614,6 +2635,9 @@ ALTER TABLE ONLY profile_references
 ALTER TABLE ONLY profile_retractions
     ADD CONSTRAINT profile_retractions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
+ALTER TABLE ONLY profile_revision_units
+    ADD CONSTRAINT profile_revision_units_pkey PRIMARY KEY (namespace_id, profile_id, number, block, unit_key);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
@@ -3278,6 +3302,9 @@ ALTER TABLE ONLY profile_retractions
 
 ALTER TABLE ONLY profile_retractions
     ADD CONSTRAINT profile_retractions_namespace_id_profile_id_replacement_fkey FOREIGN KEY (namespace_id, profile_id, replacement) REFERENCES profile_revisions(namespace_id, profile_id, number);
+
+ALTER TABLE ONLY profile_revision_units
+    ADD CONSTRAINT profile_revision_units_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
 
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);

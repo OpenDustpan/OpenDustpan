@@ -254,6 +254,7 @@ func RunRecorder(t *testing.T, newHarness RecorderFactory) {
 		chunkKeyCases(),
 		logCapCases(),
 		proxyLogCases(),
+		lateCases(),
 	)
 
 	runRecorderCases(t, newHarness, cases)
