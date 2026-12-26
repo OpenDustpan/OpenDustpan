@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/plansummary/plansummarytest"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
 )
@@ -292,7 +293,7 @@ func TestSummarySteps(t *testing.T) {
 					`{"a":"http://` + computed + `/x","b":{"` + sigKey + `":"` + secretSig + `","plaintext":["` + computed + `"]}}`,
 				),
 			},
-			[]string{`create "" false "": /inputs/a absent>unknown /inputs/b absent>unknown`},
+			[]string{`create "" false "": /inputs/a absent>unknown /inputs/b absent>unknownsensitive`},
 		},
 		{
 			"an asset",
@@ -310,5 +311,77 @@ func TestSummarySteps(t *testing.T) {
 				t.Errorf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
+	}
+}
+
+// TestSummaryUnknownSecret checks that a secret with an unknown value says
+// whether the preview holds a part of it.
+func TestSummaryUnknownSecret(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		input  string
+		reason plansummary.MaskReason
+		hidden bool
+	}{
+		"a secret that is unknown in full": {
+			`{"` + sigKey + `":"` + secretSig + `","value":"` + computed + `"}`, plansummary.MaskSensitive, false,
+		},
+		"a secret with one unknown part": {
+			`{"` + sigKey + `":"` + secretSig + `","value":{"user":"zq-user","id":"` + computed + `"}}`,
+			plansummary.MaskSensitive, true,
+		},
+		"a signature that the reader does not know": {
+			`{"` + sigKey + `":"0000","value":"` + computed + `"}`, plansummary.MaskUnclassified, false,
+		},
+		"a signature that the reader does not know, with a value": {
+			`{"` + sigKey + `":"0000","user":"zq-user","value":"` + computed + `"}`, plansummary.MaskUnclassified, true,
+		},
+		"a secret with an unknown text under another key": {
+			`{"` + sigKey + `":"` + secretSig + `","plaintext":"` + computed + `"}`, plansummary.MaskSensitive, false,
+		},
+	} {
+		body := previewWith(createOf(`{"a":` + tc.input + `}`))
+
+		summary, err := pulumiplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Errorf("%s: %+v, %v; want one value", name, summary, err)
+
+			continue
+		}
+
+		got := summary.Changes[0].Values[0].After
+		if got.State() != plansummary.ValueUnknown || got.Reason() != tc.reason || got.HiddenPart() != tc.hidden ||
+			got.JSON() != nil {
+			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown %q, %t and no content",
+				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.reason, tc.hidden)
+		}
+	}
+}
+
+// TestSummaryKnownSecret checks that a secret that the preview holds in full is
+// masked and not unknown.
+func TestSummaryKnownSecret(t *testing.T) {
+	t.Parallel()
+
+	got := render(t, previewWith(createOf(`{"a":{"`+sigKey+`":"`+secretSig+`","value":"hunter-two"}}`)))
+	if want := `create "" false "": /inputs/a absent>maskedsensitive`; len(got) != 1 || got[0] != want {
+		t.Errorf("changes = %q, want %q", got, want)
+	}
+}
+
+// TestUnknownWithAReasonHidesBothSides checks that no side shows its value
+// beside an unknown side with a reason. A client can refuse such a pair.
+func TestUnknownWithAReasonHidesBothSides(t *testing.T) {
+	t.Parallel()
+
+	states := `,"oldState":{"type":"r","inputs":{"a":"plain","b":"[secret]"}},"newState":{"type":"r","inputs":{` +
+		`"a":{"` + sigKey + `":"` + secretSig + `","value":"` + computed + `"},"b":{"id":"` + computed + `","user":"zq-user"}}}`
+
+	got := render(t, previewWith(stepOf("update", states)))
+	want := `update "" false "": /inputs/a maskedsensitive>unknownsensitive /inputs/b maskednot-stored>unknownsensitive`
+
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("changes = %q, want %q", got, want)
 	}
 }

@@ -388,7 +388,8 @@
             "reason": "sensitive"
           },
           "after": {
-            "state": "unknown"
+            "state": "unknown",
+            "reason": "sensitive"
           }
         },
         {
