@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -133,6 +134,25 @@ func (g *freezeGate) Allow(kind PhaseKind, bg *BreakGlass) error {
 	}
 
 	return &FrozenError{Freeze: g.active.ID}
+}
+
+// BusyError is the error of a dispatch while another job holds the unit. It wraps
+// ErrUnitBusy and names that job, so that the waiting job can show it.
+type BusyError struct {
+	// Holder is the ID of the job that holds the unit.
+	Holder ID
+	// Unit is the unit of both jobs.
+	Unit identity.Object
+}
+
+// Error implements error.
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("%s: job %s holds unit %s", ErrUnitBusy, e.Holder, e.Unit)
+}
+
+// Unwrap returns ErrUnitBusy.
+func (e *BusyError) Unwrap() error {
+	return ErrUnitBusy
 }
 
 // FrozenError is the error of a refusal for a freeze. It wraps ErrFrozen and

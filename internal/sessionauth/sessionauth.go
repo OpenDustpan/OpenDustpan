@@ -43,6 +43,11 @@ var (
 	ErrCSRF      = fmt.Errorf("%w: the X-Dustpan-CSRF header is missing or wrong", identity.ErrDenied)
 )
 
+// ErrEndedByTime reports a session that ended only because of its idle limit or
+// its maximum length. It wraps identity.ErrUnauthenticated, so it authorizes
+// nothing.
+var ErrEndedByTime = fmt.Errorf("%w: the session ended by time", identity.ErrUnauthenticated)
+
 // errNoSessions reports a Checker with no session service.
 var errNoSessions = errors.New("sessionauth: no session service")
 
@@ -129,7 +134,8 @@ func (c *Caller) SignIn() SignIn {
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
 // a request with no cookie or a cookie of the wrong form, and a session
-// that Sessions refuses return identity.ErrUnauthenticated. A request from
+// that Sessions refuses return identity.ErrUnauthenticated. A session that ended
+// only by time returns ErrEndedByTime, which wraps it. A request from
 // another site returns ErrOtherSite, and a missing or wrong CSRF value on a
 // method that can change state returns ErrCSRF. The returned principal is
 // not an administrator and has no token ID.
@@ -159,6 +165,15 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 	}
 
 	m, err := c.sessions.Authenticate(r.Context(), secret)
+	if ended, ok := errors.AsType[session.EndedByTimeError](err); ok {
+		// An owner that no session can act as gets the refusal of an active session.
+		if refuseErr := c.refuseOwner(r.Context(), ended.Subject); refuseErr != nil {
+			return identity.Principal{}, none, refuseErr
+		}
+
+		return identity.Principal{}, none, fmt.Errorf("%w: %w", ErrEndedByTime, err)
+	}
+
 	if errors.Is(err, session.ErrUnauthenticated) {
 		return identity.Principal{}, none, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
 	}

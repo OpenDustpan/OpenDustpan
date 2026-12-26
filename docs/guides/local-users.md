@@ -81,6 +81,11 @@ A user name has 1 to 64 characters: lowercase letters, digits, `.`, `_` and
 does not change a name to make it valid. A sign-in compares the name after it
 changes ASCII upper-case letters to lower case.
 
+A name that another local user has answers `409` with the error code
+`local-user.exists`. The server makes the person and the local user in one
+transaction, so a refused request leaves no person. The audit log gets an
+entry for the refusal.
+
 The subject of the person is `local:` and the ID of the record. The ID never
 changes, so a later change of the user name changes no subject, grant or audit
 reference. No identity provider can use the provider ID `local`, and no other
@@ -475,7 +480,7 @@ is outside the allowed values".
 
 | Action | When |
 | --- | --- |
-| `local-user.created` | An administrator makes a local user. |
+| `local-user.created` | An administrator makes a local user. The person and the local user have an entry each. A refused name or reason has one entry. Its outcome is `denied`, and its changes record the cause. |
 | `password.reset-created` | An administrator makes a set-up code or a reset code. The changes record the purpose and whether the reset revoked the access tokens. |
 | `password.reset-used` | A person sets a password with a code. |
 | `password.reset-refused` | The server refuses a use of a code. The changes record the cause. |

@@ -29,9 +29,11 @@ import (
 
 // restoredDev holds the secrets of one dev person that a restore brought in.
 type restoredDev struct {
-	subject string
-	token   string
-	session session.Secret
+	principalID string
+	sessionID   string
+	subject     string
+	token       string
+	session     session.Secret
 }
 
 // openKindStore opens a SQLite store at path and claims kind in it.
@@ -79,10 +81,13 @@ func devPeopleRows(t *testing.T) (map[string][]map[string]any, []restoredDev) {
 			t.Fatalf("new session secret: %v", err)
 		}
 
-		person := restoredDev{subject: subject, token: newTokenSecret(t), session: secret}
+		person := restoredDev{
+			principalID: id, sessionID: fmt.Sprintf("ses-dev%d", i), subject: subject, token: newTokenSecret(t),
+			session: secret,
+		}
 		people = append(people, person)
 
-		sess := storetest.DevSessionRow(fmt.Sprintf("ses-dev%d", i), id, "dev")
+		sess := storetest.DevSessionRow(person.sessionID, id, "dev")
 		sess["digest"] = session.DigestOf(secret).String()
 		sess["created_at_ms"], sess["last_seen_at_ms"], sess["auth_time_ms"] = nowMs, nowMs, nowMs
 
@@ -165,6 +170,9 @@ func restoreIntoProductionDatabase(t *testing.T, rows map[string][]map[string]an
 // database that then runs as a production installation. The check of the
 // session cookie and the check of the token refuse both people, and accept
 // them where the refusal is off, so the refusal is the only reason (layer 3b).
+// The restore ends the restored sessions, which is a layer of its own. So the
+// test writes a new session of each person after the restore, and the check of
+// the cookie does not rely on that layer.
 func TestRestoredDevPeopleAreRefusedOnProduction(t *testing.T) {
 	t.Parallel()
 
@@ -226,8 +234,52 @@ func TestRestoredDevPeopleAreRefusedOnProduction(t *testing.T) {
 
 	for _, person := range people {
 		checkTokenRefused(t, person, tokens, guarded)
-		checkSessionRefused(t, person, open, refusing)
+		checkRestoredSessionEnded(t, prod, person)
+		checkSessionRefused(t, withNewSession(t, prod, person), open, refusing)
 	}
+}
+
+// checkRestoredSessionEnded proves that the restore ended the session of person
+// that the backup held as active.
+func checkRestoredSessionEnded(t *testing.T, st session.Store, person restoredDev) {
+	t.Helper()
+
+	got, err := st.GetSession(t.Context(), person.sessionID)
+	if err != nil {
+		t.Fatalf("get the restored session of %s: %v", person.subject, err)
+	}
+
+	if got.EndedAt.IsZero() || got.EndReason != session.ReasonRestore {
+		t.Fatalf("restored session of %s = ended %v for %q, want ended for %q", person.subject, got.EndedAt,
+			got.EndReason, session.ReasonRestore)
+	}
+}
+
+// withNewSession writes an active session of person into st, as a write past
+// the sign-in would, and returns person with the secret of that session.
+func withNewSession(t *testing.T, st session.Store, person restoredDev) restoredDev {
+	t.Helper()
+
+	secret, err := session.NewSecret()
+	if err != nil {
+		t.Fatalf("new session secret: %v", err)
+	}
+
+	now := time.Now()
+	row := session.Session{
+		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: person.sessionID + "-new",
+		PrincipalID: person.principalID, Provider: "dev", EndReason: "", SourceIP: "192.0.2.1", UserAgent: "test",
+		Generation: 1,
+	}
+
+	entry := storetest.ServerChange(now, session.FullRef(row.PrincipalID, row.ID))
+	if err := st.CreateSession(t.Context(), row, session.DigestOf(secret), entry); err != nil {
+		t.Fatalf("write a session of %s: %v", person.subject, err)
+	}
+
+	person.session = secret
+
+	return person
 }
 
 // checkTokenRefused proves that the token of person authenticates through the

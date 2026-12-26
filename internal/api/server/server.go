@@ -228,9 +228,10 @@ type Config struct {
 	// is created. A nil value makes a create with a
 	// lock fail at use.
 	LockRecorder LockRecorder
-	// NamespaceRecorder creates a namespace and its lock entry in one
-	// transaction. A nil value makes a create with a
-	// lock and no access service fail at use.
+	// NamespaceRecorder creates a namespace with its lock entry, and changes
+	// the override switches of a namespace with their entry, each in one
+	// transaction. A nil value makes a create with a lock and no access
+	// service fail at use, and each change of the switches too.
 	NamespaceRecorder audit.NamespaceRecorder
 }
 
@@ -554,25 +555,9 @@ type notFoundWriter struct {
 	notFound bool
 }
 
-// FlushError sends the data written so far to the client, so a stream reaches it
-// before the handler ends. It does not expose the other optional methods of
-// the writer below, such as Hijack.
-func (c *notFoundWriter) FlushError() error {
-	if err := http.NewResponseController(c.ResponseWriter).Flush(); err != nil {
-		return fmt.Errorf("flush: %w", err)
-	}
-
-	return nil
-}
-
-// SetWriteDeadline limits the time of the next writes of a stream.
-func (c *notFoundWriter) SetWriteDeadline(t time.Time) error {
-	if err := http.NewResponseController(c.ResponseWriter).SetWriteDeadline(t); err != nil {
-		return fmt.Errorf("set write deadline: %w", err)
-	}
-
-	return nil
-}
+// Unwrap returns the writer below, so that http.ResponseController reaches
+// its flush and its deadlines.
+func (c *notFoundWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // WriteHeader swallows a 404 without the JSON media type and records it.
 // Every other status passes through.
@@ -823,7 +808,7 @@ func classify(err error) failure {
 func classifyRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):

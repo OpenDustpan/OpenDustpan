@@ -484,7 +484,7 @@ func credential(err error) (Problem, bool) {
 		return answer(http.StatusTooManyRequests, errcode.AuthRateLimited,
 			"too many failed sign-ins from this address: try again later"), true
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return answer(http.StatusUnauthorized, errcode.AuthUnauthenticated, "unauthenticated"), true
+		return answer(http.StatusUnauthorized, errcode.Unauthenticated(err), "unauthenticated"), true
 	// The answer is the text of the sentinel that matched. The wrap text names
 	// the operation, and the log holds it.
 	case errors.Is(err, sessionauth.ErrCSRF):
