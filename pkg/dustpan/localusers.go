@@ -139,6 +139,7 @@ func wireSignIn(
 		principals: principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: serverAudit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
 		reach: reach, cover: coverCheckOf(deps.services.access),
+		bindings: signInBindings{now: cfg.now, binding: staticBinding(cfg)},
 	})
 	if err != nil {
 		return err

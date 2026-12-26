@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -180,6 +181,10 @@ func (h *Handler) signInProviderRoutes() []Route {
 		{
 			Method: http.MethodDelete, Path: signInProviderPath, Scope: ScopeAuthorized, Actions: manage,
 			Resolve: resolveServer, ActionsFor: nil, OpaqueDenial: false, Serve: h.deleteSignInProvider,
+		},
+		{
+			Method: http.MethodPost, Path: signInProviderRebindPath, Scope: ScopeAuthorized, Actions: manage,
+			Resolve: resolveServer, ActionsFor: nil, OpaqueDenial: false, Serve: h.rebindSignInProvider,
 		},
 	}
 }
@@ -450,6 +455,15 @@ func (h *Handler) failProviderChange(
 		}
 	}
 
+	if errors.Is(err, identity.ErrDenied) {
+		// The check of a rebind refused the caller in the transaction.
+		outcome, reason = audit.OutcomeDenied, errcode.Forbidden(err)
+
+		if missing := reachReason(err); missing != "" {
+			reason = missing
+		}
+	}
+
 	h.appendServerChangeReason(r, caller, serverChange{
 		at: h.signIn.sessions.Now(), action: identity.ActionServerManageSignIn, object: object,
 		outcome: outcome,
@@ -632,13 +646,16 @@ func publicIssuer(issuer string) string {
 func classifyProviders(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, errProviderCreateBody), errors.Is(err, errProviderChangeBody),
-		errors.Is(err, session.ErrInvalidProvider):
+		errors.Is(err, session.ErrInvalidProvider), errors.Is(err, errProviderRebindBody),
+		errors.Is(err, session.ErrDirectoryURL), errors.Is(err, dirrebind.ErrReason),
+		errors.Is(err, audit.ErrInvalidReason):
 		return fail(http.StatusBadRequest, err.Error()), true
 	case errors.Is(err, session.ErrProviderNotFound):
 		return fail(http.StatusNotFound, "sign-in provider not found"), true
 	case errors.Is(err, session.ErrProviderStatic), errors.Is(err, session.ErrProviderInUse),
 		errors.Is(err, session.ErrIssuerChanged), errors.Is(err, session.ErrProviderChanged),
-		errors.Is(err, session.ErrProviderExists):
+		errors.Is(err, session.ErrProviderExists), errors.Is(err, session.ErrProviderHasPeople),
+		errors.Is(err, dirrebind.ErrNotDirectory):
 		return fail(http.StatusConflict, err.Error()), true
 	case errors.Is(err, secret.ErrKeyNotConfigured):
 		return fail(http.StatusConflict, secret.ErrKeyNotConfigured.Error()), true

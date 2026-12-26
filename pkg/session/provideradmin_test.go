@@ -119,7 +119,7 @@ func (m *memProviderConfigs) DeleteProviderConfig(
 	}
 
 	if slices.Contains(m.inUse, id) {
-		return session.ErrProviderInUse
+		return session.InUse(id, 2)
 	}
 
 	delete(m.providers, id)
@@ -171,8 +171,12 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 	at := time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: binder, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
-		Guard: nil,
+		Store:   store,
+		Binder:  binder,
+		Secrets: xorSealer{},
+		Now:     func() time.Time { return at },
+		Static:  static,
+		Guard:   nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -396,7 +400,7 @@ func TestProviderAdminDelete(t *testing.T) {
 		t.Fatal("delete of a provider with principals succeeded, want ErrProviderInUse")
 	}
 
-	want := `sign-in provider "corp" has principals, so disable it with PATCH and "enabled": false instead of a delete`
+	want := `sign-in provider "corp" has 2 principals, so disable it with PATCH and "enabled": false instead of a delete`
 	if !errors.Is(err, session.ErrProviderInUse) || err.Error() != want {
 		t.Fatalf("delete of a provider with principals = %v, want %q", err, want)
 	}
@@ -543,8 +547,12 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	path := signinpath.New(true, nil)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
-		Now: time.Now, Static: nil, Guard: path,
+		Store:   store,
+		Binder:  &memoryProviders{err: nil, issuers: map[string]string{}},
+		Secrets: xorSealer{},
+		Now:     time.Now,
+		Static:  nil,
+		Guard:   path,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

@@ -23,7 +23,9 @@ type ProviderStore interface {
 	// BindProvider records issuer for the provider ID id at the time at,
 	// when id has no record, and returns the issuer of the record: issuer
 	// itself after the first call, or the issuer of an earlier call. It
-	// writes no audit entry.
+	// writes no audit entry. In the transaction of the first record, it
+	// counts the principals of id and returns the error of
+	// CheckFirstBinding, which is ErrBindingLost, with no record.
 	BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error)
 }
 
@@ -120,6 +122,10 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 		}
 
 		recorded, err := store.BindProvider(ctx, p.ID, p.binding(), at)
+		if errors.Is(err, ErrBindingLost) {
+			return bindingLostError{id: p.ID, unproved: errors.Is(err, errBindingUnproved)}
+		}
+
 		if err != nil {
 			return fmt.Errorf("record the issuer of sign-in provider %q: %w", p.ID, err)
 		}
@@ -198,9 +204,9 @@ func (e directoryChangedError) Error() string {
 	recorded := displayRecordedDirectory(e.recorded)
 
 	return fmt.Sprintf("sign-in provider %q has the directory URL %q in the database and the directory URL %q in "+
-		"the configuration, so set the URL (--ldap-url) back to %q, or set a new provider ID (--ldap-provider) "+
-		"only if the directory changed", e.id, recorded, displayRecordedDirectory(e.configured),
-		recorded)
+		"the configuration, so set the URL (--ldap-url) back to %q, or set a new provider ID (--ldap-provider) for "+
+		"other people, or, if the new URL serves the same people, start without the LDAP flags or "+
+		"with the old URL, call "+rebindProcedure, e.id, recorded, displayRecordedDirectory(e.configured), recorded, e.id)
 }
 
 // notValidDirectoryURL is the text that the refusal shows in place of a

@@ -447,7 +447,8 @@ func boundMillis(t time.Time) int64 {
 }
 
 // BindProvider implements session.ProviderStore. The insert keeps an
-// earlier record, so the read answers the issuer of the first start.
+// earlier record, so the read answers the issuer of the first start. The
+// check of a lost record runs in the transaction of the insert.
 func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
 	// A recorded provider needs no write, so a start in maintenance mode, which
 	// refuses writes, still finds the issuer of its first binding.
@@ -463,12 +464,10 @@ func (s *Store) BindProvider(ctx context.Context, id, issuer string, at time.Tim
 	}
 
 	err = s.inTx(ctx, func(q *db.Queries) error {
-		return q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
-			ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
-		})
+		return insertBinding(ctx, q, id, issuer, at)
 	})
 	if err != nil {
-		return "", fmt.Errorf("insert sign-in provider: %w", err)
+		return "", err
 	}
 
 	recorded, err = s.queries.GetOIDCProviderIssuer(ctx, id)

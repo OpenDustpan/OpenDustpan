@@ -11,6 +11,7 @@ import (
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/devcode"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/requestfacts"
@@ -112,10 +113,13 @@ type SignIn struct {
 	Sessions *session.Sessions
 	// Service is the sign-in service. It is required: the callback and the
 	// password sign-in start a session only through it.
-	Service   *signinsvc.Service
-	Limiter   SignInLimiter
-	Stored    StoredProviders
-	Admin     *session.ProviderAdmin
+	Service *signinsvc.Service
+	Limiter SignInLimiter
+	Stored  StoredProviders
+	Admin   *session.ProviderAdmin
+	// Rebind binds an LDAP provider to another directory. It is required with
+	// Admin.
+	Rebind    *dirrebind.Service
 	Providers []SignInProvider
 	// PasswordProviders are the providers of the configuration that check a
 	// user name and a password at a directory. Their route needs
@@ -181,6 +185,7 @@ type signInState struct {
 	passkeyFailures SignInLimiter
 	stored          StoredProviders
 	admin           *session.ProviderAdmin
+	rebind          *dirrebind.Service
 	providers       map[string]SignInProvider
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
@@ -244,6 +249,10 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
 	}
 
+	if cfg.Admin != nil && cfg.Rebind == nil {
+		return nil, fmt.Errorf("%w: rebind of the sign-in providers", ErrMissingDependency)
+	}
+
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
 	for _, p := range cfg.Providers {
 		if p.Method == nil {
@@ -278,6 +287,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passkeyFailures:   cfg.PasskeyLimiter,
 		stored:            cfg.Stored,
 		admin:             cfg.Admin,
+		rebind:            cfg.Rebind,
 		providers:         providers,
 		passwordProviders: passwordProviders,
 		checker:           checker,

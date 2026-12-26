@@ -126,6 +126,10 @@ const (
 	// second factors of a person, after failed attempts. It goes to the
 	// administrators of the installation.
 	SignInLocked Type = "sign-in.locked"
+	// SignInProviderRebound reports that a caller bound an LDAP sign-in
+	// provider to another directory, so that its people sign in there. It
+	// goes to the administrators of the installation.
+	SignInProviderRebound Type = "sign-in-provider.rebound"
 	// MembershipMassRemoval reports that one source removed members from
 	// groups at a rate that crossed the removal alert limits. It goes to
 	// the administrators of the installation.
@@ -172,7 +176,7 @@ func Types() []Type {
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
-		SignInLocked,
+		SignInLocked, SignInProviderRebound,
 		MembershipMassRemoval,
 		ProfileDeleted, ProfileRestored,
 		ProfileTagChanged, ProfileLabelChanged, ProfileRevisionRetracted, TokenExpiryWarning,

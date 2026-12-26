@@ -347,8 +347,95 @@ query, a fragment, or a scheme other than `ldap` or `ldaps`. The error does
 not show the URL.
 
 If the URL changed by mistake, set `--ldap-url` back to the recorded URL.
-Use a new `--ldap-provider` only when you move to another directory. Each
-person then gets a new principal with no grant.
+If the new directory has other people, use a new `--ldap-provider`. Each
+person then gets a new principal with no grant. If the new URL serves the
+same people, use the procedure of the next section.
+
+The server also stops at the start when people signed in with the provider ID
+before and the database has no recorded URL for it. The record was lost, for
+example by a manual change of the database. The same procedure writes it again.
+When an administrator made each of these people before their first sign-in, no
+principal shows that the ID belongs to a directory. A rebind then answers 409.
+It also answers 409 when one of these people came from another kind of provider.
+Restore a backup that has the record, or use a new `--ldap-provider`.
+
+The server does the same check at each sign-in, because a restore can change
+the record while the server runs. When the restored backup is from before the
+provider and has none of its people, the next sign-in writes the record. In
+maintenance mode the server cannot write it, so that sign-in fails.
+
+Each such refused sign-in counts as a failure for the lockout, also with the
+correct password.
+
+While the record is missing, the server refuses the ID for an OpenID Connect or
+OAuth 2.0 provider too. Else that provider would take these people.
+
+## Move to another directory
+
+A rebind gives the provider ID another directory URL. The people keep their
+principals, their groups and their grants. Do a rebind only when the subject
+attribute of each person has the same value in the new directory. Else a person
+gets a new principal, or the principal of another person.
+
+1. Stop each server process. Start it without the `--ldap-*` flags or with the
+   old URL. The server does not start with the new URL before the rebind. When
+   fresh authentication is on and all administrators sign in through this
+   directory, use the old URL. The people of the
+   directory cannot sign in during this time.
+2. Send the rebind with an access token of a site administrator, or with the
+   token of the static administrator:
+
+   ```sh
+   curl -X POST https://dustpan.example/api/server/sign-in-providers/corp-ldap/rebind \
+     -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"url":"ldaps://ldap.new.example","reason":"the directory moved"}'
+   ```
+
+3. Start the server with the new `--ldap-url` and the same `--ldap-provider`.
+   Until then, a process that still runs with the old URL refuses each sign-in
+   of the provider, also of an administrator.
+
+The answer shows what changed:
+
+```json
+{
+  "id": "corp-ldap",
+  "url": "ldaps://ldap.new.example",
+  "previousURL": "ldaps://ldap.example.org",
+  "endedSessions": 3,
+  "principals": 120
+}
+```
+
+`previousURL` is empty when the record was lost. `principals` is the number of
+principals that sign in through the new directory from now on.
+
+The rules:
+
+- The caller needs `server:manage-sign-in` and must hold each action that a
+  person of the provider holds. This includes the actions of their groups and of
+  each group that the provider maps. A disabled person counts too, because an
+  administrator can enable the person again. Whoever controls the new directory can
+  sign in as each of these people. Else the answer is 403, and the audit entry
+  names the missing actions.
+- When fresh authentication is on, the server refuses an access token. Send the
+  rebind from a console session with a new sign-in.
+- The host of the URL is an IP address or a DNS name of ASCII letters, digits,
+  hyphens and underscores. Write an international name in its `xn--` form, here
+  and in `--ldap-url`.
+- The reason is required. The audit entry has the reason, the old URL, the new
+  URL and the number of ended sessions.
+- The rebind ends each console session of the people of the provider. It does
+  not revoke their access tokens, because each token belongs to a principal and
+  not to the directory.
+- The administrators get the notification `sign-in-provider.rebound`.
+- The server refuses an ID of another kind of provider with 409. It also
+  refuses an ID with no record when a principal of the ID came from another kind
+  of provider, or when no principal came from an LDAP sign-in.
+- The server refuses a rebind in maintenance mode.
+- The route needs the public URL with HTTPS and a key-encryption key, as each
+  route of the sign-in providers does.
 
 ## Disabled persons
 

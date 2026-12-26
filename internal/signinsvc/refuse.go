@@ -192,6 +192,10 @@ func (s *Service) subjectDisabled(ctx context.Context, req *Request) error {
 		return s.refuse(ctx, req, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: cause})
 	}
 
+	if err := s.bindProvider(ctx, req); err != nil {
+		return err
+	}
+
 	subject := session.SubjectPrefix(req.Provider.ID) + a.Subject
 	source, _ := SourceOf(a.Method)
 	e := entryOf(&req.Entry, subject, a.Subject)

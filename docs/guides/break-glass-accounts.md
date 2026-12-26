@@ -59,7 +59,9 @@ grant in two requests. Each needs a recent sign-in.
    `/api/dustpan/v1/me/passkeys/register/begin` and `register/finish`
    enroll a passkey for the person who is signed in, not for a break-glass
    account. Send `POST /api/dustpan/v1/break-glass/accounts` with the person
-   and the passkey:
+   and the passkey. Do not start the subject with the ID of a sign-in
+   provider, for example `corp:`. After the account signs in, the server
+   refuses a new provider with that ID:
 
     ```json
     {

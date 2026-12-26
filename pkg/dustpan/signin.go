@@ -15,6 +15,7 @@ import (
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
@@ -149,6 +150,7 @@ func newSignIn(
 		Limiter:           nil,
 		Stored:            nil,
 		Admin:             nil,
+		Rebind:            nil,
 		Providers:         providers,
 		PasswordProviders: nil, Origins: append(
 			[]string{origin},
@@ -174,16 +176,31 @@ func newSignIn(
 	}
 
 	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores)
-		if adminErr != nil {
-			return nil, adminErr
+		if err := setStoredProviders(cfg, stores, base, in); err != nil {
+			return nil, err
 		}
-
-		in.Admin = admin
-		in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
 	}
 
 	return in, nil
+}
+
+// setStoredProviders gives in the management of the providers of the API,
+// with the rebind of a directory.
+func setStoredProviders(cfg *settings, stores providerStores, base string, in *serverapi.SignIn) error {
+	admin, err := newProviderAdmin(cfg, stores)
+	if err != nil {
+		return err
+	}
+
+	rebind, err := dirrebind.NewService(stores, cfg.now)
+	if err != nil {
+		return fmt.Errorf("sign-in provider rebind service: %w", err)
+	}
+
+	in.Admin, in.Rebind = admin, rebind
+	in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
+
+	return nil
 }
 
 // newSignInSessions returns the session service of the console sign-in
@@ -307,8 +324,18 @@ type providerBinding struct {
 // the store keeps the providers, else the zero value. newSignIn already
 // refused a store that keeps no sessions; both SQL adapters keep both.
 func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
+	if signIn == nil {
+		return providerBinding{store: nil, providers: nil}
+	}
+
+	return staticBinding(cfg)
+}
+
+// staticBinding returns the provider binding of the configuration cfg, or the
+// zero value when the store does not keep the providers.
+func staticBinding(cfg *settings) providerBinding {
 	store, ok := cfg.namespaceStore.(session.ProviderStore)
-	if signIn == nil || !ok {
+	if !ok {
 		return providerBinding{store: nil, providers: nil}
 	}
 
@@ -327,6 +354,26 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	}
 
 	return providerBinding{store: store, providers: providers}
+}
+
+// signInBindings implements signinsvc.Bindings over the providers of the
+// configuration.
+type signInBindings struct {
+	now     func() time.Time
+	binding providerBinding
+}
+
+// Bind implements signinsvc.Bindings. It does for one provider what the start
+// does for each. A provider that is not in the configuration, and a store that
+// keeps no providers, get session.ErrProviderNotFound.
+func (b signInBindings) Bind(ctx context.Context, id string) error {
+	for _, p := range b.binding.providers {
+		if p.ID == id {
+			return session.BindProviders(ctx, b.binding.store, []session.Provider{p}, b.now().UTC())
+		}
+	}
+
+	return fmt.Errorf("%w: %q is not in the configuration", session.ErrProviderNotFound, id)
 }
 
 // bindSignInProviders binds each provider of the console sign-in to its

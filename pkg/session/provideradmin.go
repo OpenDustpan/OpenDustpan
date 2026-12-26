@@ -160,8 +160,12 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 	}
 
 	return &ProviderAdmin{
-		store: cfg.Store, binder: cfg.Binder, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		guard: cfg.Guard,
+		store:   cfg.Store,
+		binder:  cfg.Binder,
+		secrets: cfg.Secrets,
+		now:     now,
+		static:  slices.Clone(cfg.Static),
+		guard:   cfg.Guard,
 	}, nil
 }
 
@@ -350,8 +354,9 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 
 	at := a.now().UTC()
 	if err := a.store.DeleteProviderConfig(ctx, id, providerEntry(e, at, id, nil), a.guard); err != nil {
-		if errors.Is(err, ErrProviderInUse) {
-			return inUseError{id: id, err: err}
+		// The text of this refusal goes to the caller as it is.
+		if inUse, ok := errors.AsType[inUseError](err); ok {
+			return inUse
 		}
 
 		return fmt.Errorf("delete sign-in provider: %w", err)
@@ -444,19 +449,32 @@ func staticError(id string) error {
 }
 
 // inUseError is the refusal of a delete of a provider with principals. Its
-// text is one sentence that says to disable the provider instead.
+// text is one sentence that names their number and says to disable the
+// provider instead.
 type inUseError struct {
-	err error
-	id  string
+	id         string
+	principals int64
+}
+
+// InUse returns the refusal of a delete of the provider id, which has the
+// number principals of principals. It matches ErrProviderInUse. A store
+// returns it from the transaction that counted them.
+func InUse(id string, principals int64) error {
+	return inUseError{id: id, principals: principals}
 }
 
 func (e inUseError) Error() string {
-	return fmt.Sprintf("sign-in provider %q has principals, so disable it with PATCH and \"enabled\": false "+
-		"instead of a delete", e.id)
+	noun := "principals"
+	if e.principals == 1 {
+		noun = "principal"
+	}
+
+	return fmt.Sprintf("sign-in provider %q has %d %s, so disable it with PATCH and \"enabled\": false "+
+		"instead of a delete", e.id, e.principals, noun)
 }
 
-// Unwrap returns the store error, which matches ErrProviderInUse.
-func (e inUseError) Unwrap() error { return e.err }
+// Unwrap returns ErrProviderInUse.
+func (inUseError) Unwrap() error { return ErrProviderInUse }
 
 // applyChange returns old with the fields of c that are set.
 func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
