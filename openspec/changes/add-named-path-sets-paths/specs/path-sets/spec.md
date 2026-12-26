@@ -26,11 +26,27 @@ When a save carries a stale If-Match version, the server SHALL refuse the write 
 
 ### Requirement: Require a version for a replace
 
-When a replace or a delete of a stored path set carries no If-Match version, the server SHALL refuse the write with 428.
+When a replace or a delete of a stored path set carries no If-Match version and no If-None-Match header, the server SHALL refuse the write with 428.
 
 #### Scenario: No version
-- **WHEN** a save of a stored path set carries no If-Match version
+- **WHEN** a save of a stored path set carries no If-Match version and no If-None-Match header
 - **THEN** the save is refused with 428 and the stored set is unchanged
+
+### Requirement: Create-only save of a path set
+
+When a save of a path set has the header `If-None-Match: *`, the server SHALL make the path set only if it does not exist. The server SHALL check this in the transaction of the write. The server SHALL refuse each other value of the header, and the header together with If-Match.
+
+#### Scenario: The path set does not exist
+- **WHEN** a create-only save names an ID that the scope does not hold
+- **THEN** the server stores the path set with version 1
+
+#### Scenario: The path set exists
+- **WHEN** a create-only save names an ID that the scope holds
+- **THEN** the save is refused with 412 and the code `gate.object-exists`, and the stored set is unchanged
+
+#### Scenario: Unclear precondition
+- **WHEN** a save carries If-None-Match with a version, with more than one value, or together with If-Match
+- **THEN** the save is refused with 400 and the code `request.if-none-match-invalid`, and nothing is stored
 
 ### Requirement: Refuse a glob outside the grammar
 
