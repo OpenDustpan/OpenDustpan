@@ -215,8 +215,8 @@ func (h *Handler) readOwnershipRule(
 }
 
 // writeOwnershipRule serves PUT {scope}/ownership-rules/{id}. It answers 200
-// with the stored rule. A new rule takes no If-Match, or the version 0. A replace
-// needs the version that it replaces.
+// with the stored rule. A new rule takes no If-Match, the version 0, or
+// If-None-Match: *. A replace needs the version that it replaces.
 func (h *Handler) writeOwnershipRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
