@@ -38,6 +38,8 @@ const (
 	GateNotInError = "gate.not-in-error"
 	// GateUnavailable means that the gates could not decide the request, so the server refuses it.
 	GateUnavailable = "gate.unavailable"
+	// GateObjectExists means that a request to only make a gate configuration object found one.
+	GateObjectExists = "gate.object-exists"
 	// GateVersionConflict means that the stored version of a gate configuration object is not the version of the
 	// request.
 	GateVersionConflict = "gate.version-conflict"
@@ -101,6 +103,11 @@ func gateSpecs() []Spec {
 		},
 		{Code: GateNotFound, Meaning: "the gate configuration has no such object at the scope", Args: nil},
 		{Code: GateUnavailable, Meaning: "the gates could not decide the request, so the server refuses it", Args: nil},
+		{
+			Code:    GateObjectExists,
+			Meaning: "a request to only make a gate configuration object found one, so nothing changed",
+			Args:    nil,
+		},
 		{
 			Code:    GateVersionConflict,
 			Meaning: "the stored version of a gate configuration object is not the version of the request",

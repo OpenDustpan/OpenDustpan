@@ -415,17 +415,6 @@ func (r *Recorder) RecordVersion(
 	return true
 }
 
-// ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
-const ipv6KeyBits = 64
-
-// The length of the prefix of the network of a client. A client key that does
-// not fit in the room of the single clients goes into the aggregate key of its
-// network.
-const (
-	ipv4NetworkBits = 24
-	ipv6NetworkBits = 48
-)
-
 // unparsedNetwork is the network of a client address that does not parse. The
 // text of such an address is request text, so all of them count as one network.
 const unparsedNetwork = "@unparsed"
@@ -439,21 +428,7 @@ func clientKey(addr string) string {
 		return Clean(addr, maxSubjectBytes)
 	}
 
-	// Defense in depth: clientip.Of already reads an IPv4-mapped address as its
-	// IPv4 address. This line stays so that an address from another source
-	// cannot reach the prefix step in mapped form: every mapped IPv4 client
-	// would then share the one key ::/64. It does not rely on clientip.Of.
-	parsed = parsed.Unmap()
-	if parsed.Is4() {
-		return parsed.String()
-	}
-
-	prefix, err := parsed.Prefix(ipv6KeyBits)
-	if err != nil {
-		return Clean(addr, maxSubjectBytes)
-	}
-
-	return prefix.String()
+	return clientip.Client(parsed)
 }
 
 // clientNetwork returns the network of the client for the aggregate key: an IPv4
@@ -465,21 +440,7 @@ func clientNetwork(addr string) string {
 		return unparsedNetwork
 	}
 
-	// Defense in depth: see clientKey; a mapped address must not give the
-	// network ::/48. This does not rely on clientip.Of or on clientKey.
-	parsed = parsed.Unmap()
-
-	bits := ipv6NetworkBits
-	if parsed.Is4() {
-		bits = ipv4NetworkBits
-	}
-
-	prefix, err := parsed.Prefix(bits)
-	if err != nil {
-		return unparsedNetwork
-	}
-
-	return prefix.String()
+	return clientip.Network(parsed)
 }
 
 // Flush writes the counts that the limiter still holds, as entries of their

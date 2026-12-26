@@ -10,8 +10,8 @@
 
 ## 2. Wiring and routes
 
-- [x] 2.1 Check the access token routes through the management handler in `internal/api/runnerapi/flow_test.go`. The declarations are in `internal/api/runnerpools/routes.go`. The paths start with `/api/dustpan/v1/namespaces/{namespace}`. Check read and manage actions on that namespace, refusals and stored effects. With the same Idempotency-Key, POST to `runner-pools` twice with the same name returns 201 then 409. POST to `runners/{runner}/retire` twice returns 204 twice with one retirement. Neither route reports a replay.
-- [ ] 2.1a Reconcile the design's replay requirement for drain and retire with the management routes. They ignore Idempotency-Key. A second retirement leaves the row unchanged. This does not establish key-based replay. Check the stored answer, `Idempotent-Replayed: true` and a fresh authorization check under ADR 210 decision 6.
+- [x] 2.1 Check the access token routes through the management handler in `internal/api/runnerapi/flow_test.go`. The declarations are in `internal/api/runnerpools/routes.go`. The paths start with `/api/dustpan/v1/namespaces/{namespace}`. Check read and manage actions on that namespace, refusals and stored effects. With the same Idempotency-Key, POST to `runner-pools` twice with the same name returns 201 then 409. POST to `runners/{runner}/retire` twice returns 204 twice with one retirement. The create route reports no replay. The retire route reports a replay for a repeated key (task 2.1a).
+- [ ] 2.1a (Open: the e2e step.) The drain and retire routes take Idempotency-Key and replay the first answer, with tests in internal/api/runnerapi/flow_test.go and pkg/runner/runnertest/completion.go. An e2e step that repeats a drain and a retire with one key is not built. The step checks the stored answer, `Idempotent-Replayed: true` and a fresh authorization check under ADR 210 decision 6.
 - [ ] 2.2 Verify the moved management paths in `internal/api/runnerpools/routes.go` against prefix lists, `e2e.ServedRoutes` and `TestRunnerManagementInMaintenanceMode`. Keep the protocol under `/runner/v1`. Change no path.
 
 ## 3. Side effects (computed from main)

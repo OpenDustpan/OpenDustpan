@@ -167,8 +167,9 @@ that claim. The claim ends when the lease expires, and the next poll takes the
 operation over.
 
 The server counts each release with the reason `step-user-refused` or
-`launcher-exit` for a phase. The third one fails the phase with the reason
-`the runner refused this phase 3 times.` Read the job to see the reason and the
+`launcher-exit` for a phase. The third one fails the phase. The reason of the job
+starts with `the runner refused this phase 3 times.` and names the last refusal.
+Read the job to see the reason and the
 `runAs` of each step:
 
 ```sh
