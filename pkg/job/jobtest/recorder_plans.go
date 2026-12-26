@@ -476,6 +476,7 @@ func planReadCases() []recorderCase {
 func statePlanReadCases() []recorderCase {
 	return []recorderCase{
 		{"plan reads: a replan clears the phase and the old plan still reads", testPlanReadAfterReplan},
+		{"plans: a finished plan phase runs again after a replan", testPlanRunsAgain},
 		{
 			"plan reads: a second plan of the same job after a replan gets its own part keys, and both plans read back",
 			testPlanSecondPlanAfterReplan,
@@ -653,6 +654,8 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 	p := putPlan(t, h, a)
 
+	endSteps(t, h.Harness, a)
+
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
@@ -674,6 +677,99 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 
 	// The old plan stays a history item until its retention ends.
 	assertPart(t, h, p.ID, job.OutputPlanDisplay, displayJSON)
+}
+
+// testPlanRunsAgain finishes a plan phase, changes the state, and lets the job
+// plan again. The next dispatch must give the ended plan phase to a runner:
+// the claim gets a larger token, the first claim stays dead, the records of
+// both runs stay, and the apply phase follows the second plan.
+func testPlanRunsAgain(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeState(t, h.Harness, f, false)
+
+	steps := changeSteps()
+	steps[0].Phase = job.PhasePlan
+
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationApply, steps: steps})
+	first := planRun(t, h, runnerOne, &j)
+
+	const replans = 2
+
+	for range replans {
+		writeState(t, h.Harness, f, false)
+
+		cur := jobOf(t, h.Harness, j.ID)
+		if _, err := h.Jobs.Apply(t.Context(), freshDispatch(&cur), f.fence, nil); !errors.Is(err, job.ErrPlanStale) {
+			t.Fatalf("dispatch of the apply phase after a state write = %v, want ErrPlanStale", err)
+		}
+
+		back := apply(t, h.Harness, f, change(&cur, job.EventReplan))
+		if p := back.Phases[0]; p.Refusals != 0 || !p.StartedAt.IsZero() || !p.FinishedAt.IsZero() {
+			t.Fatalf("plan phase after a replan = %+v, want no refusal, no start and no end", p)
+		}
+
+		again := apply(t, h.Harness, f, dispatch(&back))
+		if again.Phases[0].Operation != string(first.Claim.Claim.Operation) {
+			t.Fatalf("operation = %s, want %s: a phase has one operation", again.Phases[0].Operation,
+				first.Claim.Claim.Operation)
+		}
+
+		next := planRun(t, h, runnerTwo, &again)
+		if next.Claim.Claim.Token <= first.Claim.Claim.Token {
+			t.Fatalf("token of the next run = %d, want more than %d", next.Claim.Claim.Token, first.Claim.Claim.Token)
+		}
+
+		if err := h.Recorder.BeginStep(t.Context(), first.Claim, stepPrepare); !errors.Is(err, job.ErrClaimLost) {
+			t.Fatalf("BeginStep of the run before = %v, want ErrClaimLost", err)
+		}
+
+		first = next
+	}
+
+	cur := jobOf(t, h.Harness, j.ID)
+	if n := len(cur.Phases[0].Steps); n != replans+1 {
+		t.Fatalf("records of the plan phase = %d, want one of each run", n)
+	}
+
+	moved := apply(t, h.Harness, f, freshDispatch(&cur))
+	if moved.State != job.StateDispatched || moved.Current != 1 {
+		t.Fatalf("job = %s at phase %d, want the apply phase dispatched", moved.State, moved.Current)
+	}
+}
+
+// freshDispatch returns the dispatch of j with the default plan age.
+func freshDispatch(j *job.Job) job.Change {
+	c := dispatch(j)
+	c.PlanNotBefore = time.Now().Add(-job.DefaultMaxPlanAge)
+
+	return c
+}
+
+// planRun refuses the plan phase of j, claims it for owner, records a step, stores a plan
+// and finishes the phase.
+func planRun(t *testing.T, h RecorderHarness, owner string, j *job.Job) *job.Assignment {
+	t.Helper()
+
+	// One refusal in each run: the refusals of all runs together would fail the
+	// phase.
+	refused := claimOf(t, h.Harness, owner, longRenew, runnerKind(j))
+	if err := h.Claimer.Release(t.Context(), refused.Claim, job.ReleaseStepUserRefused); err != nil {
+		t.Fatalf("Release = %v", err)
+	}
+
+	a := claimOf(t, h.Harness, owner, longRenew, runnerKind(j))
+
+	mustBegin(t, h, a, stepPrepare)
+	mustEnd(t, h, a, stepPrepare, 0)
+	putPlan(t, h, a)
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		t.Fatalf("Finish = %v", err)
+	}
+
+	return a
 }
 
 // testPlanSecondPlanAfterReplan stores a plan in a plan phase, replans the

@@ -45,14 +45,14 @@ var errNoRefusalAudit = errors.New("the server has no audit store for the entry 
 type releaseKind struct {
 	// reason is the reason for the claimer.
 	reason job.ReleaseReason
-	// recorded is true for the two reasons that write an entry.
+	// recorded is true for a refusal, which writes the entry claim-refused.
 	recorded bool
 }
 
 // checkRelease reads the reason and the exit code of a release with an
-// allowlist. step-user-refused has no exit code. launcher-exit has an exit
-// code that asks for a release. Any other exit code, or an exit code with
-// another reason of the two, returns runner.ErrInvalid. Any other reason is a
+// allowlist. launcher-exit has an exit code that asks for a release, and
+// operation-pod-refused has a refusal code. Any other exit code or refusal code, or
+// one with another refusal reason, returns runner.ErrInvalid. Any other reason is a
 // plain give-back: runner.CheckReleaseReason checks its text, and the release
 // writes the entry claim-released with it.
 //
@@ -64,26 +64,15 @@ func checkRelease(req *protocol.ReleaseRequest) (releaseKind, error) {
 	case protocol.ReleaseReasonOperationPodRefused:
 		return checkPodRefusal(req)
 	case protocol.ReleaseReasonStepUserRefused:
-		if req.ExitCode != nil {
-			return releaseKind{}, fmt.Errorf("%w: the reason %s has no exit code", runner.ErrInvalid, req.Reason)
-		}
-
-		if req.Refusal != "" {
-			return releaseKind{}, fmt.Errorf("%w: the reason %s has no refusal code", runner.ErrInvalid, req.Reason)
-		}
-
-		return releaseKind{reason: job.ReleaseStepUserRefused, recorded: true}, nil
+		return checkPlainRefusal(req, job.ReleaseStepUserRefused)
+	case protocol.ReleaseReasonImagePullFailed:
+		return checkPlainRefusal(req, job.ReleaseImagePullFailed)
+	case protocol.ReleaseReasonSandboxStartFailed:
+		return checkPlainRefusal(req, job.ReleaseSandboxStartFailed)
+	case protocol.ReleaseReasonWorkRefused:
+		return checkPlainRefusal(req, job.ReleaseWorkRefused)
 	case protocol.ReleaseReasonLauncherExit:
-		if req.ExitCode == nil || !asksForRelease(*req.ExitCode) {
-			return releaseKind{}, fmt.Errorf("%w: the reason %s needs an exit code of 64, 65, 66 or 67",
-				runner.ErrInvalid, req.Reason)
-		}
-
-		if req.Refusal != "" {
-			return releaseKind{}, fmt.Errorf("%w: the reason %s has no refusal code", runner.ErrInvalid, req.Reason)
-		}
-
-		return releaseKind{reason: job.ReleaseLauncherExit, recorded: true}, nil
+		return checkLauncherExit(req)
 	default:
 		if err := runner.CheckReleaseReason(req.Reason); err != nil {
 			return releaseKind{}, err
@@ -99,6 +88,35 @@ func checkRelease(req *protocol.ReleaseRequest) (releaseKind, error) {
 
 		return releaseKind{reason: job.ReleaseGiveBack, recorded: false}, nil
 	}
+}
+
+// checkLauncherExit checks a release with the reason launcher-exit: it needs an exit
+// code that asks for a release, and has no refusal code.
+func checkLauncherExit(req *protocol.ReleaseRequest) (releaseKind, error) {
+	if req.ExitCode == nil || !asksForRelease(*req.ExitCode) {
+		return releaseKind{}, fmt.Errorf("%w: the reason %s needs an exit code of 64, 65, 66 or 67",
+			runner.ErrInvalid, req.Reason)
+	}
+
+	if req.Refusal != "" {
+		return releaseKind{}, fmt.Errorf("%w: the reason %s has no refusal code", runner.ErrInvalid, req.Reason)
+	}
+
+	return releaseKind{reason: job.ReleaseLauncherExit, recorded: true}, nil
+}
+
+// checkPlainRefusal checks a release with a refusal reason that takes no exit code
+// and no refusal code. reason is its value for the claimer.
+func checkPlainRefusal(req *protocol.ReleaseRequest, reason job.ReleaseReason) (releaseKind, error) {
+	if req.ExitCode != nil {
+		return releaseKind{}, fmt.Errorf("%w: the reason %s has no exit code", runner.ErrInvalid, req.Reason)
+	}
+
+	if req.Refusal != "" {
+		return releaseKind{}, fmt.Errorf("%w: the reason %s has no refusal code", runner.ErrInvalid, req.Reason)
+	}
+
+	return releaseKind{reason: reason, recorded: true}, nil
 }
 
 // checkPodRefusal checks a release with the reason operation-pod-refused: it

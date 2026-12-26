@@ -71,7 +71,7 @@ func postState(h http.Handler, body string) *httptest.ResponseRecorder {
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(deadlineRecorder{ResponseRecorder: rec}, req)
 
 	return rec
 }
@@ -206,7 +206,7 @@ func TestGateHoldsStreamCostWhilePostRuns(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		h.ServeHTTP(rec, req)
+		h.ServeHTTP(deadlineRecorder{ResponseRecorder: rec}, req)
 	}()
 
 	// The write names no lock, so it meets the gates: the handler reads the

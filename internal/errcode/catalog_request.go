@@ -28,6 +28,9 @@ const (
 	RequestIdempotencyKeyUnsupported = "request.idempotency-key-unsupported"
 	// RequestIfMatchInvalid means that the If-Match header is not one version in quotes.
 	RequestIfMatchInvalid = "request.if-match-invalid"
+	// RequestIfNoneMatchInvalid means that the If-None-Match header is not *, or that the request has an If-Match
+	// header too.
+	RequestIfNoneMatchInvalid = "request.if-none-match-invalid"
 	// RequestInvalidObject means that a namespace or unit reference in the request is malformed.
 	RequestInvalidObject = "request.invalid-object"
 	// RequestInvalidPath means that a value in the path of the request is not valid.
@@ -96,6 +99,11 @@ func requestSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: RequestIfMatchInvalid, Meaning: "the If-Match header is not one version in quotes", Args: nil},
+		{
+			Code:    RequestIfNoneMatchInvalid,
+			Meaning: "the If-None-Match header is not *, or the request has an If-Match header too",
+			Args:    nil,
+		},
 		{Code: RequestInvalidObject, Meaning: "a namespace or unit reference in the request is malformed", Args: nil},
 		{Code: RequestInvalidPath, Meaning: "a value in the path of the request is not valid", Args: nil},
 		{Code: RequestInvalidQuery, Meaning: "a query parameter of the request is not valid", Args: nil},

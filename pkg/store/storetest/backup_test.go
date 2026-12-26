@@ -652,6 +652,15 @@ func (s *fakeBackupStore) SaveUpdateWithEntry(
 	return s.SaveUpdate(ctx, u, fence)
 }
 
+// SaveLeasedUpdate implements stack.UpdateStore. The fake holds no jobs, so it
+// checks no claim.
+func (s *fakeBackupStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return s.SaveUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim implements stack.UpdateStore. The fake holds no jobs.
+func (*fakeBackupStore) CheckJobClaim(context.Context, stack.Update) error { return nil }
+
 // SaveUpdate implements stack.UpdateStore. An ended mutating update moves the
 // stack version and the inventory entry in the same locked step.
 func (s *fakeBackupStore) SaveUpdate(_ context.Context, u stack.Update, fence namespace.Fence) error {
@@ -3396,11 +3405,6 @@ func TestBackupDetectsDropOnClose(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (*fakeBackupStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ReleaseUnfenced is not used by this fake: it saves like SaveWorkspace.
 func (s *fakeBackupStore) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
@@ -3408,8 +3412,8 @@ func (s *fakeBackupStore) ReleaseUnfenced(
 	return s.SaveWorkspace(ctx, w, fence)
 }
 
-// SaveReleased is not used by this fake: it saves like SaveWorkspace.
-func (s *fakeBackupStore) SaveReleased(
+// SaveWorkspaceRecording is not used by this fake: it saves like SaveWorkspace.
+func (s *fakeBackupStore) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
 ) error {
 	return s.SaveWorkspace(ctx, w, fence)

@@ -1,64 +1,62 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #670.
 
 ## Why
 
-**Persona: operator.** An operator restores an installation while two server processes run. Today a kill of the holder leaves staging behind and the next start can fail or two workers can write at once. The change makes the restore survive a kill and run again on another worker with no operator action.
+**Persona: operator.** An operator restores an installation while two server processes run. A kill of the process that holds the restore must not stop the restore, and a process that lost its claim must not change data. Main runs a restore as a durable operation with fenced steps. Two writes outside the database transaction had no check of the claim: the copy of the backup into a staging area, and the delete of the temporary blob keys. No test killed a real holder with two workers on one database.
 
-The user path this change must make work:
+The user path:
 
-1. **API.** Operator starts restore through installation API.
-2. **API.** Worker claims and runs copy, swap, drop-old, cleanupStage; operator polls restore state.
-3. **Docs page.** Operator reads several-instances guide for restore behavior.
+1. **API.** The operator starts a restore with `POST /api/dustpan/v1/restores`.
+2. **API.** A worker claims the restore and runs its steps. The operator reads the state with `GET /api/dustpan/v1/restores/{id}`.
+3. **Docs page.** The operator reads the several-instances guide and the backup guide for the behavior.
 
-Errors the person may hit, and the one command that helps:
+Errors the person may hit:
 
-| Error | What the answer says | The command that helps |
+| Error | What the answer says | What helps |
 | --- | --- | --- |
-| Operator starts a restore with no worker for 2 lease periods and gets 503 naming the worker. | 503 with Retry-After and the NEW error code `restore.worker-absent`, in the shape of the API. | `GET /api/dustpan/v1/worker` |
-| Operator starts a second restore while one runs and gets 409 naming the running restore. | 409 with the NEW error code `restore.running` and the running restore ID. | `GET ANY /api/dustpan/v1/restores/{}` |
-| Operator without the restore right starts a restore and gets 403 naming the right. | 403 with the NEW error code `restore.forbidden` naming the missing restore right. | `GET ANY /api/dustpan/v1/restores/{}` |
-
-Evidence for the claims above:
-
-- Main has fenced restore helper and worker restore cases. Proof: internal/store/postgres/restore_operation.go:100 (func fencedRestore); pkg/store/storetest/restore_worker_cases.go:534 (func workerRig.failoverVersion)
-- Main has restore error codes and restore tests. Proof: restore.blobs-missing, restore.live-blobs-damaged, restore.live-blobs-missing, restore.swapped, restore.ended; TestRestoreSwappedManifestIsRefusedAtEachStep; TestShutdownDuringWriteStepLeavesTheBackupForAnotherWorker
-- Issue 670 tracks medium and low multi-instance items. Proof: #670, #717, #718 with scope M8 to M24 except M22
-- Main splits api and worker and checks audit chain once with a durable store. Proof: pkg/dustpan/components_split_test.go:32 (TestSplitTopologyWorkerFinishesWhatAPIStarted)
+| No worker claimed work for 2 lease periods. | 503 with the code `worker.absent`. | `opendustpan serve --components worker` |
+| A second start while a restore runs. | 409 with the code `restore.already-running` and the ID of the running restore. | `GET /api/dustpan/v1/restores/{id}` |
+| A start or a cancel without the right `server:restore`. | 403 with the code `access.denied`. | Ask an administrator for the right. |
 
 ## What Changes
 
-- Durable kind restore with fenced copy, swap, drop-old, and cleanupStage steps
-- Staging name stored in restore row; non-failing start with failover version bump
-- Drop-old with 5 s lock timeout and bounded retry
+- The stage step checks the claim just before it copies the backup into its staging area.
+- The cleanup step checks the claim just before it deletes the temporary blob keys of the restore.
+- Two tests kill the holder of a restore, one inside the copy and one while the swap waits for its lock. A second worker on the same PostgreSQL database ends the restore.
+- The tests of a refused start and a refused cancel check the denied audit entry.
+- The swap refuses when the right of the person who started the restore was revoked. This part comes in its own pull request (task 5.1).
 
 Out of scope:
 
 - Audit compare-and-swap and audit guards
 - Shared database clock for expiry
 - Sink lag and readiness gate
-- Helm chart replicas and high availability e2e suite
+- Helm chart replicas
 
-## Usability
+## Differences between the first draft and main
 
-Where the path still costs the person time or surprises them:
+The first draft named a design that main does not have. This version states what main does.
 
-- Operator sees one restore ID and one state from any instance; stale staging never blocks a new start of the same restore.
-- Drop-old wait surfaces as running with lock-wait on the row, not as failure; one poll command shows progress.
+| First draft | Main |
+| --- | --- |
+| The staging name `restore-staging-<restore-id>` is stored in the restore row. | The name comes from the restore ID and the claim token, so two holders never share an area. The stage step result holds the area. The hostile name test runs on both stores. |
+| A start raises the failover version. | The swap raises the version of each restored namespace by one in its own transaction. A restore that stops after it entered maintenance mode raises it too. The version comes from the backup plus one, so it can equal the live version from before the restore, or be lower. This is a known defect of main (#5680), and not a promise. |
+| Drop-old waits 12 times and ends with the code `restore.lock-wait`. | The cleanup waits 10 times, 5 s each, and ends the restore failed with a reason on the row and an audit entry. A restore that fails after its swap, also at this limit, can still end `succeeded` when its worker stops before the row ends. This is a known defect of main (#5912), and not a promise. No request answers this error, so it has no code. |
+| The codes `restore.running`, `restore.forbidden` and `restore.worker-absent`. | The codes `restore.already-running`, `access.denied` and `worker.absent`. |
+| The 503 answer has Retry-After. | The answer names the command that starts a worker, as ADR 249 decision 6 says. It has no Retry-After, because a wait alone does not start a worker. |
+| A canceled restore ends in the state canceled. | The operation ends canceled. The restore row ends failed with the text `restore canceled before the swap`. |
+| The swap stores a swapped flag and the old-data name in the row. | The swap records its step in its own transaction. The name of the old data comes from the restore ID. |
 
 ## What main already does
 
-Each fact names its file, line and function on main. The change specifies only the difference.
-
-- Main has fenced restore helper in postgres store. (`internal/store/postgres/restore_operation.go:100 (func fencedRestore)`)
-- Main has worker restore cases with failover version helper. (`pkg/store/storetest/restore_worker_cases.go:534 (func workerRig.failoverVersion)`)
-- Main has lock timeout helpers. (`internal/store/postgres/maintenance_revocations.go:252 (func isLockTimeout)`)
-- Main refuses a swapped manifest at each restore step. (`pkg/backup/restore_manifest_swap_test.go:17 (func TestRestoreSwappedManifestIsRefusedAtEachStep)`)
-- Main leaves a backup for another worker after shutdown during a write step. (`pkg/backup/service_durable_test.go:480 (func TestShutdownDuringWriteStepLeavesTheBackupForAnotherWorker)`)
-- Main splits api and worker in tests. (`pkg/dustpan/components_split_test.go:32 (func TestSplitTopologyWorkerFinishesWhatAPIStarted)`)
+- A fenced transaction checks the claim for the swap, before the drops of the areas and before a live blob write. On PostgreSQL the drops are in that transaction. On SQLite the removals of the files run after it. (`internal/store/postgres/restore_operation.go`, func `fencedRestore`, and the SQLite twin)
+- The worker cases pause a holder before each step on both stores. (`pkg/store/storetest/restore_worker_cases.go`, funcs `testWorkerTakeover`, `testWorkerStaleHolder` and `testWorkerSwapKill`)
+- The cleanup counts its waits and stops at the limit. (`pkg/backup/restore_drop_test.go`)
+- The e2e suite restarts a server during a restore. (`e2e/ha_restore_test.go`, func `haRestartDuringRestore`)
 
 ## ADR check
 
@@ -99,20 +97,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 325 changes decision 1; ADR 325 changes decision 5; ADR 325 changes decision 6; ADR 326 extends decision 1; ADR 362 changes decision 5. Chain to the end: ADR 325, ADR 326, ADR 362, ADR 363.
 - Current rule: this ADR, with ADR 325, 326, 362.
 - Quote: "One baseline for each dialect until the first tag (owner). Each dialect keeps one numbered migration file, the baseline `pkg/store/<dialect>/migrations/<NNNN>_baseline.sql`."
-- Effect: Schema change edits the baseline of each dialect in place with no numbered migration.
+- Effect: This change needs no schema change. The rule stays the constraint if a later task needs a column.
 - Conflict: none.
 
 ## Open questions
 
 none
 
-Questions considered and answered:
+One question was considered: does a restore continue when the right of the person who started it was revoked? The swap refuses a revoked right, and an expired right does not stop it (lead, 2026-12-22). Decisions 4 and 5 of the design give the reasons.
 
-- How does a second worker avoid running restore steps twice? ADR 72 decision 2 answers it: each step write checks the fencing token in its own transaction and another instance claims only after expiry.
-- Where does the staging name live so it survives the swap? ADR 72 decision 5 answers it: restores table is a control table and a restore does not replace it, so the row with the staging name survives the swap.
-- Which component runs the restore copy, swap, and cleanup? ADR 280 decision 3 as owner decision answers it: restore is a durable operation run by a worker, not the request process.
-- How is the staging-name column added before the first tag? ADR 322 decision 1 answers it: edit each baseline in place, add no numbered migration.
-- When does restore start answer worker-absent 503? ADR 249 decision 6 answers it: 503 only after no worker claimed work for 2 lease periods; otherwise the start is accepted and waits for a worker.
-- What happens to the inventory projection at swap? ADR 166 decision 9 answers the rebuild part, and this part only orders it: the swap transaction starts one projection rebuild operation per namespace from the same transaction.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
+Tasks 5.1 and 5.2 keep this change open. They do not block the work above. Their own pull request comes after this one.

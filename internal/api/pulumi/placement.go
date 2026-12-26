@@ -212,5 +212,14 @@ func (h *Handler) writeStateError(
 		})
 	}
 
+	// The claim of the job ended after the authentication of the request. The
+	// store refuses the start in its transaction.
+	if errors.Is(err, stack.ErrJobNotLive) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "the job has no live claim on the stack", ReasonWithin: nil, Window: 0,
+		})
+	}
+
 	h.writeError(r.Context(), w, err)
 }
