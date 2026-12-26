@@ -50,7 +50,11 @@ func endPhase(t *testing.T, h RecorderHarness, a *job.Assignment) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}); err != nil {
+	if err := h.Claimer.Finish(
+		t.Context(),
+		a.Claim,
+		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+	); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 }
