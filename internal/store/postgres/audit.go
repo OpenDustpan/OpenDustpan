@@ -721,13 +721,23 @@ func insertPlacedEntry(
 func (s *Store) inFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	return s.inTx(ctx, func(q *db.Queries) error {
-		tx, err := auditlock.Fence(ctx, q, fence)
-		if err != nil {
-			return err
-		}
+	var locked auditlock.Tx
 
-		return fn(tx)
+	return s.runTx(ctx, func(*db.Queries) error { return fn(locked) }, func(tx pgx.Tx) error {
+		var err error
+
+		// The lock goes with the read of the installation state in one statement,
+		// as the shared lock of inFencedTx does.
+		locked, err = auditlock.FenceWith(
+			ctx, s.queries.WithTx(tx), fence,
+			func(ctx context.Context, column string, ns namespace.Name) (*int64, error) {
+				name := ns.String()
+
+				return readWritable(ctx, tx, readStateHeadSQL+column+", "+minimumsSQL, &name, s.binaryVersion)
+			},
+		)
+
+		return err
 	})
 }
 

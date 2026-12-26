@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -108,9 +110,13 @@ func AuditRaceWritesForTest(t *testing.T, s *Store, f namespace.Fence, n int) []
 	return writes
 }
 
-// ShareNamespaceForTest holds the shared lock of the namespace ns until the test
-// ends, as a write that appends no audit entry does.
-func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) {
+// SharedNamespaceForTest is a transaction that holds the shared lock of a
+// namespace, as a write that appends no audit entry does.
+type SharedNamespaceForTest struct{ tx pgx.Tx }
+
+// ShareNamespaceForTest takes the shared lock of the namespace ns. The lock ends
+// with Release or with the test.
+func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) SharedNamespaceForTest {
 	t.Helper()
 
 	tx, err := s.pool.Begin(t.Context())
@@ -122,6 +128,54 @@ func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) {
 
 	if _, err = tx.Exec(t.Context(), "SELECT 1 FROM namespaces WHERE name = $1 FOR SHARE", ns.String()); err != nil {
 		t.Fatalf("share the namespace: %v", err)
+	}
+
+	return SharedNamespaceForTest{tx: tx}
+}
+
+// WaitForWaiter waits until another session waits for the lock. It fails the test
+// when the write of done answers first.
+func (n SharedNamespaceForTest) WaitForWaiter(t *testing.T, done <-chan error) {
+	t.Helper()
+
+	waitForWaiter(t, n.tx, done)
+}
+
+// Release ends the shared lock.
+func (n SharedNamespaceForTest) Release(t *testing.T) {
+	t.Helper()
+
+	if err := n.tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// waitForWaiter waits until another session waits for a lock of tx. It fails the
+// test when done has an answer first. Each round trip is the pause between two asks.
+func waitForWaiter(t *testing.T, tx pgx.Tx, done <-chan error) {
+	t.Helper()
+
+	const ask = `SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`
+
+	for {
+		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
+			t.Fatalf("clear the activity snapshot: %v", err)
+		}
+
+		var waiting int
+		if err := tx.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
+			t.Fatalf("ask for the lock waiters: %v", err)
+		}
+
+		if waiting > 0 {
+			return
+		}
+
+		select {
+		case err := <-done:
+			t.Fatalf("the write did not wait for the lock: it returned %v", err)
+		default:
+		}
 	}
 }
 
@@ -373,6 +427,38 @@ func TestAuditLockRefusals(t *testing.T) {
 	// The audit log of a namespace can stay after the namespace.
 	if err := lockedForTest(t, fx.Store, "ghost").Check("ghost"); err != nil {
 		t.Errorf("Namespace of a missing namespace = %v, want a lock", err)
+	}
+}
+
+// TestFenceWithRefusals gives FenceWith each answer of its read that is not the
+// version of the fence. Each one is refused and gives no lock.
+func TestFenceWithRefusals(t *testing.T) {
+	t.Parallel()
+
+	stale := int64(8)
+
+	cases := []struct {
+		version *int64
+		err     error
+		want    error
+		name    string
+	}{
+		{name: "a missing namespace", version: nil, err: nil, want: namespace.ErrNotFound},
+		{name: "a stale fence", version: &stale, err: nil, want: namespace.ErrFenced},
+		{name: "a failed read", version: nil, err: namespace.ErrUnavailable, want: namespace.ErrUnavailable},
+	}
+	for _, tc := range cases {
+		locked, err := auditlock.FenceWith(
+			t.Context(), db.New(nil), namespace.Fence{Namespace: "acme", FailoverVersion: 7},
+			func(context.Context, string, namespace.Name) (*int64, error) { return tc.version, tc.err },
+		)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("FenceWith of %s = %v, want %v", tc.name, err, tc.want)
+		}
+
+		if err = locked.Check("acme"); !errors.Is(err, auditlock.ErrNotLocked) {
+			t.Errorf("the lock of %s = %v, want auditlock.ErrNotLocked", tc.name, err)
+		}
 	}
 }
 

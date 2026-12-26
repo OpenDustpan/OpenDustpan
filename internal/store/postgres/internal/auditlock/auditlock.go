@@ -64,6 +64,36 @@ func Fence(ctx context.Context, q *db.Queries, fence namespace.Fence) (Tx, error
 	return Tx{q: q, ns: fence.Namespace}, nil
 }
 
+// lockColumn is the column of a SELECT that locks the row of the namespace $1 FOR
+// UPDATE and returns its failover version, or NULL for a missing namespace.
+const lockColumn = `(SELECT failover_version FROM namespaces WHERE name = $1 FOR UPDATE)`
+
+// FenceWith is Fence for a transaction whose first statement also reads other
+// values, so the lock costs no round trip of its own. The function read runs one
+// SELECT with the given column for the namespace ns in the transaction of q,
+// and returns the value of that column.
+func FenceWith(
+	ctx context.Context, q *db.Queries, fence namespace.Fence,
+	read func(ctx context.Context, column string, ns namespace.Name) (*int64, error),
+) (Tx, error) {
+	var none Tx
+
+	version, err := read(ctx, lockColumn, fence.Namespace)
+	if err != nil {
+		return none, err
+	}
+
+	if version == nil {
+		return none, namespace.ErrNotFound
+	}
+
+	if *version != fence.FailoverVersion {
+		return none, namespace.ErrFenced
+	}
+
+	return Tx{q: q, ns: fence.Namespace}, nil
+}
+
 // Existing locks the row of the namespace ns and compares no version, for a
 // write that has no fence of ns. It returns namespace.ErrNotFound for a missing
 // namespace.

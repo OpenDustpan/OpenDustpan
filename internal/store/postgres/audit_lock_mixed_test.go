@@ -2,7 +2,6 @@ package postgres_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -109,8 +108,7 @@ func TestFinalStatesThatEndClaims(t *testing.T) {
 
 // TestStateWritesNextToASharedLock holds the shared lock of the namespace, as each
 // write that appends no audit entry does. A write that takes the workspace lock and
-// a finalize under it can end no claim, so they do not wait. The release of the lock
-// and a finalize without the lock can end a claim, so they wait for the holder.
+// a finalize under it can end no claim, so they do not wait.
 func TestStateWritesNextToASharedLock(t *testing.T) {
 	t.Parallel()
 
@@ -121,23 +119,53 @@ func TestStateWritesNextToASharedLock(t *testing.T) {
 		t.Fatalf("CreateNamespace = %v", err)
 	}
 
-	release := mixedFinalState(t, s, fence, 0)
-	unlocked := mixedUnlockedFinal(t, s, fence, 0)
 	unit := mixedUnit(t, s, fence, "shared")
 
 	postgres.ShareNamespaceForTest(t, s, "acme")
 
-	// These helpers fail the test when a write fails. A write that waits ends at
-	// the lock timeout of the store.
+	// The helper fails the test when a write fails. A write that waits ends at the
+	// statement deadline of the store.
 	unitStateTofuFinalize(t, s, fence, unit)
+}
 
-	for name, w := range map[string]auditedWrite{"release": release, "unlocked finalize": unlocked} {
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		if err := w.run(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("%s next to a shared lock = %v, want a wait until the deadline", name, err)
-		}
+// TestFinalStatesWaitForASharedLock holds the shared lock of the namespace. The
+// release of the workspace lock and a finalize without the lock can end a claim, so
+// each one waits for the holder. It succeeds when the holder ends.
+func TestFinalStatesWaitForASharedLock(t *testing.T) {
+	t.Parallel()
 
-		cancel()
+	kinds := map[string]func(t *testing.T, s *postgres.Store, fence namespace.Fence, i int) auditedWrite{
+		"release": mixedFinalState, "unlocked finalize": mixedUnlockedFinal,
+	}
+	for name, prepare := range kinds {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openUnitStateStore(t)
+
+			fence, err := (&jobDomain{s: s}).CreateNamespace(t.Context(), "acme")
+			if err != nil {
+				t.Fatalf("CreateNamespace = %v", err)
+			}
+
+			write := prepare(t, s, fence, 0)
+			before := postgres.AuditCountForTest(t, s, "acme")
+			shared := postgres.ShareNamespaceForTest(t, s, "acme")
+			done := make(chan error, 1)
+
+			go func() { done <- write.run(t.Context()) }()
+
+			shared.WaitForWaiter(t, done)
+			shared.Release(t)
+
+			if err = <-done; err != nil {
+				t.Fatalf("%s after the shared lock = %v", name, err)
+			}
+
+			if got := postgres.AuditCountForTest(t, s, "acme") - before; got != write.entries {
+				t.Fatalf("audit entries = %d more, want %d", got, write.entries)
+			}
+		})
 	}
 }
 
