@@ -56,6 +56,38 @@ func (s *Service) providerReleases(ctx context.Context, ns namespace.Name, name 
 	return out, nil
 }
 
+// ErrNamespaceMoved reports a read of a registry address with a namespace ID
+// whose name now belongs to another namespace. It wraps registry.ErrNotFound.
+var ErrNamespaceMoved = fmt.Errorf(
+	"%w: the name of the namespace now belongs to another namespace", registry.ErrNotFound,
+)
+
+// checkNamespaceID checks that the namespace ns still has the ID id. An empty
+// id is an address with a name, which any namespace of this name serves. A
+// caller checks after its reads of the releases. A match shows that ns has the ID
+// now. It does not show who had the name before: a name that went to another
+// namespace and came back between two reads passes. No code gives a name away
+// today.
+func (s *Service) checkNamespaceID(ctx context.Context, ns namespace.Name, id namespace.ID) error {
+	if id == "" {
+		return nil
+	}
+
+	rec, err := s.namespaces.GetNamespace(ctx, ns)
+	if err != nil {
+		return notFound(err)
+	}
+
+	// Defense in depth: the resolver of the route finds the name of the ID. This
+	// check stays so that a namespace that took the name after that read is never
+	// served. It does not rely on the resolver.
+	if rec.ID != id {
+		return ErrNamespaceMoved
+	}
+
+	return nil
+}
+
 // ServableReleases returns the releases of the provider name in ns whose
 // files have no corruption flags and whose signing key the namespace still
 // trusts. It sorts them from the lowest version to the highest.
@@ -63,7 +95,11 @@ func (s *Service) providerReleases(ctx context.Context, ns namespace.Name, name 
 // no download of it and a client that picks it fails. It returns
 // registry.ErrNotFound as Releases does, also when the namespace trusts the
 // key of no release.
-func (s *Service) ServableReleases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
+// With an ID that is not empty, it returns ErrNamespaceMoved when the namespace
+// ns no longer has this ID.
+func (s *Service) ServableReleases(
+	ctx context.Context, ns namespace.Name, name string, id namespace.ID,
+) ([]registry.Release, error) {
 	// Both indexes read the committed file flags on each request.
 	all, err := s.providerReleases(ctx, ns, name, s.store.ListUnflagged)
 	if err != nil {
@@ -86,6 +122,10 @@ func (s *Service) ServableReleases(ctx context.Context, ns namespace.Name, name 
 		if all[i].State.Indexed() && trusted[all[i].KeyFingerprint] {
 			out = append(out, all[i])
 		}
+	}
+
+	if idErr := s.checkNamespaceID(ctx, ns, id); idErr != nil {
+		return nil, idErr
 	}
 
 	if len(out) == 0 {
@@ -310,9 +350,11 @@ func (s *Service) ProviderFileFlags(ctx context.Context, ns namespace.Name, name
 
 // ServableRelease returns the release of version of the provider name in ns,
 // as Release does, and registry.ErrFileCorrupt for a release with a flagged
-// file. A caller that issues a download of the release uses it.
+// file. A caller that issues a download of the release uses it. With an ID that
+// is not empty, it returns ErrNamespaceMoved when the namespace ns no longer has
+// this ID.
 func (s *Service) ServableRelease(
-	ctx context.Context, ns namespace.Name, name, version string,
+	ctx context.Context, ns namespace.Name, name, version string, id namespace.ID,
 ) (registry.Release, error) {
 	rel, err := s.Release(ctx, ns, name, version)
 	if err != nil {
@@ -323,6 +365,10 @@ func (s *Service) ServableRelease(
 	if err != nil {
 		// Fail closed: a flag that cannot be read serves no download.
 		return registry.Release{}, fmt.Errorf("read the provider file flags: %w", err)
+	}
+
+	if idErr := s.checkNamespaceID(ctx, ns, id); idErr != nil {
+		return registry.Release{}, idErr
 	}
 
 	if len(flags) > 0 {

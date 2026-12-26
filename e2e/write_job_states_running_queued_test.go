@@ -62,6 +62,7 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 	}
 
 	check("queued", "queued")
+	waitsForLock(ctx, t, env, id)
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "unlock the workspace", Method: http.MethodDelete, Path: lock,
 		Body: "", Want: http.StatusNoContent, Scheme: "", Check: nil,
