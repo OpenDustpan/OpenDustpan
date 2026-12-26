@@ -12,8 +12,8 @@ import "opendustpan.org/opendustpan/internal/api/holdername"
 func withoutPersons(in *jobResponse) jobResponse {
 	return jobResponse{
 		ID: in.ID, Namespace: in.Namespace, Unit: in.Unit, Operation: in.Operation, Purpose: in.Purpose,
-		Executor: in.Executor, State: in.State, Wait: in.Wait, Location: in.Location, Pool: in.Pool,
-		PoolID: in.PoolID, Profile: in.Profile, Defaulted: in.Defaulted, RefProtected: in.RefProtected,
+		Executor: in.Executor, State: in.State, Wait: in.Wait, WaitsFor: in.WaitsFor,
+		Location: in.Location, Pool: in.Pool, PoolID: in.PoolID, Profile: in.Profile, Defaulted: in.Defaulted, RefProtected: in.RefProtected,
 		RequiredLabels: in.RequiredLabels, MissingLabels: in.MissingLabels, LabelWait: in.LabelWait,
 		Steps: in.Steps, Phases: phasesWithoutPersons(in.Phases), Current: in.Current, Source: in.Source,
 		Delivery: in.Delivery, Closed: in.Closed, TokenLimit: in.TokenLimit, Verification: in.Verification,
@@ -22,6 +22,8 @@ func withoutPersons(in *jobResponse) jobResponse {
 		// The reason can name the person who rejected or canceled the job.
 		Reason:    "",
 		StartedBy: "", Agent: "", AgentMode: "",
+		// A step needs nothing of a write-back: its files, its branch or the text about them.
+		WriteBack: nil, Notice: "", Cleanup: nil,
 	}
 }
 

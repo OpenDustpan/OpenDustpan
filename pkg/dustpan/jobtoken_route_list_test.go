@@ -62,6 +62,7 @@ func refusedJobTokenRoutes() map[string]string {
 		"GET " + ns + "/jobs":                                        others,
 		"GET " + ns + "/jobs/{job_id}/logs/{phase}":                  others,
 		"GET " + ns + "/jobs/{job_id}/plan/summary":                  others,
+		"POST " + ns + "/jobs/{job_id}/plan/reveal":                  "a person reads the plain values of a plan with a fresh step",
 		"GET " + ns + "/settings/unit-defaults":                      plan,
 		"GET " + unit + "/context":                                   plan,
 		"GET " + unit + "/dependents":                                plan,

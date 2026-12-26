@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -95,9 +96,14 @@ func TestJobRouteRuleRefusesAlone(t *testing.T) {
 		t.Fatalf("auth ports: %v", err)
 	}
 
-	rule, ok := ports.authorizer.(jobRouteRule)
+	canceling, ok := ports.authorizer.(jobcancel.Rule)
 	if !ok {
-		t.Fatalf("the authorizer is a %T, want the rule of the routes", ports.authorizer)
+		t.Fatalf("the authorizer is a %T, want the rule of canceling jobs", ports.authorizer)
+	}
+
+	rule, ok := canceling.Next.(jobRouteRule)
+	if !ok {
+		t.Fatalf("the rule of canceling jobs asks a %T, want the rule of the routes", canceling.Next)
 	}
 
 	for name, p := range jobCallers() {
