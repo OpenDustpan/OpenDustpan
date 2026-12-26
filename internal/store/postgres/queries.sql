@@ -3734,7 +3734,9 @@ WHERE p.subject = $1 AND p.deleted_at_ms IS NULL;
 -- by then, when the grant of the person ends by then or has a condition, or when
 -- the person cannot sign in. can_sign_in is the sign-in part of lasting in
 -- CountSiteAdministrators: change both together. A temporary administrator needs
--- no sign-in, because the host command gives it a token.
+-- no sign-in, because the host command gives it a token. The query does not read
+-- the token: a temporary administrator with a revoked token still counts, and its
+-- own expiry gives a warning later.
 WITH admins AS (
   SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
     (

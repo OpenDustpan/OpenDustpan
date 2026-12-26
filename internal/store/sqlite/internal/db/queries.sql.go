@@ -21859,7 +21859,9 @@ type ListLastSiteAdministratorExpiriesParams struct {
 // by then, when the grant of the person ends by then or has a condition, or when
 // the person cannot sign in. can_sign_in is the sign-in part of lasting in
 // CountSiteAdministrators: change both together. A temporary administrator needs
-// no sign-in, because the host command gives it a token.
+// no sign-in, because the host command gives it a token. The query does not read
+// the token: a temporary administrator with a revoked token still counts, and its
+// own expiry gives a warning later.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
 	rows, err := q.db.QueryContext(ctx, listLastSiteAdministratorExpiries,
 		arg.NowMs,

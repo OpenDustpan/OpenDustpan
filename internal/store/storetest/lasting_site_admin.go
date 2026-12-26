@@ -139,6 +139,10 @@ func lastingBreakGlassCases() []lastingCase {
 			name: "a break-glass account with a password and no passkey", refused: true,
 			seed: seeds(seedOther("local:other", true), seedLocalUser("$argon2id$v=19$test")),
 		},
+		{
+			name: "a break-glass account with the subject of an enabled provider", refused: true,
+			seed: seeds(seedOther("corp:zoe", true), seedProvider(true)),
+		},
 		{name: "a break-glass account with no passkey", refused: true, seed: seedOther("local:other", true)},
 		{
 			name: "a break-glass account with a passkey", refused: false,

@@ -54,7 +54,7 @@ const Lifetime = 24 * time.Hour
 
 // LastAdministratorWarning is the time before the expiry of a temporary
 // administrator in which the server warns that no other site administrator
-// exists.
+// can sign in after it.
 const LastAdministratorWarning = 30 * time.Minute
 
 // maxIDLength bounds the principal ID of a record, in bytes.
