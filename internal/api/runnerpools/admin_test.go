@@ -147,6 +147,30 @@ func TestManagementActions(t *testing.T) {
 			http.StatusForbidden,
 		},
 		{
+			"list the runners without namespace:read",
+			nil,
+			http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/none/runners", "",
+			http.StatusNotFound,
+		},
+		{
+			"list the runners without read-runners",
+			[]identity.Action{read},
+			http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/none/runners", "",
+			http.StatusForbidden,
+		},
+		{
+			"list the join tokens without namespace:read",
+			nil,
+			http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/none/join-tokens", "",
+			http.StatusNotFound,
+		},
+		{
+			"list the join tokens without read-runners",
+			[]identity.Action{read},
+			http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/none/join-tokens", "",
+			http.StatusForbidden,
+		},
+		{
 			"list with read-runners",
 			[]identity.Action{read, readRunners},
 			http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools", "",
