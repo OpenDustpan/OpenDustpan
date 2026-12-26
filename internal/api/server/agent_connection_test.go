@@ -72,6 +72,7 @@ func newAgentFixture(t *testing.T, authz identity.Authorizer) agentFixture {
 	aud := newTestAudit()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              svc,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

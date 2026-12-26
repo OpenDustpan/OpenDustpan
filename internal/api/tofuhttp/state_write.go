@@ -121,7 +121,9 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // lock that the caller holds met the gates at that lock, a forced write too,
 // so its body streams and it expects no version. Each other write met no gate
 // at a lock, so the gates run here, before the transaction. The read of the
-// body for the gates charges lease, as the stream of the write does.
+// body for the gates charges lease, as the stream of the write does. A write
+// of a job under its lock still meets the job model: a plan phase may hold the
+// lock and may not write state.
 func (h *Handler) writeBody(
 	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, lease *bodygate.Lease,
 ) (io.Reader, *workspace.StateVersionID, bool) {
@@ -135,7 +137,7 @@ func (h *Handler) writeBody(
 	}
 
 	if holdsNamedLock(ws, r.URL.Query().Get("ID"), c.principal.Subject) {
-		return r.Body, nil, true
+		return r.Body, nil, h.guardJobWrite(ctx, w, c, obj)
 	}
 
 	unlocked := stateCheck{
@@ -197,25 +199,9 @@ const StateReadTimeout = 30 * time.Second
 func (h *Handler) readWriteState(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
-	limit := h.ws.MaxStateBytes()
-
-	// A server that cannot set the deadline of the read keeps its own read
-	// timeout; the size bound below holds either way. Any other error of the
-	// deadline refuses the write: fail closed.
-	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(StateReadTimeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return nil, nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
-	}
-
-	var plain []byte
-
-	plain, err = readCharged(io.LimitReader(r.Body, limit+1), lease)
+	plain, err := readInTime(w, r, stateRead{limit: h.ws.MaxStateBytes(), timeout: StateReadTimeout, lease: lease})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
-	}
-
-	if int64(len(plain)) > limit {
-		return nil, nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, limit)
+		return nil, nil, err
 	}
 
 	rc, err := h.ws.ReadWriteChange(ctx, id, plain)
@@ -240,6 +226,46 @@ func (h *Handler) readWriteState(
 	return plain, &gate.StateChange{
 		Current: string(rc.Current), Resources: rc.Resources, Removed: rc.Removed, Unavailable: "",
 	}, nil
+}
+
+// stateRead bounds the read of one body: its size, its time and the memory
+// budget that it charges.
+type stateRead struct {
+	lease   *bodygate.Lease
+	limit   int64
+	timeout time.Duration
+}
+
+// readInTime reads the body of a write that meets the gates, at most the size
+// limit and for at most the timeout of b.
+//
+// The server has no other timeout for a body, so a writer that cannot set the
+// deadline refuses the write: fail closed. After a whole read the function
+// removes the deadline, so that it covers only the read and never the store
+// write. The HTTP/1 server of the standard library removes it too when the body
+// ends; this step does not rely on that. After a failed read the deadline
+// stays, so that the server waits for the rest of the body no longer than that.
+func readInTime(w http.ResponseWriter, r *http.Request, b stateRead) ([]byte, error) {
+	ctl := http.NewResponseController(w)
+
+	if err := ctl.SetReadDeadline(time.Now().Add(b.timeout)); err != nil {
+		return nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
+	}
+
+	plain, err := readCharged(io.LimitReader(r.Body, b.limit+1), b.lease)
+	if err != nil {
+		return nil, fmt.Errorf("read the state of the write: %w", err)
+	}
+
+	if int64(len(plain)) > b.limit {
+		return nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, b.limit)
+	}
+
+	if err = ctl.SetReadDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("remove the deadline of the read of the state: %w", err)
+	}
+
+	return plain, nil
 }
 
 // holdsNamedLock reports whether lockID names the current lock of ws and
@@ -300,11 +326,19 @@ func (h *Handler) refuseLockOfOtherToken(
 }
 
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
-// the workspace service refused because another token or job took the lock.
-// Each other error writes nothing here.
+// the workspace service refused because another token or job took the lock, or
+// because the job of the write may not write state. Each other error writes
+// nothing here.
 func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity.Object, err error) {
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
 		h.recordLockBindingDenied(r.Context(), r, c, obj)
+	}
+
+	if errors.Is(err, workspace.ErrJobWrite) {
+		h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "the job may not write the state of the workspace",
+			ReasonWithin: nil, Window: 0,
+		})
 	}
 }
 

@@ -84,6 +84,10 @@ type memUpdateStore struct {
 	mu        sync.Mutex
 	// restores holds the audit entry of each restore, in the order written.
 	restores []audit.Entry
+	// failNextGet makes the next GetUpdate fail.
+	failNextGet atomic.Bool
+	// jobEnded ends the job of every update.
+	jobEnded atomic.Bool
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -113,6 +117,8 @@ func newMemUpdateStore() *memUpdateStore {
 		placement:    nil,
 		mu:           sync.Mutex{},
 		restores:     nil,
+		failNextGet:  atomic.Bool{},
+		jobEnded:     atomic.Bool{},
 	}
 }
 
@@ -150,6 +156,10 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.failNextGet.Swap(false) {
+		return stack.Update{}, errUpdateRead
+	}
+
 	u, ok := m.updates[id]
 	if !ok || u.Ref != ref {
 		return stack.Update{}, stack.ErrUpdateNotFound
@@ -158,9 +168,16 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 	return u, nil
 }
 
+// errUpdateRead is the error of a read of an update that fails.
+var errUpdateRead = errors.New("read of the update failed")
+
 func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namespace.Fence) (stack.Update, error) {
 	if err := m.refusePlacement(u.Ref); err != nil {
 		return stack.Update{}, err
+	}
+
+	if m.jobEnded.Load() {
+		return stack.Update{}, stack.ErrJobNotLive
 	}
 
 	m.mu.Lock()
@@ -211,6 +228,20 @@ func (m *memUpdateStore) SaveUpdateWithEntry(
 	defer m.mu.Unlock()
 
 	m.restores = append(m.restores, e)
+
+	return nil
+}
+
+// SaveLeasedUpdate saves u as SaveUpdate does.
+func (m *memUpdateStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return m.SaveUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim refuses the update of a job when the test ended the job.
+func (m *memUpdateStore) CheckJobClaim(_ context.Context, u stack.Update) error {
+	if u.JobID != "" && m.jobEnded.Load() {
+		return stack.ErrJobClaimEnded
+	}
 
 	return nil
 }
@@ -820,12 +851,12 @@ func newUpdateFixtureWithAuthenticator(
 		Authorizer:              authz,
 		Sessions:                nil,
 		AddressGate:             nil,
-		Logger:                  slog.New(slog.DiscardHandler),
+		Logger:                  slog.New(slog.NewTextHandler(&auditLog.logs, nil)),
 		BaseURL:                 baseurl.Resolver{},
 		MaxBodyBytesInFlight:    0,
 		Gate:                    nil,
 		Audit:                   auditLog,
-		OnAuditFailure:          nil,
+		OnAuditFailure:          auditLog.lose,
 		CheckpointDeltaCutoff:   cutoff,
 		DenialLimiter:           nil,
 	})

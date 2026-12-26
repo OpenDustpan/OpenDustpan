@@ -44,7 +44,23 @@ func (s *Server) sweepProfileSessions(ctx context.Context) {
 // logs no error text, which may hold driver detail, and the next run tries
 // again.
 func (s *Server) sweepProfileSessionsOnce(ctx context.Context) {
-	n, err := s.profileSessions.Sweep(ctx, s.now(), profileSessionSweepLimit)
+	var (
+		n   int
+		err error
+	)
+
+	// A batch that is full can leave ended sessions, so the run goes on until
+	// a batch is not full.
+	for ctx.Err() == nil {
+		var batch int
+
+		batch, err = s.profileSessions.Sweep(ctx, s.now(), profileSessionSweepLimit)
+		n += batch
+
+		if err != nil || batch < profileSessionSweepLimit {
+			break
+		}
+	}
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):

@@ -1120,7 +1120,7 @@ func TestHostCreateRecordsFractionalSessionLimit(t *testing.T) {
 	entry.Object = "settings"
 	_, err = svc.Patch(ctx, setting.InstallationScope(),
 		setting.Patch{{Key: tempadmin.SettingSessionLimit, Value: "1m0.125s", Delete: false}},
-		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: false})
+		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: setting.FreshStepMissing})
 	st.close()
 	if err != nil {
 		t.Fatalf("set session limit: %v", err)

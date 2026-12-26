@@ -21,11 +21,12 @@ type principalReader interface {
 // ReachReads is the reads of a write transaction that the reach needs.
 type ReachReads interface {
 	GrantReads
-	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+	PrincipalNamespaces
+
+	// GrantTargetSubjects includes a disabled target and its active groups.
+	// Only the root of a grant target walk uses this read.
+	GrantTargetSubjects(ctx context.Context, subject string) ([]Subject, error)
 	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) // principal.ErrNotFound
-	ListNamespacePrincipals(
-		ctx context.Context, ns namespace.Name, q principal.Query,
-	) ([]principal.Principal, int64, error)
 	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
 	CollectionID(ctx context.Context, collection identity.Object) (string, bool, error)
 	CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error)
@@ -295,25 +296,81 @@ func (s *Service) within(
 	return &w, WithoutRequestCache(ctx)
 }
 
-// A nil reference means that the reach is unavailable. A reference with
-// no proof holds the reach of the role, which can be empty.
+// Exactly one source supplies the reference. An empty principal reach is
+// a non-nil slice. A failed read gives no reference.
 type grantReference struct {
-	proof     *coverProof
-	roleReach []HeldAction
+	proof          *coverProof
+	roleReach      []HeldAction
+	principalReach []HeldAction
 }
 
-func referenceForGrant(kind ObjectKind, obj identity.Object, role Role, proof *coverProof) *grantReference {
-	if proof != nil {
-		return &grantReference{proof: proof, roleReach: nil}
+// grantTarget keeps the checked root for ReachOf. Other principals still
+// use the transaction reads of the walk.
+type grantTarget struct {
+	PrincipalNamespaces
+
+	reads ReachReads
+	root  principal.Principal
+}
+
+func (g *grantTarget) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	if id == g.root.ID {
+		return g.root, nil
 	}
 
-	// An administrator can grant delegation without a cover proof.
-	// Only the reach of the principal can supply this reference.
-	if kind == ObjectPrincipal && delegationAction(role) {
-		return nil
+	return g.PrincipalNamespaces.GetPrincipal(ctx, id)
+}
+
+func (g *grantTarget) SubjectsOf(ctx context.Context, subject string) ([]Subject, error) {
+	if subject != g.root.Subject {
+		return g.reads.SubjectsOf(ctx, subject)
 	}
 
-	return &grantReference{proof: nil, roleReach: RoleApprovedReach(role, obj)}
+	subjects, err := g.reads.GrantTargetSubjects(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	// Defense in depth: a missing or different principal cannot prove
+	// empty reach, even when the target is disabled. This check does not rely
+	// on the query of the store or on the checks of the root row.
+	if !slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: g.root.ID}) {
+		return nil, fmt.Errorf("%w: the grant target has no matching principal subject", ErrInvalid)
+	}
+
+	return subjects, nil
+}
+
+// grantTargetReach changes only the target walk. The holder and all other
+// walks keep their ordinary caller reads.
+func grantTargetReach(ctx context.Context, cfg ReachConfig, id string) (Reach, error) {
+	// Defense in depth: check the target again after authorization. The
+	// preflight read can be stale and ReachOf skips a missing principal.
+	root, err := cfg.Principals.GetPrincipal(ctx, id)
+	if err != nil {
+		return Reach{}, fmt.Errorf("read the grant target: %w", err)
+	}
+
+	// Defense in depth: the store returns the row of the ID and the handler
+	// checks the form of the ID. These checks stay so that a row from any
+	// other source gives no reference. They do not rely on those layers.
+	if root.ID != id || !validSubjectID(id) || root.Kind != principal.KindService || root.Namespace != "" ||
+		root.Validate() != nil {
+		return Reach{}, fmt.Errorf("%w: the grant target must be an installation service principal", ErrInvalid)
+	}
+
+	// Defense in depth: the scope of a write refuses each read when it has no
+	// reach reads. This check does not rely on it.
+	reads, ok := cfg.Callers.(ReachReads)
+	if !ok {
+		return Reach{}, errNoReachReadInWrite
+	}
+
+	target := &grantTarget{PrincipalNamespaces: cfg.Principals, reads: reads, root: root}
+	cfg.Principals = target
+	cfg.Callers = target
+
+	return ReachOf(ctx, cfg, id)
 }
 
 // grantCheck returns the check that a grant of the role with the ID role
@@ -350,13 +407,32 @@ func (s *Service) grantCheck(
 			return nil, err
 		}
 
-		reach, err := w.checkedPrincipalReach(ctx, granter, obj, r)
+		return w.referenceForGrant(ctx, granter, kind, obj, r)
+	}
+}
+
+func (s *Service) referenceForGrant(
+	ctx context.Context, granter identity.Principal, kind ObjectKind, obj identity.Object, r Role,
+) (*grantReference, error) {
+	if granter.Admin && kind == ObjectPrincipal && delegationAction(r) {
+		target, err := grantTargetReach(ctx, s.reach, obj.PrincipalID())
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read the reach of the grant target: %w", err)
 		}
 
-		return referenceForGrant(kind, obj, r, reach.proof), nil
+		return &grantReference{proof: nil, roleReach: nil, principalReach: target.heldActions()}, nil
 	}
+
+	reach, err := s.checkedPrincipalReach(ctx, granter, obj, r, grantTargetReach)
+	if err != nil {
+		return nil, err
+	}
+
+	if reach.proof != nil {
+		return &grantReference{proof: reach.proof, roleReach: nil, principalReach: nil}, nil
+	}
+
+	return &grantReference{proof: nil, roleReach: RoleApprovedReach(r, obj), principalReach: nil}, nil
 }
 
 // roleCheck returns the check that an update of the custom role to r, by

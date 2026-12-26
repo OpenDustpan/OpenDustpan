@@ -8,7 +8,7 @@ ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. 
 2. **A loopback forwarder.** A new mode of `dustpan-launcher` runs in the sandbox before the first step. It listens on a loopback TCP address and copies each connection, in both directions, to the socket or the vsock port. It reads no byte of the traffic and adds no rule: the job proxy applies the rules. It refuses an address that is not loopback. The four proxy variables name its address.
 3. **Probe before the first step (does not change).** The launcher opens a TCP connection to the server directly, with a limit of 2 seconds. An open connection ends the claim with `network-not-isolated` and exit code 72.
 4. **No proxy on `process`.** A unit with proxy rules never runs on `process` isolation. The start fails with `runner.ErrIsolation`.
-5. **No network right.** The runner needs no `CAP_NET_ADMIN` and sets no route and no drop table. The proxy runs as a user of its own with no capability and no access to the step sandbox. The coordinator makes the socket of a claim in a directory of that claim that other users of the host cannot read.
+5. **No network right.** The runner needs no `CAP_NET_ADMIN` and sets no route and no drop table. The proxy has no capability and no access to the step sandbox. The coordinator on main runs the proxy in its own process, not as a user of its own as ADR 330 decision 1 says: task 6.7 closes this gap. The coordinator makes the socket of a claim in a directory of that claim that other users of the host cannot enter.
 6. **Linux only.** The code uses the standard library and the `unix` constraint, with no new build tag.
 7. **Probe rule: isolated only on a positive drop signal.** The probe reports `Isolated` only for two results of the dial: the dial reaches the limit of the probe while the context of the claim is still live (a dropped SYN gets no answer), or the dial fails at once with `ENETUNREACH` (the sandbox has no route to the server, which is the no-network design). Each other result fails closed and runs no step: a connection that opens, `ECONNREFUSED` (an answer came back, so a route exists), `EHOSTUNREACH`, a DNS error, an address that is not an IP literal and a port, a context of the claim that ended, and each error that the probe does not know. A fail-closed result ends the claim with `network-not-isolated` and exit code 72, and the log names the class of the result, not the address. The coordinator gives the launcher the address of the server as an IP literal, resolved on the host, because the sandbox has no DNS.
 8. **A narrow export for the runner only (owner, 2026-12-19).** Only the parts that `dustpan-runner` calls move to `pkg/runner/runneronly/`: the read of the proxy variables, the probe, the refusal of `process` and the coordinator. Each package doc says that the package is for the runner of OpenDustpan only, is not for direct integration, and can change in any release without notice. The SDK surface check lists the packages, so each change shows in a diff. They are not frozen.
@@ -17,7 +17,15 @@ ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. 
 
 ## Structure
 
-The coordinator gets a socket directory, not a host address. It makes the socket path of each claim from the claim ID, so a caller cannot give two claims one socket. The forwarder takes a socket path or a vsock port, and a loopback address. Its constructor refuses an address that is not loopback.
+The coordinator gets a socket directory, not a host address. Only the unexported constructor `listenForClaim` makes the socket of a claim. It makes a new directory with mode 0700 from the operation ID of the claim and a random part, so two claims never share a socket, and a directory that a stopped runner left never blocks the next claim of the operation. The forwarder takes a socket path or a vsock port, and a loopback address. Its constructor refuses an address that is not loopback.
+
+## Contract
+
+- `runner.SandboxSpec` gets the field `ProxySocket string`: the path on the host of the socket of the claim. Only the coordinator sets it, and it refuses a claim whose spec already has a value. It is empty for a claim with no proxy rules. An adapter mounts this socket and no other socket of the host.
+- `NewCoordinator(sb runner.Sandbox, op Opener, socketDir string, res proxy.Resolver) *Coordinator`. `Start` returns an error that wraps `ErrClaimFailed` and one of `ErrSocketDir` (a directory that is relative, missing, behind a link, not owned by the user of the runner, writable by other users, or below a parent that other users can change), `ErrOperationID` or `ErrSpecSocket`.
+- `runnerroute.ForwarderAddr` is `127.0.0.1:3128`, the address that the forwarder of each sandbox listens on.
+- `dustpan-launcher proxy --listen-socket <path>` and `dustpan-launcher forward --listen <address> --socket <path>`. Each mode writes one line with `addr=` when it is ready.
+- `launcher.ParseProxyFlags(rest []string) (ProxyFlags, error)` and `launcher.ParseForwardFlags(rest []string) (ForwardFlags, error)` return `ErrUsage`.
 
 ## Risks
 
@@ -57,7 +65,7 @@ The coordinator gets a socket directory, not a host address. It makes the socket
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Make the socket | The socket directory is missing or the proxy cannot listen. | No retry; the operator fixes the directory and starts a new job. | Claim failed before any step starts; the message names the path. |
-| Start the forwarder | The socket is not in the sandbox, or the loopback address is in use. | No retry. | Claim failed before any step starts; the message names the path or the address. |
+| Start the forwarder | The socket is not in the sandbox, or the loopback address is in use. | The exit code 67 releases the claim, and another runner can take it. | No step starts; the message names the path or the address. |
 | Probe | The direct connection opens. | No retry; the operator fixes the isolation of the pool. | Phase failed with `network-not-isolated`, exit code 72. |
 | Probe | The dial gives a result that is not a positive drop signal. | No retry. | Phase failed with `network-not-isolated`, exit code 72; the log names the class of the result. |
 | Proxy restart | The proxy of the claim stops during a phase. | No retry. | Phase failed. The sandbox still has no network. |

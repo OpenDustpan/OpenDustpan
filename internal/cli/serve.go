@@ -32,6 +32,7 @@ func ServeFlags() []*Setting {
 		"trusted-proxies",
 		"trusted-proxy-header",
 		"ip-allowlists",
+		"fresh-auth-enabled",
 		"git-host-allowed-ranges",
 		"allow-plain-connections",
 		"egress-public-only",

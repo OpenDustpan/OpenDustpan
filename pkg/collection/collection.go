@@ -46,6 +46,10 @@ var (
 	// store refuses it in the transaction of the move.
 	ErrMoveOutOfLockedCollection = errors.New("collection has a manual lock: " +
 		"moving a unit out of it needs unit:manage on the unit")
+	// ErrGateConflict reports a move of a unit into a collection when both have
+	// an approval rule or a path set with one ID, or when the unit has a gate
+	// with the ID of a final gate of the collection.
+	ErrGateConflict = errors.New("the gate configuration of the unit conflicts with the collection")
 	// ErrMoveUnchecked reports a move that names no stable ID for its target
 	// collection. The caller checks the target, then passes its ID in the move.
 	ErrMoveUnchecked = errors.New("move names no checked target collection ID")
@@ -187,7 +191,9 @@ type Store interface {
 	// ErrCollectionChanged when they differ. It returns ErrUnitNotFound when the
 	// inventory holds no such unit, and ErrNotFound when the target collection
 	// does not exist in the namespace of the unit. A collection of another
-	// namespace is never found.
+	// namespace is never found. It returns ErrGateConflict when the gate
+	// configuration of the unit and of the target collection cannot hold
+	// together.
 	SetUnitCollection(ctx context.Context, m Move, fence namespace.Fence, e audit.Entry) error
 	// UnitCollection returns the collection of the unit, or ErrNoCollection when
 	// the unit has none, or ErrUnitNotFound when the inventory holds no such

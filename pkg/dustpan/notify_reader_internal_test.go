@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -282,6 +283,7 @@ func readerCases() []readerCase {
 				allow: map[string]bool{
 					"alice|namespace:read|shop":             true,
 					"alice|unit:read|opentofu:shop/network": true,
+					"alice|job:read|opentofu:shop/network":  true,
 				},
 				err: nil,
 			},
@@ -447,6 +449,56 @@ func TestCanReadUnitReadDenialAction(t *testing.T) {
 	t.Fatal("the row of the unit read check is missing from the table")
 }
 
+// TestCanReadServiceTokenWarning checks that a principal reads a warning about
+// a service token only with the permission to list the tokens, and that the
+// denial names that permission.
+func TestCanReadServiceTokenWarning(t *testing.T) {
+	t.Parallel()
+
+	const (
+		read   = "alice|namespace:read|shop"
+		tokens = "alice|namespace:manage-principal-tokens|shop"
+	)
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
+
+	n := readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), "shop")
+	n.Type, n.ObjectID = notify.ServiceTokenExpiryWarning, "ns-shop-2"
+
+	for name, tc := range map[string]struct {
+		allow  map[string]bool
+		want   bool
+		denied string
+	}{
+		"both permissions": {map[string]bool{read: true, tokens: true}, true, ""},
+		"read only":        {map[string]bool{read: true}, false, "namespace:manage-principal-tokens"},
+		"tokens only":      {map[string]bool{tokens: true}, false, "namespace:read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var denials stubDenials
+
+			r := newCaseReader(&readerCase{
+				name: name, id: "", principals: stubPrincipals{p: alice, err: nil},
+				namespaces: stubNamespaces{ns: liveShop(), err: nil}, authz: stubAuthz{allow: tc.allow, err: nil},
+				denials: stubDenials{entries: nil, err: nil}, n: n, want: tc.want, wantErr: nil, wantActor: "",
+				wantReason: "",
+			}, &denials)
+
+			got, err := r.CanRead(t.Context(), "prn-alice", n)
+			if got != tc.want || err != nil {
+				t.Fatalf("CanRead = %t (%v), want %t", got, err, tc.want)
+			}
+
+			if !tc.want && (len(denials.entries) != 1 || denials.entries[0].Action != tc.denied) {
+				t.Fatalf("denial entries = %+v, want one with the action %s", denials.entries, tc.denied)
+			}
+		})
+	}
+}
+
 // TestCanReadDenialEntry is the denial-entry test of the reader: each row of
 // the hostile table that refuses writes one audit entry, with the actor and
 // the reason. Remove a deny call and this test fails on that row.
@@ -530,4 +582,331 @@ func TestCanReadUsesTheScopeID(t *testing.T) {
 	if len(denials.entries) != 1 || denials.entries[0].Reason != reasonScopeIDMismatch {
 		t.Fatalf("denial entries = %+v, want one entry with the reason %q", denials.entries, reasonScopeIDMismatch)
 	}
+}
+
+// reusedNameAuthz follows a grant by the stable ID of the unit, as the
+// authorizer does: it fills in an ID only when the object has none, and the
+// name of the event then gives the unit that has the name now.
+type reusedNameAuthz struct{ stubAuthz }
+
+func (a reusedNameAuthz) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action != identity.ActionUnitRead && action != identity.ActionJobRead {
+		return a.stubAuthz.Authorize(ctx, p, action, obj)
+	}
+
+	if obj.UnitID() == "" {
+		obj = obj.WithUnitID("ws-new")
+	}
+
+	if obj.UnitID() == "ws-new" {
+		return nil
+	}
+
+	return fmt.Errorf("%w: no grant on the unit %s", identity.ErrDenied, obj.UnitID())
+}
+
+// TestCanReadFollowsTheUnitOfTheEvent proves that a grant on a unit that got
+// the name of an older unit does not open the notifications of the older one,
+// and that a notification of a unit with no stable ID is refused.
+func TestCanReadFollowsTheUnitOfTheEvent(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
+
+	for unitID, want := range map[string]struct {
+		ok     bool
+		reason string
+	}{
+		"ws-new": {ok: true, reason: ""},
+		"ws-old": {ok: false, reason: reasonNoGrant},
+		"":       {ok: false, reason: reasonUnitNoID},
+	} {
+		t.Run("unit "+unitID, func(t *testing.T) {
+			t.Parallel()
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: reusedNameAuthz{stubAuthz{
+					allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil,
+				}},
+				denials: denials,
+			}
+			n := readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), "opentofu:shop/network")
+			n.ObjectID = unitID
+
+			ok, err := r.CanRead(t.Context(), "prn-alice", n)
+			if err != nil || ok != want.ok {
+				t.Fatalf("CanRead = %v, %v, want %v", ok, err, want.ok)
+			}
+
+			if want.reason != "" && (len(denials.entries) != 1 || denials.entries[0].Reason != want.reason) {
+				t.Fatalf("denial entries = %+v, want one with the reason %q", denials.entries, want.reason)
+			}
+		})
+	}
+}
+
+// TestCanReadJobNotification proves that the notification of a job needs
+// job:read on its unit in addition to unit:read, that a notification of the
+// unit itself does not, and that a job with no unit is refused. The refusal
+// names the action that the principal lacks.
+func TestCanReadJobNotification(t *testing.T) {
+	t.Parallel()
+
+	const network = "opentofu:shop/network"
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
+
+	for name, tc := range map[string]struct {
+		kind    notify.Type
+		object  string
+		actions []identity.Action
+		want    bool
+		denied  identity.Action
+	}{
+		"a job, with both actions": {
+			notify.JobFailed, network, []identity.Action{identity.ActionUnitRead, identity.ActionJobRead}, true, "",
+		},
+		"a job, with unit:read only": {
+			notify.JobAwaitingApproval, network, []identity.Action{identity.ActionUnitRead}, false, identity.ActionJobRead,
+		},
+		"a job, with job:read only": {
+			notify.JobFailed, network, []identity.Action{identity.ActionJobRead}, false, identity.ActionUnitRead,
+		},
+		"a job of a later version, with unit:read only": {
+			"job.paused", network, []identity.Action{identity.ActionUnitRead}, false, identity.ActionJobRead,
+		},
+		"the unit, with unit:read only": {
+			notify.LockHeldTooLong, network, []identity.Action{identity.ActionUnitRead}, true, "",
+		},
+		"a job with no unit": {
+			notify.JobFailed, "shop", []identity.Action{identity.ActionUnitRead, identity.ActionJobRead}, false, identity.ActionJobRead,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			allow := map[string]bool{"alice|namespace:read|shop": true}
+			for _, action := range tc.actions {
+				allow["alice|"+string(action)+"|"+tc.object] = true
+			}
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: stubAuthz{allow: allow, err: nil}, denials: denials,
+			}
+
+			n := readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), tc.object)
+			n.Type = tc.kind
+
+			got, err := r.CanRead(t.Context(), alice.ID, n)
+			if got != tc.want || err != nil {
+				t.Fatalf("CanRead = %t, %v, want %t", got, err, tc.want)
+			}
+
+			if tc.want {
+				return
+			}
+
+			if len(denials.entries) != 1 || denials.entries[0].Action != string(tc.denied) {
+				t.Fatalf("denial entries = %+v, want one with the action %s", denials.entries, tc.denied)
+			}
+		})
+	}
+}
+
+// jobReadAuthz allows each action except job:read. It allows job:read only on
+// the unit with the stable ID unitID, and it returns err for it when err is
+// set.
+type jobReadAuthz struct {
+	stubAuthz
+
+	unitID string
+	err    error
+}
+
+func (a jobReadAuthz) Authorize(
+	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	switch {
+	case action != identity.ActionJobRead:
+		return nil
+	case a.err != nil:
+		return a.err
+	case obj.UnitID() == a.unitID:
+		return nil
+	default:
+		return fmt.Errorf("%w: no grant on the unit %q", identity.ErrDenied, obj.UnitID())
+	}
+}
+
+// TestCanReadJobReadCheck reaches only the check of job:read, because each other
+// action is allowed. The check follows the stable ID of the unit, so a grant on
+// a new unit with the same name does not open the jobs of the old one. An
+// authorizer that cannot decide gives no access.
+func TestCanReadJobReadCheck(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
+
+	noStub := stubAuthz{allow: nil, err: nil}
+
+	for name, tc := range map[string]struct {
+		authz  jobReadAuthz
+		want   bool
+		err    error
+		reason string
+	}{
+		"a grant on the unit of the event": {jobReadAuthz{noStub, "u-1", nil}, true, nil, ""},
+		"a grant on a new unit with the name": {
+			jobReadAuthz{noStub, "u-2", nil}, false, nil, reasonNoGrant,
+		},
+		"an authorizer that cannot decide": {
+			jobReadAuthz{noStub, "u-1", errAuthzPort}, false, errAuthzPort, reasonAuthorizer,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: tc.authz, denials: denials,
+			}
+
+			got, err := r.CanRead(t.Context(), alice.ID,
+				readerNotification(notify.NewNamespaceScope("ns-shop-2", "shop"), "opentofu:shop/network"))
+			if got != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("CanRead = %t, %v, want %t, %v", got, err, tc.want, tc.err)
+			}
+
+			if tc.reason == "" {
+				return
+			}
+
+			if len(denials.entries) != 1 || denials.entries[0].Reason != tc.reason ||
+				denials.entries[0].Action != string(identity.ActionJobRead) {
+				t.Fatalf("denial entries = %+v, want one for %s with the reason %q",
+					denials.entries, identity.ActionJobRead, tc.reason)
+			}
+		})
+	}
+}
+
+// TestScopeRefusalAsksForBothScopeActions proves, with the real reader, that
+// the creator of a subscription needs the read action and the action to manage
+// notifications on the scope, and no action on a unit. The refusal names the
+// action that is missing.
+func TestScopeRefusalAsksForBothScopeActions(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
+
+	const (
+		read, manage          = "alice|namespace:read|shop", "alice|namespace:manage-notifications|shop"
+		observe, manageServer = "alice|server:observe|@server", "alice|server:manage-notifications|@server"
+	)
+
+	shop, server := notify.NewNamespaceScope("ns-shop-2", "shop"), notify.ServerScope()
+
+	for name, tc := range map[string]struct {
+		scope  notify.Scope
+		allow  map[string]bool
+		denied string
+	}{
+		"both actions on a namespace": {shop, map[string]bool{read: true, manage: true}, ""},
+		"no manage on a namespace":    {shop, map[string]bool{read: true}, notify.ActionManage},
+		"no read on a namespace":      {shop, map[string]bool{manage: true}, notify.ActionRead},
+		"both actions on the server":  {server, map[string]bool{observe: true, manageServer: true}, ""},
+		"no manage on the server":     {server, map[string]bool{observe: true}, notify.ActionManageServer},
+		"no observe on the server":    {server, map[string]bool{manageServer: true}, notify.ActionObserve},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			denials := &stubDenials{entries: nil, err: nil}
+			r := &notifyReader{
+				principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+				authz: stubAuthz{allow: tc.allow, err: nil}, denials: denials,
+			}
+
+			want := ""
+			if tc.denied != "" {
+				want = notify.ReasonCreatorAccess
+			}
+
+			got, err := r.ScopeRefusal(t.Context(), alice.ID, tc.scope)
+			if err != nil || got != want {
+				t.Fatalf("ScopeRefusal = %q, %v (denials %+v), want %q", got, err, denials.entries, want)
+			}
+
+			if tc.denied != "" && (len(denials.entries) != 1 || denials.entries[0].Action != tc.denied) {
+				t.Fatalf("denial entries = %+v, want one for %s", denials.entries, tc.denied)
+			}
+		})
+	}
+}
+
+// TestReaderNamesTheAllowlist proves that a refusal of an IP allowlist is a
+// refusal as before, and that the answer and the denial entry name the
+// allowlist and not a missing grant.
+func TestReaderNamesTheAllowlist(t *testing.T) {
+	t.Parallel()
+
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.Kind = "prn-alice", "alice", principal.KindPerson
+
+	// The real gate: its error also matches identity.ErrDenied, so the reader must
+	// look for the allowlist first.
+	gate, err := ipallow.NewGate(
+		allowAllAuthorizer{},
+		listedRules{Rules: nil},
+		func(context.Context) (bool, error) { return true, nil },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ipallow.NewGate: %v", err)
+	}
+
+	shop := notify.NewNamespaceScope("ns-shop-2", "shop")
+	denials := &stubDenials{entries: nil, err: nil}
+	r := &notifyReader{
+		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+		authz: gate, denials: denials,
+	}
+
+	ok, err := r.CanRead(t.Context(), alice.ID, readerNotification(shop, "opentofu:shop/network"))
+	if ok || err != nil {
+		t.Fatalf("CanRead = %t, %v, want a refusal and no error", ok, err)
+	}
+
+	got, err := r.ScopeRefusal(t.Context(), alice.ID, shop)
+	if err != nil || got != notify.ReasonCreatorAddress {
+		t.Fatalf("ScopeRefusal = %q, %v, want %q", got, err, notify.ReasonCreatorAddress)
+	}
+
+	if len(denials.entries) != 2 || denials.entries[0].Reason != reasonAddress ||
+		denials.entries[1].Reason != reasonAddress {
+		t.Fatalf("denial entries = %+v, want two with the reason %q", denials.entries, reasonAddress)
+	}
+}
+
+// listedRules is a store whose every namespace has a list with one address.
+type listedRules struct{ ipallow.Rules }
+
+func (listedRules) NamespaceList(context.Context, namespace.Name) (ipallow.List, error) {
+	list, err := ipallow.ParseList([]string{"192.0.2.1"})
+	if err != nil {
+		return list, fmt.Errorf("parse the list: %w", err)
+	}
+
+	return list, nil
 }

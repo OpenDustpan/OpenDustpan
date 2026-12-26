@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -5275,6 +5276,24 @@ func checkInventoryUnitByID(ctx context.Context, t *testing.T, env *e2e.Env, ref
 	}
 
 	readInventoryUnitByID(ctx, t, env, "no-such-unit", http.StatusNotFound)
+	checkInventoryDependents(ctx, t, env, unit)
+}
+
+func checkInventoryDependents(ctx context.Context, t *testing.T, env *e2e.Env, unit inventoryUnitDoc) {
+	t.Helper()
+	path := "/api/dustpan/v1/namespaces/" + unit.Namespace + "/units/" + unit.UnitID + "/dependents"
+	got, err := env.StatusWithHeader(ctx, "token "+env.TokenA(), http.MethodGet, path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Scope    string `json:"scope"`
+		Complete *bool  `json:"complete"`
+	}
+	if got.Status != http.StatusOK || json.Unmarshal([]byte(got.Body), &result) != nil ||
+		result.Scope != "declaredFollowers" || result.Complete == nil || *result.Complete {
+		t.Fatalf("GET dependents: status %d, want an incomplete list of declared followers", got.Status)
+	}
 }
 
 // checkInventoryUnlockedByID proves the inventory entry of ref holds no lock
@@ -9349,8 +9368,11 @@ type p1Snapshot struct {
 	history string
 }
 
-// p1Fixture carries one P1 import run: the server pair and the stack names.
+// p1Fixture carries one P1 import run: the server pair, the stack names, and
+// the exports of the source versions that the replay read, oldest first.
 type p1Fixture struct {
+	sourceExports []string
+
 	pair  *e2e.Pair
 	dev   string
 	other string
@@ -9378,6 +9400,8 @@ func runP1ImportOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		pair:  pair,
 		dev:   fmt.Sprintf("%s/%s/%s", e2e.Namespace, e2e.Project, stackName),
 		other: fmt.Sprintf("%s/%s/other", e2e.Namespace, e2e.Project),
+
+		sourceExports: nil,
 	}
 
 	before := fix.setupSource(ctx, t)
@@ -9526,6 +9550,8 @@ func (f *p1Fixture) replay(ctx context.Context, t *testing.T) {
 		t.Error("source versions share one export, want one version per secret")
 	}
 
+	f.sourceExports = exports
+
 	f.pair.UsePulumiBackend(ctx, t, dst, "use destination")
 
 	src.StepSavedLogin(ctx, t, step("init dev on destination", nil, "stack", "init", f.dev))
@@ -9575,7 +9601,7 @@ func (f *p1Fixture) checkDestination(ctx context.Context, t *testing.T, before p
 	)
 
 	normalizedSrc, srcSecrets := normalizeP1Export(t, before.export, src.URL, dst.URL)
-	normalizedDst, dstSecrets := normalizeP1Export(t, exported.Stdout, src.URL, dst.URL)
+	normalizedDst, dstSecrets := normalizeP1Export(t, dropP1ImportMarker(t, exported.Stdout), src.URL, dst.URL)
 
 	if normalizedSrc != normalizedDst {
 		t.Error("destination export differs from the source export except for the backend URL and secrets")
@@ -9613,17 +9639,8 @@ func (f *p1Fixture) secondRun(ctx context.Context, t *testing.T) {
 		step("history on destination before second run", p1HistoryIs("import"), "stack", "history", "--json"),
 	)
 
-	normalizedLatest, _ := normalizeP1Export(t, latest.Stdout, src.URL, dst.URL)
-	exports := make([]string, 0, 3)
-
-	for _, version := range []string{"1", "2", "3"} {
-		exported := src.StepSavedLogin(
-			ctx,
-			t,
-			step("replay version "+version+" from source", nil, "stack", "export", "--version", version),
-		)
-		exports = append(exports, exported.Stdout)
-	}
+	normalizedLatest, _ := normalizeP1Export(t, dropP1ImportMarker(t, latest.Stdout), src.URL, dst.URL)
+	exports := f.sourceExports // The login is on the destination now, so an export reads the destination.
 
 	// Resume from the newest source version the destination already holds:
 	// only newer versions still need an import. A run after a failure moves
@@ -9905,6 +9922,84 @@ func normalizeP1Export(t *testing.T, raw string, servers ...string) (string, []s
 	slices.Sort(ciphertexts)
 
 	return string(normalized), ciphertexts
+}
+
+// dropP1ImportMarker removes from the destination export raw the marker that a
+// newer Pulumi CLI adds to the metadata of a state that "stack import" sends. A
+// marker with another content stays, so that the compare shows it. The source
+// export does not go through this function: it never has the marker.
+func dropP1ImportMarker(t *testing.T, raw string) string {
+	t.Helper()
+
+	var doc any
+
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode stack export: %v", err)
+	}
+
+	metadata := p1Object(p1Object(doc, "deployment"), "metadata")
+	if reflect.DeepEqual(metadata["manual_edit"], map[string]any{"command": "pulumi stack import"}) {
+		delete(metadata, "manual_edit")
+	}
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("encode stack export: %v", err)
+	}
+
+	return string(out)
+}
+
+// p1Object returns the object under key of the object parent, or nil when
+// one of the two is not an object.
+func p1Object(parent any, key string) map[string]any {
+	object, ok := parent.(map[string]any)
+	if !ok {
+		return nil
+	}
+
+	child, ok := object[key].(map[string]any)
+	if !ok {
+		return nil
+	}
+
+	return child
+}
+
+// TestDropP1ImportMarker proves that only the exact marker of the CLI goes.
+func TestDropP1ImportMarker(t *testing.T) {
+	t.Parallel()
+
+	const marker = `{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import"}}}}`
+
+	for _, tt := range []struct{ name, in, want string }{
+		{"the marker of an import", marker, `{"deployment":{"metadata":{}}}`},
+		{
+			"another command",
+			`{"deployment":{"metadata":{"manual_edit":{"command":"other"}}}}`,
+			`{"deployment":{"metadata":{"manual_edit":{"command":"other"}}}}`,
+		},
+		{
+			"one field more",
+			`{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import","x":1}}}}`,
+			`{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import","x":1}}}}`,
+		},
+		{"another place", `{"manual_edit":{"command":"pulumi stack import"}}`, `{"manual_edit":{"command":"pulumi stack import"}}`},
+		{
+			"another field beside the marker",
+			`{"deployment":{"metadata":{"manual_edit":{"command":"pulumi stack import"},"version":1}}}`,
+			`{"deployment":{"metadata":{"version":1}}}`,
+		},
+		{"no deployment", `{"version":3}`, `{"version":3}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := dropP1ImportMarker(t, tt.in); got != tt.want {
+				t.Fatalf("export = %s, want %s", got, tt.want)
+			}
+		})
+	}
 }
 
 // redactP1Ciphertexts replaces every ciphertext string under doc with "*" and
@@ -11812,8 +11907,9 @@ func runBackupCheckOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		)
 	}
 
-	if out := broken.Stdout + broken.Stderr; !strings.Contains(out, blobKey) {
-		t.Fatalf("backup check output lacks the key %q:\n%s", blobKey, out)
+	if out := broken.Stdout + broken.Stderr; !strings.Contains(out, blobKey) ||
+		!strings.Contains(out, "run opendustpan backup to make a new backup") {
+		t.Fatalf("backup check output lacks the key %q or the command that helps:\n%s", blobKey, out)
 	}
 }
 

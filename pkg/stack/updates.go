@@ -48,6 +48,32 @@ const (
 	maxPageSize     = 100
 )
 
+// LeaseStore persists the changes that the holder of the lease of an update asks
+// for, and makes the check of the job that started the update.
+type LeaseStore interface {
+	// SaveLeasedUpdate works as SaveUpdate for a change that the holder of the
+	// lease of u asks for: a renewal or an end. For an update that a job
+	// started it makes the check of CheckJobClaim on the stored update in the
+	// same transaction, and returns ErrJobClaimEnded, and writes nothing, when
+	// the check fails.
+	SaveLeasedUpdate(ctx context.Context, u Update, fence namespace.Fence) error
+	// CheckJobClaim returns nil when the job u.JobID still has the claim
+	// u.JobClaim: the job is of the stack of u and its state allows a live job
+	// token, the operation of its current phase is the one of the claim and
+	// runs, and the claim has the same claim token and did not expire on the
+	// clock of the database. Else it returns ErrJobClaimEnded, also for a job
+	// that the store does not know. It returns nil for a u with no JobID.
+	CheckJobClaim(ctx context.Context, u Update) error
+	// SaveUpdateWithEntry works as SaveLeasedUpdate for the succeeded restore u, and
+	// appends the audit entry e of the restore in the same transaction. It
+	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
+	// validation, names another namespace than fence, or is not the entry of
+	// the restore u (CheckRestoreEntry) of the stack that the transaction
+	// resolves. Every error of SaveLeasedUpdate keeps its
+	// meaning.
+	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
+}
+
 // UpdateStore persists updates. Writes carry the namespace fence and fail with
 // namespace.ErrFenced if it is stale.
 type UpdateStore interface {
@@ -68,21 +94,30 @@ type UpdateStore interface {
 	// u.Mutates(), else the stack's current version. A mutating u fails with
 	// ErrUpdateConflict while another mutating update of the stack is running:
 	// a *UpdateConflictError that names the running update.
+	// While a manual lock covers the stack, on the stack, on its collection or
+	// on its namespace, a mutating u fails with an error that matches
+	// ErrUpdateConflict and manuallock.ErrLocked, and stores nothing. The store
+	// reads the lock in the transaction of the start. A job phase that started
+	// before the lock passes it: LockPassFrom gives the start of the phase.
 	// Any u fails with ErrConcurrentModification unless the store holds
 	// u.Revision-1. It keeps the CreatedBy and RestoredFrom of u.
+	//
+	// For a u with a JobID it reads the claim that the job has now, in the same
+	// transaction, and stores it as the JobClaim of u; it ignores the JobClaim
+	// that the caller gives. It returns ErrJobNotLive when the store does not
+	// know the job, when the job is of another stack, or when the job has no
+	// live claim (CheckJobClaim).
 	StartUpdate(ctx context.Context, u Update, fence namespace.Fence) (Update, error)
 	// SaveUpdate persists a transition of u if the store holds u.Revision-1,
 	// else returns ErrConcurrentModification. When a started mutating update
 	// ends, the stack's Version becomes u.Version in the same transaction.
 	// It keeps the CreatedBy and RestoredFrom of u.
+	//
+	// It does not check the job that started u, because the caller is not the
+	// holder of the lease: a person cancels an update whose job ended with it.
+	// A change that the holder of the lease asks for uses SaveLeasedUpdate.
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
-	// SaveUpdateWithEntry works as SaveUpdate for the succeeded restore u, and
-	// appends the audit entry e of the restore in the same transaction. It
-	// returns audit.ErrInvalidEntry, and writes nothing, if e fails
-	// validation, names another namespace than fence, or is not the entry of
-	// the restore u (CheckRestoreEntry) of the stack that the transaction
-	// resolves. Every error of SaveUpdate keeps its meaning.
-	SaveUpdateWithEntry(ctx context.Context, u Update, fence namespace.Fence, e audit.Entry) error
+	LeaseStore
 	// ActiveUpdate returns the stack's running update that Mutates, or ErrUpdateNotFound.
 	ActiveUpdate(ctx context.Context, ref Ref) (Update, error)
 	// ActiveUpdatesInNamespace returns the running updates that Mutate of
@@ -153,7 +188,10 @@ type CheckpointStore interface {
 	// PutCheckpoint saves cp as the state of update cp.Update, in the same
 	// transaction as checking that update cp.Update is still running under
 	// lease cp.Lease; otherwise it returns ErrWrongUpdateState, so a write
-	// authorized before a cancel cannot land after it. It returns
+	// authorized before a cancel cannot land after it. For an update that a job
+	// started it also makes the check of UpdateStore.CheckJobClaim on the stored
+	// update in that transaction, and returns ErrJobClaimEnded when the check
+	// fails. It returns
 	// ErrWrongUpdateState when the update is a preview or a dry run, which
 	// never saves state. For cp.Sequence > 0 the same transaction decides
 	// which write wins: if the update's last checkpoint has the same sequence
@@ -220,7 +258,9 @@ type CheckpointStore interface {
 type EventStore interface {
 	// AppendEvents stores the batch's events, in the same transaction as
 	// checking that the update is still running under batch.Lease; otherwise
-	// it returns ErrWrongUpdateState. An event whose sequence is already stored
+	// it returns ErrWrongUpdateState. For an update that a job started it also
+	// makes the check of UpdateStore.CheckJobClaim on the stored update in that
+	// transaction, and returns ErrJobClaimEnded when the check fails. An event whose sequence is already stored
 	// for the update is skipped, so retries are harmless.
 	AppendEvents(ctx context.Context, batch EventBatch, fence namespace.Fence) error
 	// ListEvents returns up to limit events with Sequence greater than after,
@@ -321,6 +361,9 @@ type ManualLocks interface {
 	// unit has no inventory entry, so CoveringFor cannot find the lock of its
 	// namespace.
 	NamespaceLock(ctx context.Context, ns namespace.Name) (manuallock.Lock, error)
+	// PhaseStart returns when the current phase of the job jobID on the unit
+	// started, or the zero time, which passes no lock, when it cannot tell.
+	PhaseStart(ctx context.Context, unit manuallock.Unit, jobID string) time.Time
 }
 
 // Updates implements the update cycle of the Pulumi CLI: create and start an
@@ -492,8 +535,10 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		Revision:       1,
 		// Sizes come from the checkpoint rows on read.
 		CreatedBy: plan.CreatedBy,
-		// The job whose token starts the update comes later, with the start.
-		JobID: "",
+		// The job whose token starts the update and its claim come later, with
+		// the start.
+		JobID:    "",
+		JobClaim: JobClaim{Operation: "", Token: 0, Fence: 0},
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
 		GitHead: plan.GitHead,
@@ -614,13 +659,14 @@ func (s *Updates) StartBy(
 
 	now := s.clock()
 
-	// The manual lock check and the start of the update below run in separate
-	// transactions. A manual lock that commits between them is missed by this
-	// one request, the same as a job phase that started before the lock. The
-	// update that started keeps running, and the next start meets the lock.
+	// Defense in depth: the store refuses the start under a manual lock in the
+	// transaction of the start, and sees a lock that commits after this check.
+	// This check stays so that the refusal does not rely on the store.
+	pass := time.Time{}
+
 	if u.Mutates() {
-		if lockErr := s.checkManualLock(ctx, ref, by.JobID); lockErr != nil {
-			return Started{}, lockErr
+		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
+			return Started{}, err
 		}
 	}
 
@@ -646,7 +692,9 @@ func (s *Updates) StartBy(
 	u.JobID = by.JobID
 	u.CLIVersion = by.CLIVersion
 
-	u, err = s.updates.StartUpdate(ctx, u, fence)
+	// The pass always comes from this service: it replaces a pass that the
+	// caller put in the context.
+	u, err = s.updates.StartUpdate(WithLockPass(ctx, pass), u, fence)
 	if err != nil {
 		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, err)
 	}
@@ -1319,10 +1367,12 @@ func (s *Updates) updateItem(ctx context.Context, ref Ref, id UpdateID) (secret.
 }
 
 // leaseGet reads one update for a lease request. A token-started update must
-// still pass the access token check. The lease token tok is checked against
+// still pass the access token check, and the job that started an update must
+// still have the claim that it had at the start. The lease token tok is checked against
 // the digest of the update first: the access token check can revoke a service
 // token and writes an audit entry, so only a caller that holds the lease may
-// start it, and a caller with a wrong lease learns nothing of the maker.
+// start it, and a caller with a wrong lease learns nothing of the maker or of
+// the job.
 //
 // Defense in depth: the callers check tok again, with the expiry and the
 // status, after this read. Those checks stay so that a new caller of
@@ -1335,7 +1385,7 @@ func (s *Updates) leaseGet(ctx context.Context, ref Ref, id UpdateID, tok token.
 		return Update{}, err
 	}
 
-	if u.TokenID == "" {
+	if u.TokenID == "" && u.JobID == "" {
 		return u, nil
 	}
 
@@ -1343,15 +1393,37 @@ func (s *Updates) leaseGet(ctx context.Context, ref Ref, id UpdateID, tok token.
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
 	}
 
-	if s.tokens == nil {
-		return Update{}, fmt.Errorf("%w: update %s", ErrAccessTokenUnchecked, id)
+	if err := s.checkStartToken(ctx, u); err != nil {
+		return Update{}, err
 	}
 
-	if err := s.tokens.CheckActive(ctx, u.TokenID); err != nil {
-		return Update{}, fmt.Errorf("access token of update %s: %w", id, err)
+	// Defense in depth: the store checks the claim again in the transaction of
+	// each write that a lease holder makes. This check stays so that a request
+	// of a job that ended writes no blob, and it does not rely on the store
+	// transaction.
+	if err := s.updates.CheckJobClaim(ctx, u); err != nil {
+		return Update{}, fmt.Errorf("job of update %s of %s: %w", id, ref, err)
 	}
 
 	return u, nil
+}
+
+// checkStartToken checks the access token that started u. An update that no
+// access token started passes.
+func (s *Updates) checkStartToken(ctx context.Context, u Update) error {
+	if u.TokenID == "" {
+		return nil
+	}
+
+	if s.tokens == nil {
+		return fmt.Errorf("%w: update %s", ErrAccessTokenUnchecked, u.ID)
+	}
+
+	if err := s.tokens.CheckActive(ctx, u.TokenID); err != nil {
+		return fmt.Errorf("access token of update %s: %w", u.ID, err)
+	}
+
+	return nil
 }
 
 // storeNewCheckpoint writes the blob of save under the key of its attempt,
@@ -1906,19 +1978,19 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 type transitionOp struct {
 	read   func(context.Context, Ref, UpdateID) (Update, error)
 	change func(Update, time.Time) (Update, error)
-	// entry, when set, builds the audit entry that the save of the changed
-	// update appends in its transaction.
-	entry func(Update) audit.Entry
+	// save writes the changed update. A lease request saves with
+	// SaveLeasedUpdate, and a cancel, which needs no lease, with SaveUpdate.
+	save func(context.Context, Update, namespace.Fence) error
 }
 
 func (s *Updates) transition(
 	ctx context.Context, ref Ref, id UpdateID, change func(Update, time.Time) (Update, error),
 ) (Update, error) {
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, entry: nil})
+	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, save: s.updates.SaveUpdate})
 }
 
 // leaseTransition is transition for a lease request: the update it changes
-// must still pass the access token check of leaseGet.
+// must still pass the access token check and the job check of leaseGet.
 func (s *Updates) leaseTransition(
 	ctx context.Context, ref Ref, id UpdateID, tok token.Token, change func(Update, time.Time) (Update, error),
 ) (Update, error) {
@@ -1926,7 +1998,9 @@ func (s *Updates) leaseTransition(
 		return s.leaseGet(ctx, ref, id, tok)
 	}
 
-	return s.transitionFrom(ctx, ref, id, transitionOp{read: read, change: change, entry: nil})
+	return s.transitionFrom(ctx, ref, id, transitionOp{
+		read: read, change: change, save: s.updates.SaveLeasedUpdate,
+	})
 }
 
 func (s *Updates) transitionFrom(ctx context.Context, ref Ref, id UpdateID, op transitionOp) (Update, error) {
@@ -1963,23 +2037,11 @@ func (s *Updates) applyOnce(
 		return u, nil
 	}
 
-	if err := s.saveTransition(ctx, u, fence, op.entry); err != nil {
+	if err := op.save(ctx, u, fence); err != nil {
 		return Update{}, fmt.Errorf("save update %s of %s: %w", id, ref, err)
 	}
 
 	return u, nil
-}
-
-// saveTransition saves the changed update u, with the audit entry that entry
-// builds when entry is set.
-func (s *Updates) saveTransition(
-	ctx context.Context, u Update, fence namespace.Fence, entry func(Update) audit.Entry,
-) error {
-	if entry == nil {
-		return s.updates.SaveUpdate(ctx, u, fence)
-	}
-
-	return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
 }
 
 // authorized loads a running update and checks tok against its lease.
@@ -2218,7 +2280,11 @@ func (s *Updates) completeAudited(
 		change: func(u Update, now time.Time) (Update, error) {
 			return u.complete(tok, now, StatusSucceeded)
 		},
-		entry: entry,
+		// The holder of the lease of the restore makes this save, so the store
+		// checks the job as SaveLeasedUpdate does.
+		save: func(ctx context.Context, u Update, fence namespace.Fence) error {
+			return s.updates.SaveUpdateWithEntry(ctx, u, fence, entry(u))
+		},
 	})
 }
 
@@ -2243,17 +2309,39 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 // checkManualLock refuses the start of a mutating update on the stack ref while
 // a manual lock covers it. The error matches ErrUpdateConflict and
 // manuallock.ErrLocked, and names the holder and the reason of the manual lock.
-func (s *Updates) checkManualLock(ctx context.Context, ref Ref, jobID string) error {
+// It returns the start of the phase of the job jobID for the check of the
+// store, or the zero time, which passes no lock, when there is no job.
+func (s *Updates) checkManualLock(ctx context.Context, ref Ref, jobID string) (time.Time, error) {
 	if s.manual == nil {
-		return nil
+		return time.Time{}, nil
 	}
 
 	st, err := s.stacks.GetStack(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("read stack %s: %w", ref, err)
+		return time.Time{}, fmt.Errorf("read stack %s: %w", ref, err)
 	}
 
-	return refuseManualLock(ctx, s.manual, st, jobID)
+	if err := refuseManualLock(ctx, s.manual, st, jobID); err != nil {
+		return time.Time{}, err
+	}
+
+	if jobID == "" {
+		return time.Time{}, nil
+	}
+
+	return s.manual.PhaseStart(ctx, lockUnitOf(st), jobID), nil
+}
+
+// lockUnitOf returns the stack st as the manual locks name it.
+func lockUnitOf(st Stack) manuallock.Unit {
+	return manuallock.Unit{
+		Ref: collection.UnitRef{
+			Namespace: st.Ref.Namespace, Tool: InventoryTool,
+			Name: st.Ref.Project.String() + "/" + st.Ref.Stack.String(),
+		},
+		NamespaceID: st.NamespaceID,
+		UnitID:      st.ID.String(),
+	}
 }
 
 // refuseManualLock returns an error that matches ErrUpdateConflict and
@@ -2265,14 +2353,7 @@ func refuseManualLock(ctx context.Context, locks ManualLocks, st Stack, jobID st
 		return nil
 	}
 
-	unit := manuallock.Unit{
-		Ref: collection.UnitRef{
-			Namespace: st.Ref.Namespace, Tool: InventoryTool,
-			Name: st.Ref.Project.String() + "/" + st.Ref.Stack.String(),
-		},
-		NamespaceID: st.NamespaceID,
-		UnitID:      st.ID.String(),
-	}
+	unit := lockUnitOf(st)
 
 	l, err := locks.CoveringFor(ctx, unit, jobID)
 	if errors.Is(err, manuallock.ErrNotLocked) {

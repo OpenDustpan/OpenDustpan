@@ -290,6 +290,12 @@ func withReachSettingPort(authz *access.Authorizer, settings access.Settings) *a
 func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	t.Helper()
 
+	return newAccessFixtureStore(t, parts, func(s access.Store) access.Store { return s })
+}
+
+func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(access.Store) access.Store) accessFixture {
+	t.Helper()
+
 	path := filepath.Join(t.TempDir(), "dustpan.db")
 	st := openServerTemplateStore(t, path)
 
@@ -322,7 +328,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	authz = withReachSettingPort(authz, parts.ports.authzSettings).WithProfiles(stubProfiles{})
 
 	grants, err := access.NewService(access.ServiceConfig{
-		Store:      readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke},
+		Store:      wrap(readFailStore{Store: st, err: parts.getGrantErr, afterRevoke: parts.afterRevoke}),
 		Directory:  st,
 		Namespaces: st,
 		Authorizer: authz,
@@ -365,7 +371,8 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		})
 	}
 
-	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod)
+	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
+		WithGroupTrust(grants, noFreshStepGuard(t))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
@@ -428,6 +435,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,

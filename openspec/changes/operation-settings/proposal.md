@@ -19,8 +19,9 @@ custom image that the platform team allows.
 2. **API.** She wants to select the repository with
    `PUT /api/dustpan/v1/namespaces/acme/units/{unit_id}/settings`. The current
    PUT requires read access and `unit:manage` (`internal/api/settings/routes.go`).
-   The proposed refusal for a reader without permission is 403 with an
-   audit entry. The actions for the new controls remain open (finding 4).
+   The refusal for a reader without permission is 403 with an audit entry. The
+   source and the pinned branch also need `unit:define-steps`. The refusal names
+   the missing action. The preview mode needs only `unit:manage` (ADR 438).
 3. **CLI.** She checks that the pool exists with
    `opendustpan runner pools list --namespace acme`. A pool that the platform
    limits do not allow gives an error that names the pool and this command.
@@ -70,63 +71,43 @@ for a refusal. Keep secret values out of the result.
   (owner, 15 December 2026): "A proposed revision can change only the image,
   the commands of the operation kind and the timeouts. The pool, the
   identity, the network access and the credential references come only from
-  the trusted source, in every mode." Changed by: none.
+  the trusted source, in every mode." Changed by: ADR 438 changes decision 3
+  and extends decision 2. Current rule: this ADR, with ADR 438.
 - ADR 411 decisions 2 and 4 (owner): "The server reads a rule file only from
   the protected branch, through the forge connection." "One source for each
-  unit". Changed by: ADR 417 extends decision 4; ADR 418 extends decision 2.
-  Current rule: this ADR, with ADR 417, 418.
+  unit". Changed by: ADR 417 extends decision 4; ADR 418 extends decision 2;
+  ADR 438 changes decision 2. Current rule: this ADR, with ADR 417, 418, 438.
   The [owner addendum](https://github.com/OpenDustpan/OpenDustpan/issues/4843#issuecomment-7871835776)
   changes the protected-branch restriction of decision 2 for execution
   settings in previews. After the correction, decision 2 still applies to
-  repository rules. The owner requested an ADR when the work is built.
-  ADR 417 decision 3 says "Read trusted repository settings at a protected
-  revision through the forge." The 21 December decision changes this rule
-  for pinned execution settings. Record that change in an ADR at implementation.
+  repository rules. ADR 438 records this change
+  and the change to ADR 417 decision 3.
+- ADR 101 decision 8 and ADR 103 decision 8: a change of the custom steps of a
+  unit needs `unit:define-steps`. ADR 438 changes ADR 101 decision 8: the
+  commands can also come from the settings file or from a selected profile. This change asks for the same action for each
+  choice that decides which commands run.
 - ADR 418 (owner), current rule "this ADR". Decision 1: "Trusted (default)
   uses the trusted settings." Decision 6: "Automatic mode never applies to a
   fork, or to an author without a stored grant on the unit." Decision 3:
   "Include target, directory, commands, image digest, pool and identity."
-  Changed by: none. The resolved value of this change is the input of that
+  Changed by: ADR 438 extends decision 5. The resolved value of this change is the input of that
   digest.
 
 ## Open questions
 
-The owner decides the file path, format and execution fields of a profile.
-One file under `.opendustpan/` in the profile document format remains a
-proposal. The lead must check the final contract and the disposition of
-each finding before closing task 0.1.
+none
 
-The [independent review by Claude Code](https://github.com/OpenDustpan/OpenDustpan/pull/5486#issuecomment-7900998065)
-covers the decisions at `e3594222`. The numbers below match that review.
-The owner decides questions 2 through 7.
+The owner answered questions 1 to 7 of the
+[independent review](https://github.com/OpenDustpan/OpenDustpan/pull/5486#issuecomment-7900998065)
+on 21 December 2026. ADR 438 records the answers. The lead answered question 8.
 
-1. **Pinned branch (answered).** The [21 December decision](#what-changes)
-   makes protection optional for the settings pin. Task 0.2 remains open.
-2. **Ambient credentials (blocking).** [Operation-job, item 6](../operation-job/proposal.md#risks)
-   assigns this risk here. Which steps may use the service account's cloud
-   identity, and how must other steps, including hooks, be isolated from
-   tokens that the cluster adds (ADR 434)?
-3. **Move command.** What exact command moves stored steps into a profile?
-4. **Authority.** Which action controls each selector, the branch pin, the
-   setting "require a protected branch" and the preview mode? ADR 417
-   decision 2 reserves selectors for administrators.
-   ADR 418 decision 5 requires a named unit action for the mode. Does the
-   rules selector need more than `unit:manage` because changing it can
-   change who writes the gate rules?
-5. **Move target.** Which profile receives the steps if the unit has no
-   profile or selects a file? How will command output warn that the steps
-   run only when that profile is selected? A move alone could stop the
-   steps from running even when the next start succeeds.
-6. **Profile size.** Does 64 KiB cover a stored profile? Which bytes count,
-   the whole profile or its execution settings? Must the profile write
-   refuse excess bytes so that every subsequent start does not fail?
-7. **Branch movement.** If the branch moves after the plan, does apply use
-   the plan SHA or read the branch again? How should each job record its
-   settings commit SHA and the API show a change? ADR 411 already requires
-   the rule source in each decision record (profile revision or file path
-   and commit SHA).
-8. **Related changes.** The [lifecycle draft](https://github.com/OpenDustpan/OpenDustpan/pull/5485)
-   puts cancel grace on the pool, outside proposed timeouts under ADR 417
-   decision 4. [Preview question 1](../operation-preview/proposal.md#open-questions)
-   still lists existing custom steps. The lead decides how to reconcile
-   that text in a separate follow-up with the start refusal above.
+| Question | Answer |
+| --- | --- |
+| 1. Pinned branch | Protection is optional and off by default (ADR 438 decision 3). |
+| 2. Ambient credentials | The cloud identity of the pod reaches each step, also a hook. The guide says so (ADR 438 decision 8). |
+| 3 and 5. Move command and its target | The command names its target profile. It gives a warning when the unit does not select that profile (ADR 438 decision 7). |
+| 4. Authority | `unit:manage` and `unit:define-steps` for the execution source and the pinned branch, `unit:manage` for the preview mode, and `namespace:manage-gates` for the source of the rules (ADR 438 decision 6). |
+| 6. Size | 64 KiB for the execution block only, also checked at the write of the profile (ADR 438 decision 2). |
+| 7. Branch movement | An apply uses the commit SHA of its plan (ADR 438 decision 5). |
+| 8. Related changes | The grace of a cancel is a setting of the runner pool (ADR 439 decision 9). |
+

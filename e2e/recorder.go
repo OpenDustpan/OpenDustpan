@@ -131,7 +131,7 @@ func (r *Recorder) Middleware(next http.Handler) http.Handler {
 
 		note := &backendNote{name: ""}
 		req = req.WithContext(context.WithValue(req.Context(), backendKey{}, note))
-		in := &capture{inner: req.Body, kept: nil, n: 0}
+		in := &capture{inner: req.Body, kept: nil, n: 0, mu: sync.Mutex{}}
 		req.Body = in
 		out := &captureWriter{ResponseWriter: w, kept: nil, n: 0, status: http.StatusOK}
 
@@ -167,6 +167,8 @@ func (r *Recorder) RedactSteps(steps ...string) {
 
 // record appends one finished request to the log.
 func (r *Recorder) record(seq int, step string, req *http.Request, in *capture, out *captureWriter) {
+	requestBody, requestBytes := in.snapshot()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -181,13 +183,13 @@ func (r *Recorder) record(seq int, step string, req *http.Request, in *capture, 
 		At:              time.Now(),
 		Accept:          req.Header.Get("Accept"),
 		ContentType:     req.Header.Get("Content-Type"),
-		RequestBody:     string(in.kept),
+		RequestBody:     requestBody,
 		ResponseBody:    string(out.kept),
 		ResponseHeaders: headerNames(out.Header()),
 		ResponseCut:     out.n > int64(len(out.kept)),
 		Seq:             seq,
 		Status:          out.status,
-		RequestBytes:    in.n,
+		RequestBytes:    requestBytes,
 		ResponseBytes:   out.n,
 	})
 }
@@ -202,15 +204,23 @@ func (r *Recorder) arrive() (int, string, func(*http.Request)) {
 	return r.arrived, r.step, r.before
 }
 
-// capture wraps a request body and remembers its first bytes.
+// capture wraps a request body and remembers its first bytes. The transport
+// of the proxy reads the body in its own goroutine, and it can still read when
+// the server has answered and the recorder logs the request. The lock guards
+// kept and n for that case. Read does not hold it while it waits for the body.
 type capture struct {
 	inner io.ReadCloser
 	kept  []byte
 	n     int64
+	mu    sync.Mutex
 }
 
 func (c *capture) Read(p []byte) (int, error) {
 	n, err := c.inner.Read(p)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.n += int64(n)
 	c.kept = keep(c.kept, p[:n])
 
@@ -219,6 +229,14 @@ func (c *capture) Read(p []byte) (int, error) {
 
 func (c *capture) Close() error {
 	return c.inner.Close() //nolint:wrapcheck // Transparent wrapper.
+}
+
+// snapshot returns the first bytes and the count of the bytes read so far.
+func (c *capture) snapshot() (string, int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return string(c.kept), c.n
 }
 
 // captureWriter wraps a ResponseWriter and remembers the status and first bytes.

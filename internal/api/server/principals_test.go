@@ -322,6 +322,7 @@ func (options principalHandlerOptions) withPolicy(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1678,6 +1679,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 	svc := newTestPrincipals(t)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1782,6 +1784,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 	records := []tempadmin.TempAdmin{}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -1897,14 +1900,14 @@ func (allowAllReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ 
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 
+func (allowAllReach) GroupTrustCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
 // refuseInWriteReach is a principal.GroupReach whose check before the write
 // allows and whose check in the write transaction refuses: the reach changed
 // between the two checks.
-type refuseInWriteReach struct{}
-
-func (refuseInWriteReach) CheckGroupReach(context.Context, identity.Principal, string) error {
-	return nil
-}
+type refuseInWriteReach struct{ allowAllReach }
 
 func (refuseInWriteReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error {
@@ -1922,7 +1925,7 @@ func TestMemberAddRefusedInWriteWritesFailureEntry(t *testing.T) {
 	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
 
 	svc, err := principal.NewService(principal.Config{
-		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{},
+		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{allowAllReach{}},
 		Namespaces: nil, Tokens: nil, Now: nil, NewID: nil,
 	})
 	if err != nil {

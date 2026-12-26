@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
@@ -108,10 +109,6 @@ func (n memNamespaces) GetNamespace(_ context.Context, name namespace.Name) (nam
 	return ns, nil
 }
 
-func (memNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (memNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
 
 func (memNamespaces) Ping(context.Context) error { return nil }
@@ -122,6 +119,11 @@ var errAppend = errors.New("audit store is down")
 // stubEvaluator refuses every expression. Tests of Open use the real
 // Evaluator of internal/expr instead.
 type stubEvaluator struct{}
+
+// Reads finds the reads as the server does, because a save uses it too.
+func (stubEvaluator) Reads(source string) ([][]string, error) {
+	return new(expr.Evaluator).Reads(source)
+}
 
 func (stubEvaluator) Eval(
 	_ context.Context, _ string, _ map[string]any,

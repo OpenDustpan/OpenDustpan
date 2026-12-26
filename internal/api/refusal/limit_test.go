@@ -753,7 +753,9 @@ func TestChannelOfTheRequest(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody)
 			if tc.session {
-				req = req.WithContext(sessionauth.WithSession(req.Context()))
+				req = req.WithContext(
+					sessionauth.WithSession(req.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+				)
 			}
 
 			if tc.header != "" {
@@ -817,5 +819,25 @@ func TestUnknownPrincipalKindIsRecordedAsNoKind(t *testing.T) {
 				t.Fatalf("the denied entry is not valid: %v", err)
 			}
 		})
+	}
+}
+
+// TestDeniedProfileOpenHasTheKindAccess checks that a refused open or read of
+// a session has the audit kind of the opens that the server allowed, so a
+// search for the kind finds both.
+func TestDeniedProfileOpenHasTheKindAccess(t *testing.T) {
+	t.Parallel()
+
+	store, failures := newFakeStore(nil), 0
+	rec := newRecorder(t, store, nil, &failures)
+	obj := identity.NamespaceObject("team")
+
+	err := rec.Authorize(t.Context(), request(t, "/api/x"), person("bo@example.com"), identity.ActionProfileOpen, obj)
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("Authorize answers %v, want %v", err, identity.ErrDenied)
+	}
+
+	if len(store.entries) != 1 || store.entries[0].Kind != audit.KindAccess {
+		t.Fatalf("entries = %+v, want one of the kind access", store.entries)
 	}
 }

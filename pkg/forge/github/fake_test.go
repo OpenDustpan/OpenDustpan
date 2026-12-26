@@ -187,6 +187,10 @@ func (f *fake) ForkReview(context.Context, string, string) (string, error) {
 	return "", errNotImplemented
 }
 
+func (f *fake) PersonReview(context.Context, string, string) (string, error) {
+	return "", errNotImplemented
+}
+
 func (f *fake) SetMergeState(context.Context, string, string) error { return errNotImplemented }
 
 func (f *fake) Comments(context.Context, string) ([]forge.Comment, error) {

@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"net/http"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -114,7 +113,8 @@ func TestListTokensSkipsAStoredTokenOfAnUnknownKind(t *testing.T) {
 		t.Fatalf("list = %+v, want only the token good", doc.Tokens)
 	}
 
-	if strings.Contains(doc.Tokens[0].ID, "bad") {
+	// The ID of the good token is random, so it can contain any short text.
+	if doc.Tokens[0].ID == "tok-bad-kind" {
 		t.Error("list shows the token of an unknown kind")
 	}
 }

@@ -16,18 +16,22 @@ tool step. So today:
   starts, with the reason `this launcher release cannot deliver the
   credentials of profile "<name>"`. The server does not send the files of a
   profile yet.
-- The real OpenTofu CLI does not call the helper until a later change writes
-  its configuration file.
+- A tool step of an OpenTofu job gets the configuration file that names the
+  helper, so OpenTofu asks the launcher for the token.
+- A tool step of a Pulumi job gets a Pulumi home directory with the job token in
+  its credentials file, and the URL of the server.
 
 ## What a tool step gets
 
-A step of the role `tool` gets two things in its
+A step of the role `tool` gets these things in its
 own step directory. The directory is on the memory volume, has mode 0700 and
 belongs to the step user:
 
 | Path | What it is |
 | --- | --- |
 | `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
+| `<step directory>/tofu.tfrc` | The OpenTofu CLI configuration, mode 0600, for an OpenTofu job only. `TF_CLI_CONFIG_FILE` names it. It holds no token. |
+| `<step directory>/pulumi-home` | The Pulumi home directory, mode 0700, for a Pulumi job only. `PULUMI_HOME` names it. Its file `credentials.json`, mode 0600, holds the job token. |
 | `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
 
 For each file, the launcher sets one variable to the path of the file. For
@@ -91,8 +95,53 @@ Two entries cannot name the same variable. `--secrets-dir` cannot hold a `:`,
 because `:` separates the paths of `KUBECONFIG`. The launcher refuses a file
 that breaks a limit before the step starts.
 
+## Cloud credentials of the host
+
+A tool can look for cloud credentials on the machine that runs the launcher. The
+launcher stops two of these sources. You must close the others.
+
+| Source | What happens |
+| --- | --- |
+| Environment variables of the launcher | A step never gets them. |
+| Files in the home directory of the host user, for example `~/.aws` or `~/.config/gcloud` | `HOME` of a step is a new directory, so a tool does not look there. The launcher does not stop a step that names the path itself. |
+| Other files that the step user can read | The launcher does not stop them. |
+| The metadata service of the cloud, for example `169.254.169.254` | The launcher does not stop it. A tool with no credentials of its own can get the role of the machine from it. |
+
+To close the other sources:
+
+- Give the machine or the node no cloud role that a step must not have.
+- Block the metadata service for the step user or for the pod. With Kubernetes,
+  use an egress rule of a `NetworkPolicy`, and check that the network plugin of
+  the cluster applies it to this address. On EC2, block also `fd00:ec2::254` if
+  its IPv6 endpoint is on. If nothing on the machine needs the service, turn it
+  off.
+- Run the steps as a separate step user, and let this user read no credential
+  file. Only a Firecracker or a gVisor coordinator can set a step user. See
+  [Run the steps of a phase as a separate user](runner-step-user.md). With
+  Kubernetes or the `process` sandbox, keep each credential file out of the pod
+  or off the machine.
+
+Do this also when a profile gives credentials to the unit. A command in a step
+can ask the metadata service itself.
+
+To check the result on an EC2 machine, run this command by hand as the user of
+the steps, or in the pod. It must print `000`, which means that no answer came. `curl` then
+ends with an error:
+
+```sh
+curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}\n' \
+  --request PUT --header 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+  http://169.254.169.254/latest/api/token
+```
+
 ## What to know before you use it
 
+- A hook step runs as the same user as a tool step, with the same `HOME` and the
+  same checkout. The launcher gives it no credential, but its commands can change
+  what the next tool step runs: the code in the checkout, a provider in
+  `.terraform.d/plugins`, a plugin in `.pulumi/plugins`, or a git hook that
+  `.gitconfig` names. That code runs in the tool step and can read its
+  credentials. So run only commands that you trust in a hook step.
 - The mask is the whole content of a file. A part of the file, for example
   a field that `jq` prints alone, is not masked in the step log.
 - `profile:write` gives the right to run code in the tool steps of the
@@ -109,4 +158,9 @@ that breaks a limit before the step starts.
 | 400 on a profile save, message names `exports.files` | A file name, a variable or a content is not valid. | Fix the named key. Save again. |
 | `credential file is not valid` | The launcher refused a file name, a limit or a path. | Read the launcher log of the step. Fix the profile. |
 | `credential variable is not valid` | The variable is not on the list. | Use a name from the table. |
+| `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
+| `the step user cannot run the launcher binary as the credentials helper` | The step user cannot reach the launcher binary at its path. | Give each directory of the path the search permission. |
+| `the step user can replace the launcher binary` | The step user owns or can write the binary or a directory of its path. | Give the binary and its directories to another user, with no write permission for the step user. |
+| `a tool step of Pulumi cannot set PULUMI_CREDENTIALS_PATH` | The CLI would read another credentials file. | Remove the variable from the step. |
+| `a tool step of OpenTofu cannot set XDG_DATA_HOME` | OpenTofu would look for its helper in that directory too. | Remove the variable from the step. |
 | `helper peer is not the step user` | A user other than the step user connected to the socket. | Read the entry `runner.helper.denied` in the audit log. |

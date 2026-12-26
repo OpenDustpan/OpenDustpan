@@ -85,7 +85,7 @@ When an instance gets SIGTERM, it does these steps:
 1. It answers 503 on `/health/ready` at once, with the failed check `draining`.
 2. A `worker` component gives back its claims, so another worker takes the work with no wait for the lease.
 3. It serves other requests for a drain of 10 seconds. The drain has a fixed length and no flag.
-4. It closes the listener and waits up to 30 seconds for the requests in flight.
+4. It closes the listener and waits up to 30 seconds for the requests in flight. Runners that wait for work get 204 at once and poll another instance.
 
 Give the instance at least 50 seconds between SIGTERM and SIGKILL.
 The Helm chart gives the pod 60 seconds, after a `preStop` wait of 15 seconds.
@@ -157,7 +157,9 @@ Keep the object store available.
 
 These limits count in the database, so they hold for the whole installation, not for one instance:
 
-- The sign-in failure budget.
+- The sign-in failure budget. An instance applies a spent budget after the next failed sign-in that it gets from that address.
+- The lockouts by user name.
+- The limits of open jobs of a stack or workspace, and of a namespace.
 - The limit of pending state versions of a workspace.
 - The limits of the test of a notification destination.
 
@@ -188,9 +190,10 @@ A restore puts the installation in maintenance mode, and each instance refuses w
 
 On PostgreSQL, a snapshot read such as a backup can hold the lock that a restore needs to swap schemas.
 Each lock attempt waits at most 100 ms. The worker pauses between attempts so that new snapshot reads can start.
+The restore holds no lock during a pause. So an instance can start, and the writes that maintenance mode allows continue, for example the revocation of a grant.
 After 500 ms of total wait, including the pauses, the worker logs one warning.
-It continues to try without another warning for the same claim.
-If another worker claims the restore, its wait starts at zero.
+It continues to try without another warning for the same swap.
+If the swap rolls back and starts again, or if another worker claims the restore, the wait starts at zero.
 
 See [Back up, restore and upgrade](backup-restore-upgrade.md).
 

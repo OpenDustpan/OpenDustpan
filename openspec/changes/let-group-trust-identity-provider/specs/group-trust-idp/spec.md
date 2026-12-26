@@ -2,7 +2,7 @@
 
 ### Requirement: Group trust flag
 
-When a caller with a fresh authentication and a reach that covers the reach of the group sets trust, the server SHALL mark the group as trusted with setter and time.
+When a caller with `server:manage-sign-in` and a reach that covers the reach of the group sets trust, the server SHALL mark the group as trusted with setter and time. While the setting `freshAuthEnabled` is on, the caller also needs a fresh authentication.
 
 #### Scenario: Set trust
 - **WHEN** a covered caller with a fresh step sets trust on a group
@@ -18,7 +18,7 @@ When a caller with a fresh authentication and a reach that covers the reach of t
 
 #### Scenario: Sync during change
 - **WHEN** a membership sync runs while trust changes
-- **THEN** the sync uses the value committed when it started
+- **THEN** the sync reads the trust in its write transaction, and never adds a member after a clear of the trust committed
 
 #### Scenario: Recreated group
 - **WHEN** a trusted group is removed and made again
@@ -40,9 +40,21 @@ While a group is trusted, the server SHALL accept an add of a member from the id
 - **WHEN** trust is set on a group that a person closed with the switch
 - **THEN** the group stays closed and the add is refused
 
+#### Scenario: Member that does not cover the group
+- **WHEN** the identity provider adds a member to a trusted group that acts as a service principal, and the reach of the member does not cover the reach of that service principal
+- **THEN** the server refuses the add and writes an audit entry
+
+#### Scenario: Removal from a trusted protected group
+- **WHEN** the identity provider removes a member from a trusted protected group while full sync is off
+- **THEN** the server suspends the membership
+
+#### Scenario: Suspended member of a trusted group
+- **WHEN** the identity provider names a trusted group again for a person whose membership in it is suspended
+- **THEN** the membership stays suspended
+
 ### Requirement: Refusal without a fresh step
 
-If the caller has no fresh authentication, then the server SHALL refuse the trust change with 403.
+While the setting `freshAuthEnabled` is on, if the caller has no fresh authentication, then the server SHALL refuse the trust change with 403.
 
 #### Scenario: Stale step
 - **WHEN** a caller with a stale step sets trust
@@ -81,7 +93,7 @@ If the group ID is unknown or the input is not valid, then the server SHALL refu
 - **THEN** the server answers 404
 
 #### Scenario: Bad input
-- **WHEN** a caller sends a body that is not valid
+- **WHEN** a caller sends a body: the method and the path say all of the change
 - **THEN** the server answers 400
 
 ### Requirement: Break-glass member

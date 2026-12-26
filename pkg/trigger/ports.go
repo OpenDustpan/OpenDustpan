@@ -213,17 +213,19 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// A manual fire uses the caller. A schedule uses the namespace service.
+// A manual fire uses the caller. A schedule trigger can name a run-as
+// principal, but it starts nothing. A follows trigger uses its run-as principal.
 // A resolver can identify the selected service for a refusal audit. Even
 // with a resolver, automatic follows plans stay closed until the job and
 // output paths can enforce the binding.
 //
-// Before each start, the dispatcher checks that the last saver of the trigger
+// Before each manual start, the dispatcher checks that the last saver of the trigger
 // still holds the settings action and the start action on the unit (SaverCheck).
 // A saver that lost access, or whose principal is missing, deleted or
 // disabled, gets no start: the dispatcher writes an audit entry of the refusal
-// and returns an error that wraps ErrSaverDenied. The check applies to a manual
-// fire as well, so a trigger that nobody maintains starts nothing.
+// and returns an error that wraps ErrSaverDenied. An automatic
+// start does not use the last saver: it checks the current grants of the
+// run-as principal.
 //
 // The kind review-request-push has no method yet. It joins when the Forge
 // port exists.
@@ -240,6 +242,11 @@ type Dispatcher interface {
 	// in ID order. It returns ErrInvalid for a malformed event and
 	// ErrVersionMismatch for a stale or intermediate version. A failed
 	// recheck stops the remaining followers and preserves earlier outcomes.
+	// A denial stays in its outcome. If its audit fails, the returned error
+	// also includes the denial and audit failure, even after a later stop.
+	// So check for ErrVersionMismatch before ErrRunAs. The text holds trigger
+	// IDs and can hold driver text: write it to the server log only, never to
+	// an answer. A replay of the event audits each denial again.
 	// Automatic starts return ErrRunAs even with a valid service until the
 	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)

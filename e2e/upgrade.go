@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/listentest"
 )
 
 const (
@@ -445,6 +447,7 @@ func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert
 		tokens:            tokens,
 		deltaCutoff:       0,
 		auditChain:        "",
+		freshAuthEnabled:  "",
 		components:        "",
 		instanceName:      "",
 		publicURL:         "",
@@ -499,6 +502,7 @@ func newBinaryEnvWithBin(ctx context.Context, in envInput, binPath string) *Env 
 	client := proxy.Client()
 	client.Timeout = commandTimeout
 	env := &Env{
+		owner:      tb,
 		dbURL:      "",
 		URL:        proxy.URL,
 		Recorder:   in.rec,
@@ -593,14 +597,27 @@ func (e *Env) SetAuditChain(setting string) {
 	e.backendCfg.auditChain = setting
 }
 
+// SetFreshAuthEnabled sets the --fresh-auth-enabled value that the next
+// StartServer uses: true or false. Empty starts the server without the option.
+func (e *Env) SetFreshAuthEnabled(setting string) {
+	e.backendCfg.freshAuthEnabled = setting
+}
+
+// SetComponents sets the --components value of the next StartServer of a single
+// server. "" keeps the default of the server: every component.
+func (e *Env) SetComponents(raw string) {
+	e.backendCfg.components = raw
+}
+
 // SetInstanceName sets the --instance-name value that the next StartServer
 // uses. Empty starts the server with no instance name.
 func (e *Env) SetInstanceName(name string) {
 	e.backendCfg.instanceName = name
 }
 
-// TryServe runs binPath `serve` once on the database, blob directory,
-// certificate and port of the environment and returns what it printed. The
+// TryServe runs binPath `serve` once on the database, blob directory and
+// certificate of the environment and returns what it printed. The server picks
+// its own port, so a port in use never looks like a refusal of serve. The
 // environment server must be stopped first. A refusal exits at once with a
 // non-zero code; a binary without the schema check starts and answers
 // /health/live, in which case TryServe stops it and returns exit code 0.
@@ -615,10 +632,10 @@ func (e *Env) TryServe(ctx context.Context, tb testing.TB, binPath string) Binar
 	cfg.bin = binPath
 
 	//nolint:gosec // The binary is built from this repository by the suite itself.
-	cmd := exec.CommandContext(ctx, binPath, serveArgs(cfg, e.backendPort)...)
+	cmd := exec.CommandContext(ctx, binPath, serveArgs(cfg, "0")...)
 	cmd.Env = backendServeEnv(cfg.tokens, cfg.dbURL)
 
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr lockedBuffer
 
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -645,11 +662,12 @@ func (e *Env) TryServe(ctx context.Context, tb testing.TB, binPath string) Binar
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-done:
-			return serveResult(stdout, stderr, err)
+			return serveResult(stdout.String(), stderr.String(), err)
 		default:
 		}
 
-		if probeHealth(ctx, e.backendPort) {
+		port, bound := listentest.PortFromLogs(stdout.String() + stderr.String())
+		if bound && probeHealth(ctx, port) {
 			_ = cmd.Process.Kill() //nolint:errcheck // The started probe server ends here.
 			killErr := <-done
 			_ = killErr // The kill signal ends the process, so Wait reports it.
@@ -681,16 +699,16 @@ func (e *Env) TryServe(ctx context.Context, tb testing.TB, binPath string) Binar
 
 // serveResult converts the wait outcome of a refused start into a result:
 // a non-zero exit is a result, not a test failure.
-func serveResult(stdout, stderr bytes.Buffer, err error) BinaryResult {
+func serveResult(stdout, stderr string, err error) BinaryResult {
 	if err == nil {
-		return BinaryResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: 0}
+		return BinaryResult{Stdout: stdout, Stderr: stderr, ExitCode: 0}
 	}
 
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return BinaryResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitErr.ExitCode()}
+		return BinaryResult{Stdout: stdout, Stderr: stderr, ExitCode: exitErr.ExitCode()}
 	}
 
-	return BinaryResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: 1}
+	return BinaryResult{Stdout: stdout, Stderr: stderr, ExitCode: 1}
 }
 
 // probeHealth reports whether /health/live on port answers 204.
@@ -767,6 +785,7 @@ func (e *Env) StartPeer(ctx context.Context, tb testing.TB, binPath string) *Env
 
 	dir := tb.TempDir()
 	peer := *e
+	peer.owner = tb
 	peer.URL = proxy.URL
 	peer.Recorder = rec
 	peer.client = client
@@ -838,7 +857,7 @@ func (e *Env) TryPeer(ctx context.Context, tb testing.TB, binPath string) Binary
 		default:
 		}
 
-		if port, ok := listeningPortFromLogs(out.String()); ok && probeHealth(ctx, port) {
+		if port, ok := listentest.PortFromLogs(out.String()); ok && probeHealth(ctx, port) {
 			stop()
 
 			return BinaryResult{Stdout: out.String(), Stderr: "", ExitCode: 0}
@@ -865,8 +884,5 @@ func (e *Env) TryPeer(ctx context.Context, tb testing.TB, binPath string) Binary
 // peerResult converts the wait outcome of a peer start into a result: a
 // non-zero exit is a result, not a test failure.
 func peerResult(output string, err error) BinaryResult {
-	res := serveResult(bytes.Buffer{}, bytes.Buffer{}, err)
-	res.Stdout = output
-
-	return res
+	return serveResult(output, "", err)
 }

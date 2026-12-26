@@ -48,7 +48,7 @@ func TestServiceOfTheListLimit(t *testing.T) {
 			svc, m := newLimitService(t)
 
 			req := request("@server")
-			req.Fresh = true
+			req.Fresh = setting.FreshStepPassed
 
 			patch := setting.Patch{{Key: ipallow.SettingInstallation, Value: tc.value, Delete: false}}
 

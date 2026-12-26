@@ -130,6 +130,10 @@ type Harness struct {
 	// no Validate, as a row of another version or a restore would. A case
 	// that needs it skips when it is nil.
 	StoreRaw func(t *testing.T, r outputshare.Rule)
+	// StoreRawOutput is an optional hook: it adds an output to the stored rule
+	// id of the namespace ns with no check, as a row of another version or a
+	// restore would. A case that needs it skips when it is nil.
+	StoreRawOutput func(t *testing.T, ns namespace.Name, id outputshare.ID, name string, secret bool)
 	// SettingRaw is an optional hook: it writes value as the stored setting
 	// of the namespace ns with no Validate, as a row of another version or a
 	// restore would. A case that needs it skips when it is nil.

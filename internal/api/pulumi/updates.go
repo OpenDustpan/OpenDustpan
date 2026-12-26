@@ -159,7 +159,7 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -193,7 +193,7 @@ func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, ca
 	}
 
 	if err := h.updates.SaveCheckpointDelta(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -403,8 +403,10 @@ func (h *Handler) createUpdateHandler(kind stack.UpdateKind) RouteHandler {
 	}
 }
 
-// createUpdate records a new update without locking the stack. subject is
-// the caller, which the update records as its creator (ADR 28 decision 4).
+// createUpdate records a new update without locking the stack. The update
+// records the subject of the caller as its creator. A create with a job token
+// that is not a preview or a dry run meets the job model and the gates of
+// state.write before the update exists.
 func (h *Handler) createUpdate(
 	w http.ResponseWriter, r *http.Request, kind stack.UpdateKind, p identity.Principal, obj identity.Object,
 ) {
@@ -430,13 +432,21 @@ func (h *Handler) createUpdate(
 		}
 	}
 
-	u, err := h.updates.Create(ctx, ref, stack.Plan{
+	// The guard and the store read the same plan, so a create that meets no
+	// check as a dry run is a dry run in the store too.
+	plan := stack.Plan{
 		Kind: kind, DryRun: req.Options.DryRun, CreatedBy: p.Subject, RestoredFrom: 0,
 		// The commit is what the tool reported. It is never an authenticated
 		// claim, and no decision may trust it. The check at the boundary keeps
 		// a value that is not a commit ID out of the stored state.
 		GitHead: acceptedGitHead(req.Metadata.Environment[gitHeadKey]),
-	})
+	}
+
+	if !h.guardJobCreate(w, r, p, obj, plan) {
+		return
+	}
+
+	u, err := h.updates.Create(ctx, ref, plan)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -459,6 +469,10 @@ func (h *Handler) startUpdate(w http.ResponseWriter, r *http.Request, p identity
 
 	offer, ok := h.startOffer(w, r)
 	if !ok {
+		return
+	}
+
+	if !h.guardJobStart(w, r, p, obj) {
 		return
 	}
 
@@ -546,7 +560,7 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 
 	u, err := h.updates.Renew(ctx, call.Ref, call.ID, call.Token, time.Duration(req.Duration)*time.Second)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseRenewal}, err)
 
 		return
 	}
@@ -574,7 +588,7 @@ func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call Leas
 			h.auditItemKeyRefusal(r, call)
 		}
 
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEvents}, err)
 
 		return
 	}
@@ -655,7 +669,7 @@ func (h *Handler) completeUpdate(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if _, err := h.updates.Complete(ctx, call.Ref, call.ID, call.Token, status); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEnd}, err)
 
 		return
 	}
@@ -729,7 +743,7 @@ func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}

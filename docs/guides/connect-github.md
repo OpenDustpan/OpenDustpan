@@ -230,6 +230,13 @@ is 409 for the default connection while the namespace has another connection.
 Make another connection the default first. You can delete the only connection
 of a namespace.
 
+The answer is also 409 while the settings of a stack or a workspace name the
+connection, or a job that has not ended names it. Change the code location in the
+[settings of the stack or workspace](../reference/unit-settings-api.md), or wait
+for the job. A [deleted stack or workspace](deleted-units.md) keeps its settings
+until you purge it or its recovery window ends. Settings that name no connection use the default connection, and they
+do not stop the delete.
+
 ## Step 4: check the connection
 
 ```sh
@@ -274,6 +281,28 @@ instance, and the sum can pass the GitHub limit of 5,000 in an hour. An
 operator who runs several instances and embeds the server sets a lower
 `PerApp` with `WithGitHostCheckLimits`, so that the sum of the instances
 stays below 5,000 in an hour. The server has no flag for these limits.
+
+A write-back uses this budget too:
+
+| Step | Signed calls |
+| --- | --- |
+| The start of an edit | 4 |
+| The delivery as a direct push | 3 |
+| The delivery as a review request | 4 |
+| A read of the values of an edit | 2 |
+
+A retry and the cleanup of a job need more calls. The server allows 10 starts and
+8 reads in a minute for one connection. These limits do not count the deliveries,
+so one busy connection can use up the budget, and so can several namespaces
+together. A start or a read then answers 503 with the code
+`git-host.app-budget-spent`. The message names the limit and gives a wait of at
+most 60 seconds. After the wait, a start can need one more retry, because it needs
+four calls. A step of a delivery makes at most 5 tries, with a wait between them.
+Then the job fails with the reason "the Git host did not answer after 5 tries". A
+direct push can fail with the reason that its result is not known. Then search the
+branch for the trailer of the job before you send the edit again. A namespace
+cannot leave the shared budget in this release, because the installation has one
+app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection
@@ -368,24 +397,26 @@ The reasons are:
 | `no-registration` | The server has no registration | `GET /api/dustpan/v1/git-host-apps/github` |
 | `signature` | The signature matches no event secret that is valid now | Compare `eventSecret.setID` and `oldSecretEndsAt` with the secret in GitHub |
 | `too-large` | The body is more than 2 MiB | Not a delivery of GitHub |
-| `malformed` | The body is not valid, or has no installation, repository, pull request number or sender. Or the header `X-GitHub-Delivery` is not a UUID | Open the delivery in GitHub and read the body |
+| `malformed` | The body is not valid, or has no installation, repository, pull request number or sender. Or the header `X-GitHub-Event` names another event than the body. Or the header `X-GitHub-Delivery` is not a UUID | Open the delivery in GitHub and read the body |
 | `unsupported` | The event or its action is not one that the server uses. The server uses `ping` and the pull request actions `opened`, `reopened`, `synchronize` and `closed` | Subscribe to "Pull requests" only |
 | `duplicate` | The delivery ID, or the body, came in the last 24 hours | None: a person redelivered it from GitHub, or someone sent the same body again |
 | `not-assigned` | No installation of the map owns the installation of the event | `PUT /api/dustpan/v1/git-host-installations/{installation_id}` |
 | `not-primary` | The namespace of the installation has its primary installation in another member of the federation | `GET /api/dustpan/v1/components` |
 | `secret-not-opened` | The server cannot open the stored event secret, for example after a change of the address | Register the app again (Step 1) |
 | `receipts-full` | The record of accepted deliveries holds 100000 rows | Wait: a row ends after 24 hours |
+| `already-handled` | The server started an operation for this event before, and no longer holds the receipt. The receipt ends after 24 hours or at a restore. The delivery starts nothing, also when that operation failed | Make a new event: push again, or close and reopen the pull request |
 | `other` | Any other failure, for example a store that does not answer | Read the server log |
 
 ### The record of a delivery
 
 For each accepted delivery the server keeps a receipt for 24 hours: the delivery
 ID, a digest of the body, the installation, the event kind, the repository and
-the pull request number. A later feature reads the receipt as a hint and reads
-the object from GitHub before it changes a record. The receipt is not state: a
-restore leaves the table empty. A redelivery from GitHub keeps its delivery ID, so
-the server drops it. A body that is sent again with a new delivery ID is dropped for
-the same 24 hours, because the delivery ID is not under the signature.
+the pull request number. The receipt only marks the event as
+taken, and the server reads the object from GitHub before it changes a record. The
+receipt is not state: a restore leaves the table empty. A redelivery from GitHub
+keeps its delivery ID, so the server drops it. A body that is sent again with a
+new delivery ID is dropped for the same 24 hours, because the delivery ID is not
+under the signature.
 
 The check for a repeat covers 24 hours only. GitHub signs no timestamp. A person
 who holds a signed delivery, for example from a leaked log, can send it again
@@ -471,6 +502,6 @@ operator moved an installation, or the registration changed.
 the server refused. Its label `reason` is one of the reasons in the table of
 "Webhooks and a federation": `unknown-hook`, `no-registration`, `signature`,
 `too-large`, `malformed`, `unsupported`, `duplicate`, `not-assigned`,
-`not-primary`, `secret-not-opened`, `receipts-full` or `other`. No label holds a
+`not-primary`, `secret-not-opened`, `receipts-full`, `already-handled` or `other`. No label holds a
 hook ID, an installation or a repository. Alert on `signature` after a rotation,
 and on `unknown-hook` when the address of the webhook changed.

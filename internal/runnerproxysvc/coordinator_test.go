@@ -9,8 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -162,7 +163,7 @@ func TestFakeSandboxChecksSpec(t *testing.T) {
 			t.Parallel()
 
 			spec := runner.SandboxSpec{
-				Name: "claim-a", Image: "img", Args: tc.args, Env: tc.env,
+				Name: "claim-a", Image: "img", Args: tc.args, Env: tc.env, ProxySocket: "",
 				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 			}
 
@@ -290,19 +291,58 @@ func openerFor(rules ...protocol.ProxyRule) *fakeOpener {
 	}
 }
 
-// coordinatorFor builds a coordinator for sb and op. The host address is a
-// loopback address, so that the listener of a host-side plan binds in the
-// test host.
-func coordinatorFor(sb *fakeSandbox, op *fakeOpener) *runnerproxysvc.Coordinator {
-	return coordinatorWithLog(sb, op, nil)
+// coordinatorFor builds a coordinator for sb and op, with a socket directory
+// of its own.
+func coordinatorFor(t *testing.T, sb *fakeSandbox, op *fakeOpener) *runnerproxysvc.Coordinator {
+	t.Helper()
+
+	return coordinatorWithLog(t, sb, op, nil)
+}
+
+// makeShortDir makes a directory with a short path. The path of a Unix socket
+// has a small limit, and the path of t.TempDir holds the name of the test.
+func makeShortDir() (string, error) {
+	dir, err := os.MkdirTemp("", "ps")
+	if err != nil {
+		return "", fmt.Errorf("make a directory: %w", err)
+	}
+
+	// The temporary directory of macOS is behind a symbolic link.
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", fmt.Errorf("resolve the directory: %w", err)
+	}
+
+	return dir, nil
+}
+
+// socketDir returns a new directory with a short path for the proxy sockets.
+func socketDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := makeShortDir()
+	if err != nil {
+		t.Fatalf("make the socket directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if rerr := os.RemoveAll(dir); rerr != nil {
+			t.Errorf("remove the socket directory: %v", rerr)
+		}
+	})
+
+	return dir
 }
 
 // coordinatorWithLog is coordinatorFor with the logger of the coordinator. A
 // nil logger keeps the default one.
-func coordinatorWithLog(sb *fakeSandbox, op *fakeOpener, logger *slog.Logger) *runnerproxysvc.Coordinator {
+func coordinatorWithLog(
+	t *testing.T, sb *fakeSandbox, op *fakeOpener, logger *slog.Logger,
+) *runnerproxysvc.Coordinator {
+	t.Helper()
+
 	res := answering([]string{"10.0.0.1"}, testHost, serverName)
 
-	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("127.0.0.1"), res).WithLogger(logger)
+	return runnerproxysvc.NewCoordinator(sb, op, socketDir(t), res).WithLogger(logger)
 }
 
 // launcherArgs returns the command line of the launcher for a claim. A step
@@ -325,7 +365,7 @@ func claimWith(log io.Writer) *runnerproxysvc.Claim {
 	return &runnerproxysvc.Claim{
 		Operation: "plan",
 		Spec: runner.SandboxSpec{
-			Name: "claim-a", Image: "img", Args: launcherArgs(""), Env: nil,
+			Name: "claim-a", Image: "img", Args: launcherArgs(""), Env: nil, ProxySocket: "",
 			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 		},
 		Handoff: strings.NewReader("handoff"),
@@ -333,11 +373,13 @@ func claimWith(log io.Writer) *runnerproxysvc.Claim {
 	}
 }
 
-// proxyAt is the address of a job proxy and the Proxy-Authorization header
-// line of its claim.
+// proxyAt is the way to a job proxy and the Proxy-Authorization header line of
+// its claim. A socket that is not empty is the way, as for the forwarder in the
+// sandbox. Else addr is.
 type proxyAt struct {
-	addr string
-	auth string
+	addr   string
+	socket string
+	auth   string
 }
 
 // proxyOf reads the address and the Proxy-Authorization line of the job proxy
@@ -358,12 +400,12 @@ func proxyOf(t *testing.T, spec runner.SandboxSpec) proxyAt {
 
 		pw, _ := u.User.Password()
 
-		return proxyAt{addr: u.Host, auth: basicOf(pw)}
+		return proxyAt{addr: u.Host, socket: spec.ProxySocket, auth: basicOf(pw)}
 	}
 
 	t.Fatal("the environment has no HTTPS_PROXY")
 
-	return proxyAt{addr: "", auth: ""}
+	return proxyAt{addr: "", socket: "", auth: ""}
 }
 
 // connectVia sends a CONNECT for target to the job proxy p and returns the
@@ -371,7 +413,12 @@ func proxyOf(t *testing.T, spec runner.SandboxSpec) proxyAt {
 func connectVia(ctx context.Context, p proxyAt, target string) (int, error) {
 	var d net.Dialer
 
-	c, err := d.DialContext(ctx, "tcp", p.addr)
+	network, addr := "tcp", p.addr
+	if p.socket != "" {
+		network, addr = "unix", p.socket
+	}
+
+	c, err := d.DialContext(ctx, network, addr)
 	if err != nil {
 		return 0, fmt.Errorf("dial the job proxy: %w", err)
 	}
@@ -404,8 +451,8 @@ func connectVia(ctx context.Context, p proxyAt, target string) (int, error) {
 func TestCoordinatorStartsProxy(t *testing.T) {
 	t.Parallel()
 
-	// A proxied claim runs on an isolation kind that keeps the drop of the
-	// other packets; the process isolation refuses it.
+	// A proxied claim runs on an isolation kind that can run with
+	// no network; the process isolation refuses it.
 	sb := newFakeSandbox(runner.IsolationGVisor)
 
 	var inStart int
@@ -423,7 +470,7 @@ func TestCoordinatorStartsProxy(t *testing.T) {
 
 	claim := claimWith(newLogBuf())
 
-	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claim)
+	ph, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claim)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -461,9 +508,10 @@ func checkOnlyEnvChanged(t *testing.T, before, after *runner.SandboxSpec, addr s
 
 	want := *before
 	want.Env = after.Env
+	want.ProxySocket = after.ProxySocket
 
 	if !reflect.DeepEqual(*after, want) {
-		t.Errorf("spec %+v, want only Env changed", *after)
+		t.Errorf("spec %+v, want only Env and ProxySocket changed", *after)
 	}
 
 	if strings.Contains(strings.Join(after.Args, " "), addr) {
@@ -472,7 +520,7 @@ func checkOnlyEnvChanged(t *testing.T, before, after *runner.SandboxSpec, addr s
 }
 
 // TestCoordinatorClaimsAreSeparate checks that two claims get two job proxies
-// with two addresses and two session credentials, and that the proxy of one
+// with two sockets and two session credentials, and that the proxy of one
 // claim refuses the credential of the other.
 //
 // Guard under test: newCredential in Coordinator.startProxy gives a new
@@ -487,7 +535,11 @@ func TestCoordinatorClaimsAreSeparate(t *testing.T) {
 	for range 2 {
 		sb := newFakeSandbox(runner.IsolationGVisor)
 
-		ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(newLogBuf()))
+		ph, err := coordinatorFor(
+			t,
+			sb,
+			openerFor(inspectRule(testHost, 443)),
+		).Start(t.Context(), claimWith(newLogBuf()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,11 +550,11 @@ func TestCoordinatorClaimsAreSeparate(t *testing.T) {
 
 	a, b := proxyOf(t, starts[0].spec(t)), proxyOf(t, starts[1].spec(t))
 
-	if a.addr == b.addr || a.auth == b.auth {
-		t.Error("two claims share an address or a session credential")
+	if a.socket == b.socket || a.auth == b.auth {
+		t.Error("two claims share a socket or a session credential")
 	}
 
-	got, err := connectVia(t.Context(), proxyAt{addr: a.addr, auth: b.auth}, "other.example:443")
+	got, err := connectVia(t.Context(), proxyAt{addr: a.addr, socket: a.socket, auth: b.auth}, "other.example:443")
 	if err != nil || got != http.StatusProxyAuthRequired {
 		t.Errorf("credential of another claim: %d, %v; want 407", got, err)
 	}
@@ -537,6 +589,7 @@ func TestCoordinatorRefusedOpenFailsClaim(t *testing.T) {
 		line string
 	}{
 		"rules-not-renderable": {openRefused(protocol.ErrorRulesNotRenderable), "rules-not-renderable"},
+		"isolation-refused":    {openRefused(protocol.ErrorIsolationRefused), "isolation-refused"},
 		"claim-lost":           {openRefused(protocol.ErrorClaimLost), "claim-lost"},
 		"bad proof":            {openRefused(protocol.ErrorBadProof), "bad-proof"},
 		"hostile code":         {openRefused("x\r\nforged " + probeText), "unavailable"},
@@ -552,7 +605,7 @@ func TestCoordinatorRefusedOpenFailsClaim(t *testing.T) {
 			op.err = tt.err
 			log := newLogBuf()
 
-			ph, err := coordinatorFor(sb, op).Start(t.Context(), claimWith(log))
+			ph, err := coordinatorFor(t, sb, op).Start(t.Context(), claimWith(log))
 			if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || ph != nil {
 				t.Fatalf("Start = %v, %v; want ErrClaimFailed", ph, err)
 			}
@@ -568,43 +621,27 @@ func TestCoordinatorRefusedOpenFailsClaim(t *testing.T) {
 	}
 }
 
-// TestCoordinatorRefusesBadPlan checks that a start plan that PlanStart
-// refuses fails the claim before any step starts: an isolation kind that the
-// plan does not know, and a host address that the proxy must not listen on.
+// TestCoordinatorRefusesBadPlan checks that an isolation kind that PlanStart
+// does not know fails the claim before any step starts.
 //
 // Guard under test: the error check after PlanStart in Coordinator.Start.
 func TestCoordinatorRefusesBadPlan(t *testing.T) {
 	t.Parallel()
 
-	tests := map[string]struct {
-		iso  runner.Isolation
-		host netip.Addr
-	}{
-		"unknown kind":       {runner.Isolation("docker"), netip.MustParseAddr("10.200.0.1")},
-		"unspecified host":   {runner.IsolationGVisor, netip.MustParseAddr("0.0.0.0")},
-		"no host for a host": {runner.IsolationFirecracker, netip.Addr{}},
+	sb := newFakeSandbox(runner.Isolation("docker"))
+	log := newLogBuf()
+
+	_, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runnerproxysvc.ErrIsolation) {
+		t.Fatalf("Start = %v, want ErrClaimFailed and ErrIsolation", err)
 	}
 
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	if sb.starts.Load() != 0 {
+		t.Error("the sandbox started")
+	}
 
-			sb := newFakeSandbox(tt.iso)
-			log := newLogBuf()
-			co := runnerproxysvc.NewCoordinator(sb, openerFor(inspectRule(testHost, 443)), tt.host, nil)
-
-			if _, err := co.Start(t.Context(), claimWith(log)); !errors.Is(err, runnerproxysvc.ErrClaimFailed) {
-				t.Fatalf("Start = %v, want ErrClaimFailed", err)
-			}
-
-			if sb.starts.Load() != 0 {
-				t.Error("the sandbox started")
-			}
-
-			if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
-				t.Errorf("job log %q", got)
-			}
-		})
+	if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
+		t.Errorf("job log %q", got)
 	}
 }
 
@@ -622,7 +659,7 @@ func TestCoordinatorRefusesProcessProxyRules(t *testing.T) {
 	sb := newFakeSandbox(runner.IsolationProcess)
 	log := newLogBuf()
 
-	_, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	_, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
 	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runner.ErrIsolation) {
 		t.Fatalf("Start = %v, want ErrClaimFailed and runner.ErrIsolation", err)
 	}
@@ -654,7 +691,7 @@ func TestCoordinatorNoProxyWithoutRules(t *testing.T) {
 	claim := claimWith(log)
 	want := claim.Spec
 
-	ph, err := coordinatorFor(sb, openerFor()).Start(t.Context(), claim)
+	ph, err := coordinatorFor(t, sb, openerFor()).Start(t.Context(), claim)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -693,7 +730,7 @@ func TestProxyStartFailure(t *testing.T) {
 	sb := newFakeSandbox(runner.IsolationGVisor)
 	log := newLogBuf()
 
-	_, err := coordinatorFor(sb, openerFor(bad)).Start(t.Context(), claimWith(log))
+	_, err := coordinatorFor(t, sb, openerFor(bad)).Start(t.Context(), claimWith(log))
 	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runnerproxysvc.ErrAssignment) {
 		t.Fatalf("Start = %v, want ErrClaimFailed and ErrAssignment", err)
 	}
@@ -725,7 +762,7 @@ func TestProxyStartFailureSandbox(t *testing.T) {
 
 	log := newLogBuf()
 
-	_, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	_, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
 	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) {
 		t.Fatalf("Start = %v, want ErrClaimFailed", err)
 	}
@@ -746,7 +783,7 @@ func TestProxyStartFailureNoLog(t *testing.T) {
 
 	sb := newFakeSandbox(runner.IsolationProcess)
 
-	_, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(nil))
+	_, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(nil))
 	if !errors.Is(err, runnerproxysvc.ErrNoLog) || sb.starts.Load() != 0 {
 		t.Errorf("Start = %v, starts %d; want ErrNoLog and no start", err, sb.starts.Load())
 	}
@@ -765,7 +802,7 @@ func TestProxyLossMidPhase(t *testing.T) {
 	sb := newFakeSandbox(runner.IsolationGVisor)
 	log := newLogBuf()
 
-	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	ph, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -834,7 +871,7 @@ func TestLauncherTunnelLoss(t *testing.T) {
 
 	log := newLogBuf()
 
-	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	ph, err := coordinatorFor(t, sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -923,7 +960,7 @@ func TestCoordinatorRefusesAStepUserMismatch(t *testing.T) {
 			claim := claimWith(log)
 			claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = tt.args, tt.uid, tt.gid
 
-			ph, err := coordinatorFor(sb, op).Start(t.Context(), claim)
+			ph, err := coordinatorFor(t, sb, op).Start(t.Context(), claim)
 			if tt.ok {
 				if err != nil || ph == nil || sb.starts.Load() != 1 {
 					t.Fatalf("Start = %v, %v with %d starts, want one start", ph, err, sb.starts.Load())
@@ -966,7 +1003,7 @@ func TestCoordinatorReleasesARefusedStepUser(t *testing.T) {
 	sb := newFakeSandbox(runner.IsolationGVisor)
 	op := openerFor()
 
-	_, err := coordinatorFor(sb, op).Start(t.Context(), mismatchClaim())
+	_, err := coordinatorFor(t, sb, op).Start(t.Context(), mismatchClaim())
 	if !errors.Is(err, runnerproxysvc.ErrStepUserRefused) {
 		t.Fatalf("Start = %v, want ErrStepUserRefused", err)
 	}
@@ -1033,6 +1070,7 @@ func TestCoordinatorLogsAFailedRelease(t *testing.T) {
 		op.releaseErr = errReleaseDown
 
 		_, err := coordinatorWithLog(
+			t,
 			sb,
 			op,
 			slog.New(slog.NewTextHandler(logs, nil)),
@@ -1090,7 +1128,7 @@ func runToExit(t *testing.T, code int, logger *slog.Logger) (runnerproxysvc.Outc
 		"--step-uid 3000 --step-gid 3000",
 	), 3000, 3000
 
-	ph, err := coordinatorWithLog(sb, op, logger).Start(t.Context(), claim)
+	ph, err := coordinatorWithLog(t, sb, op, logger).Start(t.Context(), claim)
 	if err != nil {
 		t.Fatalf("Start = %v", err)
 	}

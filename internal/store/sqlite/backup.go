@@ -453,11 +453,19 @@ func (s *Store) FailEndedBackups(ctx context.Context, endedAt time.Time) (int, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	n, err := s.queries.FailEndedBackups(ctx, db.FailEndedBackupsParams{
-		Prefix:    backup.OperationKeyPrefix,
-		Fallback:  backup.EndedWithoutFinishText,
-		EndedAtMs: optionalMillis(endedAt),
-		Kind:      string(backup.OperationKind),
+	var n int64
+
+	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.FailEndedBackups(ctx, db.FailEndedBackupsParams{
+			Prefix:    backup.OperationKeyPrefix,
+			Fallback:  backup.EndedWithoutFinishText,
+			EndedAtMs: optionalMillis(endedAt),
+			Kind:      string(backup.OperationKind),
+		})
+
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("fail ended backups: %w", err)
@@ -1534,14 +1542,18 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 	return checkStagedForgeLinks(ctx, conn)
 }
 
-// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
-// and of the staged agent records and sponsors.
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
+// of the staged agent records and sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedTrustRules(ctx, conn, restoreAt); err != nil {
 		return err
 	}
 
-	return checkStagedAgentRecords(ctx, conn)
+	if err := checkStagedAgentRecords(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedProbeUsage(ctx, conn)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

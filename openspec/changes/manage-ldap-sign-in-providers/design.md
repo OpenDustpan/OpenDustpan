@@ -1,19 +1,23 @@
 ## Context
 
-The static provider reads flags and files. Stored providers live in the database and share the LDAP adapter, the group applier and the egress and TLS guards.
+The static provider reads flags and files. Stored providers live in the database, in the table and behind the resource `/api/server/sign-in-providers` that the OpenID Connect and OAuth 2.0 providers use. They share the LDAP adapter, the group applier and the egress and TLS guards of the static provider.
+
+Main has the static directory binding, the group claims with the source `ldap`, the count of the removals and the guards of the adapter. This change builds none of them again.
 
 ## Decisions
 
-1. **Stored provider record.** A record holds URL, TLS mode, CA bundle reference, base DN, filters, group settings, limits and a password reference. The subject attribute is entryUUID or objectGUID only (Owner decision, 13 Nov 2026, queue P20). The URL is immutable after create. The static ID is reserved, and a deleted ID stays reserved.
-2. **Password reference.** The reference names a variable or a file path from an allowlist that the operator sets at start. Files open under a root with os.Root. An empty, missing or unreadable value refuses the sign-in.
-3. **TLS rule.** A plain URL to a non-loopback address is refused unless the plain-connection setting is on. Certificate checks stay. A check at each sign-in covers a setting that turned off.
-4. **Group claims path.** Memberships change only through the one membership function with source ldap. A user absent from the directory is refused and gets no change.
-5. **Static binding.** A row with a unique key on the ID holds the URL and a start marker, written in one transaction. A changed URL or a missing row after the marker refuses the start.
-6. **Rebind and delete.** Rebind needs its own action and a reason, checks the URL, changes it, revokes sessions and writes an audit entry. Delete revokes sessions and removes grants.
+1. **Stored provider record.** The mode `ldap` joins the modes of the stored provider. A record holds URL, TLS mode, CA bundle reference, base DN, filters, group settings, limits and a password reference. The subject attribute is `entryUUID` or `objectGUID` only (ADR 397 decision 4, owner). A PATCH cannot change the URL or the subject attribute: the recorded binding holds both. The static ID is reserved. The record of the directory URL of a deleted ID stays, so a create with that ID and another URL answers 409.
+2. **Password reference.** The reference names a variable or a file path from an allowlist that the operator sets at start. The server reads each allowlisted variable at the start, keeps the value as a `session.Password` and clears the variable, so no child process gets it. It opens an allowlisted file under a root with os.Root at each sign-in, so a new password in the file needs no restart. An empty, missing or unreadable value refuses the sign-in.
+3. **TLS and egress rule.** A plain URL is refused unless the plain-connection setting is on. Certificate checks stay. A check at each sign-in covers a setting that turned off. The egress rules always refuse a loopback address outside tests, so a create with a loopback URL is refused too.
+4. **Group claims path.** Done on main. Memberships change only through the one membership function with source ldap. A stored provider uses the same path with its own provider ID. A user absent from the directory is refused and gets no change.
+5. **Static binding.** Main records the URL of the ID at the first start and refuses another URL. This change adds two things. The error of a changed URL names the procedure: start without the LDAP flags or with the old URL, call rebind, start with the new URL. A missing row while principals have the subject prefix of the ID refuses the start. The check and the insert run in one transaction. There is no start marker, because a marker in the same database can be lost with the row, and the principals are the data that the check protects.
+6. **Rebind.** `POST /api/server/sign-in-providers/{id}/rebind` needs the action `server:manage-sign-in`, a fresh authentication when `freshAuthEnabled` is on, and a reason. It checks the URL, changes the recorded URL and the URL of a stored provider, ends the sessions and writes an audit entry, in one transaction. It works on an ID that has a record, a stored provider or principals, so it also restores a lost record. It works when the server runs without the LDAP flags. The providers of all modes share one binding table, so rebind refuses an ID whose record has no `ldap:` prefix or whose stored provider has another mode. Without this rule, a directory could take the subjects of an OpenID Connect provider. For a lost record, the source of the principals must be `ldap`.
+7. **Delete and disable.** The rules of main for a stored provider apply. A delete is refused with 409 while principals have a subject of the provider, and the error says how many and what to do. A disable ends the sessions in the same transaction.
+8. **Private ranges.** The private ranges that a stored provider may reach come only from a start flag of the operator. The API shows them and refuses a body that sets them. The refusal of a private address names the flag in the answer to an administrator and in the audit entry, never in the answer to a person who signs in. So a site administrator cannot open a private network that the operator did not name.
 
 ## Structure
 
-Unexported ldapProvider type with constructor newLDAPProvider that checks ID, URL, DN, filters, subject attribute and limits. Only the constructor makes a value. The URL has no setter. The password is a reference field with no plain value in the API model.
+Unexported ldapProvider type with constructor newLDAPProvider that checks ID, URL, DN, filters, subject attribute and limits. Only the constructor makes a value. The subject attribute is a kind with two values, so a third attribute cannot reach the adapter. The URL has no setter. The password is a reference field with no plain value in the API model.
 
 ## Risks
 
@@ -25,10 +29,10 @@ Unexported ldapProvider type with constructor newLDAPProvider that checks ID, UR
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| API validation | Allowlist for URL scheme, DN, filters, attribute names, subject attribute, password reference and limits. | POST an ldap:// URL, a mail subject attribute, a reference outside the allowlist, a symlink path and an oversize filter; each is refused before any connection. |
-| service | Reserved ID check, immutable URL, rebind action, binding comparison, audit entry. | Create with the static ID, update the URL, recreate a deleted ID, rebind without the action, delete the binding row and start. |
+| API validation | Allowlist for URL scheme, DN, filters, attribute names, subject attribute, password reference and limits. No field for the private ranges. | POST an ldap:// URL, a loopback URL, a mail and an nsUniqueId subject attribute, a private range, a reference outside the allowlist, a symlink path and an oversize filter; each is refused before any connection. |
+| service | Static ID check, fixed URL, rebind action, fresh step and reason, binding comparison, audit entry. | Create with the static ID, change the URL, create a deleted ID with another URL, rebind without the action, delete the binding row of an ID with principals and start. |
 | database | Unique index on the directory URL and on the binding ID. | Two parallel creates with one URL, and two parallel first starts; one loses each time. |
-| LDAP adapter | Egress, TLS, no referrals, no empty password, user-name bounds, 10 second limits, 1000 entry limit, disabled user refused. | Use a blocked host, a bad certificate, a referral answer, an empty password and a disabled user; each sign-in is refused and no password is logged. |
+| LDAP adapter (done on main) | Egress, TLS, no referrals, no empty password, user-name bounds, 10 second limits, 1000 entry limit, disabled user refused. | Use a blocked host, a bad certificate, a referral answer, an empty password and a disabled user; each sign-in is refused and no password is logged. |
 
 ## Diagrams
 
@@ -50,7 +54,7 @@ P3 --> P2
 | --- | --- | --- | --- |
 | LDAP operation time limit | 10 | seconds | each connection and each operation of one LDAP sign-in |
 | Group search size limit | 1000 | entries | one group search of one sign-in |
-| Rebind effect on sessions | 0 | sessions of the provider kept | one rebind or delete of a provider |
+| Rebind effect on sessions | 0 | sessions of the provider kept | one rebind or disable of a provider |
 
 ## Threat model
 
@@ -86,16 +90,16 @@ flowchart LR
 | Administrator boundary | E | A caller without the sign-in management action creates, rebinds or deletes a provider. | limit | The body has a size limit. | Send an oversize body; it is refused. |
 | Administrator boundary | E | A caller without the sign-in management action creates, rebinds or deletes a provider. | authorize at point of use | Each route declares its action and the service checks it for the provider. | Call each route without the action; each answers 403 and changes no record. |
 | Administrator boundary | E | A caller without the sign-in management action creates, rebinds or deletes a provider. | fail closed | An unknown action state denies and writes an audit entry. | Break the authorizer; the route denies. |
-| Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | boundary check | The update body names no URL field that changes the record. | Update with another URL; it answers 409. |
+| Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | boundary check | A PATCH with another URL is refused and names the rebind route. | PATCH with another URL; it answers 409. |
 | Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | encode or contain | The binding row has a unique key on the ID. | Insert a second row for one ID; the store refuses it. |
 | Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | limit | Only the rebind route changes the URL, one provider at a time. | Rebind two providers to one URL; the second is refused. |
-| Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | authorize at point of use | Rebind needs its own action on the provider. | Rebind with the update action only; it answers 403. |
-| Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | fail closed | The start refuses on a changed URL or a lost row. | Start with another URL and with the row deleted; both refuse. |
+| Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | authorize at point of use | Rebind needs `server:manage-sign-in`, and a fresh authentication when `freshAuthEnabled` is on. | Rebind with the read action only, and rebind with no fresh step while the setting is on; each answers 403. |
+| Server boundary | T | A changed URL lets a new directory reuse old subjects and grants. | fail closed | The start refuses on a changed URL, and on a lost row while principals have the subject prefix. | Start with another URL, and with the row of an ID with principals deleted; both refuse. |
 | Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | boundary check | The reference must be on the operator allowlist. | Create with a reference outside the list; it answers 400. |
 | Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | encode or contain | Files open under os.Root and the password is never in a model field. | Name a symlink path; the server refuses it. |
-| Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | limit | The file read has a size limit. | Point at a huge file; the sign-in is refused. |
-| Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | authorize at point of use | Only the sign-in service reads the value, at the time of the bind. | Read a provider through the API; no password shows. |
-| Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | fail closed | An empty or unreadable value refuses the sign-in. | Empty the variable; the sign-in is refused and the log holds no password. |
+| Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | limit | The file read has a size limit. The server clears each allowlisted variable after the start. | Point at a huge file; the sign-in is refused. Read the variable after the start; it is not set. |
+| Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | authorize at point of use | Only the sign-in service uses the value, at the time of the bind. | Read a provider through the API; no password shows. |
+| Operator host boundary | I | The bind password leaks through the API, logs or audit entries, or a symlink reads another file. | fail closed | An empty or unreadable value refuses the sign-in. | Start with an empty variable; the sign-in is refused and the log holds no password. |
 | Directory boundary | S | A hostile directory sends a referral, an oversize answer, or a bad certificate. | boundary check | The adapter checks the user name and the answer shape. | Send a control character in the name; it is refused before any connection. |
 | Directory boundary | S | A hostile directory sends a referral, an oversize answer, or a bad certificate. | encode or contain | The filter escapes the user name and the egress rules check the resolved address. | Send a filter metacharacter and a blocked host; each is refused or escaped. |
 | Directory boundary | S | A hostile directory sends a referral, an oversize answer, or a bad certificate. | limit | 10 second limits and 1000 entries. | Answer with 1001 entries; the sign-in is refused. |
@@ -107,7 +111,7 @@ flowchart LR
 | Server boundary | R | A rebind, a delete or a group change happens without a record. | authorize at point of use | The audit entry names the caller from the checked identity. | Rebind with a token; the entry names its principal. |
 | Server boundary | R | A rebind, a delete or a group change happens without a record. | fail closed | The change and the audit entry commit together. | Fail the audit write; the change does not apply. |
 | Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | boundary check | Create checks the URL and ID before the write. | Create with a duplicate ID; it answers 409. |
-| Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | encode or contain | One transaction writes the row and the marker. | Start two servers together; one row exists. |
+| Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | encode or contain | One transaction checks the principals and writes the row. | Start two servers together; one row exists. |
 | Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | limit | Unique indexes and bounded directory limits. | Two parallel creates with one URL; one answers 409. |
 | Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | authorize at point of use | Only a holder of the action creates a provider, so an outsider cannot fill the table. | Create 100 providers without the action; each answers 403. |
-| Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | fail closed | A lost row after the marker refuses the start. | Delete the row and start; the server refuses. |
+| Server boundary | D | Two parallel writes or starts make duplicate records or block sign-in. | fail closed | A lost row refuses the start while principals have the subject prefix. | Delete the row of an ID with principals and start; the server refuses. |

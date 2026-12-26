@@ -30,6 +30,10 @@ func (m manualLockHolder) NamespaceLock(context.Context, namespace.Name) (manual
 	return m.lock, nil
 }
 
+func (m manualLockHolder) PhaseStart(context.Context, manuallock.Unit, string) time.Time {
+	return time.Time{}
+}
+
 // heldCollectionLock is a manual lock of alice on the collection acme/payments.
 func heldCollectionLock() manuallock.Lock {
 	return manuallock.Lock{

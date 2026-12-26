@@ -72,12 +72,25 @@ type workspaceStorePorts interface {
 type AccessStorePorts interface {
 	inventory.Reader
 	ipallow.Store
-	audit.ServerStore
-	audit.MultiAppender
+	auditStorePorts
 	principalStorePorts
 	accesstoken.Store
 	hostRecoveryStorePorts
+	tempAdminStorePorts
+}
+
+// tempAdminStorePorts holds the records of the temporary administrators and
+// the read of those that end as the last site administrator.
+type tempAdminStorePorts interface {
 	tempadmin.Store
+	tempadmin.LastAdministratorReader
+}
+
+// auditStorePorts holds the ports of the audit log.
+type auditStorePorts interface {
+	audit.ServerStore
+	audit.MultiAppender
+	audit.ObjectLister
 }
 
 // principalStorePorts holds the principal records, the transactional disable

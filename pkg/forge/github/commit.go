@@ -863,17 +863,23 @@ func (f *gitHub) FindCommit(
 		return forge.Commit{}, f.forget(r, err)
 	}
 
-	want := delivery{repo: r, bearer: bearer, Delivery: d}
+	return f.searchDelivery(ctx, search{repo: r, bearer: bearer, ref: ref, since: since}, d)
+}
+
+// searchDelivery returns the commit of the delivery d in the history that
+// from names.
+func (f *gitHub) searchDelivery(ctx context.Context, from search, d forge.Delivery) (forge.Commit, error) {
+	want := delivery{repo: from.repo, bearer: from.bearer, Delivery: d}
 
 	for page := 1; page <= maxCommitPages; page++ {
-		list, full, listErr := f.listCommits(ctx, search{repo: r, bearer: bearer, ref: ref, since: since}, page)
+		list, full, listErr := f.listCommits(ctx, from, page)
 		if listErr != nil {
-			return forge.Commit{}, f.forget(r, listErr)
+			return forge.Commit{}, f.forget(from.repo, listErr)
 		}
 
 		found, delivered, deliveryErr := f.deliveryIn(ctx, list, want)
 		if deliveryErr != nil {
-			return forge.Commit{}, f.forget(r, deliveryErr)
+			return forge.Commit{}, f.forget(from.repo, deliveryErr)
 		}
 
 		if delivered {

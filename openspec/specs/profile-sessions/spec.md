@@ -7,7 +7,7 @@ The principal that opened a profile reads the values of its session until the se
 
 ### Requirement: Read a session
 
-When the principal that opened a live session reads it, the server SHALL check profile:open again and answer the values of the open, or one path.
+When the principal that opened a live session reads it, the server SHALL check profile:open again on each profile that the open read, and answer the values of the open, or one path.
 
 #### Scenario: Live session
 - **WHEN** the same principal reads a live session
@@ -26,7 +26,7 @@ When the principal that opened a live session reads it, the server SHALL check p
 - **THEN** the server answers 404 with no value
 
 #### Scenario: After revoke
-- **WHEN** the principal lost profile:open and reads its session
+- **WHEN** the principal lost profile:open on the profile, or on one profile that the open read, and reads its session
 - **THEN** the server answers 403 and deletes the session
 
 #### Scenario: Store error

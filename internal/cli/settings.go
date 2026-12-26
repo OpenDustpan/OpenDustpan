@@ -5,6 +5,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // retentionDefault is the default of the retention settings: 400 days. A
@@ -328,6 +329,16 @@ var Settings = []*Setting{
 			"or every client reads as the address of the proxy. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile("ipAllowlist.enabled"),
+	boolSetting(
+		"fresh-auth-enabled", "DUSTPAN_FRESH_AUTH_ENABLED",
+		"lock the setting freshAuthEnabled, which asks a person for a fresh authentication, to on or to off "+
+			"(DUSTPAN_FRESH_AUTH_ENABLED)",
+		"(none: no lock). Without the option, an administrator changes the setting `freshAuthEnabled`, which is "+
+			"off by default. `true` locks the setting on and `false` locks it off, and the settings API then "+
+			"refuses a change of it. A server with no console sign-in refuses the change from on to off "+
+			"through the API. Use this option to turn the setting off there. "+
+			"See Recovery in docs/explanation/security-model.md for the recovery path.",
+	).WithFile(setting.SettingFreshAuthEnabled),
 	stringSetting(
 		"git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES", "",
 		"comma-separated CIDRs that a connection to a Git host may reach, in addition to public addresses "+
@@ -600,8 +611,9 @@ var Settings = []*Setting{
 			"the first sign-in, and never use it for another issuer (DUSTPAN_OIDC_PROVIDER)",
 		"(none). The ID is part of the identity of each person who signs in: the subject "+
 			"`<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that "+
-			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev` and "+
-			"`local` are reserved: the server refuses them at start.",
+			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, "+
+			"`housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are "+
+			"reserved: the server refuses them at start.",
 	).WithFile("oidc-provider"),
 	stringSetting(
 		"oidc-display-name", "DUSTPAN_OIDC_DISPLAY_NAME", "",
@@ -636,7 +648,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LDAP_PROVIDER",
 		"",
 		"ID of the LDAP provider: 1 to 32 lower-case letters, digits and hyphens. It is part of the identity of each person who signs in: the subject <provider ID>:<subject>. Never change the ID after the first sign-in (DUSTPAN_LDAP_PROVIDER)",
-		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev` and `local` are reserved: the server refuses them at start.",
+		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start.",
 	).WithFile("ldap.provider"),
 	stringSetting(
 		"ldap-display-name", "DUSTPAN_LDAP_DISPLAY_NAME", "",
@@ -699,8 +711,8 @@ var Settings = []*Setting{
 		"ldap-subject",
 		"DUSTPAN_LDAP_SUBJECT",
 		"entryUUID",
-		"attribute that gives the subject of a person: entryUUID, objectGUID, or the name of another attribute; never the DN, uid or email (DUSTPAN_LDAP_SUBJECT)",
-		"`entryUUID`. Use `objectGUID` for Active Directory. The subject must not change when a person changes a name or an email.",
+		"attribute that gives the subject of a person: entryUUID or objectGUID, and no other attribute (DUSTPAN_LDAP_SUBJECT)",
+		"`entryUUID`. Use `objectGUID` for Active Directory. The server refuses each other attribute. The subject must not change when a person changes a name or an email.",
 	).WithFile("ldap.subject"),
 	intSetting(
 		"ldap-subject-failure-limit",
@@ -794,7 +806,7 @@ var Settings = []*Setting{
 	),
 	stringSetting(
 		"output", "", "",
-		"print the server answer as json, unchanged",
+		"the value json prints the result as json",
 		referenceNone,
 	),
 	stringSetting(

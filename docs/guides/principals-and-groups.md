@@ -131,7 +131,7 @@ the sweep of expired tokens. Each one has the kind `service` and the source
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
 them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
-time. A created namespace gives a grant to each of the six housekeeping
+time. A created namespace gives a grant to each of the seven housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
@@ -148,7 +148,7 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 13 housekeeping principals at install time. It gives each
+The server creates 14 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
@@ -166,6 +166,12 @@ with the action `profile:purge`. A revoke of its grant on a namespace stops
 the purge of the profiles of that namespace, and each run then writes an
 audit entry with the outcome `denied`.
 
+`housekeeping:write-back-cleanup` holds the role
+`housekeeping-write-back-cleanup` in each namespace, with the action
+`job:clean-up`. When a write-back job ends without success, it closes the review
+request of the job and deletes its branch. When you revoke its grant, the review
+request and the branch stay. The job then says so in the field `cleanup`.
+
 `housekeeping:history-retention` holds a grant in each namespace, but the
 server does not run the retention of history yet. The end of a retention
 period does not redact a history item, and this principal makes no change.
@@ -179,7 +185,9 @@ of the principal. When you revoke the grant, the next run changes nothing and
 writes one audit entry with the outcome `denied`. The entry names the
 principal and the action that it does not hold. The other tasks continue to
 run. A temporary administrator whose period ended cannot sign in, also when
-the grant of `housekeeping:temp-admin-expiry` is revoked. To start a task
+the grant of `housekeeping:temp-admin-expiry` is revoked. Without that grant,
+the server also gives no warning before the last site administrator expires: the
+check runs each 5 minutes and writes one `denied` entry each time. To start a task
 again, grant its role to its principal again, for example the role
 `housekeeping-token-sweep` on `@server`.
 
@@ -280,17 +288,23 @@ the same name, without regard to case, gets `409` with the code
 | `GET /api/server/groups/{id}` | `server:read-principals` | `200` |
 | `PATCH /api/server/groups/{id}` | `server:manage-groups` | `200`. The body holds `name`, `description`, `closedToIdentityProvider`, or a combination of them. |
 | `DELETE /api/server/groups/{id}` | `server:manage-groups`, with a fresh sign-in | `204` |
+| `PUT /api/server/groups/{id}/trust` | `server:manage-sign-in`, with a fresh sign-in | `204`. See [Trust the identity provider for a group](group-trust-identity-provider.md). |
+| `DELETE /api/server/groups/{id}/trust` | `server:manage-sign-in`, with a fresh sign-in | `204` |
 | `GET /api/server/principals/{id}/groups` | `server:read-principals` | `200`, the groups of a principal |
 
 A group has `id` (with the prefix `grp-`), `name`, `description`, `source`,
 `createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider`,
-`protected` and `protectedBy`.
+`protected`, `protectedBy` and `identityProviderTrust`.
 
 `protected` is `true` when the group holds a sensitive action on the
 installation or on a principal of the installation through its own grants. A
 sensitive action manages the installation or its access: each operator
 action, each administration action and each delegation action, except the
-read-only server actions: each `server:read-*` action. A grant inside one
+read-only server actions: each `server:read-*` action. An action that gives
+access inside namespaces also makes the group protected when the group holds
+it on the installation, because it then covers every namespace. The
+[table below](#actions-that-give-access-in-every-namespace) lists these
+actions. A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
 group protected. A disabled principal of the installation counts: the group
 holds a grant on a principal of the installation, and the server can enable
@@ -304,7 +318,7 @@ can see why the group is protected:
 | Field | Value |
 | --- | --- |
 | `grantID` | The ID of the grant. Revoke it with `DELETE /api/server/grants/{id}`. |
-| `action` | The sensitive action that the grant gives. |
+| `action` | The action that the grant gives and that makes the group protected. |
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
 
@@ -339,6 +353,7 @@ These actions are sensitive:
 | `server:expire-temporary-administrators` | Ends the temporary administrators whose time is over. |
 | `server:maintenance` | Changes the installation between normal operation and maintenance mode. |
 | `server:manage-access` | Gives roles on the installation. |
+| `server:manage-agent` | Stores and replaces the model keys of the installation, and disconnects the model. |
 | `server:manage-audit` | Changes how the audit log protects itself, for example a new epoch of the signed audit checkpoints. |
 | `server:manage-git-host` | Registers the Git host app of the installation, and maps its installations to namespaces. |
 | `server:manage-groups` | Creates groups, changes their members, and so changes who holds the grants of each group. |
@@ -365,12 +380,29 @@ Each `server:read-*` action is not in the table:
 `server:read-git-host` and `server:read-first-administrator`. A read-only action cannot raise a privilege, so a
 group that holds one is not protected.
 
+<a id="actions-that-give-access-in-every-namespace"></a>
+These actions make a group protected only when the group holds them on the
+installation. An example is the role `namespace-admin` with a grant on the
+installation. A grant of the same role on one namespace does not make the
+group protected.
+
+| Action | What it gives in every namespace |
+| --- | --- |
+| `namespace:manage-access` | Grants roles on a namespace. |
+| `collection:manage-access` | Grants roles on a collection. |
+| `unit:manage-access` | Grants roles on a stack or a workspace. |
+| `namespace:manage-principals` | Creates service principals of a namespace. |
+| `namespace:manage-principal-tokens` | Makes the tokens of the service principals of a namespace. |
+| `namespace:manage-trust-rules` | Writes the trust rules that let a workload act as a service principal. |
+
 The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider
 to a protected group. If it cannot check the group, it treats the group as
 protected. A sign-in applies the group claims of the identity provider with
 this function. A claim for a protected group adds no membership. The server
-writes an audit entry with the action `group-claim:refuse-member` for it.
+writes an audit entry with the action `group-claim:refuse-member` for it. To
+let the identity provider add members to one protected group, see
+[Trust the identity provider for a group](group-trust-identity-provider.md).
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person
@@ -388,13 +420,20 @@ the server writes `group-claim:refuse-member` with the reason
 `the removal would leave no site administrator`.
 
 A claim add also runs the cover check of a member add through the API. A group
-can hold `principal:manage-tokens` on a service principal of a namespace, and
-that group is not protected. The reach of the person that the claim adds must
-cover the reach of that service principal. If it does not, the claim adds no
+can hold `principal:manage-tokens` on a service principal of the installation.
+Such a group is protected, so a claim can add a member only when the group
+trusts the identity provider. The reach of the person that the claim adds must
+then cover the reach of that service principal. A disabled service principal
+counts as if it were enabled. If the reach does not cover it, the claim adds no
 membership, and the audit entry `group-claim:refuse-member` has the reason
 `the member does not cover the reach of the group`. To let the person join,
 give the person the grants that the service holds, or add the member through
 `POST /api/server/groups/{id}/members` as a caller whose reach covers it.
+
+The server does not create a grant of `token-manager` on a service principal of
+a namespace. If a group holds such a grant, for example from an old backup, the
+server refuses each add of a member, except one by the bootstrap administrator.
+Revoke the grant to let members join.
 
 A read that can return secret material stays sensitive. A secret setting, for
 example the database URL or a credential, shows only whether it holds a value,
@@ -439,7 +478,8 @@ A call that names the current value again is not an error.
 The membership function of the server refuses an add by the identity provider
 to a closed group. A sign-in applies the group claims with this function. A
 claim for a closed group adds no membership. The server writes an audit entry
-with the action `group-claim:refuse-member` for it.
+with the action `group-claim:refuse-member` for it. A closed group stays closed
+when it is also trusted from the identity provider.
 
 ## Manage group members
 

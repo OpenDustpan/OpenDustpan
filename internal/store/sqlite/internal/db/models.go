@@ -75,6 +75,20 @@ type AgentProbe struct {
 	State        string
 }
 
+type AgentProbeUsage struct {
+	ProbeID           string
+	CheckName         string
+	Attempt           int64
+	Origin            string
+	Model             string
+	ProviderRequestID string
+	InputTokens       int64
+	OutputTokens      int64
+	CacheReadTokens   int64
+	CacheWriteTokens  int64
+	RecordedAtMs      int64
+}
+
 type AgentRecord struct {
 	PrincipalID     string
 	FallbackGroupID string
@@ -365,6 +379,29 @@ type FirstAdministratorCode struct {
 	Reason      string
 	CreatedAtMs int64
 	ExpiresAtMs int64
+}
+
+type FollowsDelivery struct {
+	NamespaceID    string
+	TriggerID      string
+	SourceUnitID   string
+	VersionID      string
+	TargetUnitID   string
+	RunAsID        string
+	Outcome        string
+	Reason         string
+	LimitName      string
+	LimitValue     int64
+	JobID          string
+	StartedBy      string
+	NewerVersionID string
+	PublishedAtMs  int64
+	EndedAtMs      int64
+	AttemptCount   int64
+	NextAttemptMs  int64
+	ClaimID        string
+	OutageSinceMs  int64
+	NotifiedAtMs   int64
 }
 
 type ForgeAccountLink struct {
@@ -1072,6 +1109,15 @@ type OutputSharingRule struct {
 	ConsumerID        string
 	CreatedBy         string
 	CreatedAtMs       int64
+	SharesEachPlain   int64
+	Version           int64
+}
+
+type OutputSharingRuleOutput struct {
+	Namespace string
+	RuleID    string
+	Name      string
+	Secret    int64
 }
 
 type Passkey struct {
@@ -1145,6 +1191,8 @@ type PrincipalGroup struct {
 	UpdatedAtMs              int64
 	DeletedAtMs              sql.NullInt64
 	ClosedToIdentityProvider bool
+	TrustedBy                string
+	TrustedAtMs              sql.NullInt64
 }
 
 type PrincipalSessionGeneration struct {
@@ -1577,6 +1625,26 @@ type SignInRequest struct {
 	MaxAgeMs    sql.NullInt64
 }
 
+type SourceSnapshot struct {
+	ID          string
+	NamespaceID string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+type SourceSnapshotJob struct {
+	SnapshotID string
+	JobID      string
+	LinkedAtMs int64
+}
+
 type Stack struct {
 	Namespace   string
 	Project     string
@@ -1775,6 +1843,9 @@ type Update struct {
 	TokenID               string
 	JournalRecordsChanged int64
 	JobID                 string
+	JobOperation          string
+	JobClaim              int64
+	JobFence              int64
 	GitHead               string
 	CliVersion            string
 }
@@ -1835,6 +1906,7 @@ type Workspace struct {
 	LockJobID             string
 	LockedAtMs            int64
 	CurrentStateVersionID string
+	StateGeneration       int64
 	CreatedAtMs           int64
 	UpdatedAtMs           int64
 	AllowForcedWrites     bool

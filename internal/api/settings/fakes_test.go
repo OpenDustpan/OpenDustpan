@@ -66,10 +66,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 	}, nil
 }
 
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
 
 func (fakeNamespaces) Ping(context.Context) error { return nil }
@@ -568,6 +564,7 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	}
 
 	cfg := settings.Config{
+		AddressGate: nil,
 		Idempotency: idem, Records: records,
 		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: sg,
 		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,

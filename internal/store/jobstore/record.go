@@ -84,6 +84,28 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 	})
 }
 
+// BeginCommit implements job.RecordStore.
+func (s *Store) BeginCommit(ctx context.Context, pc job.PhaseClaim, in job.DeliveryIntent) error {
+	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+		j, err := claimed(ctx, tx, pc)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		changed, err := job.BeginCommitRecord(&j, stepKey(&pc, job.WriteBackStepCommit), in, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		return save(ctx, tx, &j)
+	})
+}
+
 // EndStep implements job.RecordStore.
 func (s *Store) EndStep(
 	ctx context.Context, pc job.PhaseClaim, name string, end job.StepEndRecord,
@@ -607,7 +629,8 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 
 	// The change holds no approval, so it needs no fresh step. alwaysFresh
 	// fails closed all the same.
-	if _, err := applyIn(ctx, tx, &c, pc.Fence.Namespace, alwaysFresh); err != nil {
+	req := applyRequest{change: &c, ns: pc.Fence.Namespace, by: "", readFresh: alwaysFresh}
+	if _, err := applyIn(ctx, tx, req); err != nil {
 		return fmt.Errorf("fail the phase of a stale plan: %w", err)
 	}
 

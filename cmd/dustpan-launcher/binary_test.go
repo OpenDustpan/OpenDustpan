@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"debug/buildinfo"
+	"encoding/json"
 	"errors"
+	"io/fs"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,7 +104,7 @@ func withoutProxyEnv(environ []string) []string {
 }
 
 // TestTheBinary drives the modes of the binary that need no server: the
-// command line, the handoff from a pipe only, and the copy.
+// command line and the handoff from a pipe.
 func TestTheBinary(t *testing.T) {
 	t.Parallel()
 
@@ -134,11 +138,6 @@ func TestTheBinary(t *testing.T) {
 		text string
 	}{
 		{"unknown mode", nil, []string{"walk"}, launcher.ExitUsage, "unknown mode"},
-		{
-			"token in argv", nil,
-			[]string{"run", "--server", "https://x", "--handoff", "pipe", "--token", sample},
-			launcher.ExitUsage, "unknown flag",
-		},
 		{"no handoff pipe", nil, runArgs("pipe"), launcher.ExitHandoff, "handoff"},
 		{"handoff from a file", tokenFile, runArgs("pipe"), launcher.ExitHandoff, "not a pipe"},
 		{"handoff vsock", nil, runArgs("vsock"), launcher.ExitHandoff, "handoff=vsock"},
@@ -178,23 +177,220 @@ func TestTheBinary(t *testing.T) {
 			t.Errorf("%s: exit %d %q, want %d with %q and no token", tc.name, code, stderr, tc.code, tc.text)
 		}
 	}
-
-	copiesItself(t, bin)
 }
 
-// copiesItself runs the mode copy of bin.
-func copiesItself(t *testing.T, bin string) {
+// TestBinaryFlags checks the parser before run prepares a step or copy writes a file.
+func TestBinaryFlags(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher hardens the process on Linux")
+	}
+
+	bin := buildLauncher(t)
+	dir := t.TempDir()
+	const sample = "dph_" + "0123456789abcdef"
+
+	run := []string{"run", "--server", "https://server.invalid", "--handoff", "pipe", "--work-dir", dir}
+	copyArgs := []string{"copy", "--dest", dir}
+
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		reason string
+	}{
+		{"token in argv", append(run, "--token", sample), "unknown flag " + strconv.Quote("--token")},
+		{"run repeated", append(run, "--work-dir", dir), "flag --work-dir is given twice"},
+		{"run missing", append(run, "--secrets-dir"), "flag --secrets-dir needs a value"},
+		{"run empty", append(run, "--secrets-dir", ""), "flag --secrets-dir needs a value"},
+		{"copy empty", []string{"copy", "--dest", ""}, "flag --dest needs a value"},
+		{"copy unknown", append(copyArgs, "--token", sample), "unknown flag " + strconv.Quote("--token")},
+		{"copy repeated", append(copyArgs, "--dest", dir), "flag --dest is given twice"},
+		{"copy missing", []string{"copy", "--dest"}, "flag --dest needs a value"},
+	} {
+		cmd := command(bin, tc.args...)
+		cmd.Env = []string{}
+
+		stdout, err := cmd.Output()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 64 {
+			t.Errorf("%s: %v, want exit 64", tc.name, err)
+
+			continue
+		}
+
+		stderr := string(exit.Stderr)
+		want := " error=" + strconv.Quote(launcher.ErrUsage.Error()+": "+tc.reason) + "\n"
+		if len(stdout) != 0 || strings.Count(stderr, "\n") != 1 || strings.Contains(stderr, sample) ||
+			!strings.HasSuffix(stderr, want) {
+			t.Errorf("%s: want only a diagnostic about %s and no token", tc.name, tc.reason)
+		}
+	}
+
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("want an empty directory after refusal, got %d entries, error %v", len(entries), err)
+	}
+}
+
+// TestBinaryHelpers starts the same executable under each name used by the tools.
+func TestBinaryHelpers(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher hardens the process on Linux")
+	}
+
+	bin := buildLauncher(t)
+
+	for _, tc := range []struct {
+		name, kind    string
+		args          []string
+		input, output string
+	}{
+		{launcher.HelperOpenTofu, "opentofu", []string{"get", "tool.invalid"}, "", "{\"token\":\"canary\"}\n"},
+		{launcher.HelperGit, "git", []string{"get"}, "protocol=https\nhost=tool.invalid\n\n", "username=fixture\npassword=canary\n"},
+	} {
+		link := filepath.Join(t.TempDir(), tc.name)
+		if err := os.Link(bin, link); err != nil {
+			t.Fatal(err)
+		}
+
+		var stderr bytes.Buffer
+		cmd := command(link, tc.args...)
+		cmd.Env = []string{launcher.EnvHelperSocket + "=" + helperSocket(t, tc.kind)}
+		cmd.Stdin = strings.NewReader(tc.input)
+		cmd.Stderr = &stderr
+
+		stdout, err := cmd.Output()
+		if err != nil || stderr.Len() != 0 || string(stdout) != tc.output {
+			t.Errorf("%s: want the tool's answer on stdout alone and exit 0, got %v", tc.name, err)
+		}
+	}
+}
+
+// helperSocket answers one request for the expected tool and host.
+func helperSocket(t *testing.T, kind string) string {
 	t.Helper()
+
+	path := filepath.Join(t.TempDir(), launcher.SocketHelper)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		if closeErr := ln.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		<-done
+	})
+
+	go func() {
+		defer close(done)
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			t.Error("helper did not connect to its socket")
+
+			return
+		}
+
+		want := map[string]string{"kind": kind, "host": "tool.invalid"}
+		var req map[string]string
+		if decodeErr := json.NewDecoder(conn).Decode(&req); decodeErr != nil || !maps.Equal(req, want) {
+			t.Error("unexpected helper request")
+		} else if _, writeErr := conn.Write([]byte("{\"username\":\"fixture\",\"token\":\"canary\"}\n")); writeErr != nil {
+			t.Error(writeErr)
+		}
+
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+
+	return path
+}
+
+// TestBinaryCopy checks that a replacement that fails before it writes a byte
+// keeps the first copy, and that a later replacement installs a new file. It
+// does not check a failure between the write and the rename.
+func TestBinaryCopy(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher hardens the process on Linux")
+	}
+
+	bin := buildLauncher(t)
+	want, err := fs.ReadFile(os.DirFS(filepath.Dir(bin)), launcher.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	dest := t.TempDir()
 	if code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest); code != 0 {
 		t.Fatalf("copy: exit %d %s", code, stderr)
 	}
 
-	info, err := os.Stat(filepath.Join(dest, launcher.Binary))
-	if err != nil || info.Mode().Perm() != launcher.ModeBinary {
-		t.Fatalf("copy = %v, %v; want the binary with mode 0711", info, err)
+	first := checkLauncherCopy(t, dest, want)
+
+	// A nonempty directory blocks removal of the old part even as root.
+	part := filepath.Join(dest, "."+launcher.Binary+".tmp")
+	if err := os.MkdirAll(filepath.Join(part, "child"), 0o700); err != nil {
+		t.Fatal(err)
 	}
+
+	code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest)
+	if code != int(launcher.ExitInternal) || !strings.Contains(stderr, "remove an old part") {
+		t.Fatalf("blocked copy: exit %d %q, want exit %d at old part removal", code, stderr, launcher.ExitInternal)
+	}
+
+	if !os.SameFile(first, checkLauncherCopy(t, dest, want)) {
+		t.Fatal("the failed copy replaced the launcher")
+	}
+
+	if err := os.Remove(filepath.Join(part, "child")); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest); code != 0 {
+		t.Fatalf("copy after the refusal: exit %d %s", code, stderr)
+	}
+
+	// A write in place keeps the file, so a running launcher would change.
+	if os.SameFile(first, checkLauncherCopy(t, dest, want)) {
+		t.Fatal("the copy wrote into the installed launcher, want a new file")
+	}
+}
+
+func checkLauncherCopy(t *testing.T, dest string, want []byte) os.FileInfo {
+	t.Helper()
+
+	path := filepath.Join(dest, launcher.Binary)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != launcher.ModeBinary {
+		t.Fatalf("copy = %v, %v; want a regular file with mode 0711", info, err)
+	}
+
+	got, err := fs.ReadFile(os.DirFS(dest), launcher.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, want) {
+		t.Fatalf("copy differs from the launcher: got %d bytes, want %d", len(got), len(want))
+	}
+
+	cmd := command(path, "--help")
+	cmd.Env = []string{}
+
+	out, err := cmd.Output()
+	if err != nil || string(out) != launcher.Usage() {
+		t.Fatalf("copied launcher --help: %v, want exit 0 and the usage text", err)
+	}
+
+	return info
 }
 
 // fileWith returns a regular file that holds data, open for reading.

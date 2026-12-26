@@ -12,8 +12,8 @@
 // make the server spend unbounded memory or time.
 //
 // Each hash takes its memory cost from a Budget that the hashes of one
-// instance share. A hash that finds no room within localuser.HashWait
-// returns localuser.ErrHashBusy.
+// instance share. A hash that finds no room within localuser.HashWait, or finds
+// too many hashes that wait already, returns localuser.ErrHashBusy.
 package argon2id
 
 import (

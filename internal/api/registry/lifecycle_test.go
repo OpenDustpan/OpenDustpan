@@ -79,6 +79,12 @@ func TestRegistryVersionIsolation(t *testing.T) {
 	if !strings.Contains(got.body, "registry.not-found") {
 		t.Fatalf("show unknown: %s", got.body)
 	}
+	otherList := strings.Replace(base, "/acme", "/beta", 1) + "/releases?include=true"
+	got = p.f.call(t, "reader", http.MethodGet, otherList, nil)
+	wantCode(t, "list of the other namespace", got, http.StatusOK)
+	if strings.TrimSpace(got.body) != `{"releases":[]}` {
+		t.Fatalf("list of the other namespace: %s", got.body)
+	}
 	for _, action := range []string{"deprecate", "yank", "revoke"} {
 		response := p.f.call(t, "admin", http.MethodPost, path+"/"+action, []byte(`{"reason":"wrong namespace"}`))
 		wantCode(t, action, response, http.StatusNotFound)

@@ -17,6 +17,8 @@ import (
 func refusalEntries(t *testing.T, f *budgetFixture) []audit.Entry {
 	t.Helper()
 
+	f.cfg.tokenRefusals.wait(t.Context())
+
 	store, ok := f.cfg.namespaceStore.(audit.Store)
 	if !ok {
 		t.Fatalf("namespace store %T keeps no audit entries", f.cfg.namespaceStore)
@@ -38,14 +40,27 @@ func refusalEntries(t *testing.T, f *budgetFixture) []audit.Entry {
 	return out
 }
 
+// countedRefusals returns the number of refusals that the audit of f counted:
+// the entries, and the refusals that the limiter still holds with no entry.
+func countedRefusals(t *testing.T, f *budgetFixture) int {
+	t.Helper()
+
+	total := len(refusalEntries(t, f))
+	for _, p := range f.cfg.tokenRefusals.limiter.Drain() {
+		total += p.Suppressed
+	}
+
+	return total
+}
+
 // TestOneRefusedRequestWritesOneEntry proves that a request whose token is
-// refused writes exactly one audit entry, although the server asks the chain
+// refused counts as exactly one refusal in the audit, although the server asks the chain
 // for the principal twice. The failure gate keeps one answer for each request,
 // so the decorator that is the Next of the gate sees the first ask only. The
 // control builds the outside placement, a decorator around the gate, and
-// shows that it writes two entries for the same two asks. Layer: the wiring of
+// shows that it counts two refusals for the same two asks. Layer: the wiring of
 // newAccessTokenGates. Put the decorator around the gate and the first check
-// fails with two entries.
+// fails with two refusals.
 func TestOneRefusedRequestWritesOneEntry(t *testing.T) {
 	t.Parallel()
 
@@ -62,6 +77,10 @@ func TestOneRefusedRequestWritesOneEntry(t *testing.T) {
 
 	if got := len(refusalEntries(t, &f)); got != 1 {
 		t.Fatalf("a request that asked twice wrote %d entries, want 1", got)
+	}
+
+	if got := countedRefusals(t, &f); got != 1 {
+		t.Fatalf("a request that asked twice counts as %d refusals, want 1", got)
 	}
 
 	// Control: the same two asks through a decorator outside the gate.
@@ -88,9 +107,9 @@ func TestOneRefusedRequestWritesOneEntry(t *testing.T) {
 		}
 	}
 
-	if got := len(refusalEntries(t, &outer)); got != 2 {
+	if got := countedRefusals(t, &outer); got != 2 {
 		t.Fatalf(
-			"the outside placement wrote %d entries for two asks, want 2: the control no longer shows the flaw",
+			"the outside placement counts %d refusals for two asks, want 2: the control no longer shows the flaw",
 			got,
 		)
 	}

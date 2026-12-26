@@ -17,10 +17,13 @@ import (
 func dispatcherCases() []suiteCase {
 	return []suiteCase{
 		{"dispatcher: upstream refuses each enabled follower", caseUpstream},
+		{"dispatcher: audit failure on the second follower", caseAuditFailure},
+		{"dispatcher: a failed fence read of a refusal", caseAuditFenceFailure},
+		{"dispatcher: audit failure before a final version read fails", caseAuditBeforeStop},
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
-		{"dispatcher: a newer final version during the first saver check stops all starts", caseNewFinalBeforeStart},
+		{"dispatcher: a newer final version during the first binding check stops all starts", caseNewFinalBeforeStart},
 		{"dispatcher: a newer final version between followers stops later starts", caseNewFinalDuringFanout},
 		{
 			"dispatcher: upstream refuses a version that is not final for a unit that nothing follows",
@@ -238,8 +241,8 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	slot := nextSlot(t, h, "s1")
 
-	// A schedule trigger has no run-as principal, and no start falls back to
-	// a principal that the server makes. So each due slot, also when a second
+	// This schedule trigger names no run-as principal, and no start falls back
+	// to a principal that the server makes. So each due slot, also when a second
 	// instance fires it, is a refusal with its own audit entry.
 	for i, s := range []time.Time{slot, slot.In(time.FixedZone("x", otherZoneOffset)), slot.Add(oneDay)} {
 		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", s)
@@ -506,7 +509,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 		t.Fatalf("upstream outcomes = %+v, want one outcome and no job", out)
 	}
 
-	wantErr(t, "upstream outcome", out[0].Err, trigger.ErrSaverDenied)
+	wantErr(t, "upstream outcome", out[0].Err, trigger.ErrRunAs)
 
 	if got := rec.Starts(); len(got) != 0 {
 		t.Errorf("a saver that lost access started %v", got)
@@ -528,10 +531,10 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 
 		if e.Outcome != audit.OutcomeDenied || e.Subject != subjects[i] ||
 			e.Action != string(identity.ActionUnitRunPlan) ||
-			changes["trigger-saver"] != ada ||
+			changes["trigger-saver"] != []string{ada, ""}[i] ||
 			changes["trigger"] == "" {
 			t.Errorf(
-				"refusal %d = %+v, want a denied start by %q that names the trigger and the saver",
+				"refusal %d = %+v, want a denied start by %q with the expected trigger details",
 				i,
 				*e,
 				subjects[i],

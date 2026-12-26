@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -47,6 +48,9 @@ type Route struct {
 	// The read of an open session needs the caller: a session belongs to
 	// the principal that opened it, and its object is its root profile.
 	ObjectFor func(r *http.Request, p identity.Principal, obj identity.Object) (identity.Object, error)
+	// Denied, when it is set with ObjectFor, runs after the wrapper denied
+	// the caller p. It gets the object that Resolve returned.
+	Denied func(r *http.Request, p identity.Principal, obj identity.Object)
 }
 
 const (
@@ -141,8 +145,16 @@ func (h *Handler) onProfile(rt Route) Route {
 // onSession returns rt with the object of an open session: its root profile.
 func (h *Handler) onSession(rt Route) Route {
 	rt.ObjectFor = h.sessionObject
+	rt.Denied = h.endDeniedSession
 
 	return rt
+}
+
+// endDeniedSession ends the open session in the path after the wrapper denied
+// its read. The service ends a session that it denies itself, but a denial of
+// the wrapper never reaches the service.
+func (h *Handler) endDeniedSession(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.opens.EndDeniedSession(r.Context(), actorOf(r, p), obj.Namespace(), r.PathValue("session"))
 }
 
 // readRoute makes one authorized GET row. A read does not take the
@@ -151,7 +163,7 @@ func (*Handler) readRoute(path string, actions []identity.Action, serve RouteHan
 	return Route{
 		Method: http.MethodGet, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: false, Answer: nil, SecretAnswer: nil, ObjectFor: nil,
+		IdempotencyKey: false, Answer: nil, SecretAnswer: nil, ObjectFor: nil, Denied: nil,
 	}
 }
 
@@ -163,7 +175,7 @@ func (*Handler) keyedRoute(
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: true, Answer: answer, SecretAnswer: nil, ObjectFor: nil,
+		IdempotencyKey: true, Answer: answer, SecretAnswer: nil, ObjectFor: nil, Denied: nil,
 	}
 }
 
@@ -183,7 +195,7 @@ func (*Handler) keyedSecretRoute(
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions,
 		Resolve: resolveNamespace, Serve: serve,
-		IdempotencyKey: true, Answer: spec.answer, SecretAnswer: spec.secret, ObjectFor: nil,
+		IdempotencyKey: true, Answer: spec.answer, SecretAnswer: spec.secret, ObjectFor: nil, Denied: nil,
 	}
 }
 
@@ -271,7 +283,12 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 				return err
 			}
 
-			return h.kit().AuthorizeAll(r, p, target, rt.Actions)
+			err = h.kit().AuthorizeAll(r, p, target, rt.Actions)
+			if rt.Denied != nil && errors.Is(err, identity.ErrDenied) {
+				rt.Denied(r, p, obj)
+			}
+
+			return err
 		}
 	}
 

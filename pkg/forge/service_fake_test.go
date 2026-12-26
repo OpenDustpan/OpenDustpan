@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 var errBoom = errors.New("store failed")
@@ -333,6 +334,8 @@ type memSealer struct {
 	mu    sync.Mutex
 	seals int
 	opens int
+	// openErr fails each OpenBound of a value that fits.
+	openErr error
 }
 
 func reverse(b []byte) []byte {
@@ -361,7 +364,11 @@ func (m *memSealer) OpenBound(_ context.Context, _ string, binding, ciphertext [
 
 	rest, ok := cutPrefix(ciphertext, "sealed:"+string(binding)+":")
 	if !ok {
-		return nil, errBoom
+		return nil, secret.ErrDecrypt
+	}
+
+	if m.openErr != nil {
+		return nil, m.openErr
 	}
 
 	return reverse(rest), nil
@@ -486,10 +493,17 @@ func (r *rig) advance(d time.Duration) {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
+	return newRigWith(t, nil)
+}
+
+// newRigWith returns a rig whose service has the planners.
+func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
+	t.Helper()
+
 	r := &rig{
 		clock: atomic.Int64{},
 		svc:   nil, store: newMemStore(), audit: &memAudit{mu: sync.Mutex{}, entries: nil},
-		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0},
+		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0, openErr: nil},
 		opener: &recorder{
 			mu:       sync.Mutex{},
 			opened:   nil,
@@ -513,8 +527,8 @@ func newRig(t *testing.T) *rig {
 
 			r.refused = append(r.refused, reason)
 		},
-		Logger: nil,
-		Now:    func() time.Time { return time.UnixMilli(r.clock.Load()) },
+		Logger: nil, EventPlanners: planners,
+		Now: func() time.Time { return time.UnixMilli(r.clock.Load()) },
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -725,10 +739,10 @@ func (f *fakeEvents) ParseEvent(_ context.Context, r forge.EventRequest, secrets
 
 	ev := forge.Event{
 		DeliveryID: first("Delivery", "delivery-1"), Kind: forge.EventKind(first("Kind", string(forge.EventReview))),
-		Repo: "acme/app", ReviewID: "7", InstallationID: first("Install", "101"), Sender: noAccount(),
+		Repo: "acme/app", RepoID: "44", ReviewID: "7", InstallationID: first("Install", "101"), Sender: noAccount(),
 	}
 	if ev.Kind == forge.EventPing {
-		ev.Repo, ev.ReviewID, ev.InstallationID = "", "", ""
+		ev.Repo, ev.RepoID, ev.ReviewID, ev.InstallationID = "", "", "", ""
 	}
 
 	return ev, nil

@@ -98,6 +98,7 @@ func newRefusalHandler(
 	}
 
 	handler, err := settings.NewHandler(settings.Config{
+		AddressGate: nil,
 		Idempotency: idem, Records: replay,
 		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: suggester{err: nil},
 		Authenticator: tokenAuthenticator{}, Authorizer: authz,

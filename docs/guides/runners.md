@@ -9,8 +9,8 @@ to `PUT /runner/v1/session/sweep-report`.
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
-namespace `acme`. The token needs the actions `namespace:read-runners` and
-`namespace:manage-runners` on the namespace. The
+namespace `acme`. The token needs the actions `namespace:read`,
+`namespace:read-runners` and `namespace:manage-runners` on the namespace. The
 [runner API reference](../reference/runner-api.md) has the fields and the
 limits.
 
@@ -75,10 +75,20 @@ refusal, with the outcome failure. It repeats no byte of the report.
 
 ## The pod of an operation
 
-A Kubernetes coordinator can run one operation in one short-lived Job. The
-pod of that Job has two containers. The coordinator does not start this pod
-yet. This section gives the checks that the coordinator makes before it
-starts the pod, and what each refusal means.
+No user can start a job in this pod yet. No coordinator creates the pod, and
+the setting `podCheck` has no effect on a job. This section describes the pod
+that a later release is to start, the checks of the pod, and what each refusal
+means. These parts are in this release:
+
+- The runner pool stores the setting `podCheck`, and the API shows it.
+- The launcher package has the checks of the pod and of the files. Nothing
+  calls them for a job yet.
+- The server records a refusal that a runner reports.
+
+The helper, the workload and the supervisor of this section do not run yet.
+
+In the design, a Kubernetes coordinator runs one operation in one short-lived
+Job. The pod of that Job has two containers.
 
 - The **helper** runs the launcher. It keeps the job session and the private
   files of the claim. It runs no user command.
@@ -189,6 +199,9 @@ gets `400` with the message
 
 ### Refusals of the pod
 
+No coordinator reports these refusals yet, because no user can start a job in
+this pod.
+
 The coordinator checks the pod template before it creates the pod, and it
 checks the pod again after admission, before the helper gives anything to the
 workload. A refused pod starts no user code. The coordinator gives the claim
@@ -204,7 +217,7 @@ and the code. After 3 refusals, the phase fails.
 | `capability` | A container adds a capability, or does not drop `ALL`. | Drop `ALL` and add nothing. |
 | `same-user` | The helper and the workload have the same user or group, or the pod sets `fsGroup` or `supplementalGroups`. | Give the workload its own user and group, and delete `fsGroup` and `supplementalGroups`. |
 | `image` | An image has no SHA-256 digest. | Name each image with `@sha256:` and its digest. |
-| `volume` | The pod template has a volume, a mount, a container or an ephemeral container that the table above does not name. Or the cluster added a part and the pool sets `podCheck` to `strict`. Or the cluster added a part that reaches a part of the pod template (see "Parts that the cluster adds"). Or a mount path of a container is not clean, or is inside another mount path of that container. | Delete it from the pod template. Give each mount its own clean path. For a part that the cluster adds, exclude the namespace of the Jobs from the mutating webhook, or set `podCheck` to `designed`. Or change the webhook so that it adds only read-only mounts on other paths. |
+| `volume` | The pod template has a volume, a mount, a container or an ephemeral container that the table above does not name. Or the cluster added a part and the pool sets `podCheck` to `strict`. Or the cluster added a part that reaches a part of the pod template (see "Parts that the cluster adds"). Or a mount path of a container is not clean, or is inside another mount path of that container. Or the pod template does not have a volume or a mount of the table above, or names no service account. | Delete the part from the pod template, or add the missing volume, mount or service account. Give each mount its own clean path. For a part that the cluster adds, exclude the namespace of the Jobs from the mutating webhook, or set `podCheck` to `designed`. Or change the webhook so that it adds only read-only mounts on other paths. |
 | `private-volume` | The workload mounts `private` or `token`, or the pod mounts the service account token automatically. | Delete the mount, and set `automountServiceAccountToken: false`. |
 | `secrets-volume` | The `secrets`, `handoff` or `private` volume is not in memory, or has no size limit. | Set `medium: Memory` and a size limit on the volume. |
 | `workspace-reuse` | The `checkout` volume is not a new `emptyDir` on disk, or it holds a file before the first step. | Use an `emptyDir` with no medium for the checkout. |

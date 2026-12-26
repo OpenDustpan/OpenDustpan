@@ -1,0 +1,410 @@
+{
+  "planBinding": {
+    "plan": "pln-1",
+    "displaySha256": "ab",
+    "applySha256": "",
+    "stateVersion": "sv-1"
+  },
+  "tool": "OpenTofu",
+  "revealed": false,
+  "createdAt": "2026-10-20T09:00:00Z",
+  "expiresAt": "2026-10-20T10:00:00Z",
+  "counts": {
+    "create": 2,
+    "update": 2,
+    "replace": 2,
+    "delete": 1,
+    "read": 1,
+    "forget": 1,
+    "move": 1,
+    "import": 1,
+    "unknown": 0
+  },
+  "needsAttention": 6,
+  "unknownValues": 13,
+  "notListed": {
+    "outputs": 1,
+    "drift": 0
+  },
+  "changes": [
+    {
+      "address": "terraform_data.created_first",
+      "type": "terraform_data",
+      "kind": "replace",
+      "replaceOrder": "create-first",
+      "importing": false,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/id",
+          "before": {
+            "state": "value",
+            "value": "16ac8e8f-7ccb-e2a7-3d43-4a2efdc21fde"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/triggers_replace",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "value",
+            "value": "large"
+          }
+        }
+      ],
+      "unknownValues": 1,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.forgotten",
+      "type": "terraform_data",
+      "kind": "forget",
+      "importing": false,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/id",
+          "before": {
+            "state": "value",
+            "value": "bd1d22ee-0f45-c879-a68b-fbd01c514cc8"
+          },
+          "after": {
+            "state": "absent"
+          }
+        },
+        {
+          "path": "/input",
+          "before": {
+            "state": "value",
+            "value": "keep"
+          },
+          "after": {
+            "state": "absent"
+          }
+        },
+        {
+          "path": "/output",
+          "before": {
+            "state": "value",
+            "value": "keep"
+          },
+          "after": {
+            "state": "absent"
+          }
+        }
+      ],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.gone",
+      "type": "terraform_data",
+      "kind": "delete",
+      "importing": false,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/id",
+          "before": {
+            "state": "value",
+            "value": "ded6896e-6841-4ee1-0cef-0a6e9155a135"
+          },
+          "after": {
+            "state": "absent"
+          }
+        },
+        {
+          "path": "/input",
+          "before": {
+            "state": "value",
+            "value": "bye"
+          },
+          "after": {
+            "state": "absent"
+          }
+        },
+        {
+          "path": "/output",
+          "before": {
+            "state": "value",
+            "value": "bye"
+          },
+          "after": {
+            "state": "absent"
+          }
+        }
+      ],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.imported",
+      "type": "terraform_data",
+      "kind": "import",
+      "importing": true,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/output",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/input",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": "i"
+          }
+        }
+      ],
+      "unknownValues": 1,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.new",
+      "type": "terraform_data",
+      "kind": "move",
+      "movedFrom": "terraform_data.old",
+      "importing": false,
+      "needsAttention": true,
+      "values": [],
+      "unknownValues": 0,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.replaced",
+      "type": "terraform_data",
+      "kind": "replace",
+      "replaceOrder": "delete-first",
+      "importing": false,
+      "needsAttention": true,
+      "values": [
+        {
+          "path": "/id",
+          "before": {
+            "state": "value",
+            "value": "b8ed5c42-2c7e-5f73-6774-2775dbb861e9"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/output",
+          "before": {
+            "state": "value",
+            "value": "x"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/triggers_replace",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "value",
+            "value": "large"
+          }
+        }
+      ],
+      "unknownValues": 2,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "data.terraform_remote_state.later",
+      "type": "terraform_remote_state",
+      "kind": "read",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/config/path",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/outputs",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/backend",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": "local"
+          }
+        }
+      ],
+      "unknownValues": 2,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.created",
+      "type": "terraform_data",
+      "kind": "create",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/id",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/output",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/input",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "value",
+            "value": "fresh"
+          }
+        }
+      ],
+      "unknownValues": 2,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.dependent",
+      "type": "terraform_data",
+      "kind": "create",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/id",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/input",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/output",
+          "before": {
+            "state": "absent"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        }
+      ],
+      "unknownValues": 3,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.plain",
+      "type": "terraform_data",
+      "kind": "update",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/output",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/input",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "value",
+            "value": "large"
+          }
+        }
+      ],
+      "unknownValues": 1,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "terraform_data.secret",
+      "type": "terraform_data",
+      "kind": "update",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/output",
+          "before": {
+            "state": "masked",
+            "reason": "sensitive"
+          },
+          "after": {
+            "state": "unknown"
+          }
+        },
+        {
+          "path": "/input/list/0",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "value",
+            "value": "large"
+          }
+        }
+      ],
+      "unknownValues": 1,
+      "valuesOmitted": 0
+    }
+  ]
+}

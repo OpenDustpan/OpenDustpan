@@ -2,6 +2,7 @@ package pulumi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/token"
@@ -790,6 +792,14 @@ func (h *Handler) checkLeaseAddress(w http.ResponseWriter, r *http.Request, obj 
 	return true
 }
 
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path of r, with the check that the other APIs share.
+func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	g := apiroute.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addressGate}
+
+	return g.CheckAddress(ctx, r, p)
+}
+
 // enforceAuthorized serves a route that needs a signed-in principal and the
 // Authorizer to allow every declared action on the resolved object.
 func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
@@ -804,10 +814,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		}
 
 		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-			})
+			ctx = sessionauth.WithSession(ctx, caller.SignIn())
 		}
 
 		// The services write the audit entries of work that a request does not
@@ -815,6 +822,16 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		// the request.
 		ctx = audit.WithChannel(ctx, sessionauth.AuditChannel(r.WithContext(ctx), channelHeader))
 		r = r.WithContext(ctx)
+
+		// Defense in depth: the authorizer checks the allowlist again on each
+		// action of the route. This check runs before the resolver and asks no
+		// policy, so the answer to a refused address does not tell whether the
+		// stack exists.
+		if err = h.checkAddress(ctx, r, p); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
 
 		obj, err := route.Resolve(w, r)
 		if err != nil {

@@ -1,20 +1,24 @@
 ## ADDED Requirements
 
-### Requirement: Map stored agent kind to gate fact
+### Requirement: No agent fact without proof
 
-When the caller holds kind identity.KindAgent, the server SHALL set context.principal.kind to agent at state.write.
+The server SHALL set context.principal.kind to agent only for a caller whose credential proves the agent and the person that it acts for. Until such a credential exists, the server SHALL refuse a caller of the kind agent before it evaluates a gate.
 
-#### Scenario: Agent write matches agent gate
-- **WHEN** a principal of kind identity.KindAgent makes a state.write call covered by a gate on context.principal.kind == agent
-- **THEN** the server denies or allows exactly as the agent gate says and the evaluation records kind agent
+#### Scenario: Agent with no proof
+- **WHEN** the stored principal of a caller has the kind agent
+- **THEN** the server refuses the call, and no gate sees the caller as a person or a service
+
+#### Scenario: Agent with proof
+- **WHEN** the credential proves the agent and the person of its session or of its approval
+- **THEN** the server checks the action once for the person and once for the agent, both must pass, and the gates see the kind agent
 
 ### Requirement: Fail closed on unknown kind
 
-If the principal kind is unknown, then the server SHALL deny the state.write call with the NEW error code gate.unknown-principal-kind.
+If the principal kind is unknown, then the server SHALL deny the state.write call with the error code gate.denied.
 
 #### Scenario: Unknown kind denied
 - **WHEN** principalSubjects.Subject sees a kind value outside person, service, workload and agent
-- **THEN** the server denies the state.write call with the NEW error code gate.unknown-principal-kind and never treats the caller as person
+- **THEN** the server denies the state.write call with the error code gate.denied and never treats the caller as person
 
 ### Requirement: Keep other kinds unchanged
 
@@ -41,21 +45,22 @@ When a state.write call arrives, the server SHALL read the stored principal kind
 Where the schema baseline checks the principal kind, the server SHALL allow the value agent with no numbered migration.
 
 #### Scenario: Existing agent gate starts to match
-- **WHEN** a gate stored before the upgrade tests context.principal.kind == agent
-- **THEN** an agent caller matches context.principal.kind == agent and a person caller does not
+- **WHEN** a stored gate tests context.principal.kind == agent, and the first credential for an agent exists
+- **THEN** a proven agent matches context.principal.kind == agent and a person caller does not
 
 ### Requirement: Same kind at other decision points
 
-When an agent principal reaches an access limit or the change.propose decision point, the server SHALL use kind agent.
+When a proven agent reaches an access limit or the change.propose decision point, the server SHALL use kind agent.
 
 #### Scenario: Access limit sees agent
-- **WHEN** an agent principal reaches an access limit or the change.propose decision point
+- **WHEN** a proven agent reaches an access limit or the change.propose decision point
 - **THEN** the access-limit evaluation and the change.propose decision see kind agent for the same caller
 
 ### Requirement: Denial shape and audit
 
-When the server denies state.write with the NEW error code gate.unknown-principal-kind, the server SHALL write an audit entry and answer the error in the shape of the called API.
+When the server refuses a state write because it cannot give the subject of the caller, the server SHALL write exactly one audit entry with the actor and a fixed reason that differs from the reason of a gate denial, and answer in the shape of the called API. The answer SHALL NOT name the stored kind.
 
-#### Scenario: Unknown kind denial is audited and shaped
-- **WHEN** a state.write call is denied with the NEW error code gate.unknown-principal-kind
-- **THEN** the server writes an audit entry with the actor and the reason, answers the Pulumi shape with code and message, and answers the TFE shape with a JSON:API error
+#### Scenario: Refused subject is audited
+- **WHEN** a caller has an unknown kind, the kind agent, or a disabled principal
+- **THEN** the audit log has one entry with the outcome denied and the reason, and the answer has the error shape of the called API
+

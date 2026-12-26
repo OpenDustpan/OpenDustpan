@@ -23,8 +23,9 @@ The [quickstart guide](docs/guides/quickstart.md) shows the setup with SQLite on
 loopback and a compose stack with PostgreSQL and S3-compatible storage. This
 section shows the setup from source with SQLite.
 
-No release exists yet, so build the server from source. You need Go 1.27.4 or
-later, OpenSSL, and the Pulumi CLI or OpenTofu.
+No release exists yet, so build the server from source. You need Go 1.21 or
+later, OpenSSL, and the Pulumi CLI or OpenTofu. Go reads the version that it needs from
+`go.mod` and downloads it.
 
 ```sh
 go build -o bin/opendustpan ./cmd/opendustpan
@@ -411,6 +412,8 @@ How-to guides:
   provider.
 - [Sign-in with an LDAP directory](docs/guides/ldap-sign-in.md): the
   settings, the TLS rules, the subject and the groups of an LDAP provider.
+- [Trust the identity provider for a group](docs/guides/group-trust-identity-provider.md):
+  let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through
   a CAS server.
 
@@ -578,8 +581,12 @@ days), NilAway, govulncheck, Semgrep, Trivy, TruffleHog, the license
 check, the docs lint and the tests with the race detector. goleak fails a test
 package that leaves a goroutine running. The `Makefile` lists the tool
 versions to install. NilAway and govulncheck need no install. Set
-`DUSTPAN_TEST_POSTGRES_URL` to include the PostgreSQL suite. `make test-s3`
-runs the S3 blob suite. It needs `DUSTPAN_TEST_S3_ENDPOINT`,
+`DUSTPAN_TEST_POSTGRES_URL` to include the PostgreSQL suite. Start that server with
+`max_connections=300` and `max_locks_per_transaction=256`, as the PostgreSQL store
+job of CI does. With the defaults of PostgreSQL, parallel tests can fail with "out of
+shared memory" or "too many clients already". The two values are for one store
+package with 16 tests at a time. Several store runs at the same time need more.
+`make test-s3` runs the S3 blob suite. It needs `DUSTPAN_TEST_S3_ENDPOINT`,
 `DUSTPAN_TEST_S3_BUCKET`, `DUSTPAN_TEST_S3_ACCESS_KEY` and
 `DUSTPAN_TEST_S3_SECRET_KEY`. `make e2e` drives real CLI versions against the
 server. It downloads them first, as `e2e/doc.go` describes. `E2E_BLOBS=s3`
