@@ -166,7 +166,7 @@ func TestGetQueryGuards(t *testing.T) {
 		Records: nil, Keys: nil, Remnants: nil, RenameTag: nil, SetStoredLabel: nil, Collation: nil,
 		Attachments: nil, PlaceUnit: nil, MoveUnit: nil, NewUnit: nil, DeleteUnit: nil, PurgeUnit: nil,
 		RemakeCollection: nil, InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
-	}}
+	}
 	id := profiletest.SeedOpenSession(t, ports, "acme")
 	other := profiletest.SeedOpenSession(t, ports, "globex")
 	owner, now := profiletest.SeedOwner(), profiletest.SeedNow()
