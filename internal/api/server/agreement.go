@@ -112,6 +112,10 @@ func (h *Handler) agreementRoutes() []Route {
 	}
 }
 
+// agreementKeyInMaintenance is the text of both deletes for maintenance mode.
+const agreementKeyInMaintenance = "In maintenance mode, send the request without the Idempotency-Key header: " +
+	"with the header, the server deletes nothing and answers 503."
+
 // agreementOperationLabels names the routes of the record in the description.
 // The key is the pattern of the route.
 func agreementOperationLabels() map[string]apidesc.Label {
@@ -125,7 +129,8 @@ func agreementOperationLabels() map[string]apidesc.Label {
 			Describe("Deletes one recorded audit signing key. The server that answers refuses the key that it "+
 				"signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running "+
 				"instances. So first start each instance with --audit-checkpoints=false and without "+
-				"--audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication.").
+				"--audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the "+
+				"request needs a fresh authentication. "+agreementKeyInMaintenance).
 			WithKey().
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 		apidesc.Pattern(http.MethodGet, adminRecordsPath): apidesc.Name("listBootstrapTokens", tagAgreement).
@@ -136,7 +141,7 @@ func agreementOperationLabels() map[string]apidesc.Label {
 			On(apidesc.KindServer).
 			Describe("Deletes the record of one bootstrap admin token. The token itself stays valid on each "+
 				"instance that has it. The next start with the token records it again, at any position. With the "+
-				"setting freshAuthEnabled on, the request needs a fresh authentication.").
+				"setting freshAuthEnabled on, the request needs a fresh authentication. "+agreementKeyInMaintenance).
 			WithKey().
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 	}

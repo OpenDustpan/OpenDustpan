@@ -73,7 +73,7 @@ Delete the last token of the list, or replace a token in the middle with a new t
 A new order gives the tokens new subjects. An OpenTofu lock of an old subject then needs a forced unlock.
 
 1. Stop each instance except one.
-2. Delete the record of each token that moves with `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` on the last instance. The request needs the action `server:manage-settings` and writes an audit entry. With an `Idempotency-Key` header, a retry after a timeout is safe. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
+2. Delete the record of each token that moves with `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` on the last instance. The request needs the action `server:manage-settings` and writes an audit entry. With an `Idempotency-Key` header, a retry after a timeout is safe. In maintenance mode, send the request without this header, or the server answers 503 and deletes nothing. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
 3. Stop the last instance.
 4. Change the list, and start each instance.
 
@@ -111,7 +111,7 @@ Before you add the key, compare its key ID with the line `audit checkpoints are 
 If you must not know a recorded key again, do these steps:
 
 1. Start each instance with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`. With checkpoints off, `serve` does not start while one of the two is set.
-2. Delete the record with `DELETE /api/dustpan/v1/audit-signing-keys/{id}`. The request needs the action `server:manage-audit` and writes an audit entry. With an `Idempotency-Key` header, a retry after a timeout is safe. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
+2. Delete the record with `DELETE /api/dustpan/v1/audit-signing-keys/{id}`. The request needs the action `server:manage-audit` and writes an audit entry. With an `Idempotency-Key` header, a retry after a timeout is safe. In maintenance mode, send the request without this header, or the server answers 503 and deletes nothing. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
 3. Start each instance with checkpoints on. Set `--audit-signing-key-file` again, and `--audit-verify-keys-file` if you had it, without the deleted key in each of them.
 4. [Start a new epoch](audit-log.md#clear-the-alarm), because the checkpoints of the deleted key do not pass the check. If the deleted key started an epoch before, that epoch does not pass the check either, and the request fails. The answer is then 500 and does not name the cause. The server log has the line `audit checkpoint does not match` with the first epoch object that fails. In that case, write down the highest epoch number under `audit-checkpoints/epochs/` in the blob store. Then delete each epoch object of the deleted key. An epoch object is a JSON file, and its field `keyID` names the key. Send the request again until its answer has a higher number.
 

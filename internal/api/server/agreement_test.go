@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -353,7 +354,7 @@ func deleteWithKey(t *testing.T, handler testHandler, path string) *httptest.Res
 
 // TestAgreementDeleteKeyReplays proves for each delete that a repeat with the
 // same key gets the stored answer and writes nothing, and that a caller without
-// the action gets 403 and not the stored answer.
+// the action or without a recent sign-in gets 403 and not the stored answer.
 func TestAgreementDeleteKeyReplays(t *testing.T) {
 	t.Parallel()
 
@@ -389,6 +390,46 @@ func TestAgreementDeleteKeyReplays(t *testing.T) {
 				t.Errorf("repeat without %s = %d, replayed %t, want 403, false",
 					action, refused.Code, replayed(refused))
 			}
+
+			handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return true }))
+
+			if refused := deleteWithKey(t, handler, path); refused.Code != http.StatusForbidden || replayed(refused) {
+				t.Errorf("repeat without a recent sign-in = %d, replayed %t, want 403, false",
+					refused.Code, replayed(refused))
+			}
 		})
 	}
+}
+
+// TestAgreementDeleteInMaintenance proves that a repair works in maintenance
+// mode: a delete without a key deletes the row. A delete with a key answers 503
+// and changes nothing.
+func TestAgreementDeleteInMaintenance(t *testing.T) {
+	t.Parallel()
+
+	st := openEpochStore(t)
+	ids := seedAgreement(t, st)
+	handler := newAgreementHandler(t, st, "")
+
+	if err := st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	paths := []string{signingKeysRoute + "/" + ids.key, adminRecordsRoute + "/" + ids.token}
+
+	for _, path := range paths {
+		if rec := deleteWithKey(t, handler, path); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("DELETE %s with a key = %d %s, want 503", path, rec.Code, rec.Body)
+		}
+	}
+
+	requireAgreementRows(t, st, 1, 2)
+
+	for _, path := range paths {
+		if status, body := serveMaintenance(t, handler, http.MethodDelete, path, ""); status != http.StatusNoContent {
+			t.Errorf("DELETE %s = %d %s, want 204", path, status, body)
+		}
+	}
+
+	requireAgreementRows(t, st, 0, 1)
 }

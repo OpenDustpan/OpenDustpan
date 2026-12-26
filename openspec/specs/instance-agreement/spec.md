@@ -125,6 +125,10 @@ The server SHALL answer the recorded keys and the recorded tokens through the AP
 - **WHEN** a caller sends a `DELETE` again with the same `Idempotency-Key` header
 - **THEN** the answer is the stored one, and the server deletes nothing and writes no audit entry
 
+#### Scenario: Delete in maintenance mode
+- **WHEN** a caller sends a `DELETE` in maintenance mode
+- **THEN** the server deletes the row when the request has no `Idempotency-Key` header, and answers 503 and keeps the row when it has one
+
 #### Scenario: Delete with no right
 - **WHEN** a caller without the action sends a `DELETE`
 - **THEN** the answer is 403, and the row stays
