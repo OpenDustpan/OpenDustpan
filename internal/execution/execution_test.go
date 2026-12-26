@@ -93,7 +93,7 @@ func TestBlockKeepsEachValue(t *testing.T) {
 		{
 			Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan", "-out=plan.bin"},
 			Env: nil, Dir: "infra", Timeout: 30 * time.Minute, AllowFailure: true, ChangesResources: false,
-			Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin"}},
+			Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}},
 		},
 	}
 
