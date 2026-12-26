@@ -97,8 +97,9 @@ func (a Attempt) DisplayKey() blob.Key { return a.display }
 // ApplyKey identifies the secret saved plan. Use its full string as the sealing binding.
 func (a Attempt) ApplyKey() blob.Key { return a.apply }
 
-// SealedParts holds backup checksums of the stored bytes. Only the
-// plaintext SHA-256 measurements identify the plan contents.
+// SealedParts holds backup checksums of the stored bytes at the time of the
+// read. The MD5 finds copy errors. It does not prove that nobody replaced an
+// object. Only the plaintext SHA-256 measurements identify the plan contents.
 type SealedParts struct {
 	Display blob.Digest
 	Apply   blob.Digest

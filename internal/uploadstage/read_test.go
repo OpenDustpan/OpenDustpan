@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -265,6 +266,9 @@ func (s *stream) Read(p []byte) (int, error) {
 	if s.fault == "end" && errors.Is(err, io.EOF) {
 		return n, errDependency
 	}
+	if s.fault == "wrapped end" && errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("%s: %w", canary, io.EOF)
+	}
 	if errors.Is(err, io.EOF) {
 		return n, io.EOF
 	}
@@ -346,6 +350,10 @@ func TestUploadPartsFailures(t *testing.T) {
 			}
 		}
 	}
+	// A store that wraps the end of the object did not prove that it is the end.
+	store.fault = "wrapped end"
+	requireReadError(t, "wrapped end", refusal(a.Verify(t.Context(), db, r.Sealer, m, m)))
+	store.fault = ""
 	requireReadError(t, "sealed prefix", refusal(a.Verify(t.Context(), db, shortOpener{ItemSealer: r.Sealer}, m, m)))
 	checkOpenAndLimit(t, store, a, db, r)
 }
