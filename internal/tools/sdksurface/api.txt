@@ -4869,6 +4869,7 @@ func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginCommitRecord(j *pkg/job.Job, k pkg/job.StepKey, in pkg/job.DeliveryIntent, now time.Time) (bool, error)
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
 func pkg/job.BlockReason(blockerClaimID string, address string) string
+func pkg/job.CatchUpKey(id pkg/job.ID, at time.Time) string
 func pkg/job.CheckAgent(spec *pkg/job.Spec, a pkg/job.Actor, sw pkg/job.DirectSwitches) (bool, error)
 func pkg/job.CheckCancel(j *pkg/job.Job) error
 func pkg/job.CheckChunkKey(step string, seq int) error

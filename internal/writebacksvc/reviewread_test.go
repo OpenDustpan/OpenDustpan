@@ -28,6 +28,9 @@ type watched struct {
 	openErr  error
 	storeErr error
 	auditErr error
+	listErr  error
+	others   []job.Job // more jobs of the list
+	listed   []job.Filter
 	applied  []job.Change
 	written  []audit.Entry
 }
@@ -47,7 +50,17 @@ func newWatched(t *testing.T) *watched {
 	d.open(jobBranch, mainRef)
 
 	return &watched{
-		delivery: d, authz: nil, opened: false, openErr: nil, storeErr: nil, auditErr: nil, applied: nil, written: nil,
+		delivery: d,
+		authz:    nil,
+		opened:   false,
+		openErr:  nil,
+		storeErr: nil,
+		auditErr: nil,
+		listErr:  nil,
+		others:   nil,
+		listed:   nil,
+		applied:  nil,
+		written:  nil,
 	}
 }
 
@@ -65,6 +78,23 @@ type watchedStore struct {
 }
 
 func (s watchedStore) Get(context.Context, job.ID) (job.Job, error) { return s.w.job, s.w.storeErr }
+
+func (s watchedStore) List(_ context.Context, f job.Filter) (job.Page, error) {
+	s.w.listed = append(s.w.listed, f)
+
+	var page job.Page
+
+	// The first page has the other jobs, and the second one has the job.
+	if f.After == "" {
+		page.Jobs, page.After = s.w.others, "job-0"
+
+		return page, nil
+	}
+
+	page.Jobs = []job.Job{s.w.job}
+
+	return page, s.w.listErr
+}
 
 func (s watchedStore) Apply(
 	_ context.Context, c job.Change, _ namespace.Fence, e []audit.Entry,

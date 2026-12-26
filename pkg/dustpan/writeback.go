@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -23,6 +24,8 @@ const (
 	// The second look of a cleanup waits up to two minutes, so one loop would
 	// hold back the cleanup of the next job.
 	writeBackCleanupLoops = 4
+	// reviewCatchUpRetry is the wait before the server tries the catch-up reads again.
+	reviewCatchUpRetry = 30 * time.Second
 )
 
 var errCleanerPorts = errors.New(
@@ -156,6 +159,10 @@ func (s *Server) writeBackKinds() []durable.KindSpec {
 		kinds = append(kinds, s.writeBackReviews.Kind())
 	}
 
+	if s.reviewEnded != nil {
+		kinds = append(kinds, s.reviewEnded.Kind())
+	}
+
 	return kinds
 }
 
@@ -212,5 +219,33 @@ func (s *Server) startWriteBack(ctx context.Context, sweeps *sync.WaitGroup) err
 		sweeps.Go(func() { runner.Run(ctx) })
 	}
 
+	if s.writeBackReviews != nil {
+		sweeps.Go(func() { s.catchUpReviews(ctx) })
+	}
+
 	return nil
+}
+
+// catchUpReviews starts one read of each review request that a job waits for, for the
+// events that did not arrive while the server was down. It tries again until it works,
+// for example after a maintenance.
+func (s *Server) catchUpReviews(ctx context.Context) {
+	ticker := time.NewTicker(reviewCatchUpRetry)
+	defer ticker.Stop()
+
+	for {
+		err := s.writeBackReviews.CatchUp(ctx, s.tracked())
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+
+		s.logger.WarnContext(ctx, "the server could not start the reads of the review requests",
+			slog.String("error_class", durable.ErrorClass(err)))
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

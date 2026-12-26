@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,10 +122,27 @@ func reviewFirst(
 	return reviewSeen{change: &c, err: nil}
 }
 
-// WatchedJob returns the job of the operation of KindReviewWatch with the start key
-// key, and false for a key of another operation.
-func WatchedJob(key string) (ID, bool) {
-	id, ok := strings.CutSuffix(key, "/"+string(KindReviewWatch))
+// CatchUpKey returns the durable start key of one more operation of KindReviewWatch for
+// the job id, at the time at. Two keys of the same minute are equal, so the servers that
+// start together share one read.
+func CatchUpKey(id ID, at time.Time) string {
+	return FollowUpKey(id, KindReviewWatch) + "/" + strconv.FormatInt(at.Unix()/int64(time.Minute/time.Second), 10)
+}
 
-	return ID(id), ok && id != ""
+// WatchedJob returns the job of the operation of KindReviewWatch with the start key
+// key, and false for a key of another operation. The key is the one of FollowUpKey or of
+// CatchUpKey.
+func WatchedJob(key string) (ID, bool) {
+	id, minute, ok := strings.Cut(key, "/"+string(KindReviewWatch))
+	if !ok || id == "" {
+		return "", false
+	}
+
+	if minute != "" {
+		if _, err := strconv.ParseUint(strings.TrimPrefix(minute, "/"), 10, 64); err != nil || minute[0] != '/' {
+			return "", false
+		}
+	}
+
+	return ID(id), true
 }

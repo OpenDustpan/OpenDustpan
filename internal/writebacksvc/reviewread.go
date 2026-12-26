@@ -36,6 +36,7 @@ type OpenReviewHost func(ctx context.Context, e audit.Entry, ns namespace.Name, 
 // WatchedJobs is the part of job.Store that the review watch uses.
 type WatchedJobs interface {
 	Get(ctx context.Context, id job.ID) (job.Job, error)
+	List(ctx context.Context, f job.Filter) (job.Page, error)
 	Apply(ctx context.Context, c job.Change, fence namespace.Fence, e []audit.Entry) (job.Job, error)
 }
 
@@ -82,44 +83,13 @@ func NewReviews(cfg ReviewsConfig) (*Reviews, error) {
 // open. It finds the review request from the branch in the intent of the job. A squash
 // or a rebase makes a new commit, so the values in the files decide and not the commit.
 func (s *Reviews) Read(ctx context.Context, j *job.Job) (job.Change, bool, error) {
-	var none job.Change
-
-	if j.Intent == nil || j.Delivery == nil || !j.WaitsForReview() {
-		return none, false, fmt.Errorf("%w: the job waits for no review request", job.ErrInvalid)
-	}
-
-	e, err := newEdits(&j.Spec)
+	c, found, err := s.reviewChange(ctx, j)
 	if err != nil {
-		return none, false, err
+		s.cfg.Logger.WarnContext(ctx, "the server could not read a review request", slog.String("job", string(j.ID)),
+			slog.String("error_class", errorClass(err)))
 	}
 
-	host, err := s.cfg.OpenHost(ctx, s.entry(j, "the server cannot open the connection"), j.Spec.Unit.Namespace(),
-		j.Spec.Location.Connection)
-	if err != nil {
-		return none, false, fmt.Errorf("open the Git host connection: %w", err)
-	}
-
-	got, _, err := host.FindReview(ctx, e.repo, j.Intent.Branch, e.ref)
-	if err != nil {
-		return none, false, fmt.Errorf("find the review request: %w", err)
-	}
-
-	// Defense in depth: the port returns only a review request of this branch in this
-	// repository. This check stays so that an adapter with a wrong filter cannot end
-	// the job with the review request of a different change.
-	if got.Branch != j.Intent.Branch || got.FromFork() {
-		return none, false, forge.Unavailable(0, "the Git host gave a different review request")
-	}
-
-	if got.State == forge.ReviewMerged {
-		// The time comes from the Git host. A time that never happened means that the
-		// answer is wrong.
-		if err = j.Delivery.CheckMergeTime(got.MergedAt, s.cfg.Now()); err != nil {
-			return none, false, forge.Unavailable(0, "the Git host gave a merge with a wrong time")
-		}
-	}
-
-	return e.outcome(ctx, readerOf(host), j, &got)
+	return c, found, err
 }
 
 // outcome returns the change that the review request got makes to the job j with the
@@ -251,6 +221,48 @@ func (s *Reviews) Watch(ctx context.Context, id job.ID) error {
 	}
 
 	return nil
+}
+
+// reviewChange asks the Git host for the review request of j.
+func (s *Reviews) reviewChange(ctx context.Context, j *job.Job) (job.Change, bool, error) {
+	var none job.Change
+
+	if j.Intent == nil || j.Delivery == nil || !j.WaitsForReview() {
+		return none, false, fmt.Errorf("%w: the job waits for no review request", job.ErrInvalid)
+	}
+
+	e, err := newEdits(&j.Spec)
+	if err != nil {
+		return none, false, err
+	}
+
+	host, err := s.cfg.OpenHost(ctx, s.entry(j, "the server cannot open the connection"), j.Spec.Unit.Namespace(),
+		j.Spec.Location.Connection)
+	if err != nil {
+		return none, false, fmt.Errorf("open the Git host connection: %w", err)
+	}
+
+	got, _, err := host.FindReview(ctx, e.repo, j.Intent.Branch, e.ref)
+	if err != nil {
+		return none, false, fmt.Errorf("find the review request: %w", err)
+	}
+
+	// Defense in depth: the port returns only a review request of this branch in this
+	// repository. This check stays so that an adapter with a wrong filter cannot end
+	// the job with the review request of a different change.
+	if got.Branch != j.Intent.Branch || got.FromFork() {
+		return none, false, forge.Unavailable(0, "the Git host gave a different review request")
+	}
+
+	if got.State == forge.ReviewMerged {
+		// The time comes from the Git host. A time that never happened means that the
+		// answer is wrong.
+		if err = j.Delivery.CheckMergeTime(got.MergedAt, s.cfg.Now()); err != nil {
+			return none, false, forge.Unavailable(0, "the Git host gave a merge with a wrong time")
+		}
+	}
+
+	return e.outcome(ctx, readerOf(host), j, &got)
 }
 
 // authorize reports whether the watch may change j. A denial writes an audit entry and

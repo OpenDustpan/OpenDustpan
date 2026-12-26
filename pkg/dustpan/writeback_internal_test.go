@@ -232,7 +232,7 @@ func (w *abandonWorld) connect(t *testing.T) {
 
 	_, err = forges.PutRegistration(ctx, e, forge.KindGitHub, forge.RegistrationInput{
 		AppID: w.fake.AppID(), BaseURL: w.fake.URL(), PrivateKey: []byte(w.fake.PrivateKeyPEM()),
-		EventSecret: []byte(strings.Repeat("0123456789abcdef", 2)),
+		EventSecret: []byte(eventSecret()),
 	}, 0)
 	if err != nil {
 		t.Fatalf("register the app: %v", err)
@@ -574,3 +574,6 @@ func TestAbandonNeedsItsGrant(t *testing.T) {
 		t.Fatalf("the branch is gone: %v", err)
 	}
 }
+
+// eventSecret returns the event secret of the app.
+func eventSecret() string { return strings.Repeat("0123456789abcdef", 2) }

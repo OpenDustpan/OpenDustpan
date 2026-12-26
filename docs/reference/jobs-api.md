@@ -255,6 +255,8 @@ the job is `rejected`.
 When the Git host does not answer in 10 seconds or gives an answer that is not valid,
 the cancel or the expiry goes on. Then its audit entry says that the server could not
 read the review request. A merge time before the delivery or after now is not valid.
+When the Git host is slow, the server expires fewer of these jobs each minute, so a
+job can stay longer than 14 days.
 The cleanup of the job then looks for a merge, and the audit log names it.
 
 ### Retry a start
