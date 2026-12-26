@@ -883,8 +883,8 @@ refusal of each window and counts the others in the next entry.
 | --- | --- | --- |
 | `batch-number` | the number is not from 0 to 49,999 in its shortest form | `invalid` |
 | `body-too-large` | the body has more than 1 MiB | `invalid` |
-| `body-decode` | the body is not valid JSON, or has a field that the server does not know | `invalid` |
-| `record-invalid` | the batch has no record or more than 1,000, or a field of a record is not valid | `invalid` |
+| `body-decode` | the body is not valid JSON, has a field two times, or has a field name in another letter case | `invalid` |
+| `record-invalid` | the batch has no record or more than 1,000, or a field of a record is missing or not valid | `invalid` |
 | `log-cap` | the batch passes a limit of the proxy log | `invalid` |
 | `out-of-order` | the batch is not the next one | `invalid` |
 | `hash-mismatch` | a stored batch with the same number has other records | `conflict` |
