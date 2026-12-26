@@ -478,7 +478,8 @@ type Job struct {
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
 	// which names the state versions that made its plan stale. A recheck
-	// that adds an approval wait records ReasonApprovalDefault.
+	// that adds an approval wait records ReasonApprovalDefault. A dispatch
+	// clears the reason.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.

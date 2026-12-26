@@ -70,6 +70,12 @@ launcher sets neither `TF_PLUGIN_CACHE_DIR` nor `PULUMI_HOME`. Without them, eac
 tool writes its plugins in the checkout or in the home directory of the step, and
 the launcher makes both.
 
+Some versions of the Pulumi CLI do not include the language plugin for YAML, for
+example 3.282.0. Such a CLI downloads the plugin at the first use. When the runner
+has no internet access, install the plugin in the image with
+`pulumi plugin install language yaml <version>`. Set `PULUMI_HOME` in the step to
+the directory that holds it.
+
 The launcher reads the lines `CapPrm`, `CapEff`, `CapAmb` and `NoNewPrivs` of
 `/proc/self/status`. When a line is missing, the launcher ends with exit code 67.
 The message names the line, for example:
