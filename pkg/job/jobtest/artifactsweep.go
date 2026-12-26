@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // ArtifactSweepHarness is a recorder harness with the job.ArtifactKeyStore of
@@ -55,6 +56,7 @@ func RunArtifactSweep(t *testing.T, newHarness ArtifactSweepFactory) {
 		{"names: the plan rows and the confirmed chunks of a job are named", testArtifactNames},
 		{"names: an unknown job and a job of another namespace are ErrNotFound", testArtifactNamesNotFound},
 		{"sweep: an old blob that no row names goes, named and young blobs stay", testSweepDeletesOrphans},
+		{"sweep: the chunks of a proxy log stay, and an orphan of it goes", testSweepProxyLog},
 		{"sweep: a running backup, a running restore or a failed guard read keeps every blob", testSweepHeld},
 		{"sweep: a run sweeps each running job", testSweepRun},
 		{"sweep: a chunk attempt whose confirm comes after the sweep of its blob is refused", testSweepStalledChunk},
@@ -454,6 +456,39 @@ func testSweepDeletesOrphans(t *testing.T, h ArtifactSweepHarness) {
 	if err := rc.Close(); err != nil {
 		t.Errorf("close the blob: %v", err)
 	}
+}
+
+func testSweepProxyLog(t *testing.T, h ArtifactSweepHarness) {
+	t.Helper()
+
+	a := openedProxy(t, h.RecorderHarness, setUp(t, h.Harness))
+	mustAppendProxy(t, h.RecorderHarness, a, 0, proxyBatch(t, proxyrecord.PartStart))
+	mustAppendProxy(t, h.RecorderHarness, a, 1, proxyBatch(t, proxyrecord.PartEnd))
+
+	version := proxyLogsOf(t, h.RecorderHarness, a)[0].Log.ID
+	ns := namespacePrefix(t, h, a)
+
+	named := chunkKeysOf(t, h, a, version)
+	for i := range named {
+		named[i] = ns + named[i]
+	}
+
+	if len(named) != chunksPair {
+		t.Fatalf("%d named chunks of the proxy log, want %d", len(named), chunksPair)
+	}
+
+	orphan := ns + attemptKey(t, a, version, 0, "lost")
+	putBlob(t, h, orphan)
+
+	j := sweptJob(t, h, a)
+	clk := newTestClock(t, h)
+
+	res, err := newSweeper(t, h, clk, newGuardSwitch(clk), sweepAfter).SweepJob(t.Context(), &j)
+	if err != nil || res.Deleted != 1 {
+		t.Fatalf("sweep = %+v, %v; want 1 deleted", res, err)
+	}
+
+	requireBlobs(t, h, named, []string{orphan})
 }
 
 func testSweepHeld(t *testing.T, h ArtifactSweepHarness) {

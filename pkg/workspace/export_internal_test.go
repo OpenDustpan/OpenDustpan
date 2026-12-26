@@ -295,3 +295,6 @@ func NewClaimMergeForTest(c Claim, base, sv StateVersion, now time.Time) error {
 func MaskedPageAt(key []byte, paths []string, offset int) (MaskedPage, error) {
 	return maskedPageOf(paths, offset, key, maskedBinding{Unit: "", Version: "sv-1", Subject: ""}, time.Unix(0, 0))
 }
+
+// CountRemaining is countInstances for the tests.
+func CountRemaining(state []byte) (int64, error) { return countInstances(state) }

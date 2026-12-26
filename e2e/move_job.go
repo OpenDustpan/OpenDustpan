@@ -201,6 +201,21 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
+	e.passChangeOfJob(ctx, tb, id, "refresh")
+}
+
+// PassDestroyOfJob is PassApplyOfJob for a destroy job. The server starts no destroy
+// job for a runner yet, because no launcher reads the plan of an apply phase.
+func (e *Env) PassDestroyOfJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.passChangeOfJob(ctx, tb, id, "destroy")
+}
+
+// passChangeOfJob makes the stored job id a job of operation in its apply phase.
+func (e *Env) passChangeOfJob(ctx context.Context, tb testing.TB, id, operation string) {
+	tb.Helper()
+
 	var (
 		changed int64
 		err     error
@@ -208,9 +223,9 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 
 	switch e.store {
 	case StoreSQLite:
-		changed, err = e.passSQLiteApply(ctx, tb, id)
+		changed, err = e.passSQLiteApply(ctx, tb, id, operation)
 	case StorePostgres:
-		changed, err = e.passPostgresApply(ctx, tb, id)
+		changed, err = e.passPostgresApply(ctx, tb, id, operation)
 	default:
 		tb.Fatalf("unknown store: %s", e.store)
 	}
@@ -221,7 +236,7 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 }
 
 // passSQLiteApply is PassApplyOfJob on SQLite.
-func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (int64, error) {
+func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id, operation string) (int64, error) {
 	tb.Helper()
 
 	query := url.Values{}
@@ -243,8 +258,8 @@ func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (in
 	res, err := conn.ExecContext(ctx,
 		`UPDATE jobs SET body = json_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
 	'"changesResources":false', '"changesResources":true'),
-	'$.spec.operation', 'refresh', '$.phases[0].kind', 'apply')
-WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
+	'$.spec.operation', ?, '$.phases[0].kind', 'apply')
+WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, operation, id)
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
@@ -258,7 +273,7 @@ WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
 }
 
 // passPostgresApply is PassApplyOfJob on PostgreSQL.
-func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (int64, error) {
+func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id, operation string) (int64, error) {
 	tb.Helper()
 
 	conn, err := pgx.Connect(ctx, e.dbURL)
@@ -275,8 +290,8 @@ func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
 	jsonb_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
-		'"changesResources":false', '"changesResources":true')::jsonb, '{spec,operation}', '"refresh"'), '{phases,0,kind}', '"apply"')::text
-WHERE id = $1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`, id)
+		'"changesResources":false', '"changesResources":true')::jsonb, '{spec,operation}', to_jsonb($2::text)), '{phases,0,kind}', '"apply"')::text
+WHERE id = $1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`, id, operation)
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}

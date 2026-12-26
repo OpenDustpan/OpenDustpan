@@ -69,7 +69,9 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 	t.Helper()
 
 	ctx := t.Context()
+	runs := tofuRuns()
 	poolID := realRunSetup(t, env)
+	runs.prepare(t, env)
 	plannerUnitSettings(t, env, poolID)
 
 	// The person comes before the runner: the real server binary restarts when
@@ -84,14 +86,14 @@ func plannerStartsPlanOnly(t *testing.T, env *e2e.Env, cli e2e.Install, bin stri
 		`{"subject":"principal:` + person.principal.ID + `","role":"` + access.RolePlanner + `"}`, http.StatusCreated,
 	}, nil)
 
-	modules := newHeldModule(t)
+	modules := newHeldFile(t, runs.held(t))
 	modules.release()
 
 	env.StartMachineRunner(ctx, t, e2e.MachineRunnerConfig{
 		Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
 		CLI:        cli,
 		SecretsDir: memoryDir,
-		CodeDir:    realRunCode(t, modules.url()),
+		CodeDir:    realRunCode(t, runs, modules.server.URL),
 		Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
 	})
 
