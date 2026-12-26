@@ -92,8 +92,11 @@ const restoreResumeHelp = "the server resumes restore %s on its own and it needs
 // restoreDamagedHelp names the one command that helps after a restore that
 // stopped at live blobs whose bytes do not match their records or do not
 // open: the server text names the keys, and the operator puts their good
-// bytes back first.
-const restoreDamagedHelp = "put the good bytes back at the keys above from a copy of the blob store, then " +
+// bytes back first. To copy them has no bound. To move the wrong files away
+// has the bound on missing live blobs.
+const restoreDamagedHelp = "keep each wrong file under another name, then put the good bytes back at the keys " +
+	"above: copy them from blobs/<key> in the backup target when the backup holds the file, " +
+	"or from another copy of the blob store, then " +
 	restoreRerunHelp
 
 // restoreMissingHelp names the one command that helps after a restore that
@@ -182,6 +185,10 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	// PreBackupFound is what the backup before the restore found at the live
+	// files, and NotHeld is what the restored backup holds no copy of.
+	PreBackupFound *LiveFindings `json:"preBackupFound"`
+	NotHeld        *LiveFindings `json:"notHeld"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -213,7 +220,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	id := run.backupID
 	f := run.flags
 
-	token, err := restoreToken(server, id)
+	token, err := restoreToken(ctx, server, id)
 	if err != nil {
 		return err
 	}
@@ -331,8 +338,8 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 // the file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func restoreToken(server, id string) (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+func restoreToken(ctx context.Context, server, id string) (string, error) {
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}
@@ -747,6 +754,15 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		if _, err := fmt.Fprintf(stdout, "warning: %s\n", w.Text); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	preBackup := heldBy(doc.PreBackupID, "the backup before this restore")
+	if err := writeLiveFindings(stdout, preBackup, doc.PreBackupFound); err != nil {
+		return err
+	}
+
+	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
+		return err
 	}
 
 	if doc.DevData == nil {

@@ -170,8 +170,9 @@ func prepareRootTool(t *testing.T, fetcher *e2e.Fetcher, tt *rootToolCase, cli e
 	}
 
 	// The first lines of the output show the user and the capabilities of the
-	// step. The script holds no credential of the server.
-	head := "#!/bin/sh\nset -e\nexec >>'" + run.out + "' 2>&1\nid -u\ngrep '^CapEff:' /proc/self/status\n"
+	// step. The script holds no credential of the server. Descriptor 3 is the
+	// output that the launcher reads: the readable plan goes there.
+	head := "#!/bin/sh\nset -e\nexec 3>&1 >>'" + run.out + "' 2>&1\nid -u\ngrep '^CapEff:' /proc/self/status\n"
 
 	var source toolSource
 
@@ -245,6 +246,7 @@ resource "random_pet" "greeting" {}
 
 	return toolSource{path: source, script: "export TF_PLUGIN_CACHE_DIR='" + run.cache + "' TF_CLI_ARGS=-no-color\n" +
 		"export TF_CLI_CONFIG_FILE='" + config + "'\n" +
+		"if [ \"$1\" = show ]; then exec '" + cli.Binary() + "' \"$@\" >&3; fi\n" +
 		"exec '" + cli.Binary() + "' \"$@\"\n"}
 }
 
@@ -252,7 +254,7 @@ resource "random_pet" "greeting" {}
 // that starts the Pulumi CLI with PULUMI_HOME, which holds the plugin cache. The
 // step init installs a plugin and makes a stack, and the step plan runs a
 // preview. The state is in a directory, so the script needs no token. The job is
-// an OpenTofu job, so the script also writes the plan file of the step plan.
+// an OpenTofu job, so the script also writes the plan file and the readable plan.
 func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2e.Install) toolSource {
 	t.Helper()
 
@@ -280,6 +282,7 @@ func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2
 		"  pulumi plugin install resource terraform " + e2e.TerraformPluginVersion + " --exact --file '" + plugin + "'\n" +
 		"  exec pulumi stack init dev --non-interactive\n" +
 		"fi\n" +
+		"if [ \"$1\" = show ]; then echo '{}' >&3; exit; fi\n" +
 		"pulumi preview --stack dev --non-interactive\n" + writePlan}
 }
 
@@ -298,7 +301,7 @@ func firstStepFailed(t *testing.T, env *e2e.Env, jobID string) {
 			}
 
 			if doc.State != "failed" || len(doc.Phases) == 0 || len(doc.Phases[0].Steps) != 1 ||
-				doc.Phases[0].Steps[0].ExitCode == 0 {
+				doc.Phases[0].Steps[0].ExitCode == nil || *doc.Phases[0].Steps[0].ExitCode == 0 {
 				return fmt.Errorf("%w: want a failed job with one failed step: %s", errLauncherRun, body)
 			}
 

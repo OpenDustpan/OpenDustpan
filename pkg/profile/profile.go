@@ -48,6 +48,10 @@ var (
 	// ErrReference reports an expression that reads a name other than
 	// values. The message names the profile and the path.
 	ErrReference = errors.New("profile expression reads an unknown name")
+	// ErrUnfinished reports an expression that did not finish: it reached the
+	// time limit, or the server had no free run. The expression can be correct,
+	// so a second open can succeed. The message names the profile and the path.
+	ErrUnfinished = errors.New("profile expression did not finish")
 	// ErrImportCycle reports imports that make a cycle. The message names
 	// the cycle.
 	ErrImportCycle = errors.New("profile imports make a cycle")
@@ -68,12 +72,19 @@ var (
 // identity.ErrDenied.
 type RoutingError struct {
 	Changes []string
+	// MissingIDs names the stored secrets of Changes that arrived with no $id.
+	MissingIDs []string
 }
 
 // Error implements error.
 func (e *RoutingError) Error() string {
-	return "this change moves where secrets go (" + strings.Join(e.Changes, ", ") +
-		") and needs profile:open"
+	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
+	if len(e.MissingIDs) == 0 {
+		return text
+	}
+
+	return text + ". These $sealed values have no $id: " + strings.Join(e.MissingIDs, ", ") +
+		". Read the profile again and keep the $id line of each entry"
 }
 
 // Unwrap returns identity.ErrDenied.
@@ -88,6 +99,10 @@ const (
 	MaxLeaves = 4096
 	// MaxDepth is the deepest nesting of values.
 	MaxDepth = 32
+	// MaxPathBytes is the longest path of a value: its keys, joined with dots. Each
+	// value under a key repeats the key in its path, so one long key makes a compare
+	// of two documents slow.
+	MaxPathBytes = 512
 	// MaxProviderBlocks is the largest number of provider blocks.
 	MaxProviderBlocks = 64
 	// MaxRotatorBlocks is the largest number of rotator blocks.

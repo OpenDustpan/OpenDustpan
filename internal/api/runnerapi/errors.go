@@ -3,8 +3,6 @@ package runnerapi
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -245,6 +243,8 @@ func classifyProxy(
 	case errors.Is(err, errWrongSessionKind), errors.Is(err, proxysessionsvc.ErrWrongSessionKind):
 		return mk(http.StatusForbidden, protocol.ErrorWrongSessionKind,
 			errWrongSessionKind, proxysessionsvc.ErrWrongSessionKind)
+	case errors.Is(err, runner.ErrIsolation):
+		return mk(http.StatusForbidden, protocol.ErrorIsolationRefused, runner.ErrIsolation)
 	case errors.Is(err, proxysessionsvc.ErrRulesNotRenderable):
 		return mk(http.StatusUnprocessableEntity, protocol.ErrorRulesNotRenderable,
 			proxysessionsvc.ErrRulesNotRenderable)
@@ -474,29 +474,4 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
-}
-
-// decodeBody decodes the JSON object in body into v, strictly. It refuses an
-// unknown member, a member name that differs from its json tag only in
-// letter case, a member that occurs two times (also when one name uses an
-// escape), invalid UTF-8 and data after the object. So a second member can
-// never change a value that the first member set, and a misspelled setting
-// never passes quietly. The error wraps errBadBody. It names the kind of the
-// fault and its position, never a name or a value of the body: the decoder
-// quotes them, and a body can hold a token.
-func decodeBody(body []byte, v any) error {
-	err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(true))
-	if err == nil {
-		return nil
-	}
-
-	if fault, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
-		return fmt.Errorf("%w: the JSON is not valid at byte %d", errBadBody, fault.ByteOffset)
-	}
-
-	if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
-		return fmt.Errorf("%w: a member is unknown or has a wrong type at byte %d", errBadBody, fault.ByteOffset)
-	}
-
-	return errBadBody
 }

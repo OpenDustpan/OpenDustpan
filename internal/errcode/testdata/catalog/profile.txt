@@ -1,7 +1,9 @@
 profile.deletion-protected
 profile.final
+profile.flag-change-needs-manage
 profile.import-cycle
 profile.in-use
 profile.never-store
 profile.provider
 profile.reference
+profile.unfinished

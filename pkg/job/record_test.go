@@ -26,9 +26,19 @@ func epoch() time.Time { return time.Date(2026, time.October, 21, 9, 0, 0, 0, ti
 // phaseOf returns a phase of kind k with no record.
 func emptyPhase(k job.PhaseKind) job.Phase {
 	return job.Phase{
-		Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
-		Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Kind:         k,
+		Operation:    "",
+		Claims:       0,
+		Executor:     "",
+		Steps:        nil,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         nil,
+		Gates:        nil,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     0,
 	}
 }
 
@@ -39,11 +49,11 @@ func recordJob() *job.Job {
 	apply.Phase, apply.ChangesResources = job.PhaseApply, true
 
 	return &job.Job{
-		ID:             "job-1",
-		NamespaceID:    "",
-		State:          job.StateRunning,
-		Current:        0,
-		Wait:           job.WaitNone,
+		ID:          "job-1",
+		NamespaceID: "",
+		State:       job.StateRunning,
+		Current:     0,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		StartedBy:      "",
 		Source:         "",

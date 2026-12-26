@@ -282,6 +282,26 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireRemainingResources gives the claimer the count of the resources that a destroy
+// left. A server that has no reader of the state of a tool is an error, not a skip: the
+// claimer would end each destroy job failed.
+func wireRemainingResources(cfg *settings, svc services, claimer job.Claimer) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok || svc.updates == nil || svc.workspaces == nil {
+		return errNoRemainingResources
+	}
+
+	count := unitResources{
+		units: jobUnits{facts: newInventoryFacts(cfg)}, stacks: svc.updates, workspaces: svc.workspaces,
+	}
+
+	if err := dc.UseRemainingResources(count); err != nil {
+		return fmt.Errorf("give the claimer the count of the remaining resources: %w", err)
+	}
+
+	return nil
+}
+
 // newJobClaimer builds the claimer of runner jobs with its apply gate, and
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
@@ -314,6 +334,10 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	if err := wireRemainingResources(cfg, svc, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	return jobClaiming{claimer: claimer, blocker: blocker}, nil
@@ -477,6 +501,10 @@ var errClaimerNoApplyGate = errors.New(
 	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
 )
 
+// errNoRemainingResources is the error of a server that runs jobs and cannot count the
+// resources that a destroy left.
+var errNoRemainingResources = errors.New("the server cannot count the resources that a destroy job leaves")
+
 // errClaimerNoDenialAudit is the error of a server whose namespace store has no
 // audit log for the denied applies of the job layer.
 var errClaimerNoDenialAudit = errors.New("the namespace store has no audit log for the denied applies of a job")
@@ -513,7 +541,13 @@ func newRunnerPoolsHandler(
 		return nil, false, nil
 	}
 
+	idem, err := idempotencyMiddleware(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
+		Idempotency: idem,
 		AddressGate: routeAddressGate(cfg),
 		Namespaces:  svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
 		Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
@@ -673,8 +707,8 @@ func newProxySessionService(cfg *settings, svc services) (*proxysessionsvc.Servi
 
 	proxies, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: settingsStore, Rules: rules.ProxyRules(), Secrets: svc.secrets, Namespaces: svc.namespaces,
-		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Units: cfg.inventoryReader,
-		Audit: entries, Logger: cfg.logger, Now: cfg.now,
+		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Runners: cfg.runners,
+		Units: cfg.inventoryReader, Audit: entries, Logger: cfg.logger, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("proxy session service: %w", err)

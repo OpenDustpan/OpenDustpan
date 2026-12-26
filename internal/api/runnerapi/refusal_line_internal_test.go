@@ -75,6 +75,7 @@ func refusals() []refusalRow {
 		{runner.ErrLimit, protocol.ErrorRateLimited, refusedLine, warn},
 		{namespace.ErrNotHome, protocol.ErrorUnavailable, "runner request failed", slog.LevelError},
 		{errWrongSessionKind, protocol.ErrorWrongSessionKind, refusedLine, warn},
+		{runner.ErrIsolation, protocol.ErrorIsolationRefused, refusedLine, warn},
 		{proxysessionsvc.ErrRulesNotRenderable, protocol.ErrorRulesNotRenderable, refusedLine, warn},
 		{proxysessionsvc.ErrNoUpstream, protocol.ErrorNoUpstream, refusedLine, warn},
 		{&workspace.OverlapError{
@@ -350,32 +351,48 @@ func TestTheRefusedLineQuotesNoRequest(t *testing.T) {
 // TestDecodeBodyNamesNoMember checks that the error of a body names the place of
 // the fault and no text of the body.
 //
-// Guard under test: decodeBody, which does not wrap the error of the decoder.
+// Guard under test: bodyFault, which does not wrap the error of the decoder.
 func TestDecodeBodyNamesNoMember(t *testing.T) {
 	t.Parallel()
 
-	for name, body := range map[string]string{
-		"unknown member":   `{"` + lineSecret + `":1}`,
-		"duplicate member": `{"message":"a","message":"` + lineSecret + `"}`,
-		"wrong type":       `{"succeeded":"` + lineSecret + `"}`,
-		"broken JSON":      `{"message":"` + lineSecret + `" x`,
-		"broken value":     `{"` + lineSecret + `":{"a" x}}`,
-		"text":             lineSecret,
+	unknown := `"` + lineSecret + `":`
+
+	for name, tc := range map[string]struct{ body, want string }{
+		"duplicate member":         {`{"message":"a","message":"` + lineSecret + `"}`, "at byte "},
+		"duplicate unknown member": {`{` + unknown + `1,` + unknown + `2}`, "at byte "},
+		"wrong type":               {`{"succeeded":"` + lineSecret + `"}`, "at byte "},
+		"broken JSON":              {`{"message":"` + lineSecret + `" x`, "at byte "},
+		"broken value":             {`{` + unknown + `{"a" x}}`, "at byte "},
+		"text":                     {lineSecret, "at byte "},
+		"other letter case":        {`{"MESSAGE":"` + lineSecret + `"}`, "another letter case than message"},
+		"much unknown content":     {`{` + unknown + `"` + strings.Repeat("a", maxIgnoredBytes) + `"}`, "bytes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			var req protocol.Finish
 
-			err := decodeBody([]byte(body), &req)
+			_, err := decodeBody([]byte(tc.body), &req)
 			if !errors.Is(err, errBadBody) {
 				t.Fatalf("decodeBody = %v, want errBadBody", err)
 			}
 
-			if strings.Contains(err.Error(), lineSecret) || !strings.Contains(err.Error(), "at byte ") {
-				t.Errorf("the error is %q, want the place and no text of the body", err)
+			if strings.Contains(err.Error(), lineSecret) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the error is %q, want %q and no text of the body", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestBodyFaultHidesAnUnknownError checks an error of a kind that bodyFault does not
+// know: its text can hold a part of the body.
+//
+// Guard under test: the last return of bodyFault.
+func TestBodyFaultHidesAnUnknownError(t *testing.T) {
+	t.Parallel()
+
+	if err := bodyFault(fmt.Errorf("read %s: %w", lineSecret, os.ErrInvalid)); err.Error() != errBadBody.Error() {
+		t.Errorf("bodyFault = %q, want %q", err, errBadBody)
 	}
 }
 

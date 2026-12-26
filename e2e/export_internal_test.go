@@ -3,13 +3,8 @@
 package e2e
 
 import (
-	"context"
-	"fmt"
 	"maps"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"testing"
 )
 
 // SetBeforeLock sets the function that Install runs after it finds no record
@@ -78,46 +73,4 @@ func ExpandVersions(tool Tool, value string) []string {
 // versions of tool.
 func VersionsEnv(tool Tool) string {
 	return tool.versionsEnv
-}
-
-// SpawnScriptsUntilListening runs spawnUntilListening with processes that run
-// the shell scripts: the first attempt runs scripts[0], the next one
-// scripts[1], and the last script runs again for each later attempt. It
-// returns the number of attempts, the output of the process that it kept, and
-// that process. The caller ends the process.
-func SpawnScriptsUntilListening(
-	ctx context.Context, tb testing.TB, scripts []string,
-) (int, string, *exec.Cmd) {
-	tb.Helper()
-
-	attempts := 0
-
-	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
-		script := scripts[min(attempts, len(scripts)-1)]
-		attempts++
-
-		var buf lockedBuffer
-
-		// The script comes in the environment, so the command line is fixed.
-		cmd := exec.CommandContext(ctx, "sh", "-c", `eval "$SPAWN_SCRIPT"`)
-		cmd.Env = append(os.Environ(), "SPAWN_SCRIPT="+script)
-		cmd.Stdout = &buf
-		cmd.Stderr = &buf
-
-		if err := cmd.Start(); err != nil {
-			return nil, nil, fmt.Errorf("start script: %w", err)
-		}
-
-		return cmd, &buf, nil
-	})
-
-	return attempts, out.String(), cmd
-}
-
-// EndServerProcess ends cmd and waits for it, as the harness does for a server
-// that it started.
-func EndServerProcess(tb testing.TB, cmd *exec.Cmd) {
-	tb.Helper()
-
-	reapProcess(tb, cmd)
 }

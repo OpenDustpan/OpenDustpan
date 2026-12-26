@@ -1,4 +1,5 @@
 job.already-approved
+job.base-commit-gone
 job.conflict
 job.damaged
 job.finished
