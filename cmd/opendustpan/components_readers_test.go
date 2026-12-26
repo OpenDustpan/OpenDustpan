@@ -123,7 +123,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// to the calls of the write-back jobs, which the worker component runs. The worker
 	// component also runs the operation that acts on the end of a review request.
 	"gitHost": {
-		"newReviewEnded": "all",
+		"newReviewEnded":    "all",
 		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
 		"newUnitSettingsHandler": "api", "gitHostRules": "all",
 	},
