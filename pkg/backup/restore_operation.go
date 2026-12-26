@@ -437,6 +437,13 @@ type RestoreOperations interface {
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
 
+	// LeaveRestoreMaintenance leaves maintenance mode with the rules of
+	// maintenance.Store.LeaveMaintenance, and clears the maintenance flag of
+	// the checking or applying restore id, in one transaction. It checks f
+	// and records no step. It returns the errors of LeaveMaintenance after the
+	// errors of the fence and the row.
+	LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id RestoreID) error
+
 	// ConfirmRestoreMaintenance checks that the installation state is want,
 	// and records the step of f in one transaction. The result is
 	// EncodeRestoreMaintenance of the maintenance flag of the checking or
