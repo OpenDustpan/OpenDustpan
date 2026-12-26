@@ -9850,6 +9850,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
@@ -9922,6 +9923,7 @@ type GetInventoryEntryByUnitIDRow struct {
 	CollectionManualHolder  pgtype.Text
 	CollectionManualReason  pgtype.Text
 	CollectionManualSinceMs pgtype.Int8
+	CollectionID            string
 	NamespaceManualHolder   pgtype.Text
 	NamespaceManualReason   pgtype.Text
 	NamespaceManualSinceMs  pgtype.Int8
@@ -9963,6 +9965,7 @@ func (q *Queries) GetInventoryEntryByUnitID(ctx context.Context, unitID string) 
 		&i.CollectionManualHolder,
 		&i.CollectionManualReason,
 		&i.CollectionManualSinceMs,
+		&i.CollectionID,
 		&i.NamespaceManualHolder,
 		&i.NamespaceManualReason,
 		&i.NamespaceManualSinceMs,
@@ -21959,6 +21962,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
@@ -22036,6 +22040,7 @@ type ListInventoryRow struct {
 	CollectionManualHolder  pgtype.Text
 	CollectionManualReason  pgtype.Text
 	CollectionManualSinceMs pgtype.Int8
+	CollectionID            string
 	NamespaceManualHolder   pgtype.Text
 	NamespaceManualReason   pgtype.Text
 	NamespaceManualSinceMs  pgtype.Int8
@@ -22082,6 +22087,7 @@ func (q *Queries) ListInventory(ctx context.Context, name string) ([]ListInvento
 			&i.CollectionManualHolder,
 			&i.CollectionManualReason,
 			&i.CollectionManualSinceMs,
+			&i.CollectionID,
 			&i.NamespaceManualHolder,
 			&i.NamespaceManualReason,
 			&i.NamespaceManualSinceMs,
@@ -27579,6 +27585,27 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+	)
+	return i, err
+}
+
+const lockDurableSchedule = `-- name: LockDurableSchedule :one
+SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1
+FOR UPDATE
+`
+
+// Reads the schedule and locks its row until the end of the transaction, so
+// the interval that an ensure compares is the interval that it replaces. The
+// lock also orders the ensure of a binary that does not take the lock of the
+// audit scope @server.
+func (q *Queries) LockDurableSchedule(ctx context.Context, name string) (DurableSchedule, error) {
+	row := q.db.QueryRow(ctx, lockDurableSchedule, name)
+	var i DurableSchedule
+	err := row.Scan(
+		&i.Name,
+		&i.IntervalMs,
+		&i.NextRunAtMs,
+		&i.LastClaimedAtMs,
 	)
 	return i, err
 }

@@ -64,6 +64,7 @@ func gated() []errcodetest.Adapter {
 				"classifyProtocol",
 				"classifyProtocolOther",
 				"classifyProxy",
+				"classifySource",
 				"claimRefused",
 				"classifyProtocolRest",
 			},
