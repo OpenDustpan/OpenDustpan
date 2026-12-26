@@ -67,7 +67,7 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 	c.body = body
 
 	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
-	if err = decodeBody(c.body, &req); err != nil {
+	if c.handoffIgnored, err = decodeBody(c.body, &req); err != nil {
 		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
 
@@ -659,6 +659,8 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	resp, err := h.sessionResponse(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -1076,7 +1078,7 @@ func (h *Handler) readStepEnd(
 		CleanupMode: "", SweepFailure: "", RunAs: nil, HelperDenials: nil,
 	}
 
-	err := decodeBody(c.body, &req)
+	ignored, err := decodeStepEnd(c.body, &req)
 	if err == nil {
 		err = checkStepEnd(&req)
 	}
@@ -1087,6 +1089,8 @@ func (h *Handler) readStepEnd(
 
 		return req, nil, false
 	}
+
+	h.noteRunner(r.Context(), c.session.Runner, ignored)
 
 	runAs, ok := h.readRunAs(w, r, c, &req)
 
@@ -1422,6 +1426,35 @@ func checkRunAs(body []byte, req *protocol.StepEnd, step *runner.StepUser) (job.
 	}
 
 	return job.RunAs{UID: got.UID, GID: got.GID}, true, nil
+}
+
+// stepEndBody is the body of a step end that tells a missing exit code from the
+// exit code 0. Its ExitCode takes the place of the one of StepEnd.
+type stepEndBody struct {
+	protocol.StepEnd
+
+	ExitCode *int `json:"exitCode"`
+}
+
+// decodeStepEnd decodes the body of a step end into req. It refuses a body with no
+// exitCode, or with null: 0 is a success, so a missing or misspelled exit code must
+// never read as 0.
+func decodeStepEnd(body []byte, req *protocol.StepEnd) (int, error) {
+	in := stepEndBody{StepEnd: *req, ExitCode: nil}
+
+	ignored, err := decodeBody(body, &in)
+	if err != nil {
+		return 0, err
+	}
+
+	if in.ExitCode == nil {
+		return 0, fmt.Errorf("%w: a step end needs its exitCode", runner.ErrInvalid)
+	}
+
+	*req = in.StepEnd
+	req.ExitCode = *in.ExitCode
+
+	return ignored, nil
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not
@@ -1830,13 +1863,15 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req, err := decodeFinish(c.body)
+	req, ignored, err := decodeFinish(c.body)
 	if err != nil {
 		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.session.Runner, ignored)
 
 	if err = checkFinishMessage(req.Message); err != nil {
 		h.writeError(ctx, w, err)
@@ -1944,20 +1979,23 @@ func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhas
 // hexadecimal.
 var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// decodeFinish decodes the body of a finish and checks its count. A report with no number,
+// decodeFinish decodes the body of a finish and checks its count. It also returns the
+// number of the members that the server ignored. A report with no number,
 // with a number below 0 or with no valid name of the state is not valid. A finish with no count is valid.
-func decodeFinish(body []byte) (protocol.Finish, error) {
+func decodeFinish(body []byte) (protocol.Finish, int, error) {
 	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
-	if err := decodeBody(body, &req); err != nil {
-		return req, err
+
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
+		return req, 0, err
 	}
 
 	left := req.ResourcesLeft
 	if left != nil && (left.Count == nil || *left.Count < 0 || !stateNamePattern.MatchString(left.State)) {
-		return req, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
+		return req, 0, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
 	}
 
-	return req, nil
+	return req, ignored, nil
 }
 
 // outcomeOf returns the outcome of the phase that req ends.

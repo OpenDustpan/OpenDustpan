@@ -859,7 +859,7 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 		step string
 	}{
 		{
-			name: "body with an unknown field",
+			name: "body with no field that the server knows",
 			call: func(l *launcher) lcall {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), map[string]any{"unknown": 1})
 			},
@@ -1515,7 +1515,7 @@ func requestChecks() []requestCheck {
 				HelperDenials: nil,
 			})
 		}, protocol.ErrorInvalid},
-		{"step end with an unknown field", func(l *launcher) lcall {
+		{"step end with no field that the server knows", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), map[string]any{"exit": 1})
 		}, protocol.ErrorInvalid},
 		{
@@ -1546,8 +1546,8 @@ func requestChecks() []requestCheck {
 			return l.post(protocol.PathSessionFinish,
 				protocol.Finish{Succeeded: false, Message: strings.Repeat("a", 2049), ResourcesLeft: nil})
 		}, protocol.ErrorInvalid},
-		{"finish with an unknown field", func(l *launcher) lcall {
-			return l.post(protocol.PathSessionFinish, map[string]any{"ok": true})
+		{"finish with a field in another letter case", func(l *launcher) lcall {
+			return l.post(protocol.PathSessionFinish, map[string]any{"Succeeded": true})
 		}, protocol.ErrorInvalid},
 		{"finish with a JSON body above the body cap", func(l *launcher) lcall {
 			return overBodyCap(

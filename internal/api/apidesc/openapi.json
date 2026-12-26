@@ -3844,6 +3844,7 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.other-site",
           "sign-in.refused",
           "sign-in.unavailable",
           "sink.access-token",

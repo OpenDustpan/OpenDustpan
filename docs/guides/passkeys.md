@@ -151,9 +151,17 @@ administrators. If one write fails, the person gets no session. The page
 
 ### Why a sign-in fails
 
-Every failure answers 401 with the error code `mfa.sign-in-failed` and one
-text, whatever the cause. The audit log has the real cause. These causes fail
-the sign-in:
+The server first looks at the headers of the request. These answers name their
+cause:
+
+- `403` with the error code `sign-in.other-site`: the request comes from another
+  site. Open the server at its public URL.
+- `415` with the error code `request.content-type-unsupported`: the second
+  request does not have the media type `application/json`.
+
+When the server refuses the response of the passkey or the person, it answers
+401 with the error code `mfa.sign-in-failed` and one text, whatever the cause.
+The audit log has the real cause. These causes fail the sign-in:
 
 - The challenge expired, or it was used before.
 - The response came from another origin or for another relying party ID.
