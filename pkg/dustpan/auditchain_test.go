@@ -34,7 +34,7 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 	acme := createChainNamespace(t, st)
 
 	// A new store holds the install entries in the server scope. The start
-	// writes one besides them: the entry of the first session key.
+	// also records the first session key and the agent HMAC key.
 	serverBefore := len(listServer(t, st)) + firstStartEntries
 
 	srv := runChainServer(t, st, audit.ChainOn)
@@ -543,9 +543,13 @@ func waitForLive(t *testing.T, c chainServer) {
 	t.Helper()
 
 	deadline := time.Now().Add(chainWait)
+	// The listener is open before the server accepts, so a request to a server
+	// that refused to start waits until its context ends.
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
 
 	for {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.base+"/health/live", http.NoBody)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health/live", http.NoBody)
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}

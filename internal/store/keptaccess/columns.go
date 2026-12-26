@@ -318,6 +318,13 @@ func signInColumns() []Column {
 			none(ownData, "ciphertext"),
 			none(timeText, "created_at_ms"),
 		),
+		// The value of ref is the scope of the installation key that seals the
+		// row. The restore keeps the row of that key too.
+		table(
+			backup.TableAgentHMACKey,
+			kept(backup.TableInstallationSecretKeys, "ref"),
+			none(ownData, "ciphertext"),
+		),
 	)
 }
 

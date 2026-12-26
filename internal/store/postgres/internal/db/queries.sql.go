@@ -7898,6 +7898,30 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	return i, err
 }
 
+const getAgentHMACKey = `-- name: GetAgentHMACKey :many
+SELECT ref, ciphertext FROM agent_hmac_key LIMIT 2
+`
+
+func (q *Queries) GetAgentHMACKey(ctx context.Context) ([]AgentHmacKey, error) {
+	rows, err := q.db.Query(ctx, getAgentHMACKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentHmacKey
+	for rows.Next() {
+		var i AgentHmacKey
+		if err := rows.Scan(&i.Ref, &i.Ciphertext); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAgentProbe = `-- name: GetAgentProbe :one
 SELECT probe_id, started_at_ms, document_hash, state FROM agent_probes
 WHERE probe_id = $1
@@ -13943,7 +13967,7 @@ func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) (Te
 
 const getTrigger = `-- name: GetTrigger :one
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -13966,6 +13990,7 @@ type GetTriggerRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -13989,6 +14014,7 @@ func (q *Queries) GetTrigger(ctx context.Context, arg GetTriggerParams) (GetTrig
 		&i.SourceNamespace,
 		&i.SourceTool,
 		&i.SourceUnitID,
+		&i.Paths,
 		&i.Enabled,
 		&i.LastSaverSubject,
 		&i.LastSaverID,
@@ -15158,6 +15184,20 @@ func (q *Queries) InsertAgentEgressAllowlistRule(ctx context.Context, arg Insert
 		arg.Http,
 	)
 	return err
+}
+
+const insertAgentHMACKey = `-- name: InsertAgentHMACKey :execrows
+INSERT INTO agent_hmac_key (ref, ciphertext)
+VALUES ('agent-hmac-key', $1)
+ON CONFLICT (ref) DO NOTHING
+`
+
+func (q *Queries) InsertAgentHMACKey(ctx context.Context, ciphertext []byte) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAgentHMACKey, ciphertext)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertAgentProbe = `-- name: InsertAgentProbe :execrows
@@ -20012,7 +20052,7 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 
 const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -20030,7 +20070,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, paths, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
@@ -20055,6 +20095,7 @@ type ListDeclaredFollowersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -20085,6 +20126,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -20105,7 +20147,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 
 const listDeclaredFollowersOfSource = `-- name: ListDeclaredFollowersOfSource :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -20119,7 +20161,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, paths, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY unit_tool COLLATE "C", unit_id COLLATE "C"
@@ -20144,6 +20186,7 @@ type ListDeclaredFollowersOfSourceRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -20181,6 +20224,7 @@ func (q *Queries) ListDeclaredFollowersOfSource(ctx context.Context, arg ListDec
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -20419,7 +20463,7 @@ func (q *Queries) ListDurableSteps(ctx context.Context, ids []string) ([]Durable
 
 const listEnabledFollowTriggers = `-- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -20438,6 +20482,7 @@ type ListEnabledFollowTriggersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -20467,6 +20512,7 @@ func (q *Queries) ListEnabledFollowTriggers(ctx context.Context, namespace strin
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -26449,7 +26495,7 @@ func (q *Queries) ListTempAdminsAwaitingReview(ctx context.Context) ([]TempAdmin
 
 const listTriggerFollowers = `-- name: ListTriggerFollowers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -26477,6 +26523,7 @@ type ListTriggerFollowersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -26511,6 +26558,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -26531,7 +26579,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 
 const listTriggersOfUnit = `-- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -26556,6 +26604,7 @@ type ListTriggersOfUnitRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -26585,6 +26634,7 @@ func (q *Queries) ListTriggersOfUnit(ctx context.Context, arg ListTriggersOfUnit
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -34547,19 +34597,19 @@ func (q *Queries) UpsertSettingsRevision(ctx context.Context, arg UpsertSettings
 
 const upsertTrigger = `-- name: UpsertTrigger :execrows
 INSERT INTO triggers (
-    namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
+    namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, paths, enabled,
     last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 )
 SELECT
     n.id, $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10::bigint,
-    $11, $12, $13, $14::bigint, $15::bigint,
-    $16::bigint
+    $7, $8, $9, $10, $11::bigint,
+    $12, $13, $14, $15::bigint, $16::bigint,
+    $17::bigint
 FROM namespaces AS n
-WHERE n.name = $17
+WHERE n.name = $18
 ON CONFLICT (namespace_id, id) DO UPDATE SET
     preset = excluded.preset, cron = excluded.cron, source_namespace = excluded.source_namespace,
-    source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, enabled = excluded.enabled,
+    source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, paths = excluded.paths, enabled = excluded.enabled,
     last_saver_subject = excluded.last_saver_subject, last_saver_id = excluded.last_saver_id, run_as_id = excluded.run_as_id,
     updated_at_ms = GREATEST(triggers.updated_at_ms, excluded.updated_at_ms), next_slot_ms = excluded.next_slot_ms
 `
@@ -34574,6 +34624,7 @@ type UpsertTriggerParams struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -34597,6 +34648,7 @@ func (q *Queries) UpsertTrigger(ctx context.Context, arg UpsertTriggerParams) (i
 		arg.SourceNamespace,
 		arg.SourceTool,
 		arg.SourceUnitID,
+		arg.Paths,
 		arg.Enabled,
 		arg.LastSaverSubject,
 		arg.LastSaverID,

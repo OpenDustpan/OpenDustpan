@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 )
 
 // makeShortDir makes a directory with a short path. The path of a Unix socket
@@ -105,7 +109,7 @@ func startForwarder(t *testing.T, socket string) string {
 
 	out := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(out))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(out, run.NewLogMask()))
 	if err != nil {
 		t.Fatalf("newForwarder: %v", err)
 	}
@@ -170,12 +174,14 @@ func TestForwardModeRefusesHostileInput(t *testing.T) {
 		"socket with parent": {"127.0.0.1:3128", "/dustpan/../proxy.sock"},
 		"abstract socket":    {"127.0.0.1:3128", "@proxy"},
 	} {
-		if _, err := newForwarder(tt.listen, tt.socket, newLogger(io.Discard)); !errors.Is(err, errForwarder) {
+		log := newLogger(io.Discard, run.NewLogMask())
+
+		if _, err := newForwarder(tt.listen, tt.socket, log); !errors.Is(err, errForwarder) {
 			t.Errorf("%s: newForwarder = %v, want errForwarder", name, err)
 		}
 
 		argv := []string{launcher.Binary, forwardModeName, "--listen", tt.listen, "--socket", tt.socket}
-		if code := launchForward(argv, newLogger(io.Discard)); code != launcher.ExitUsage {
+		if code := launchForward(argv, log); code != launcher.ExitUsage {
 			t.Errorf("%s: launchForward = %d, want %d", name, code, launcher.ExitUsage)
 		}
 	}
@@ -205,7 +211,7 @@ func TestForwardModeFailsBeforeAStep(t *testing.T) {
 	} {
 		out := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
 
-		f, ferr := newForwarder(tt.listen, tt.socket, newLogger(out))
+		f, ferr := newForwarder(tt.listen, tt.socket, newLogger(out, run.NewLogMask()))
 		if ferr != nil {
 			t.Fatalf("%s: newForwarder: %v", name, ferr)
 		}
@@ -269,7 +275,7 @@ func TestForwardModeStopEndsConnections(t *testing.T) {
 		}
 	})
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +398,7 @@ func TestForwardModeLimitsConnections(t *testing.T) {
 		}
 	})
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +465,7 @@ func TestForwardModeDrainsTheAnswer(t *testing.T) {
 		}
 	})
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +498,7 @@ func TestForwardModeBoundsABrokenConnection(t *testing.T) {
 		}
 	})
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +548,9 @@ func TestForwardModeFreesTheSlotOfASilentStep(t *testing.T) {
 		}, func(c net.Conn) net.Conn { return halfPipe{c} }},
 		"no deadline": {func(c net.Conn) { sendAndRead(t, c) }, func(c net.Conn) net.Conn { return noDeadline{brokenWrite{c}} }},
 	} {
-		f, err := newForwarder("127.0.0.1:0", serveSocket(t, tt.handle), newLogger(io.Discard))
+		log := newLogger(io.Discard, run.NewLogMask())
+
+		f, err := newForwarder("127.0.0.1:0", serveSocket(t, tt.handle), log)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -696,7 +704,7 @@ func TestForwardModeAcceptErrors(t *testing.T) {
 		if _, werr := io.WriteString(c, "x"); werr != nil {
 			t.Errorf("answer: %v", werr)
 		}
-	}), newLogger(io.Discard))
+	}), newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +772,7 @@ func carryToItsEnd(t *testing.T, f *forwarder, wrap func(net.Conn) net.Conn) {
 func TestForwardModeLimits(t *testing.T) {
 	t.Parallel()
 
-	f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -796,7 +804,9 @@ func TestProxyModeSocket(t *testing.T) {
 	code := make(chan launcher.ExitCode, 1)
 	doc := proxyHandoffDoc(t)
 
-	go func() { code <- proxyModeWith(opts, strings.NewReader(doc), out, newLogger(out), stop) }()
+	go func() {
+		code <- proxyModeWith(opts, strings.NewReader(doc), out, newLogger(out, run.NewLogMask()), stop)
+	}()
 
 	waitForProxyLine(t, out, socket)
 
@@ -867,7 +877,7 @@ func TestForwardModeWaitsAfterAcceptErrors(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard))
+		f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard, run.NewLogMask()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -912,7 +922,7 @@ func TestForwardModeAcceptResetsTheWait(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard))
+		f, err := newForwarder("127.0.0.1:0", "/dustpan/proxy.sock", newLogger(io.Discard, run.NewLogMask()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -931,4 +941,160 @@ func TestForwardModeAcceptResetsTheWait(t *testing.T) {
 			t.Errorf("%d accepts in one minute, want 200 or more", got)
 		}
 	})
+}
+
+// peerTextError is an error with a text of the peer.
+type peerTextError struct {
+	text string
+	kind error
+}
+
+func (e *peerTextError) Error() string { return e.text }
+
+func (e *peerTextError) Unwrap() error { return e.kind }
+
+// quotedClose is a connection whose close fails with err.
+type quotedClose struct{ err error }
+
+func (q quotedClose) Close() error { return q.err }
+
+// TestTheForwardModeLogIsMasked gives a token to each writer of the forward mode
+// that can hold a value from outside. The mode learns no token itself, so the
+// test gives the token to the mask.
+func TestTheForwardModeLogIsMasked(t *testing.T) {
+	t.Parallel()
+
+	token := "dph_" + rand.Text()
+	out := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
+	log := maskedLogger(t, out, token)
+	dir := shortDir(t)
+	missing, served := filepath.Join(dir, "no-"+token), filepath.Join(dir, token)
+
+	if err := os.Symlink(serveSocket(t, func(net.Conn) {}), served); err != nil {
+		t.Fatal(err)
+	}
+
+	forward := func(socket string) *forwarder {
+		f, err := newForwarder("127.0.0.1:0", socket, log)
+		if err != nil {
+			t.Fatalf("newForwarder: %v", err)
+		}
+
+		return f
+	}
+
+	for name, tt := range map[string]struct {
+		write func()
+		want  string
+	}{
+		"command line": {func() {
+			launchForward([]string{launcher.Binary, forwardModeName, "--listen", token, "--socket", "/p"}, log)
+		}, "read the command line"},
+		"socket that does not answer": {func() { forward(missing).run(t.Context()) }, "does not answer"},
+		"refused connection": {func() {
+			step, peer := net.Pipe()
+			forward(missing).carry(t.Context(), step)
+			closeForTest(t, peer)
+		}, "refuse a connection"},
+		"close": {func() {
+			forward(served).closeQuiet(t.Context(), quotedClose{&peerTextError{token, nil}})
+		}, "close a connection"},
+	} {
+		start := len(out.String())
+
+		tt.write()
+
+		checkMasked(t, name, out.String()[start:], token, tt.want)
+	}
+
+	// The start line names the socket. The mode ends when its context ends.
+	start := len(out.String())
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan launcher.ExitCode, 1)
+
+	go func() { done <- forward(served).run(ctx) }()
+
+	waitForProxyLine(t, out, "127.0.0.1:")
+	stop()
+	<-done
+	checkMasked(t, "start line", out.String()[start:], token, "the forwarder listens")
+
+	// The accept error of a test listener holds the token.
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start = len(out.String())
+	broken := &brokenAccept{Listener: ln, err: &peerTextError{token, syscall.EBADF}, fails: atomic.Int64{}}
+
+	if serr := forward(served).serve(t.Context(), broken); serr == nil {
+		t.Error("serve = nil, want the accept error")
+	} else {
+		log.ErrorContext(t.Context(), "the forwarder stopped", slog.Any("error", serr))
+	}
+
+	checkMasked(t, "accept error", out.String()[start:], token, "the forwarder stopped")
+}
+
+// checkMasked checks that the log got holds want and a mask, and not token.
+func checkMasked(t *testing.T, name, got, token, want string) {
+	t.Helper()
+
+	if strings.Contains(got, token) || !strings.Contains(got, launcher.MaskText) || !strings.Contains(got, want) {
+		t.Errorf("%s: the log holds the token, no mask or no %q: %s", name, want, got)
+	}
+}
+
+// TestTheForwardModeWritesNoBytesOfAConnection runs the built binary. A step and
+// the job proxy both send a token in bytes that are no valid HTTP message. The
+// mode has no mask that knows it, and it copies the bytes with no reading.
+func TestTheForwardModeWritesNoBytesOfAConnection(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the start of the launcher needs Linux")
+	}
+
+	token := "dph_" + rand.Text()
+	hostile := "HTTP/1.1 400 " + token + "\r\nContent-Length: 2\r\n" + token + "\r\n\r\n{}" + token
+	out := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
+	socket := serveSocket(t, func(c net.Conn) {
+		if _, err := io.WriteString(c, hostile); err != nil {
+			return
+		}
+	})
+
+	cmd := command(buildLauncher(t), forwardModeName, "--listen", "127.0.0.1:0", "--socket", socket)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.Stderr = out
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the launcher: %v", err)
+	}
+
+	c := dialForwarder(t, waitForProxyLine(t, out, "127.0.0.1:"))
+
+	if _, err := io.WriteString(c, token+"\r\n\r\n"); err != nil {
+		t.Errorf("send: %v", err)
+	}
+
+	// The job proxy closes with unread bytes, so the end of the answer can be a
+	// reset. The log is what counts here.
+	answer, err := io.ReadAll(c)
+	t.Logf("the step read %d bytes: %v", len(answer), err)
+
+	if err = cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Errorf("stop the launcher: %v", err)
+	}
+
+	if err = cmd.Wait(); err != nil {
+		t.Errorf("the forward mode ended with %v, want exit code 0", err)
+	}
+
+	if got := out.String(); strings.Contains(got, token) || !strings.Contains(got, "the forwarder listens") {
+		t.Errorf("standard error holds the token or no start line: %s", got)
+	}
 }

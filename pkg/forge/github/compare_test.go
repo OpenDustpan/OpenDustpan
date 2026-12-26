@@ -12,17 +12,26 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 )
 
-// comparePath is the key of a compare call of the canned host for a page.
-func comparePath(page int) string {
-	return fmt.Sprintf(
-		"GET /repos/acme/infra/compare/%s...%s?per_page=100&page=%d", baseSHA, headSHA, page,
-	)
+// comparePath is the key of the compare call of the canned host.
+func comparePath() string {
+	return fmt.Sprintf("GET /repos/acme/infra/compare/%s...%s?per_page=1&page=1", baseSHA, headSHA)
 }
 
 // compareWith returns the answer of the compare call with the files.
 func compareWith(status, mergeBase string, files ...map[string]any) hostAnswer {
+	if files == nil {
+		files = []map[string]any{}
+	}
+
 	return okAnswer(map[string]any{
 		"status": status, "merge_base_commit": map[string]any{"sha": mergeBase}, "files": files,
+	})
+}
+
+// withFiles returns an answer of the compare call with any value as the files.
+func withFiles(files any) hostAnswer {
+	return okAnswer(map[string]any{
+		"status": "ahead", "merge_base_commit": map[string]any{"sha": baseSHA}, "files": files,
 	})
 }
 
@@ -40,7 +49,7 @@ func TestCompareReadsTheAnswer(t *testing.T) {
 	renamed["patch"] = ""
 
 	f := cannedForge(t, map[string]hostAnswer{
-		comparePath(1): compareWith("ahead", baseSHA,
+		comparePath(): compareWith("ahead", baseSHA,
 			file("a.txt", "modified"), file("b.txt", "added"), file("c.txt", "removed"), renamed,
 			file("d.txt", "unchanged"), file("e.txt", "changed"), file("f.txt", "copied")),
 	})
@@ -107,7 +116,7 @@ func TestCompareAncestry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := cannedForge(t, map[string]hostAnswer{comparePath(1): compareWith(tt.status, tt.mergeBase)})
+			f := cannedForge(t, map[string]hostAnswer{comparePath(): compareWith(tt.status, tt.mergeBase)})
 
 			got, err := f.Compare(t.Context(), "acme/infra", baseSHA, headSHA, 1<<20)
 			if err != nil || got.BaseIsAncestor != tt.want {
@@ -141,6 +150,9 @@ func TestCompareRefusesAnAnswerItCannotUse(t *testing.T) {
 		{"a rename from a path above the repository", compareWith("ahead", baseSHA, badPrevious)},
 		{"a status of the compare that is not known", compareWith("sideways", baseSHA)},
 		{"no merge base", compareWith("ahead", "")},
+		{"no list of files", withFiles(nil)},
+		{"a list of files that is a text", withFiles("a.tf")},
+		{"a list of files with a text", withFiles([]any{"a.tf"})},
 		{"a merge base that is not a commit ID", compareWith("ahead", "main")},
 		{"an answer that does not parse", statusAnswer(http.StatusOK, `{"files": [`)},
 	}
@@ -149,7 +161,7 @@ func TestCompareRefusesAnAnswerItCannotUse(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := cannedForge(t, map[string]hostAnswer{comparePath(1): tt.answer})
+			f := cannedForge(t, map[string]hostAnswer{comparePath(): tt.answer})
 
 			got, err := f.Compare(t.Context(), "acme/infra", baseSHA, headSHA, 1<<20)
 			if !errors.Is(err, forge.ErrUnavailable) || len(got.Files) != 0 || len(got.Patch) != 0 {
@@ -163,48 +175,43 @@ func TestCompareRefusesAnAnswerItCannotUse(t *testing.T) {
 	}
 }
 
-// TestComparePages checks that Compare reads the next page after a full
-// page, and that more than 1000 files are ErrTooLarge.
-func TestComparePages(t *testing.T) {
+// TestCompareRefusesAListThatGitHubCuts gives lists around the 300 files at which
+// GitHub cuts its answer with no notice. A list that can be a part is ErrTooLarge,
+// also when its files did not change.
+func TestCompareRefusesAListThatGitHubCuts(t *testing.T) {
 	t.Parallel()
 
-	page := func(prefix string, n int) []map[string]any {
-		files := make([]map[string]any, 0, n)
-		for i := range n {
-			files = append(files, map[string]any{"filename": fmt.Sprintf("%s/%03d.txt", prefix, i), "status": "added"})
-		}
+	for _, tt := range []struct {
+		files  int
+		status string
+		want   error
+	}{
+		{101, "added", nil},
+		{299, "added", nil},
+		{300, "added", forge.ErrTooLarge},
+		{301, "added", forge.ErrTooLarge},
+		{300, "unchanged", forge.ErrTooLarge},
+	} {
+		t.Run(fmt.Sprintf("%d %s", tt.files, tt.status), func(t *testing.T) {
+			t.Parallel()
 
-		return files
-	}
+			files := make([]map[string]any, 0, tt.files)
+			for i := range tt.files {
+				files = append(files, file(fmt.Sprintf("p/%03d.txt", i), tt.status))
+			}
 
-	t.Run("two pages", func(t *testing.T) {
-		t.Parallel()
+			f := cannedForge(t, map[string]hostAnswer{comparePath(): compareWith("ahead", baseSHA, files...)})
 
-		f := cannedForge(t, map[string]hostAnswer{
-			comparePath(1): compareWith("ahead", baseSHA, page("p1", 100)...),
-			comparePath(2): compareWith("ahead", baseSHA, page("p2", 3)...),
+			got, err := f.Compare(t.Context(), "acme/infra", baseSHA, headSHA, 1<<20)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Compare of %d files = %v, want %v", tt.files, err, tt.want)
+			}
+
+			if tt.want == nil && len(got.Files) != tt.files || tt.want != nil && len(got.Files) != 0 {
+				t.Fatalf("Compare of %d files lists %d, with the error %v", tt.files, len(got.Files), err)
+			}
 		})
-
-		got, err := f.Compare(t.Context(), "acme/infra", baseSHA, headSHA, 1<<20)
-		if err != nil || len(got.Files) != 103 {
-			t.Fatalf("Compare = %d files, %v; want 103 files", len(got.Files), err)
-		}
-	})
-
-	t.Run("more than the most", func(t *testing.T) {
-		t.Parallel()
-
-		answers := map[string]hostAnswer{}
-		for p := 1; p <= 10; p++ {
-			answers[comparePath(p)] = compareWith("ahead", baseSHA, page(fmt.Sprintf("p%d", p), 100)...)
-		}
-
-		f := cannedForge(t, answers)
-
-		if _, err := f.Compare(t.Context(), "acme/infra", baseSHA, headSHA, 1<<20); !errors.Is(err, forge.ErrTooLarge) {
-			t.Fatalf("Compare of 1000 files and a next page = %v, want ErrTooLarge", err)
-		}
-	})
+	}
 }
 
 // TestCompareMapsTheStatus checks the sentinels for the failures of the call.
@@ -230,7 +237,7 @@ func TestCompareMapsTheStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := cannedForge(t, map[string]hostAnswer{comparePath(1): tt.answer})
+			f := cannedForge(t, map[string]hostAnswer{comparePath(): tt.answer})
 
 			if _, err := f.Compare(t.Context(), "acme/infra", baseSHA, headSHA, 1<<20); !errors.Is(err, tt.want) {
 				t.Fatalf("Compare = %v, want %v", err, tt.want)
@@ -245,7 +252,7 @@ func TestCompareCutsThePatchAtARuneBoundary(t *testing.T) {
 	t.Parallel()
 
 	f := cannedForge(t, map[string]hostAnswer{
-		comparePath(1): compareWith("ahead", baseSHA, map[string]any{
+		comparePath(): compareWith("ahead", baseSHA, map[string]any{
 			"filename": "a.txt",
 			"status":   "modified",
 			"patch":    "@@ -1 +1 @@\n-héllo\n+wörld 日本😀\n",
