@@ -15,8 +15,8 @@ var errTriggerPools = errors.New("cannot read the runner pools for a trigger")
 
 // checkPool refuses the save of a trigger that is on in a namespace with no
 // runner pool for jobs. A trigger that is off starts no job, so checkPool reads
-// no pool for it: a person can always turn a trigger off, also when the pools
-// cannot be read. The other checks of checkPool stay for each save.
+// no pool for it: a lost or unreadable pool does not stop a person who
+// turns a trigger off. The other checks of checkPool stay for each save.
 func (m *Manager) checkPool(ctx context.Context, c *saveCall, t *Trigger, obj identity.Object) error {
 	if !c.matchesTrigger(t) {
 		return ErrInvalid

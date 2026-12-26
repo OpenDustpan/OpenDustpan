@@ -18,12 +18,12 @@ a destroy. The plan is a job like any other job, so the gates, the approval
 rules, the change freezes and the manual locks of the namespace apply to it.
 
 To save a trigger that is on, or to fire a trigger, the namespace needs a
-runner pool with the purpose `jobs`. You can turn a trigger off without a pool:
-save it with `"enabled": false`. Without one, the server refuses the save or the fire with 409
-`runner.pool-required` and writes a denied audit entry with that code. Use the
-[command to make a pool](runner-pools.md#make-a-pool), then save or fire the
-trigger again. The fire checks the pool again, because a person can delete the
-last pool after the save.
+runner pool with the purpose `jobs`. Without one, the server refuses the save or
+the fire with 409 `runner.pool-required` and writes a denied audit entry with
+that code. Use the [command to make a pool](runner-pools.md#make-a-pool), then
+save or fire the trigger again. The fire checks the pool again, because a person
+can delete the last pool after the save. A save with `"enabled": false` needs no
+pool.
 
 ## What this version does
 

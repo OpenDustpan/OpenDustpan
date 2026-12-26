@@ -17,9 +17,9 @@ type Writer interface {
 	// PutWithPool is the manager's unbound write of each kind. Like PutBound,
 	// it requires a jobs pool in the same namespace in the fenced transaction
 	// when row is on. Without one it returns runner.ErrPoolRequired and writes
-	// nothing. A row that is off starts no job, so it needs no pool: a person
-	// can always turn a trigger off. PutWithPool refuses a nonempty RunAsID
-	// with ErrRunAs. Put remains available for storage-only writes.
+	// nothing. A row that is off starts no job, so it needs no pool. PutWithPool
+	// refuses a nonempty RunAsID with ErrRunAs. Put remains available for
+	// storage-only writes.
 	PutWithPool(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry) error
 
 	// PutBound calls binding.Check with the reads of the write transaction

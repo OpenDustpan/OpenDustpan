@@ -70,7 +70,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - A person can save a trigger of the kind `review-request-push`. No push starts a plan. (`KindReviewRequestPush` in `pkg/trigger/trigger.go`)
 - The trigger.Dispatcher port exists. It has no method for a push. (`Dispatcher` in `pkg/trigger/ports.go`)
 - Two layers refuse each start that no person makes. (`start` in `pkg/trigger/dispatcher.go`, `StartPlan` in `pkg/trigger/jobstarter/jobstarter.go`)
-- A save of a trigger of any kind fails with 409 `runner.pool-required` in a namespace with no pool for jobs. (`checkPool` in `pkg/trigger/save_pool.go`)
+- A save of a trigger of any kind that is on fails with 409 `runner.pool-required` in a namespace with no pool for jobs. (`checkPool` in `pkg/trigger/save_pool.go`)
 - The receipt of a webhook of the Git host is stored. Nothing reads the receipts yet. (`ReceiveEvent` in `pkg/forge/receive.go`)
 - Trigger test doubles build a Dispatcher. (`pkg/trigger/triggertest/doubles.go`)
 
