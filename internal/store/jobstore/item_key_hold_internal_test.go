@@ -79,7 +79,10 @@ func TestNewItemKeyNeedsTheHold(t *testing.T) {
 	var n newItem
 
 	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
-	if _, err := newItemKey(t.Context(), nil, fence, &n); !errors.Is(err, errNoHold) {
+	if _, err := newItemKey(t.Context(), txOfNothing{Tx: nil}, fence, &n); !errors.Is(err, errNoHold) {
 		t.Errorf("new item key = %v, want %v", err, errNoHold)
 	}
 }
+
+// txOfNothing is a transaction that a call must not use.
+type txOfNothing struct{ Tx }

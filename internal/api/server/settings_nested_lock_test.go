@@ -30,42 +30,18 @@ func (a storeUsingAuthorizer) Authorize(
 	return nil
 }
 
-// startStoreClose starts Close of st and returns when Close waits for the lock
-// of the store, or when it closed the store. A read of the store blocks while
-// Close waits.
-func startStoreClose(ctx context.Context, st *sqlite.Store) {
-	go func() {
-		//nolint:errcheck // The test closes the store again, and only the wait matters here.
-		_ = st.Close()
-	}()
-
-	for {
-		read := make(chan error, 1)
-
-		go func() { read <- st.Ping(ctx) }()
-
-		select {
-		case err := <-read:
-			if err != nil {
-				return
-			}
-		case <-time.After(100 * time.Millisecond):
-			return
-		}
-	}
-}
-
 // TestNamespaceSettingsPatchChecksReadsOutsideTheWrite proves that the check
 // of the settings that the caller may read does not run in the transaction of
 // the change. There, an audit entry of the check waits for the lock that the
-// change holds, and with Close waiting both wait with no end.
+// change holds, and with Close waiting both wait with no end. Here the check
+// itself closes the store, so a check that runs in the transaction never ends.
 func TestNamespaceSettingsPatchChecksReadsOutsideTheWrite(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range []struct {
 		name  string
-		start func(ctx context.Context, st *sqlite.Store)
-	}{{"the check writes an audit entry", nil}, {"Close waits", startStoreClose}} {
+		start func(st *sqlite.Store) error
+	}{{"the check writes an audit entry", nil}, {"the check closes the store", (*sqlite.Store).Close}} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -76,7 +52,7 @@ func TestNamespaceSettingsPatchChecksReadsOutsideTheWrite(t *testing.T) {
 
 // patchWhileChecking changes a setting of a namespace while the authorization
 // writes an audit entry. A start that is not nil runs before the entry.
-func patchWhileChecking(t *testing.T, start func(ctx context.Context, st *sqlite.Store)) {
+func patchWhileChecking(t *testing.T, start func(st *sqlite.Store) error) {
 	t.Helper()
 
 	authz := storeUsingAuthorizer{allowAll: allowAll{}, use: &atomic.Pointer[func(context.Context)]{}}
@@ -89,7 +65,9 @@ func patchWhileChecking(t *testing.T, start func(ctx context.Context, st *sqlite
 		uses.Add(1)
 
 		if start != nil {
-			start(ctx, e.st)
+			if err := start(e.st); err != nil {
+				t.Errorf("start: %v", err)
+			}
 		}
 
 		_, err := e.st.AppendServer(ctx, policyChangeEntry(time.UnixMilli(1_700_000_000_000).UTC()))
@@ -99,17 +77,9 @@ func patchWhileChecking(t *testing.T, start func(ctx context.Context, st *sqlite
 	}
 	authz.use.Store(&use)
 
-	done := make(chan response, 1)
-
-	go func() { done <- e.patch(t, tokenPatch(settingsNSURL, etag, "key-lock", `{"test.nsLimit":6}`)) }()
-
-	select {
-	case r := <-done:
-		if start == nil && r.status != http.StatusOK {
-			t.Errorf("status = %d, want 200: %s", r.status, r.body)
-		}
-	case <-time.After(time.Minute):
-		t.Fatal("the change and Close wait for each other")
+	r := e.patch(t, tokenPatch(settingsNSURL, etag, "key-lock", `{"test.nsLimit":6}`))
+	if start == nil && r.status != http.StatusOK {
+		t.Errorf("status = %d, want 200: %s", r.status, r.body)
 	}
 
 	if uses.Load() == 0 {

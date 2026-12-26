@@ -15,6 +15,7 @@
   store now opens the database again after such an end.
 - When the copy of the staged file of a restore fails, the log names the cause,
   for example a full disk.
-- A stop now ends each running export, stage and swap of a backup, and waits
-  for it, so that none leaves or writes a file later.
+- A stop now ends each running export of a backup and each running stage, swap
+  and cleanup of a restore. It waits for them at most 15 seconds, so that none
+  leaves or writes a file later.
 - What to do: nothing.

@@ -957,13 +957,27 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 func (s *Store) StageRestore(
 	ctx context.Context, a backup.StagingArea, in backup.RestoreStageInput,
 ) (backup.Summary, backup.DevStripReport, error) {
-	var none backup.DevStripReport
+	var (
+		sum    backup.Summary
+		report backup.DevStripReport
+	)
 
-	ctx, done, err := s.files.begin(ctx)
-	if err != nil {
-		return backup.Summary{}, none, err
-	}
-	defer done()
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		sum, report, err = s.stageArea(ctx, a, in)
+
+		return err
+	})
+
+	return sum, report, err
+}
+
+// stageArea is StageRestore inside the count of the calls that change files.
+func (s *Store) stageArea(
+	ctx context.Context, a backup.StagingArea, in backup.RestoreStageInput,
+) (backup.Summary, backup.DevStripReport, error) {
+	var none backup.DevStripReport
 
 	path, err := s.areaPath(a)
 	if err != nil {
@@ -1042,13 +1056,17 @@ func (s *Store) ApplyRestoreArea(
 		return backup.KeepAccessResult{}, decisionErr
 	}
 
-	ctx, done, err := s.files.begin(ctx)
-	if err != nil {
-		return backup.KeepAccessResult{}, err
-	}
-	defer done()
+	var kept backup.KeepAccessResult
 
-	return s.applyArea(ctx, f, a, d)
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		kept, err = s.applyArea(ctx, f, a, d)
+
+		return err
+	})
+
+	return kept, err
 }
 
 // applyArea is ApplyRestoreArea after the check of d.
@@ -1294,6 +1312,23 @@ func checkSwapState(ctx context.Context, q *db.Queries, a backup.StagingArea, pa
 // before the first removal and records the step after the last one.
 func (s *Store) CleanRestoreAreas(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, _ time.Duration,
+) ([]backup.StagingArea, error) {
+	var dropped []backup.StagingArea
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		dropped, err = s.cleanAreas(ctx, f, id)
+
+		return err
+	})
+
+	return dropped, err
+}
+
+// cleanAreas is CleanRestoreAreas inside the count of the calls that change files.
+func (s *Store) cleanAreas(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID,
 ) ([]backup.StagingArea, error) {
 	if _, err := backup.ParseRestoreID(id.String()); err != nil {
 		return nil, fmt.Errorf("clean restore areas: %w", err)

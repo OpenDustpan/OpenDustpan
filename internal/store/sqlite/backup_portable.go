@@ -17,12 +17,26 @@ import (
 func (s *Store) ExportPortable(
 	ctx context.Context, sink backup.PortableSink,
 ) (backup.Summary, []backup.PortableFile, error) {
-	ctx, done, err := s.files.begin(ctx)
-	if err != nil {
-		return backup.Summary{}, nil, err
-	}
-	defer done()
+	var (
+		sum   backup.Summary
+		files []backup.PortableFile
+	)
 
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		sum, files, err = s.exportFiles(ctx, sink)
+
+		return err
+	})
+
+	return sum, files, err
+}
+
+// exportFiles is ExportPortable inside the count of the calls that change files.
+func (s *Store) exportFiles(
+	ctx context.Context, sink backup.PortableSink,
+) (backup.Summary, []backup.PortableFile, error) {
 	if coverErr := s.CheckCoverage(ctx); coverErr != nil {
 		return backup.Summary{}, nil, coverErr
 	}

@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -43,15 +45,42 @@ func closeInside(t *testing.T, s *Store) <-chan []string {
 		files <- names
 	}()
 
-	select {
-	case names := <-files:
-		t.Error("Close returned while the call runs")
+	awaitStop(s)
 
-		files <- names
-	case <-time.After(100 * time.Millisecond):
+	// A Close that does not wait closes the database in the time of these
+	// reads.
+	if err := readLive(t.Context(), s); err != nil {
+		t.Errorf("read the store while the call runs: %v", err)
 	}
 
 	return files
+}
+
+// awaitStop returns when Close of s ended the running calls.
+func awaitStop(s *Store) {
+	for {
+		s.files.mu.Lock()
+		stopped := s.files.idle != nil
+		s.files.mu.Unlock()
+
+		if stopped {
+			return
+		}
+
+		runtime.Gosched()
+	}
+}
+
+// readLive reads the live database of s many times without the lock of s, so
+// that a faulty call beside it gets the time to run.
+func readLive(ctx context.Context, s *Store) error {
+	for range 2000 {
+		if _, err := schemaVersion(ctx, s.conn); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // openClosable opens a store that the test closes itself.
@@ -139,10 +168,6 @@ func closeDuring(t *testing.T, call func(t *testing.T, s *Store, inside func()) 
 			closed = closeInside(t, s)
 		}
 	})
-	if err == nil {
-		t.Error("the call passed on a closing store")
-	}
-
 	if closed == nil {
 		t.Fatal("the call did not reach the check")
 	}
@@ -154,9 +179,8 @@ func closeDuring(t *testing.T, call func(t *testing.T, s *Store, inside func()) 
 		t.Errorf("files after Close = %v, want no file of the call", names)
 	}
 
-	_, _, err = s.ExportPortable(t.Context(), nil)
 	if !errors.Is(err, errStoreClosed) {
-		t.Errorf("export after Close = %v, want %v", err, errStoreClosed)
+		t.Errorf("the call = %v, want %v", err, errStoreClosed)
 	}
 }
 
@@ -186,5 +210,87 @@ func TestSwapStopsBeforeTheClose(t *testing.T) {
 
 	if _, err = os.Stat(temp); err != nil {
 		t.Errorf("the staged file moved: %v", err)
+	}
+}
+
+// TestCallsAfterCloseAreRefused proves that no call that changes files beside
+// the database starts on a closed store.
+func TestCallsAfterCloseAreRefused(t *testing.T) {
+	t.Parallel()
+
+	s := openClosable(t)
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	area := backup.StagingArea{Restore: "rst-3sacfrcenfmpuyb6hvys", Token: 1}
+
+	var (
+		want  backup.Summary
+		opts  backup.StageOptions
+		in    backup.RestoreStageInput
+		fence durable.StepFence
+	)
+
+	for name, call := range map[string]func(ctx context.Context) error{
+		"ExportPortable": func(ctx context.Context) error {
+			_, _, err := s.ExportPortable(ctx, nil)
+
+			return err
+		},
+		"StagePortable": func(ctx context.Context) error {
+			_, err := s.StagePortable(ctx, nil, want, nil, opts)
+
+			return err
+		},
+		"StageRestore": func(ctx context.Context) error {
+			_, _, err := s.StageRestore(ctx, area, in)
+
+			return err
+		},
+		"DropStagedIssuerKeys": func(ctx context.Context) error {
+			_, err := s.DropStagedIssuerKeys(ctx, area, "")
+
+			return err
+		},
+		"ApplyRestoreArea": func(ctx context.Context) error {
+			_, err := s.ApplyRestoreArea(ctx, fence, area, backup.PlainSwap(false))
+
+			return err
+		},
+		"CleanRestoreAreas": func(ctx context.Context) error {
+			_, err := s.CleanRestoreAreas(ctx, fence, area.Restore, 0)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := call(t.Context()); !errors.Is(err, errStoreClosed) {
+				t.Errorf("call after Close = %v, want %v", err, errStoreClosed)
+			}
+		})
+	}
+}
+
+// TestCloseEndsWithAStalledTarget proves that a target that never answers
+// cannot hold Close without an end.
+func TestCloseEndsWithAStalledTarget(t *testing.T) {
+	t.Parallel()
+
+	s := openClosable(t)
+	s.files.limit = 50 * time.Millisecond
+
+	_, _, err := s.ExportPortable(t.Context(), func(string) (io.WriteCloser, error) {
+		// The target answers only after Close returned.
+		if closeErr := s.Close(); !errors.Is(closeErr, errCallsRunning) {
+			t.Errorf("close = %v, want %v", closeErr, errCallsRunning)
+		}
+
+		return nil, io.ErrClosedPipe
+	})
+	if !errors.Is(err, errStoreClosed) {
+		t.Errorf("export = %v, want %v", err, errStoreClosed)
 	}
 }

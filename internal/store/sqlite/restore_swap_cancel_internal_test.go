@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -128,17 +127,16 @@ func TestSwapKeepsAWriteThatStartsDuringIt(t *testing.T) {
 	staged := storetest.StageRestoreArea(t, s)
 	written := make(chan error, 1)
 
-	s.swapBeforeCommitHook = func(context.Context) error {
-		go func() { //nolint:contextcheck // The write is not a part of the swap.
-			_, err := s.AppendServer(t.Context(), activeMemberEntry())
+	s.swapBeforeCommitHook = func(ctx context.Context) error {
+		go func() {
+			// The write is not a part of the swap.
+			_, err := s.AppendServer(context.WithoutCancel(ctx), activeMemberEntry())
 			written <- err
 		}()
 
 		// Without the lock of the store, the write reaches the old file in
 		// this time or waits there for the end of the fence transaction.
-		<-time.After(100 * time.Millisecond)
-
-		return nil
+		return readLive(ctx, s)
 	}
 
 	if _, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {

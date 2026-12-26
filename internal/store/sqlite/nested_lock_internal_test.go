@@ -6,23 +6,11 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
-
-// waitDone fails the test when done does not close in one minute.
-func waitDone(t *testing.T, done <-chan struct{}, text string) {
-	t.Helper()
-
-	select {
-	case <-done:
-	case <-time.After(time.Minute):
-		t.Fatal(text)
-	}
-}
 
 // writeUnderLock takes the write lock of s, as Close and a swap do.
 func writeUnderLock(s *Store) {
@@ -45,22 +33,15 @@ func TestExportLeavesTheStoreFree(t *testing.T) {
 	t.Parallel()
 
 	s := openSwapStore(t)
-	done := make(chan struct{})
 
-	go func() {
-		defer close(done)
+	_, _, err := s.ExportPortable(t.Context(), func(string) (io.WriteCloser, error) {
+		writeUnderLock(s) // It never ends when the export holds the lock.
 
-		_, _, err := s.ExportPortable(t.Context(), func(string) (io.WriteCloser, error) {
-			writeUnderLock(s) // It waits when the export holds the lock.
-
-			return nopWriteCloser{Writer: &bytes.Buffer{}}, s.Ping(t.Context())
-		})
-		if err != nil {
-			t.Errorf("export: %v", err)
-		}
-	}()
-
-	waitDone(t, done, "the export holds the lock of the store while it writes the files")
+		return nopWriteCloser{Writer: &bytes.Buffer{}}, s.Ping(t.Context())
+	})
+	if err != nil {
+		t.Errorf("export: %v", err)
+	}
 }
 
 // TestPutIssuerSettingsWithWaitingWriters proves that a change of the issuer
@@ -72,7 +53,6 @@ func TestPutIssuerSettingsWithWaitingWriters(t *testing.T) {
 
 	s := openSwapStore(t)
 	ns := createAcme(t, s)
-	done := make(chan struct{})
 
 	var stop atomic.Bool
 
@@ -86,15 +66,9 @@ func TestPutIssuerSettingsWithWaitingWriters(t *testing.T) {
 		}
 	}()
 
-	go func() {
-		defer close(done)
-
-		putIssuerSettings(t.Context(), t, s, ns.Fence())
-	}()
-
-	waitDone(t, done, "the change and a writer wait for each other")
+	putIssuerSettings(t.Context(), t, s, ns.Fence())
 	stop.Store(true)
-	waitDone(t, writers, "the writers did not end")
+	<-writers
 }
 
 // putIssuerSettings changes the issuer settings of the namespace of fence 200

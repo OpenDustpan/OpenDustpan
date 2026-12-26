@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -416,5 +417,14 @@ func TraceStatements(t *testing.T, s *Store, statements *[]string) {
 	})
 	if err = errors.Join(err, conn.Close()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// AwaitWaitingWriter returns when a writer, as Close, waits for the lock of s
+// or holds it.
+func (s *Store) AwaitWaitingWriter() {
+	for s.mu.TryRLock() {
+		s.mu.RUnlock()
+		runtime.Gosched()
 	}
 }

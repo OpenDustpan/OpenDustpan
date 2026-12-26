@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -16,27 +15,15 @@ import (
 )
 
 // startClose starts Close of s and returns when Close waits for the lock of
-// the store, or when it closed the store. A read of the store blocks while
-// Close waits.
-func startClose(ctx context.Context, s *sqlite.Store) <-chan error {
+// the store. The caller holds that lock.
+func startClose(s *sqlite.Store) <-chan error {
 	closed := make(chan error, 1)
 
 	go func() { closed <- s.Close() }()
 
-	for {
-		read := make(chan error, 1)
+	s.AwaitWaitingWriter()
 
-		go func() { read <- s.Ping(ctx) }()
-
-		select {
-		case err := <-read:
-			if err != nil {
-				return closed
-			}
-		case <-time.After(100 * time.Millisecond):
-			return closed
-		}
-	}
+	return closed
 }
 
 // refusedKey is the key of an update whose blob is refused: it records the
@@ -104,21 +91,16 @@ func TestRefusedItemKeyBlobWhileCloseWaits(t *testing.T) {
 
 	var closed <-chan error
 
-	key := refusedKey(t, f.store, f.nsID, func() { closed = startClose(t.Context(), f.store) })
-	done := make(chan error, 1)
+	key := refusedKey(t, f.store, f.nsID, func() { closed = startClose(f.store) })
 
-	go func() { done <- f.store.CreateUpdate(t.Context(), f.update("upd-1"), key, f.fence) }()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, blob.ErrOutOfScope) {
-			t.Errorf("create update = %v, want %v", err, blob.ErrOutOfScope)
-		}
-	case <-time.After(time.Minute):
-		t.Fatal("the update and Close wait for each other")
+	// The two wait for each other with no end when the update asks for the
+	// lock a second time.
+	err := f.store.CreateUpdate(t.Context(), f.update("upd-1"), key, f.fence)
+	if !errors.Is(err, blob.ErrOutOfScope) {
+		t.Errorf("create update = %v, want %v", err, blob.ErrOutOfScope)
 	}
 
-	if err := <-closed; err != nil {
+	if err = <-closed; err != nil {
 		t.Errorf("close: %v", err)
 	}
 }
