@@ -1,10 +1,13 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+
+	"opendustpan.org/opendustpan/internal/servertext"
 )
 
 const (
@@ -30,8 +33,18 @@ var (
 // process environment and changes nothing in it. The variable holds
 // comma-separated tokens; the file holds tokens separated by commas or new
 // lines, and blank lines are skipped. The order of the tokens gives the
-// administrator names: admin, admin-2, and so on.
-func LoadAdminTokensFrom(lookup func(key string) (string, bool)) ([]string, error) {
+// administrator names: admin, admin-2, and so on. It hides the tokens from what
+// the client command of ctx prints. For serve, ctx has no such output.
+func LoadAdminTokensFrom(ctx context.Context, lookup func(key string) (string, bool)) ([]string, error) {
+	tokens, err := readAdminTokens(lookup)
+	servertext.Hide(ctx, tokens...)
+
+	return tokens, err
+}
+
+// readAdminTokens is LoadAdminTokensFrom with no effect on the output. Only
+// LoadAdminTokensFrom calls it.
+func readAdminTokens(lookup func(key string) (string, bool)) ([]string, error) {
 	if raw, ok := lookup(AdminTokenEnvVar); ok && strings.TrimSpace(raw) != "" {
 		return strings.Split(raw, ","), nil
 	}
