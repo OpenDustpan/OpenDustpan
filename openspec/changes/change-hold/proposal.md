@@ -17,7 +17,7 @@ What Omar does after this change:
    the apply of job 4f2c is not confirmed. Examine the infrastructure, then run opendustpan units
    release-hold --namespace acme UNIT_ID --reason TEXT."
 3. **API or CLI.** He examines the infrastructure and releases the hold with a reason. The call needs
-   `unit:write-forced`. Without it, he gets 403, and the audit log has an entry with the outcome denied.
+   `unit:write-forced`, or `unit:manage` for a hold with the scope of a claim. Without it, he gets 403, and the audit log has an entry with the outcome denied.
 4. **Docs page.** `docs/guides/runners.md` gets the section "A change with no confirmed end".
 5. **Console.** The page of the unit and the page of the job show the banner from the same API fields.
    The console is in its own repository.
@@ -25,9 +25,12 @@ What Omar does after this change:
 ## What changes
 
 - The server stores a **change hold** on the unit ID when a step that changes resources starts. Only a
-  signed result of that phase, in time, removes it. Else it stays until a person releases it.
-- Each write path that takes a state lock or an apply claim refuses while the hold blocks the unit.
-  Reads and plans go on.
+  signed result of that phase, in time, ends it. Else it stays until a person releases it.
+- The hold has a scope. When the apply held the state lock, the scope is the whole unit. When it held only
+  an apply claim, the scope is the address set of the claim. An address set that is not known or not
+  complete gives the whole unit.
+- Each write path that takes a state lock refuses while a hold is on the unit. A new claim is refused for a
+  hold on the whole unit, and for a hold on an address set that it overlaps. Reads and plans go on.
 - The job document gets the outcome, its reason code and the hold. A new notification has the
   severity critical.
 - A finish with `leaseLost` keeps the hold, also when the claim is still live on the server. The field
@@ -56,7 +59,7 @@ Out of scope:
   - Decision 1 (owner): "The fence of an apply or a destroy starts at its recorded start. It ends when
     the signed result arrives. A failure inside the fence gives an unknown outcome. The state lock stays
     until a person examines the infrastructure and releases the lock with an audited force-unlock."
-    The hold is that fence as a stored row. It agrees, except for open question 1.
+    The hold is that fence as a stored row. It agrees.
   - Decision 2 (lead): one outcome, unknown; "End not confirmed" is a reason of it. It agrees.
   - Decision 3 (owner): "the job keeps its recorded result." It agrees: a hold never changes a result.
   - Decision 15 (owner): "a separate event with a high severity", and a banner on both pages. It agrees.
@@ -71,40 +74,39 @@ Out of scope:
 - **ADR 368** decision 4 (owner; its index row names no later change): "An apply claim that ends with no
   final upload keeps its address set held. A new apply claim that overlaps the held set fails". "The hold
   stays until a person with `unit:manage` clears it with a reason, or a refresh job of the unit ends."
-  **Conflict** with ADR 439 for a runner job that held only a claim: open question 3. Main has no code
-  for the held set.
+  It agrees: a hold with the scope of a claim is this rule. Main has no code for the held set. Decision 7
+  (owner) keeps the cases of the whole-unit lock, and this change adds none.
 - **ADR 44** decision 1: "`force-unlock` writes a new state version" with a new lineage, so that the old
   holder fails. It agrees: the release does the same.
 - **ADR 239** (its title is the rule): a force-unlock needs `unit:write-forced` on every OpenTofu
   route. It agrees. Decision 4: the release of a client-encrypted state also needs the forced-write switch.
   It agrees: the release keeps this check.
 - **ADR 28** decision 6, changed by ADR 239 and ADR 439: "The server adds no other force-release route."
-  The release route is a new one. A claim leaves no lock, so no route of a tool can release its hold. The
-  text has no owner tag. The lead accepts this, or an ADR changes it, before the build.
+  The release route is a new one, so the ADR of this change changes that decision. See question 4.
 - **ADR 100** decisions 7, 9 and 14, changed by ADR 439: the outcome is unknown and not failed. It
   agrees: `state` stays `failed`, and a separate field has the outcome, as `operation-lifecycle` says.
 - **ADR 362**: a stored reference uses the stable ID. It agrees: the key is the unit ID.
 
-Conflicts with an owner-tagged decision: open question 3, and perhaps open question 1.
+Conflict with an owner-tagged decision: none.
 
 ## Open questions
 
-1. **A signed failure in time (the owner, through the lead).** `tofu apply` ends by itself with the exit
-   code 1, for example because of a quota. The launcher reports it in time, with a signed finish. Does
-   the hold stay?
-   - ADR 439 decision 1 (owner) says that the fence ends when the signed result arrives.
-   - The lead asked for a hold after "any finish in a changing operation without a signed success". Then a
-     person with `unit:write-forced` must act after each apply that fails.
-   - Proposal: the hold ends when each changing step that began has an end record with an exit code of
-     its own process. It stays when a step has no end record, when a signal ended it, or when the
-     launcher lost its process (exit code -1). A killed apply is then held, and a normal failure is not.
-     The same rule applies to a success, because a step that may fail can be killed in a phase that
-     succeeds.
-2. **A restore (the owner).** Does a hold that started after the backup stay after the restore of that
-   backup? Does a hold that a person released after the backup come back? This belongs to the open
-   question on freezes and locks after a restore. The design names the two forms and what each costs.
-3. **A runner job that held only a claim (the owner).** ADR 368 decision 4 holds only the addresses of the
-   claim, and `unit:manage` or a refresh job ends it. ADR 439 holds the unit, and only `unit:write-forced`
-   ends it.
-   - Proposal: ADR 439 for each runner job, and ADR 368 only for the claim of the local wrapper, which has
-     no job. The cost: one lost apply stops each apply of the unit until a person acts.
+none
+
+The table gives the questions that have an answer. Each answer is a lead decision of 26 December 2026,
+from the text of the owner decisions that it names.
+
+| Question | Answer |
+| --- | --- |
+| 1. Does a signed failure in time hold the unit? | No, when each changing step that began has an end record with an exit code of its own process. ADR 439 decision 1 says that the fence ends when the signed result arrives. A step with no end record, a step that a signal ended, a step whose process the launcher lost, and `leaseLost` keep the hold. The same rule applies to a success, because a step that may fail can be killed in a phase that succeeds. |
+| 2. What does a restore do with a hold? | It keeps the live holds, because only a person ends a hold (ADR 439 decision 16). The holds of the backup come in only when the installation has no row for them, for example a new installation. A hold that a person released stays released, so the release is stored on the row. The result of the restore lists the held units. |
+| 3. Which rule applies to a runner job that held only a claim? | Each owner decision as it is written. ADR 439 applies when the apply held the state lock, and ADR 368 decision 4 when it held only a claim. The hold has a scope, and the scope gives the rule of the release. |
+| 4. Is a new release route allowed? | Yes. ADR 28 decision 6 says "The server adds no other force-release route" and has no owner tag. ADR 368 decision 4 needs a route that no tool has. The ADR of this change records it as a change of ADR 28. |
+
+**A neighbor that this change does not decide.** A tool can end with an exit code of its own and fail to
+save its state, for example with a file `errored.tfstate`. That case belongs to the open owner question on
+unsaved state (#6107).
+
+**A weak point for the owner, later.** A refresh reads only the resources that are in the state. So it does
+not find a resource that the lost apply made, and it still ends a hold with the scope of a claim. The rule
+stays as the owner wrote it. A test and the docs page show the case.

@@ -16,12 +16,17 @@ The server SHALL store a change hold on the unit ID in the transaction that reco
 
 ### Requirement: End of a change hold
 
-The server SHALL remove a change hold only for a signed success of the phase before the end of its lease, or for the release by a person.
+The server SHALL end a change hold only for a signed result of the phase before the end of its lease, for the release by a person, or, for a hold on an address set, for a refresh job of the unit that succeeded.
 
 #### Scenario: Success in time
 
 - **WHEN** the server accepts the signed success of the phase, with no mark of a lost lease
-- **THEN** the hold is gone in the transaction that ends the phase, and a next apply can start
+- **THEN** the hold ends in the transaction that ends the phase, and a next apply can start
+
+#### Scenario: Failure in time
+
+- **WHEN** the server accepts the signed failure of the phase, and each changing step that began ended with an exit code of its own process
+- **THEN** the hold ends, and a next apply can start
 
 #### Scenario: Lost lease
 
@@ -46,11 +51,21 @@ The server SHALL remove a change hold only for a signed success of the phase bef
 #### Scenario: Apply with a claim only
 
 - **WHEN** the apply held only an apply claim, and the claim ended
-- **THEN** the hold stays open and stops the next claim
+- **THEN** the hold stays open on the address set of the claim, stops each new claim that overlaps it and names the ended claim, and lets a claim go on that shares no address with it
+
+#### Scenario: Incomplete address set
+
+- **WHEN** the address set of such an apply is not known or not complete
+- **THEN** the hold is on the whole unit
+
+#### Scenario: Refresh job
+
+- **WHEN** a refresh job of the unit succeeds
+- **THEN** a hold on an address set ends with an audit entry, and a hold on the whole unit stays
 
 ### Requirement: Writes on a held unit
 
-The server SHALL refuse each new state lock, each new apply claim, each state write without a lock, each start of a changing Pulumi update and each delete of a unit while a hold blocks it, in the transaction of that write.
+The server SHALL refuse each new state lock, each new apply claim that the hold covers, each state write without a lock, each start of a changing Pulumi update and each delete of a unit while a hold blocks it, in the transaction of that write.
 
 #### Scenario: Each write path
 
@@ -85,11 +100,11 @@ The server SHALL refuse each new state lock, each new apply claim, each state wr
 #### Scenario: Concurrent applies
 
 - **WHEN** two applies hold claims that share nothing, and one of them ends with no confirmed end
-- **THEN** the other one saves its state, and no new claim starts
+- **THEN** the other one saves its state, and no new claim that overlaps the lost one starts
 
 ### Requirement: Release of a change hold
 
-The server SHALL release a change hold only for a person with `unit:write-forced` who gives a reason and names the jobs of the holds.
+The server SHALL release a change hold only for a person who gives a reason and names the jobs of the holds, with `unit:write-forced` for a hold on the whole unit and `unit:manage` for a hold on an address set.
 
 #### Scenario: Release
 
@@ -98,7 +113,7 @@ The server SHALL release a change hold only for a person with `unit:write-forced
 
 #### Scenario: Old file after the release
 
-- **WHEN** a person released the hold of a workspace, and a caller uploads a state file from before the release
+- **WHEN** a person released a hold on the whole workspace, and a caller uploads a state file from before the release
 - **THEN** the server refuses the upload, because the release wrote a state version with a new lineage
 
 #### Scenario: Caller that is not a person
@@ -108,7 +123,7 @@ The server SHALL release a change hold only for a person with `unit:write-forced
 
 #### Scenario: Missing action
 
-- **WHEN** a person without `unit:write-forced` sends the release
+- **WHEN** a person without the action of the scope sends the release, for example with only `unit:manage` for a hold on the whole unit
 - **THEN** the server answers 403, keeps the hold and writes an audit entry with the outcome denied
 
 #### Scenario: Another hold
@@ -134,3 +149,22 @@ The server SHALL show an open hold in the job document and the unit document, an
 
 - **WHEN** a hold opens, also when the only runner died and no other runner polls
 - **THEN** the server sends one event `job.end-not-confirmed` with the severity critical, and writes one audit entry with the reason code
+
+### Requirement: Change holds after a restore
+
+The server SHALL keep the change holds of the installation at a restore, take a hold from the backup only when the installation has no row for it, and list the held units in the result.
+
+#### Scenario: Hold after the backup
+
+- **WHEN** a hold opened after the backup, and an operator restores that backup
+- **THEN** the hold still blocks
+
+#### Scenario: Released after the backup
+
+- **WHEN** a person released a hold after the backup, and an operator restores that backup
+- **THEN** the hold does not come back
+
+#### Scenario: New installation
+
+- **WHEN** an operator restores the backup into a new installation
+- **THEN** each hold of the backup that did not end blocks
