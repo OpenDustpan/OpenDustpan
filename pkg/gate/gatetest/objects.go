@@ -166,7 +166,7 @@ func sample[T gate.Object](t *testing.T, scope gate.Scope, id gate.ID, salt stri
 	case gate.OwnershipRule:
 		obj = gate.OwnershipRule{
 			Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: []string{"modules/" + salt + "/**"},
-			When: "", Approvers: approvers, Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
+			When: nil, Approvers: approvers, Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
 		}
 	case gate.PathSet:
 		obj = gate.PathSet{Scope: scope, ID: id, Version: 0, Globs: []string{"modules/" + salt + "/**"}}

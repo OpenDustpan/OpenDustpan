@@ -135,6 +135,7 @@ func newObjectService(t *testing.T, engine gate.Engine) (*gate.ConfigService, *o
 		Users:       nil,
 		Engine:      engine,
 		LimitGroups: allowReach,
+		Fresh:       nil,
 		Now:         configNow,
 	})
 	if err != nil {
@@ -609,6 +610,7 @@ func newInstallationFixture(t *testing.T) installationFixture {
 		Users:       nil,
 		Engine:      engine,
 		LimitGroups: allowReach,
+		Fresh:       nil,
 		Now:         configNow,
 	})
 	if err != nil {
@@ -1015,6 +1017,7 @@ func TestConfigInstallationLimitPassesThrough(t *testing.T) {
 		Users:       nil,
 		Engine:      nil,
 		LimitGroups: allowReach,
+		Fresh:       nil,
 		Now:         configNow,
 	})
 	if err != nil {

@@ -342,9 +342,10 @@ type OwnershipRule struct {
 	// Paths are glob patterns that the server matches in Go against the
 	// changed paths. Empty means any change.
 	Paths []string
-	// When is a Cedar condition over the facts of change.planned. Empty
-	// means true.
-	When string
+	// When is an ordered list of 0 to MaxOwnershipEntries entries. The first
+	// entry whose condition is true gives the result of the rule. With no such
+	// entry, the result is ResultNever.
+	When []OwnershipEntry
 	// Approvers holds the groups and the users. An ownership rule names no
 	// unit owners.
 	Approvers Approvers

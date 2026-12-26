@@ -50,6 +50,9 @@ var (
 	// ErrFinal reports a write that a final gate of a wider scope forbids,
 	// or a final gate made weaker with no reason.
 	ErrFinal = errors.New("a final gate forbids the change")
+	// ErrFreshRequired reports a write that needs a fresh authentication, from
+	// a caller with none.
+	ErrFreshRequired = errors.New("the change needs a fresh authentication")
 	// ErrInvalid reports a gate, a limit, a rule, a path set, a setting or
 	// an identifier that is not valid.
 	ErrInvalid = errors.New("the gate configuration is not valid")
@@ -229,11 +232,20 @@ const (
 
 // ParseMode returns the mode s, or ErrInvalid.
 func ParseMode(s string) (Mode, error) {
-	switch m := Mode(s); m {
+	if err := Mode(s).validate(); err != nil {
+		return "", err
+	}
+
+	return Mode(s), nil
+}
+
+// validate returns ErrInvalid for a mode that is not known.
+func (m Mode) validate() error {
+	switch m {
 	case ModeEnforce, ModeEvaluate:
-		return m, nil
+		return nil
 	default:
-		return "", fmt.Errorf("%w: unknown mode %q", ErrInvalid, s)
+		return fmt.Errorf("%w: unknown mode %q", ErrInvalid, string(m))
 	}
 }
 

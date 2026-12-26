@@ -63,3 +63,57 @@ func TestTokenFreshCheck(t *testing.T) {
 		})
 	}
 }
+
+// errOldPassword is the refusal of a step check: the sign-in is recent, and its
+// kind does not count.
+var errOldPassword = errors.New("a password does not count for a person with a passkey")
+
+// TestGateFreshCheck proves that a change of the gate configuration needs a
+// recent sign-in and a step check that passes. A recent sign-in alone is no fresh
+// step.
+func TestGateFreshCheck(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.November, 23, 12, 0, 0, 0, time.UTC)
+	check := gateFreshCheck(tokenFreshCheck(nil, func() time.Time { return now }, slog.New(slog.DiscardHandler)))
+
+	signedIn := func(ctx context.Context, at time.Time) context.Context {
+		return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "test"})
+	}
+	passed := func() error { return nil }
+	refused := func() error { return errOldPassword }
+
+	for name, tt := range map[string]struct {
+		with   func(ctx context.Context) context.Context
+		want   error
+		passes bool
+	}{
+		"recent sign-in and no step check": {func(ctx context.Context) context.Context {
+			return signedIn(ctx, now)
+		}, sessionauth.ErrNoStepCheck, false},
+		"recent sign-in and a nil check": {func(ctx context.Context) context.Context {
+			return sessionauth.WithStepCheck(signedIn(ctx, now), nil)
+		}, sessionauth.ErrNoStepCheck, false},
+		"recent sign-in of a kind that does not count": {func(ctx context.Context) context.Context {
+			return sessionauth.WithStepCheck(signedIn(ctx, now), refused)
+		}, errOldPassword, false},
+		"step check and an old sign-in": {func(ctx context.Context) context.Context {
+			return sessionauth.WithStepCheck(signedIn(ctx, now.Add(-24*time.Hour)), passed)
+		}, errTokenFreshStep, false},
+		"step check and no session": {func(ctx context.Context) context.Context {
+			return sessionauth.WithStepCheck(ctx, passed)
+		}, errTokenFreshStep, false},
+		"recent fresh step": {func(ctx context.Context) context.Context {
+			return sessionauth.WithStepCheck(signedIn(ctx, now), passed)
+		}, nil, true},
+	} {
+		err := check(tt.with(t.Context()), "")
+		if (err == nil) != tt.passes || !errors.Is(err, tt.want) {
+			t.Errorf("%s: check() = %v, want %v", name, err, tt.want)
+		}
+
+		if err != nil && !errors.Is(err, identity.ErrDenied) {
+			t.Errorf("%s: check() = %v, want identity.ErrDenied", name, err)
+		}
+	}
+}

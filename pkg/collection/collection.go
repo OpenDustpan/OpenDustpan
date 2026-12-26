@@ -47,8 +47,8 @@ var (
 	ErrMoveOutOfLockedCollection = errors.New("collection has a manual lock: " +
 		"moving a unit out of it needs unit:manage on the unit")
 	// ErrGateConflict reports a move of a unit into a collection when both have
-	// an approval rule or a path set with one ID, or when the unit has a gate
-	// with the ID of a final gate of the collection.
+	// an approval rule, an ownership rule or a path set with one ID, or when the
+	// unit has a gate with the ID of a final gate of the collection.
 	ErrGateConflict = errors.New("the gate configuration of the unit conflicts with the collection")
 	// ErrMoveUnchecked reports a move that names no stable ID for its target
 	// collection. The caller checks the target, then passes its ID in the move.

@@ -28,6 +28,15 @@ func newGateConfigService(
 		return nil, nil //nolint:nilnil // A store without gate configuration is a valid setup: the routes stay unmounted.
 	}
 
+	// The guard reads the setting freshAuthEnabled, the time of the sign-in of
+	// the console session, and the step check of the request.
+	guard, err := gateFreshGuardOf(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("gate config service: %w", err)
+	}
+
+	fresh := func(ctx context.Context) error { return guard.Require(ctx, "") }
+
 	dirs := NewApprovalDirectories(groupDirectory{groups: principals}, principalStoreOf(cfg))
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store:      store,
@@ -38,6 +47,7 @@ func newGateConfigService(
 		// The service checks the groups of an access limit for each save
 		// path, with the same decision as the route.
 		LimitGroups: limitgroups.NewReach(cfg.authorizer).CheckLimitGroupReach,
+		Fresh:       fresh,
 		Now:         cfg.now,
 	})
 	if err != nil {

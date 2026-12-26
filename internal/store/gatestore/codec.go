@@ -42,11 +42,17 @@ type approvalRuleBody struct {
 type ownershipRuleBody struct {
 	Mode      string         `json:"mode"`
 	Paths     []string       `json:"paths"`
-	When      string         `json:"when"`
+	When      []whenBody     `json:"when"`
 	Approvers gate.Approvers `json:"approvers"`
 	Count     int            `json:"count"`
 	FreshAuth gate.FreshAuth `json:"freshAuthSeconds"`
 	Reads     []string       `json:"reads"`
+}
+
+// whenBody is one entry of the when of an ownership rule.
+type whenBody struct {
+	If     string `json:"if"`
+	Result string `json:"result"`
 }
 
 type pathSetBody struct {
@@ -258,9 +264,33 @@ func decodeApprovalRule(scope gate.Scope, row Row) (gate.ApprovalRule, error) {
 	}, nil
 }
 
+func whenBodies(entries []gate.OwnershipEntry) []whenBody {
+	out := make([]whenBody, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, whenBody{If: e.If, Result: string(e.Result)})
+	}
+
+	return out
+}
+
+// whenEntries returns the stored entries, or nil for none. It keeps a result
+// that is not known, so that the evaluation reads the entry as a fault.
+func whenEntries(bodies []whenBody) []gate.OwnershipEntry {
+	if len(bodies) == 0 {
+		return nil
+	}
+
+	out := make([]gate.OwnershipEntry, 0, len(bodies))
+	for _, b := range bodies {
+		out = append(out, gate.OwnershipEntry{If: b.If, Result: gate.OwnershipResult(b.Result)})
+	}
+
+	return out
+}
+
 func encodeOwnershipRule(r gate.OwnershipRule) (string, []Ref, error) {
 	body, err := marshal(ownershipRuleBody{
-		Mode: string(r.Mode), Paths: r.Paths, When: r.When, Approvers: r.Approvers, Count: r.Count,
+		Mode: string(r.Mode), Paths: r.Paths, When: whenBodies(r.When), Approvers: r.Approvers, Count: r.Count,
 		FreshAuth: r.FreshAuth, Reads: idStrings(r.Reads),
 	})
 	if err != nil {
@@ -278,7 +308,7 @@ func decodeOwnershipRule(scope gate.Scope, row Row) (gate.OwnershipRule, error) 
 
 	return gate.OwnershipRule{
 		Scope: scope, ID: gate.ID(row.ID), Version: row.Version, Mode: gate.Mode(b.Mode), Paths: b.Paths,
-		When: b.When, Approvers: gate.RuleApprovers(b.Approvers), Count: b.Count, FreshAuth: b.FreshAuth,
+		When: whenEntries(b.When), Approvers: gate.RuleApprovers(b.Approvers), Count: b.Count, FreshAuth: b.FreshAuth,
 		Reads: idsOf(b.Reads),
 	}, nil
 }

@@ -163,6 +163,7 @@ in these cases:
 - The unit and the target collection both have an approval rule, or both have a
   path set, with the same ID. A gate names a rule or a path set by its ID, so the
   server cannot tell which of the two holds.
+- The unit and the target collection both have an ownership rule with the same ID.
 - The unit has a gate with the ID of a `final` gate of the target collection.
 
 The audit log gets a denied entry of `unit:move` for the refused move. The

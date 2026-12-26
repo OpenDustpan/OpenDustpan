@@ -685,7 +685,10 @@ func testGateFields(t *testing.T, s GateStore) {
 		Version: 1,
 		Mode:    gate.ModeEnforce,
 		Paths:   []string{"modules/net/**"},
-		When:    "context.plan.destroy > 0",
+		When: []gate.OwnershipEntry{
+			{If: "context.plan.available && context.plan.destroy > 0", Result: gate.ResultNever},
+			{If: `context.source.kind == "schedule"`, Result: gate.ResultAuto},
+		},
 		Approvers: gate.Approvers{
 			Groups:     []string{"net"},
 			GroupIDs:   []string{"id-net"},
@@ -1483,8 +1486,8 @@ func testGateJoinFinal(t *testing.T, s GateStore, tc gateUnitCase) {
 	}
 }
 
-// testGateJoinSameID moves units into a collection that has an approval rule
-// and a path set. Only the units that have one with the same ID and of the same
+// testGateJoinSameID moves units into a collection that has an approval rule, an
+// ownership rule and a path set. Only the units that have one with the same ID and of the same
 // kind are refused, and they stay in no collection.
 func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
 	t.Helper()
@@ -1498,19 +1501,22 @@ func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
 	prod := gate.CollectionScope("acme", "prod")
 	putJoinRule(t, s, prod, "two-eyes", fence)
 	putJoinSet(t, s, prod, "network", fence)
+	putJoinOwners(t, s, prod, "owners", fence)
 
 	target, err := s.GetCollection(t.Context(), collection.Ref{Namespace: "acme", Name: "prod"})
 	mustJoin(t, "GetCollection()", err)
 
 	tests := []struct {
-		name string
-		rule gate.ID
-		set  gate.ID
-		want error
+		name   string
+		rule   gate.ID
+		set    gate.ID
+		owners gate.ID
+		want   error
 	}{
-		{"the rule", "two-eyes", "other", collection.ErrGateConflict},
-		{"the path set", "other", "network", collection.ErrGateConflict},
-		{"the ID of the other kind", "network", "two-eyes", nil},
+		{"the rule", "two-eyes", "other", "other", collection.ErrGateConflict},
+		{"the path set", "other", "network", "other", collection.ErrGateConflict},
+		{"the ownership rule", "other", "other", "owners", collection.ErrGateConflict},
+		{"the ID of the other kind", "network", "owners", "two-eyes", nil},
 	}
 
 	for i, tt := range tests {
@@ -1521,6 +1527,7 @@ func testGateJoinSameID(t *testing.T, s GateStore, tc gateUnitCase) {
 		mustJoin(t, "UnitScope()", serr)
 		putJoinRule(t, s, scope, tt.rule, fence)
 		putJoinSet(t, s, scope, tt.set, fence)
+		putJoinOwners(t, s, scope, tt.owners, fence)
 
 		unit := collection.UnitRef{Namespace: "acme", Tool: tc.tool, Name: name}
 		move := collection.Move{Unit: unit, From: "", To: target.Ref, ToID: target.ID, EndsLock: false}
@@ -1555,6 +1562,22 @@ func putJoinRule(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence 
 	}
 	_, err := s.ApprovalRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
 	mustJoin(t, "Put(approval rule)", err)
+}
+
+// putJoinOwners stores the ownership rule id at scope.
+func putJoinOwners(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
+	t.Helper()
+
+	rule := gate.OwnershipRule{
+		Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
+		Approvers: gate.Approvers{
+			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
+		},
+		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
+	}
+
+	_, err := s.OwnershipRules().Put(t.Context(), rule, 0, fence, gateEntry("acme", "namespace:manage-gates"))
+	mustJoin(t, "Put(ownership rule)", err)
 }
 
 func putJoinSet(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fence namespace.Fence) {
