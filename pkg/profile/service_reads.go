@@ -401,15 +401,10 @@ func (w *readWalk) checkDepth(p Profile, depth int) error {
 
 // refuseReads writes the audit entry of a save that the read checks refused,
 // and answers err. The entry names the profile and the outcome, and never a
-// value. If the entry cannot be written, the answer holds both errors.
+// value.
 func (s *Service) refuseReads(
 	ctx context.Context, a *Actor, job readsJob, outcome audit.Outcome, err error,
 ) error {
-	fence, fenceErr := s.fence(ctx, job.ns)
-	if fenceErr != nil {
-		return errors.Join(err, fenceErr)
-	}
-
 	action := identity.ActionProfileWrite
 	if outcome == audit.OutcomeDenied {
 		action = identity.ActionProfileOpen
@@ -420,9 +415,7 @@ func (s *Service) refuseReads(
 	})
 	e.Outcome = outcome
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused save of %s: %w", job.name, appendErr))
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
 }
