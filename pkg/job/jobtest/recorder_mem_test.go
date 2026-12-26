@@ -554,7 +554,14 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 func (m *memDB) confirmRow(c *job.ChunkConfirm, row job.ChunkRow) bool {
 	row.Confirmed = true
 	row.BlobKey = c.BlobKey
-	m.records.chunks[c.Version][c.Seq] = row
+
+	rows := m.records.chunks[c.Version]
+	if rows == nil {
+		rows = map[int]job.ChunkRow{}
+		m.records.chunks[c.Version] = rows
+	}
+
+	rows[c.Seq] = row
 
 	return true
 }
