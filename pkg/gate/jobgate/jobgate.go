@@ -190,6 +190,12 @@ func gatesOf(reqs []gate.Requirement, chain []gate.Scope) ([]job.Gate, error) {
 		case len(r.Approvers.UserIDs) != len(r.Approvers.Users) || slices.Contains(r.Approvers.UserIDs, ""):
 			return nil, fmt.Errorf("%w: the requirement %s has incomplete user IDs. Save the approval default again",
 				gate.ErrUnavailable, r.Name)
+		// Defense in depth: Approvers.Validate refuses an empty ID too. This
+		// check stays so that a stored default from another build cannot name a
+		// principal that has no ID.
+		case slices.Contains(r.Approvers.MachineIDs, ""):
+			return nil, fmt.Errorf("%w: the requirement %s has an empty machine ID. Save the approval default again",
+				gate.ErrUnavailable, r.Name)
 		// A window of 0 asks for a step that is used once. No approval can
 		// prove that, so the job would wait until it expires.
 		case r.FreshAuth.Set && r.FreshAuth.Seconds == 0:
@@ -219,6 +225,7 @@ func gatesOf(reqs []gate.Requirement, chain []gate.Scope) ([]job.Gate, error) {
 			BindPlan:   false,
 			Users:      r.Approvers.Users,
 			UserIDs:    r.Approvers.UserIDs,
+			MachineIDs: r.Approvers.MachineIDs,
 			UnitOwners: r.Approvers.UnitOwners,
 			Scope:      scope,
 		})

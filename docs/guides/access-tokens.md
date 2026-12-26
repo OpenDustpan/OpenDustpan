@@ -38,7 +38,8 @@ A person makes a personal token for itself. With the installation setting
 cannot make another token. The answer is `403` with the code
 `mfa.fresh-step-required`. The setting is off by default. With it off, the
 server asks for no fresh sign-in, and an access token that holds the grant may
-approve a `destroy` and make a setting weaker (see "The setting freshAuthEnabled"
+make a setting weaker. A token approves a job only when a requirement names its
+principal (see "The setting freshAuthEnabled"
 in [approval rules](approval-rules.md)).
 
 Make the token in the console. A stored access token gets `403` with `mfa.fresh-step-required`. The body of the create is:

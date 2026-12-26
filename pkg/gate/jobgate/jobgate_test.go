@@ -128,7 +128,7 @@ func def(scope gate.Scope, count int, groups ...string) gate.ApprovalDefault {
 			GroupIDs:   ids,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil,
 		},
 		Unless: "",
 		Reads:  nil,

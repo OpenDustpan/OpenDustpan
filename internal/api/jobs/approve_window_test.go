@@ -36,9 +36,20 @@ func windowJob(t *testing.T, windows ...gate.FreshAuth) job.Job {
 
 	for i, w := range windows {
 		j.Phases[j.Current].Gates = append(j.Phases[j.Current].Gates, job.Gate{
-			Type: job.GateApproval, Name: "gate-" + string(rune('a'+i)), Approvals: 1, Groups: nil, GroupIDs: nil,
-			Users: nil, UserIDs: nil, UnitOwners: false, Scope: gate.Scope{}, AllowSelf: false, FreshAuth: w,
-			Timeout: 0, BindPlan: false,
+			Type:       job.GateApproval,
+			Name:       "gate-" + string(rune('a'+i)),
+			Approvals:  1,
+			Groups:     nil,
+			GroupIDs:   nil,
+			Users:      nil,
+			UserIDs:    nil,
+			MachineIDs: nil,
+			UnitOwners: false,
+			Scope:      gate.Scope{},
+			AllowSelf:  false,
+			FreshAuth:  w,
+			Timeout:    0,
+			BindPlan:   false,
 		})
 	}
 
@@ -66,7 +77,6 @@ func TestApproveChecksTheWindowAtTheHandler(t *testing.T) {
 		{proofCase{"at the limit", mfa, requestWindow, ""}, one, true, true},
 		{proofCase{"over the limit", mfa, requestWindow + time.Second, ""}, one, true, false},
 		{proofCase{"password", sessionauth.SignInPassword, time.Minute, ""}, one, true, false},
-		{proofCase{"token", mfa, time.Minute, ""}, one, true, false},
 		{proofCase{"forged", mfa, time.Minute, ""}, one, true, false},
 		{proofCase{"future", mfa, -time.Minute, ""}, one, true, false},
 		{
@@ -300,7 +310,6 @@ func TestWindowRefusalNamesTheSignIn(t *testing.T) {
 		{"identity provider", "stale", "corp/eu", job.OperationApply, provider},
 		{"local user", "stale", "local", job.OperationApply, factor},
 		{"providers down", "stale", "down", job.OperationApply, factor},
-		{"access token", "token", "corp/eu", job.OperationApply, ""},
 		{"destroy, identity provider", "stale", "corp/eu", job.OperationDestroy, factor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

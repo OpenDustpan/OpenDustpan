@@ -115,6 +115,9 @@ type Gate struct {
 	// UserIDs holds the stable principal ID of each user in Users, at the
 	// same index.
 	UserIDs []string
+	// MachineIDs holds the stable principal IDs of the machines that may
+	// approve with an access token. No other field of the gate admits one.
+	MachineIDs []string
 	// UnitOwners names the owners of the unit in its context as approvers.
 	UnitOwners bool
 	// Scope is the scope of the requirement of the gate. A gate with
@@ -144,6 +147,8 @@ func checkApproverIDs(g *Gate) error {
 		return fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
 	case len(g.GroupIDs) != len(g.Groups) || slices.Contains(g.GroupIDs, ""):
 		return fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
+	case slices.Contains(g.MachineIDs, ""):
+		return fmt.Errorf("%w: the gate has an empty machine ID", identity.ErrDenied)
 	}
 
 	return nil
@@ -158,6 +163,7 @@ func ConfirmationGate(bindPlan bool) Gate {
 		BindPlan:   bindPlan,
 		Users:      nil,
 		UserIDs:    nil,
+		MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),
@@ -179,6 +185,7 @@ func CloneGates(gates []Gate) []Gate {
 		g.GroupIDs = slices.Clone(g.GroupIDs)
 		g.Users = slices.Clone(g.Users)
 		g.UserIDs = slices.Clone(g.UserIDs)
+		g.MachineIDs = slices.Clone(g.MachineIDs)
 	}
 
 	return out
@@ -239,6 +246,13 @@ type Approval struct {
 	// no slot of an approval gate.
 	For     []string
 	Subject string
+	// Credential is the kind of the credential of the request that gave the
+	// verdict. The server sets it, and never reads it from the client. An
+	// approval with no credential fills no slot of an approval gate.
+	Credential identity.Credential
+	// MachineID is the stable principal ID of the machine that approved, and
+	// empty for a person in a console session.
+	MachineID string
 	// Agent names the agent that recorded the verdict for Subject, or is
 	// empty. An agent can record a rejection, never an approval.
 	Agent   string
@@ -392,7 +406,7 @@ func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy, 
 		return false
 	}
 
-	return a.Subject != startedBy || g.AllowSelf
+	return g.admits(a, startedBy)
 }
 
 // freshAuth reports whether a has a valid fresh authentication at most

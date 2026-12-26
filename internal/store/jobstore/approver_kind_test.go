@@ -83,7 +83,7 @@ func TestApproveDestroyKindRule(t *testing.T) {
 			c := changeOf(j.ID, j.Version, job.EventApproved)
 			c.Approval = &job.Approval{
 				Gate: "", For: nil, Subject: subject, Agent: "", Verdict: job.VerdictApprove, Comment: "", Plan: nil,
-				At: now, Auth: tc.auth, AuthAt: time.Time{},
+				At: now, Auth: tc.auth, AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 			}
 			if tc.auth == job.ConfirmAuthMFA {
 				c.Approval.AuthAt = now
@@ -120,7 +120,7 @@ func TestDestroyPrincipalReadFailure(t *testing.T) {
 		Plan:    nil,
 		At:      now,
 		Auth:    job.ConfirmAuthMFA,
-		AuthAt:  now,
+		AuthAt:  now, Credential: identity.CredentialSession, MachineID: "",
 	}
 	_, err := s.Apply(t.Context(), c, testFence(), nil)
 	if !errors.Is(err, errPrincipalLookup) || len(fake.audits) != 0 || fake.rows[j.ID].Version != j.Version {

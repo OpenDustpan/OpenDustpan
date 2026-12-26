@@ -12,6 +12,7 @@ import (
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -96,10 +97,22 @@ func TestGetJobShowsNoneConfirmationAsOpenOnlyWhileTheSettingIsOff(t *testing.T)
 
 			stored := runningJob(t, testJob)
 			stored.Phases[0].Gates = []job.Gate{job.ConfirmationGate(false)}
-			stored.Phases[0].Approvals = []job.Approval{{
-				Gate: job.GateConfirmation, For: []string{""}, Subject: "ada", Agent: "", Verdict: job.VerdictApprove,
-				Comment: "", Plan: nil, At: at, Auth: tc.auth, AuthAt: tc.authAt,
-			}}
+			stored.Phases[0].Approvals = []job.Approval{
+				{
+					Gate:       job.GateConfirmation,
+					For:        []string{""},
+					Subject:    "ada",
+					Agent:      "",
+					Verdict:    job.VerdictApprove,
+					Comment:    "",
+					Plan:       nil,
+					At:         at,
+					Auth:       tc.auth,
+					AuthAt:     tc.authAt,
+					Credential: identity.CredentialSession,
+					MachineID:  "",
+				},
+			}
 
 			handler := newPolicyHandler(t, newFakeJobs(stored), tc.policy)
 			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})

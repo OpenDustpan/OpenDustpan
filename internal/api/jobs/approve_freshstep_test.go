@@ -34,15 +34,6 @@ func (a kindAuthenticator) AuthenticateToken(ctx context.Context, token string) 
 	return p, nil
 }
 
-// freshApproveRig returns a rig whose handler holds policy. The job of the rig is a
-// destroy that waits for approval, and the caller holds job:read and
-// job:approve.
-func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) *approveRig {
-	t.Helper()
-
-	return proofRig(t, policy, kind, nil)
-}
-
 func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configure func(*jobsapi.Config)) *approveRig {
 	t.Helper()
 	r := newApproveRig(t, holdsApprove()...)
@@ -100,17 +91,38 @@ func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configu
 	return r
 }
 
-// TestDestroyApprovalByTokenFollowsSetting proves that an access token that
-// holds the grant approves a destroy with the setting off, and that the
-// handler refuses it with the setting on, with no help from the service. It
-// also proves that a nil policy refuses, and that an agent principal never
-// gets the skip.
+// machineJob returns a job of op that bo started and that waits for approval,
+// with the gates gates. The ID of the caller of the tests is prn-1.
+func machineJob(t *testing.T, op job.Operation, gates ...job.Gate) job.Job {
+	t.Helper()
+
+	j := runningJob(t, testJob)
+	j.Spec.Operation = op
+	j.StartedBy, j.StartedByID = "bo", "prn-2"
+	j.State = job.StateAwaitingApproval
+	j.Phases[j.Current].Gates = gates
+
+	return j
+}
+
+// machineGate returns an approval gate that names the machines ids.
+func machineGate(name string, fresh gate.FreshAuth, ids ...string) job.Gate {
+	var g job.Gate
+	g.Type, g.Name, g.Approvals, g.MachineIDs, g.FreshAuth = job.GateApproval, name, 1, ids, fresh
+
+	return g
+}
+
+// TestDestroyApprovalByTokenFollowsSetting proves that a named machine
+// approves a destroy with the setting off, and that the handler refuses it with
+// the setting on, with no help from the service. It also proves that a nil
+// policy refuses, and that a workload or an agent never gets the skip.
 func TestDestroyApprovalByTokenFollowsSetting(t *testing.T) {
 	t.Parallel()
 
 	off := freshstep.PolicyFunc(func(context.Context) bool { return false })
 	on := freshstep.PolicyFunc(func(context.Context) bool { return true })
-	const forbidden, fresh = http.StatusForbidden, errcode.MFAFreshStepRequired
+	const forbidden, fresh, denied = http.StatusForbidden, errcode.MFAFreshStepRequired, errcode.AccessDenied
 
 	tests := []struct {
 		name      string
@@ -123,17 +135,20 @@ func TestDestroyApprovalByTokenFollowsSetting(t *testing.T) {
 		{"setting off", off, identity.KindPerson, http.StatusCreated, "", 1},
 		{"setting on", on, identity.KindPerson, forbidden, fresh, 0},
 		{"no policy", nil, identity.KindPerson, forbidden, fresh, 0},
-		{"setting off, service principal", off, identity.KindService, forbidden, fresh, 0},
-		{"setting off, workload principal", off, identity.KindWorkload, forbidden, fresh, 0},
-		{"setting off, agent principal", off, identity.KindAgent, forbidden, fresh, 0},
-		{"setting on, agent principal", on, identity.KindAgent, forbidden, fresh, 0},
+		{"setting off, service principal", off, identity.KindService, http.StatusCreated, "", 1},
+		{"setting off, workload principal", off, identity.KindWorkload, forbidden, denied, 0},
+		{"setting off, agent principal", off, identity.KindAgent, forbidden, denied, 0},
+		{"setting on, agent principal", on, identity.KindAgent, forbidden, denied, 0},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := freshApproveRig(t, tc.policy, tc.kind)
+			r := proofRig(t, tc.policy, tc.kind, func(cfg *jobsapi.Config) {
+				cfg.Jobs = newFakeJobs(machineJob(t, job.OperationDestroy,
+					machineGate("default", gate.NoFreshAuth(), "prn-1")))
+			})
 
 			rec := r.send(t, testJob, goodApprove)
 			if rec.Code != tc.status || len(r.svc.called()) != tc.wantCalls {

@@ -152,6 +152,7 @@ type gateBody struct {
 	GroupIDs     []string `json:"groupIds"`
 	Users        []string `json:"users"`
 	UserIDs      []string `json:"userIds"`
+	MachineIDs   []string `json:"machineIds"`
 	UnitOwners   bool     `json:"unitOwners"`
 	Scope        string   `json:"scope"`
 	AllowSelf    bool     `json:"allowSelf"`
@@ -209,6 +210,10 @@ type approvalBody struct {
 	At      time.Time    `json:"at"`
 	Auth    string       `json:"auth"`
 	AuthAt  time.Time    `json:"authAt"`
+	// Credential and MachineID say who approved: a person in a session, or
+	// the machine with this stable ID.
+	Credential string `json:"credential"`
+	MachineID  string `json:"machineID"`
 }
 
 type phaseBody struct {
@@ -526,7 +531,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
-			FreshAuth: encodeWindow(g.FreshAuth),
+			FreshAuth: encodeWindow(g.FreshAuth), MachineIDs: g.MachineIDs,
 		})
 	}
 
@@ -535,6 +540,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		out.Approvals = append(out.Approvals, approvalBody{
 			Gate: string(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: string(a.Verdict),
 			Comment: a.Comment, Plan: encodeBinding(a.Plan), At: a.At, Auth: string(a.Auth), AuthAt: a.AuthAt,
+			Credential: string(a.Credential), MachineID: a.MachineID,
 		})
 	}
 
@@ -635,6 +641,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
 			Users:      g.Users,
 			UserIDs:    g.UserIDs,
+			MachineIDs: g.MachineIDs,
 			UnitOwners: g.UnitOwners,
 			Scope:      scope,
 			FreshAuth:  window,
@@ -646,7 +653,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		out.Approvals = append(out.Approvals, job.Approval{
 			Gate: job.GateType(a.Gate), For: a.For, Subject: a.Subject, Agent: a.Agent, Verdict: job.Verdict(a.Verdict),
 			Comment: a.Comment, Plan: decodeBinding(a.Plan), At: a.At, Auth: job.ConfirmAuth(a.Auth),
-			AuthAt: a.AuthAt,
+			AuthAt: a.AuthAt, Credential: identity.Credential(a.Credential), MachineID: a.MachineID,
 		})
 	}
 

@@ -194,11 +194,11 @@ func TestParseCarryOver(t *testing.T) {
 func TestApproversEmpty(t *testing.T) {
 	t.Parallel()
 
-	if !(gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil}).Empty() {
+	if !(gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil, MachineIDs: nil}).Empty() {
 		t.Fatal("no entry is empty")
 	}
 
-	if (gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil}).Empty() {
+	if (gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: true, UserIDs: nil, MachineIDs: nil}).Empty() {
 		t.Fatal("unitOwners is an entry")
 	}
 }

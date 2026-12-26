@@ -25,7 +25,8 @@ const devJobBody = `{"spec":{"unit":{"tool":"opentofu","namespace":"acme","name"
 	`"plan":null,"gates":[{"type":"approval","name":"","approvals":1,"groups":[],"groupIds":[],"allowSelf":false,"freshAuth":null,` +
 	`"timeoutNanos":0,"bindPlan":false}],"approvals":[{"gate":"approval","for":[""],"subject":"` + devJobApprover + `",` +
 	`"agent":"","verdict":"approve","comment":"","plan":null,"at":"2026-10-20T09:30:00Z","auth":"",` +
-	`"authAt":"0001-01-01T00:00:00Z"}],"startedAt":"0001-01-01T00:00:00Z","finishedAt":"0001-01-01T00:00:00Z"}],` +
+	`"authAt":"0001-01-01T00:00:00Z","credential":"session","machineID":""}],` +
+	`"startedAt":"0001-01-01T00:00:00Z","finishedAt":"0001-01-01T00:00:00Z"}],` +
 	`"startedBy":"` + devJobStarter + `","source":"api","agent":"","agentMode":"","breakGlass":null,"delivery":null,` +
 	`"closed":null,"verification":"","requestHash":""}`
 

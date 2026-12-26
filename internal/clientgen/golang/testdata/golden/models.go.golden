@@ -175,6 +175,7 @@ const (
 	ErrorCodeGateApproversCountAbove               ErrorCode = "gate.approvers-count-above"
 	ErrorCodeGateApproversGroupInvalid             ErrorCode = "gate.approvers-group-invalid"
 	ErrorCodeGateApproversGroupMissing             ErrorCode = "gate.approvers-group-missing"
+	ErrorCodeGateApproversMachineMissing           ErrorCode = "gate.approvers-machine-missing"
 	ErrorCodeGateApproversUnmet                    ErrorCode = "gate.approvers-unmet"
 	ErrorCodeGateApproversUserInvalid              ErrorCode = "gate.approvers-user-invalid"
 	ErrorCodeGateApproversUserMissing              ErrorCode = "gate.approvers-user-missing"

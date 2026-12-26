@@ -1427,7 +1427,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		kind = m.principals[c.Approval.Subject]
 	}
 
-	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
+	err := errors.Join(checkDestroyProof(next, c.Approval, kind, now), checkApprover(next, c.Approval, kind))
+	if err != nil {
 		return err
 	}
 
@@ -1479,6 +1480,40 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now tim
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
 	return checkSignature(j, ap, now)
+}
+
+// checkApprover refuses an approval by a principal that is neither a person in
+// a session nor a machine that each named gate accepts, as the real store does.
+func checkApprover(j *job.Job, ap *job.Approval, kind identity.Kind) error {
+	if ap == nil || ap.Verdict != job.VerdictApprove || ap.Gate == job.GateConfirmation {
+		return nil
+	}
+
+	machinesOnly := slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+		return g.MachinesOnly() && slices.Contains(ap.For, g.Name)
+	})
+	if ap.Credential == identity.CredentialSession && kind == identity.KindPerson && !machinesOnly {
+		return nil
+	}
+
+	if kind == identity.KindService && machineNamed(&j.Phases[j.Current], ap) {
+		return nil
+	}
+
+	return job.ErrApproverCredential
+}
+
+// machineNamed reports whether each gate that ap names accepts its machine.
+func machineNamed(p *job.Phase, ap *job.Approval) bool {
+	if !ap.Machine() || ap.MachineID != "prn-"+ap.Subject || len(ap.For) == 0 {
+		return false
+	}
+
+	return !slices.ContainsFunc(ap.For, func(name string) bool {
+		return !slices.ContainsFunc(p.Gates, func(g job.Gate) bool {
+			return g.Name == name && g.AcceptsMachine(ap.MachineID)
+		})
+	})
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, kind identity.Kind) error {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -45,8 +46,18 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 
 	approval := func(subject string, names ...string) job.Approval {
 		return job.Approval{
-			Gate: job.GateApproval, For: names, Subject: subject, Agent: "", Verdict: job.VerdictApprove,
-			Comment: "", Plan: nil, At: time.Unix(1, 0).UTC(), Auth: "", AuthAt: time.Time{},
+			Gate:       job.GateApproval,
+			For:        names,
+			Subject:    subject,
+			Agent:      "",
+			Verdict:    job.VerdictApprove,
+			Comment:    "",
+			Plan:       nil,
+			At:         time.Unix(1, 0).UTC(),
+			Auth:       "",
+			AuthAt:     time.Time{},
+			Credential: identity.CredentialSession,
+			MachineID:  "",
 		}
 	}
 
@@ -55,18 +66,18 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 		{
 			Type: job.GateApproval, Name: "default/namespace/acme", Approvals: 2, Groups: []string{"platform"},
 			GroupIDs: []string{"grp-a"}, AllowSelf: false, Timeout: 0, BindPlan: false,
-			FreshAuth:  gate.NoFreshAuth(),
-			Users:      []string{"bo"},
-			UserIDs:    []string{"prn-secret-bo"},
+			FreshAuth: gate.NoFreshAuth(),
+			Users:     []string{"bo"},
+			UserIDs:   []string{"prn-secret-bo"}, MachineIDs: nil,
 			UnitOwners: true,
 			Scope:      gate.NamespaceScope("acme"),
 		},
 		{
 			Type: job.GateApproval, Name: "default", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
 			Timeout: 0, BindPlan: false,
-			FreshAuth:  gate.NoFreshAuth(),
-			Users:      nil,
-			UserIDs:    nil,
+			FreshAuth: gate.NoFreshAuth(),
+			Users:     nil,
+			UserIDs:   nil, MachineIDs: nil,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		},

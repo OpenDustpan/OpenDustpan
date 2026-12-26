@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -57,7 +59,6 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 	}{
 		{"approval, identity provider", "stale", "corp/eu", approvalsURL(testJob), goodApprove, factor},
 		{"approval, local user", "stale", "local", approvalsURL(testJob), goodApprove, factor},
-		{"approval, access token", "token", "corp/eu", approvalsURL(testJob), goodApprove, ""},
 		{"confirmation, identity provider", "stale", "corp/eu", confirmURL(testJob), goodConfirm, provider},
 		{"confirmation, local user", "stale", "local", confirmURL(testJob), goodConfirm, factor},
 		{"confirmation, plain OAuth 2.0", "stale", "git", confirmURL(testJob), goodConfirm, factor},
@@ -90,6 +91,47 @@ func TestStaleVerdictNamesTheSignIn(t *testing.T) {
 		})
 	}
 }
+
+// TestStaleApprovalOfAMachineNamesNoSignIn proves that the refusal of a machine at a
+// requirement that names it has no sign-in path, because a machine cannot give a step.
+func TestStaleApprovalOfAMachineNamesNoSignIn(t *testing.T) {
+	t.Parallel()
+
+	window := gate.FreshAuth{Set: true, Seconds: int(requestWindow / time.Second)}
+
+	for _, tc := range []struct {
+		name    string
+		op      job.Operation
+		fresh   gate.FreshAuth
+		refusal error
+		text    string
+	}{
+		{"window of a requirement", job.OperationApply, window, nil, "gate-a"},
+		{"window, the service alone", job.OperationApply, gate.NoFreshAuth(), errMachineWindow, "gate-a"},
+		{"destroy", job.OperationDestroy, gate.NoFreshAuth(), nil, "Sign in again with a passkey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			proof := proofCase{name: "token", method: sessionauth.SignInPasskey, age: time.Hour, want: ""}
+			req, v, checker := signedVerdictOf(t, proof, "corp/eu", approvalsURL(testJob), goodApprove)
+
+			r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) {
+				cfg.Jobs = newFakeJobs(machineJob(t, tc.op, machineGate("gate-a", tc.fresh, "prn-1")))
+				cfg.Sessions, cfg.Now = checker, v.Now
+			})
+			r.svc.err = tc.refusal
+
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+
+			checkStaleStep(t, rec, "", tc.text)
+		})
+	}
+}
+
+// errMachineWindow is the refusal of the service for a machine at a window.
+var errMachineWindow = fmt.Errorf("%w: %w: gate-a", job.ErrAuthStale, job.ErrMachineWindow)
 
 // checkStaleStep checks that rec refuses a missing fresh step with the sign-in
 // path want, and that its message names the step.

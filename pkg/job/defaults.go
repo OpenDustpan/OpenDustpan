@@ -150,7 +150,7 @@ func signedFor(approvals []Approval, name string) bool {
 func compatible(old, d *Gate) bool {
 	return typeOf(old.Type) == GateApproval && old.BindPlan == d.BindPlan && old.AllowSelf == d.AllowSelf &&
 		old.UnitOwners == d.UnitOwners && old.Scope == d.Scope && slices.Equal(old.UserIDs, d.UserIDs) &&
-		slices.Equal(old.GroupIDs, d.GroupIDs)
+		slices.Equal(old.GroupIDs, d.GroupIDs) && slices.Equal(old.MachineIDs, d.MachineIDs)
 }
 
 func validStoredGates(j *Job, out []Gate) bool {
@@ -183,7 +183,7 @@ func validDefault(j *Job, d *Gate) bool {
 		d.UnitOwners == d.Scope.IsZero() {
 		return false
 	}
-	if !d.UnitOwners && len(d.Groups)+len(d.Users) == 0 {
+	if !d.UnitOwners && len(d.Groups)+len(d.Users)+len(d.MachineIDs) == 0 {
 		return d.Name == string(gate.DefaultRequirement())
 	}
 

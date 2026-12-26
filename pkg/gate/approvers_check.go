@@ -23,12 +23,12 @@ import (
 // GroupIDs, each group once. It drops caller-supplied GroupIDs and UserIDs.
 // Only the directory determines the identity behind a name.
 //
-// The people who can approve are the users that a names, each once, and the
-// enabled members of the groups that a names. A disabled principal cannot
-// approve, so it does not count. When fresh asks for a fresh authentication, a
-// window of any length, only a person can give it, so only the persons among
-// the members count; otherwise a service principal or a workload with the
-// approve action can sign too, and counts. A person who is in two of the groups
+// The approvers who count are the persons that a names as users, the persons
+// among the enabled members of the groups that a names, and the machines that a
+// names by ID. A disabled principal cannot approve, so it does not count. A
+// user name or a group never admits a service principal or a workload. When
+// fresh asks for a fresh authentication, a window of any length, a machine
+// cannot give it and does not count. A person who is in two of the groups
 // counts twice, so the check refuses a count only when even this upper bound is
 // below it. A group can get members later, but a count above its members now
 // cannot be met now, and the error says how many people can approve.
@@ -46,13 +46,17 @@ func (s *ConfigService) checkApprovers(
 		}
 	}
 
-	groups, members, err := s.resolveGroups(ctx, a.Groups, fresh)
+	groups, members, err := s.resolveGroups(ctx, a.Groups)
 	if err != nil {
 		return a, err
 	}
 
-	ids, users, err := s.resolveUsers(ctx, a.Users, fresh)
+	ids, named, err := s.resolveUsers(ctx, a.Users)
 	if err != nil {
+		return a, err
+	}
+
+	if err := s.resolveMachines(ctx, a.MachineIDs, fresh, named); err != nil {
 		return a, err
 	}
 
@@ -63,7 +67,7 @@ func (s *ConfigService) checkApprovers(
 		a.Groups[i], a.GroupIDs[i] = g.Name, g.ID
 	}
 
-	people := users + members
+	people := int64(len(named)) + members
 
 	if a.Empty() || a.UnitOwners || int64(count) <= people {
 		return a, nil
@@ -108,17 +112,58 @@ func (s *ConfigService) currentNames(ctx context.Context, a Approvers) (Approver
 	return a, nil
 }
 
-// resolveUsers preserves subject order, ignores caller IDs and counts each
-// eligible principal once. Resolve a repeated subject only once so it cannot
+// resolveMachines checks that each ID names a principal that can approve with
+// an access token, and adds it to named, the set of the approvers by ID. A
+// requirement with a fresh window accepts no machine, so none counts for it.
+//
+// Defense in depth: the job service checks the ID and the kind of a machine at
+// the approval. This check stays so that a rule never holds a name or an ID
+// that no one can use.
+func (s *ConfigService) resolveMachines(
+	ctx context.Context, ids []string, fresh FreshAuth, named map[string]struct{},
+) error {
+	for _, id := range ids {
+		if s.users == nil {
+			return fmt.Errorf("%w: no user directory", ErrUnavailable)
+		}
+
+		ref, err := s.users.ResolveMachine(ctx, id)
+
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return newApproversError(
+				ApproversMachineMissing,
+				"machineIds holds a value that is not the ID of an enabled "+
+					"service principal or person: give the ID of the principal, not its name",
+			)
+		case err != nil:
+			return fmt.Errorf("%w: resolve the machine: %w", ErrUnavailable, err)
+		case ref.ID != id:
+			// Defense in depth: the directory adapter refuses another ID too.
+			// This check stays so that it does not rely on any UserResolver.
+			return fmt.Errorf("%w: inconsistent machine identity", ErrUnavailable)
+		default:
+		}
+
+		if !fresh.Set {
+			named[id] = struct{}{}
+		}
+	}
+
+	return nil
+}
+
+// resolveUsers preserves subject order, ignores caller IDs and returns the set
+// of the persons by ID. Resolve a repeated subject only once so it cannot
 // acquire two IDs during a concurrent change.
-func (s *ConfigService) resolveUsers(ctx context.Context, names []string, fresh FreshAuth) ([]string, int64, error) {
+func (s *ConfigService) resolveUsers(ctx context.Context, names []string) ([]string, map[string]struct{}, error) {
+	persons := make(map[string]struct{}, len(names))
 	if len(names) == 0 {
-		return nil, 0, nil
+		return nil, persons, nil
 	}
 
 	ids := make([]string, len(names))
 	resolved := make(map[string]UserRef, len(names))
-	counted := make(map[string]struct{}, len(names))
 
 	for i, name := range names {
 		ref, ok := resolved[name]
@@ -126,19 +171,19 @@ func (s *ConfigService) resolveUsers(ctx context.Context, names []string, fresh 
 			var err error
 			ref, err = s.resolveUser(ctx, name)
 			if err != nil {
-				return nil, 0, err
+				return nil, nil, err
 			}
 
 			resolved[name] = ref
 		}
 
 		ids[i] = ref.ID
-		if !fresh.Set || ref.Person {
-			counted[ref.ID] = struct{}{}
+		if ref.Person {
+			persons[ref.ID] = struct{}{}
 		}
 	}
 
-	return ids, int64(len(counted)), nil
+	return ids, persons, nil
 }
 
 // resolveUser refuses incomplete or mismatched directory answers before the
@@ -203,11 +248,11 @@ func ResolveGroups(ctx context.Context, dir GroupResolver, names []string) ([]Gr
 	return groups, nil
 }
 
-// resolveGroups resolves the group names and returns the groups and the
-// current members of them. It counts the members by the ID of the group, so a
+// resolveGroups resolves the group names and returns the groups and the number
+// of persons who are members of them now. It counts the members by the ID of the group, so a
 // group that someone deleted and made again between the two reads is not
 // counted.
-func (s *ConfigService) resolveGroups(ctx context.Context, names []string, fresh FreshAuth) ([]GroupRef, int64, error) {
+func (s *ConfigService) resolveGroups(ctx context.Context, names []string) ([]GroupRef, int64, error) {
 	resolved, err := ResolveGroups(ctx, s.groups, names)
 	if err != nil {
 		return nil, 0, err
@@ -230,11 +275,7 @@ func (s *ConfigService) resolveGroups(ctx context.Context, names []string, fresh
 
 		groups = append(groups, current)
 
-		if fresh.Set {
-			people += members.Persons
-		} else {
-			people += members.Enabled
-		}
+		people += members.Persons
 	}
 
 	return groups, people, nil

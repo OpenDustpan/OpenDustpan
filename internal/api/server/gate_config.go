@@ -125,6 +125,9 @@ type approversBody struct {
 	Groups     []string `json:"groups"`
 	Users      []string `json:"users"`
 	UnitOwners bool     `json:"unitOwners"`
+	// MachineIDs holds the stable principal IDs of the service principals and
+	// the persons that may approve a job with an access token.
+	MachineIDs []string `json:"machineIds,omitempty"`
 }
 
 // approvalDefaultBody is an approval default on the wire. Version is set on
@@ -168,6 +171,7 @@ func (b approversBody) domain() gate.Approvers {
 		Users:      nonNil(b.Users),
 		UnitOwners: b.UnitOwners,
 		UserIDs:    nil,
+		MachineIDs: nonNil(b.MachineIDs),
 	}
 }
 
@@ -190,7 +194,9 @@ func (b approversBody) refuseHiddenUsers() error {
 }
 
 func approversOf(a gate.Approvers) approversBody {
-	return approversBody{Groups: nonNil(a.Groups), Users: nonNil(a.Users), UnitOwners: a.UnitOwners}
+	return approversBody{
+		Groups: nonNil(a.Groups), Users: nonNil(a.Users), UnitOwners: a.UnitOwners, MachineIDs: a.MachineIDs,
+	}
 }
 
 // nonNil returns s, or an empty list for nil, so the JSON form is [] and never null.
@@ -812,7 +818,8 @@ var errApproversUnmet = errors.New(
 func (h *Handler) approversAnswer(ctx context.Context, p identity.Principal, a gate.Approvers, err error) error {
 	reason := approvers(err).Reason
 	hide := reason == gate.ApproversGroupMissing || reason == gate.ApproversUserMissing ||
-		(reason == gate.ApproversCountAbove && (len(a.Groups) > 0 || len(a.Users) > 0))
+		reason == gate.ApproversMachineMissing ||
+		(reason == gate.ApproversCountAbove && (len(a.Groups) > 0 || len(a.Users) > 0 || len(a.MachineIDs) > 0))
 	if !hide {
 		return err
 	}
@@ -844,6 +851,8 @@ func classifyApprovers(err error) (failure, bool) {
 		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversGroupMissing), true
 	case gate.ApproversUserMissing:
 		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversUserMissing), true
+	case gate.ApproversMachineMissing:
+		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversMachineMissing), true
 	case gate.ApproversUserInvalid:
 		return failCoded(http.StatusUnprocessableEntity, err.Error(), errcode.GateApproversUserInvalid), true
 	case gate.ApproversCountAbove:

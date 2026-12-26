@@ -33,9 +33,25 @@ func guardRig(t *testing.T, guard freshstep.Guard) *rig {
 	return newRig(t, func(cfg *job.ServiceConfig, r *rig) {
 		cfg.Approvers = openPolicy()
 		cfg.FreshGuard = guard
+		cfg.Principals = &fakePrincipalIDs{id: machineID, err: nil, asked: nil}
 
 		for _, action := range []identity.Action{job.ActionJobRead, job.ActionJobApprove} {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
+		}
+	})
+}
+
+// machineID is the stable ID that the principal reader of guardRig returns.
+const machineID = "prn-machine"
+
+// seedDestroy stores a destroy that waits for approval. Its gate names the
+// machine when the caller has an access token, so that the rule of the fresh
+// step decides, and not the rule of the approver.
+func (r *rig) seedDestroy(a job.Actor) {
+	r.seed(func(j *job.Job) {
+		j.Spec.Operation = job.OperationDestroy
+		if a.Principal.Credential != identity.CredentialSession {
+			j.Phases[1].Gates[0].MachineIDs = []string{machineID}
 		}
 	})
 }
@@ -125,9 +141,10 @@ func TestDestroyApprovalFollowsTheFreshPolicy(t *testing.T) {
 			} else {
 				r = freshRig(t, tc.policy)
 			}
-			r.seed(func(j *job.Job) { j.Spec.Operation = job.OperationDestroy })
+			a := tc.actor(r)
+			r.seedDestroy(a)
 
-			_, err := r.svc.Approve(t.Context(), tc.actor(r), approveID, job.VerdictApprove, r.binding(), "")
+			_, err := r.svc.Approve(t.Context(), a, approveID, job.VerdictApprove, r.binding(), "")
 
 			checkFreshOutcome(t, r, err, tc.wantErr, tc.wantAuth)
 		})

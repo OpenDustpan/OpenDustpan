@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -32,11 +33,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	// proof before this write, with the same policy. Check its age again on
 	// the database clock in this transaction, so that a new caller cannot
 	// skip it.
-	if err := checkDestroyProof(next, c.Approval, rules); err != nil {
-		return err
-	}
-
-	if err := checkWindowProof(next, c.Approval, rules); err != nil {
+	if err := checkApproval(next, c.Approval, rules); err != nil {
 		return err
 	}
 
@@ -49,6 +46,19 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	}
 
 	return changeEvent(ctx, tx, next, c, now)
+}
+
+// checkApproval checks the verdict ap, or nothing for a change with none.
+func checkApproval(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if err := checkDestroyProof(j, ap, rules); err != nil {
+		return err
+	}
+
+	if err := checkApprover(j, ap, rules); err != nil {
+		return err
+	}
+
+	return checkWindowProof(j, ap, rules)
 }
 
 // changeEvent counts a refusal and makes the fields that the event of c writes
@@ -149,14 +159,80 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 		return nil
 	}
 
-	// Defense in depth: the handler and service check the person too.
+	// Defense in depth: the handler and service check the approver too.
 	// Read the current kind even when the caller supplied a fresh step.
 	if ap.Verdict != job.VerdictApprove || ap.Agent != "" || !rules.approverFound ||
-		rules.approverKind != identity.KindPerson {
+		(rules.approverKind != identity.KindPerson && !machineApproval(j, ap, rules)) {
 		return job.ErrAuthStale
 	}
 
 	return checkSignature(j, ap, rules)
+}
+
+// checkApprover refuses an approval of an approval gate whose approver is
+// neither a person in a session nor a machine that each named gate accepts. The
+// kind and the ID come from the transaction of the write.
+//
+// Defense in depth: the HTTP handler and the service check the approver too.
+// This check stays so that a new caller of the store cannot record an approval
+// for a machine that the requirement does not name, or for a person on a
+// requirement that names machines only. It relies on neither.
+func checkApprover(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if ap == nil || ap.Verdict != job.VerdictApprove || ap.Gate == job.GateConfirmation {
+		return nil
+	}
+
+	person := ap.Credential == identity.CredentialSession && ap.MachineID == "" &&
+		rules.approverFound && rules.approverKind == identity.KindPerson && !fillsMachinesOnly(j, ap)
+	if person || machineApproval(j, ap, rules) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: the store refuses the approver", job.ErrApproverCredential)
+}
+
+// fillsMachinesOnly reports whether ap names a gate of the current phase that
+// names machines only.
+func fillsMachinesOnly(j *job.Job, ap *job.Approval) bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	return slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool {
+		return g.MachinesOnly() && slices.Contains(ap.For, g.Name)
+	})
+}
+
+// tokenHolder reports whether the approver is an enabled person or service
+// principal, the kinds that hold an access token.
+func tokenHolder(rules writeRules) bool {
+	return rules.approverFound &&
+		(rules.approverKind == identity.KindPerson || rules.approverKind == identity.KindService)
+}
+
+// machineApproval reports whether ap is the approval of a machine that did not
+// start j, and that each gate in ap.For accepts by its stable ID.
+func machineApproval(j *job.Job, ap *job.Approval, rules writeRules) bool {
+	if !ap.Machine() || ap.MachineID == "" || ap.Agent != "" || ap.Subject == j.StartedBy || !tokenHolder(rules) {
+		return false
+	}
+
+	return len(ap.For) > 0 && j.Current >= 0 && j.Current < len(j.Phases) && namedByAll(&j.Phases[j.Current], ap)
+}
+
+// namedByAll reports whether each gate of p that ap names accepts its machine.
+func namedByAll(p *job.Phase, ap *job.Approval) bool {
+	for _, name := range ap.For {
+		i := slices.IndexFunc(
+			p.Gates,
+			func(g job.Gate) bool { return g.Type != job.GateConfirmation && g.Name == name },
+		)
+		if i < 0 || !p.Gates[i].AcceptsMachine(ap.MachineID) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // checkWindowProof refuses an approval that names a gate with a fresh
@@ -218,20 +294,22 @@ func checkSignature(j *job.Job, ap *job.Approval, rules writeRules) error {
 }
 
 // checkNoneAuth refuses the authentication none for a change that is not an
-// approval of a destroy, and for a principal that is not a person. It checks
+// approval of a destroy, and for a principal that is neither a person nor a
+// machine that each named gate accepts. It checks
 // any approval with the authentication none, so the kind of the approver is
 // read for each of them, in the transaction of the write.
 //
 // Defense in depth: the service records the authentication none only for an
-// approval of a destroy by a person, and the handler and the service check the
+// approval of a destroy by such an approver, and the handler and the service check the
 // kind too. This check stays so that a new caller of the store cannot record it
-// for another operation, or for a principal that is not a person.
+// for another operation, or for a principal that cannot approve the destroy.
 func checkNoneAuth(j *job.Job, ap *job.Approval, rules writeRules) error {
 	if ap.Auth != job.ConfirmAuthNone {
 		return nil
 	}
 
-	if j.Spec.Operation != job.OperationDestroy || !rules.approverFound || rules.approverKind != identity.KindPerson {
+	if j.Spec.Operation != job.OperationDestroy || !rules.approverFound ||
+		(rules.approverKind != identity.KindPerson && !machineApproval(j, ap, rules)) {
 		return job.ErrAuthStale
 	}
 

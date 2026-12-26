@@ -41,3 +41,18 @@ func TestGatesOfRefusesAnOwnerRequirementOutsideTheChain(t *testing.T) {
 		})
 	}
 }
+
+// TestGatesOfRefusesAnEmptyMachineID sends an empty machine ID straight to
+// gatesOf, as if the validation of the stored default were missing.
+func TestGatesOfRefusesAnEmptyMachineID(t *testing.T) {
+	t.Parallel()
+
+	var r gate.Requirement
+	r.Name, r.Count = gate.DefaultRequirement(), 1
+	r.Approvers.MachineIDs = []string{"prn-machine", ""}
+
+	got, err := gatesOf([]gate.Requirement{r}, []gate.Scope{gate.InstallationScope()})
+	if !errors.Is(err, gate.ErrUnavailable) || got != nil {
+		t.Fatalf("gatesOf = %+v, %v, want ErrUnavailable", got, err)
+	}
+}

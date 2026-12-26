@@ -19,7 +19,7 @@ func def(scope gate.Scope, version int64, count int, groups ...string) gate.Appr
 			GroupIDs:   nil,
 			Users:      nil,
 			UnitOwners: false,
-			UserIDs:    nil,
+			UserIDs:    nil, MachineIDs: nil,
 		},
 		Unless: "",
 		Reads:  nil,
@@ -36,9 +36,16 @@ func want(
 	groups ...string,
 ) gate.Requirement {
 	return gate.Requirement{
-		Name:             name,
-		Version:          version,
-		Approvers:        gate.Approvers{Groups: groups, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
+		Name:    name,
+		Version: version,
+		Approvers: gate.Approvers{
+			Groups:     groups,
+			GroupIDs:   nil,
+			Users:      nil,
+			UnitOwners: false,
+			UserIDs:    nil,
+			MachineIDs: nil,
+		},
 		Count:            count,
 		AuthorMayApprove: false,
 		FreshAuth:        fresh,

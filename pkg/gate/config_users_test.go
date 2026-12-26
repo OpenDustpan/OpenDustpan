@@ -19,7 +19,7 @@ func TestConfigUserIDs(t *testing.T) {
 	r := goodRule(d.Scope)
 	d.Approvers = gate.Approvers{
 		Groups: nil, GroupIDs: nil, Users: []string{"bob", "alice"},
-		UserIDs: []string{"forged", "other"}, UnitOwners: false,
+		UserIDs: []string{"forged", "other"}, MachineIDs: nil, UnitOwners: false,
 	}
 	r.Approvers = d.Approvers
 	_, defErr := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
@@ -102,10 +102,10 @@ func TestConfigUserLookupRefused(t *testing.T) {
 
 			r := goodRule(gate.NamespaceScope("acme"))
 			r.Approvers = gate.Approvers{
-				Groups:     nil,
-				GroupIDs:   nil,
-				Users:      []string{tc.name},
-				UserIDs:    nil,
+				Groups:   nil,
+				GroupIDs: nil,
+				Users:    []string{tc.name},
+				UserIDs:  nil, MachineIDs: nil,
 				UnitOwners: false,
 			}
 			r.Count = 1
@@ -138,13 +138,6 @@ func (c *countingUsers) ResolveUser(_ context.Context, name string) (gate.UserRe
 	}
 
 	return gate.UserRef{ID: fmt.Sprintf("id-%s-%d", name, c.calls), Name: name, Person: true}, nil
-}
-
-func (c *countingUsers) count() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.calls
 }
 
 func newCountingService(t *testing.T, users gate.UserResolver) (*gate.ConfigService, *recordingStore) {
@@ -194,7 +187,7 @@ func TestConfigUserResolvedOnce(t *testing.T) {
 	svc, st := newCountingService(t, users)
 	d := goodDefault(gate.NamespaceScope("acme"))
 	d.Approvers = gate.Approvers{
-		Groups: nil, GroupIDs: nil, Users: []string{"a", "a"}, UserIDs: nil, UnitOwners: false,
+		Groups: nil, GroupIDs: nil, Users: []string{"a", "a"}, UserIDs: nil, MachineIDs: nil, UnitOwners: false,
 	}
 	d.Count = 1
 	_, err := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
@@ -211,5 +204,104 @@ func TestConfigUserResolvedOnce(t *testing.T) {
 
 	if n := users.count(); n != 1 {
 		t.Errorf("resolver calls = %d, want 1", n)
+	}
+}
+
+func (fakeUsers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	switch id {
+	case "prn-bot", "prn-bot-2":
+		return gate.UserRef{ID: id, Name: "bot", Person: false}, nil
+	case "prn-read-error":
+		return gate.UserRef{ID: "", Name: "", Person: false}, context.Canceled
+	case "prn-other":
+		return gate.UserRef{ID: "prn-bot", Name: "bot", Person: false}, nil
+	default:
+		return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
+	}
+}
+
+func (*countingUsers) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: machine %q", gate.ErrNotFound, id)
+}
+
+func (c *countingUsers) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.calls
+}
+
+// TestConfigMachines saves lists of machines in a default and in a rule. A bad
+// entry stores nothing.
+func TestConfigMachines(t *testing.T) {
+	t.Parallel()
+
+	many := make([]string, 101)
+	for i := range many {
+		many[i] = fmt.Sprintf("prn-%d", i)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		ids   []string
+		count int
+		fresh gate.FreshAuth
+		want  error
+	}{
+		{"one machine", []string{"prn-bot"}, 1, gate.NoFreshAuth(), nil},
+		{"two machines", []string{"prn-bot", "prn-bot-2"}, 2, gate.NoFreshAuth(), nil},
+		{"a name", []string{"bot"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"the ID of no principal", []string{"prn-gone"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"one good ID and one of no principal", []string{"prn-bot", "prn-gone"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"the ID of a group", []string{"grp-platform"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"more approvals than machines", []string{"prn-bot"}, 2, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"only a machine with a window", []string{"prn-bot"}, 1, gate.FreshAuth{Set: true, Seconds: 300}, gate.ErrApprovers},
+		{"a failed read", []string{"prn-read-error"}, 1, gate.NoFreshAuth(), gate.ErrUnavailable},
+		{"an answer with another ID", []string{"prn-other"}, 1, gate.NoFreshAuth(), gate.ErrUnavailable},
+		{"an empty ID", []string{""}, 1, gate.NoFreshAuth(), gate.ErrInvalid},
+		{"the same ID twice counts once", []string{"prn-bot", "prn-bot"}, 2, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"a hidden character", []string{"prn-bot\u200b"}, 1, gate.NoFreshAuth(), gate.ErrApprovers},
+		{"too many", many, 1, gate.NoFreshAuth(), gate.ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			saveMachines(t, tc.ids, tc.count, tc.fresh, tc.want)
+		})
+	}
+}
+
+// saveMachines saves a default and a rule that name ids, and checks that both
+// answer want and store the IDs only for nil.
+func saveMachines(t *testing.T, ids []string, count int, fresh gate.FreshAuth, want error) {
+	t.Helper()
+
+	svc, st := newConfigService(t)
+	d := goodDefault(gate.NamespaceScope("acme"))
+	d.Count, d.FreshAuth = count, fresh
+	d.Approvers = gate.Approvers{
+		Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil, MachineIDs: ids, UnitOwners: false,
+	}
+	r := goodRule(d.Scope)
+	r.Count, r.FreshAuth, r.Approvers = d.Count, d.FreshAuth, d.Approvers
+
+	_, defErr := svc.PutApprovalDefault(t.Context(), d, 0, callerEntry())
+	_, ruleErr := svc.PutApprovalRule(t.Context(), r, 0, callerEntry())
+
+	if !errors.Is(defErr, want) || !errors.Is(ruleErr, want) {
+		t.Fatalf("save = %v and %v, want %v", defErr, ruleErr, want)
+	}
+
+	if want != nil {
+		if len(st.writes) != 0 {
+			t.Fatalf("writes = %d, want none", len(st.writes))
+		}
+
+		return
+	}
+
+	if !slices.Equal(st.def.Approvers.MachineIDs, ids) ||
+		!slices.Equal(st.rule.Approvers.MachineIDs, ids) {
+		t.Fatalf("stored = %+v and %+v, want the machine IDs", st.def.Approvers, st.rule.Approvers)
 	}
 }

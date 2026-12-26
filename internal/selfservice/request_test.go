@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/policy"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -373,7 +374,7 @@ func TestGateForOpensWithApprovals(t *testing.T) {
 	approval := func(subject string, v job.Verdict) job.Approval {
 		return job.Approval{
 			Gate: job.GateApproval, For: forGates, Subject: subject, Agent: "", Verdict: v, Comment: "", Plan: nil,
-			At: time.Time{}, Auth: "", AuthAt: time.Time{},
+			At: time.Time{}, Auth: "", AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 		}
 	}
 

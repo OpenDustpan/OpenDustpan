@@ -325,6 +325,11 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 // to ask for. The names are in the job that the person may read. Every other
 // denial is the standard answer of package problem.
 func keepDenied(err error) (problem.Problem, bool) {
+	if errors.Is(err, job.ErrMachineNotNamed) {
+		return problem.RefusedText(problem.Detail(err, job.ErrMachineNotNamed),
+			http.StatusForbidden, errcode.JobNoRequirement), true
+	}
+
 	if errors.Is(err, job.ErrNoRequirement) {
 		return problem.RefusedText(problem.Detail(err, job.ErrNoRequirement),
 			http.StatusForbidden, errcode.JobNoRequirement), true

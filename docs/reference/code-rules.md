@@ -377,11 +377,12 @@ records `unit:write` with outcome `denied` in the audit log.
 
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
-  phase sets `allowSelf`. This also covers a person who approves a job that
+  phase sets `allowSelf`. For an approval with an access token, `allowSelf` has no
+  effect: a machine never approves a job that it started. The rule also covers a person who approves a job that
   their agent started. The service tests for an agent before it tests for the starter. An agent
   that tries to approve gets `job.agent-denied`, not `job.self-approval`. The server answers 403 with the code `job.self-approval`
   and writes an audit entry for the action `job:approve` with the outcome
-  `denied` and the reason `the person who started the job cannot approve it`,
+  `denied` and the reason `the principal that started the job cannot approve it`,
   with the route suffix.
 <!-- code-rule: job.ErrAgentDenied -->
 - An agent cannot approve or confirm a job, cannot ask for break-glass, cannot

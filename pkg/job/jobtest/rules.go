@@ -290,8 +290,18 @@ func testConfirmationStored(t *testing.T, h Harness) {
 
 	confirm := change(&stored, job.EventApproved)
 	confirm.Approval = &job.Approval{
-		Gate: job.GateConfirmation, For: nil, Subject: "al", Agent: "", Verdict: job.VerdictApprove, Comment: "",
-		Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now.Add(-time.Minute),
+		Gate:       job.GateConfirmation,
+		For:        nil,
+		Subject:    "al",
+		Agent:      "",
+		Verdict:    job.VerdictApprove,
+		Comment:    "",
+		Plan:       nil,
+		At:         now,
+		Auth:       job.ConfirmAuthMFA,
+		AuthAt:     now.Add(-time.Minute),
+		Credential: identity.CredentialSession,
+		MachineID:  "",
 	}
 
 	got := apply(t, h, f, confirm)

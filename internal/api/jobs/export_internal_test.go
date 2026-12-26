@@ -208,3 +208,18 @@ const ProbePattern = "GET " + jobPath
 
 // MaxRedactBody is the bound of the body of a redaction.
 const MaxRedactBody = int(maxRedactBody)
+
+// CheckDestroyNoStep runs the handler check of the approval of a destroy alone,
+// for an installation that requires no fresh step.
+func CheckDestroyNoStep(p identity.Principal) error {
+	var (
+		h Handler
+		t target
+		a job.Actor
+	)
+
+	t.job.Spec.Operation = job.OperationDestroy
+	a.Principal = p
+
+	return h.checkDestroyFresh(a, &t, job.VerdictApprove, false)
+}

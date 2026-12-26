@@ -140,15 +140,14 @@ func updateAndNotify(ctx context.Context, tx CloseTx, t transition, read int64) 
 }
 
 // changeIn makes the change c on next in the transaction tx with the rules
-// of the write. The principal of an approval is read in tx, and only for an
-// approval of a destroy, an approval of a gate with a fresh authentication
-// window, a confirmation or a verdict that claims none.
+// of the write. The principal of an approval is read in tx, for each
+// approval, for each confirmation and for a verdict that claims none. The
+// principal of a machine must still have the ID that the approval records.
 func changeIn(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writeRules) error {
 	ap := c.Approval
 	confirmation := ap != nil && ap.Gate == job.GateConfirmation
-	if confirmation || approvesDestroy(next, ap) || fillsWindow(next, ap) ||
-		(ap != nil && ap.Auth == job.ConfirmAuthNone) {
-		expectedID := ""
+	if ap != nil && (confirmation || ap.Verdict == job.VerdictApprove || ap.Auth == job.ConfirmAuthNone) {
+		expectedID := ap.MachineID
 		if confirmation {
 			expectedID = next.StartedByID
 		}

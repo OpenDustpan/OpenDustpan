@@ -143,9 +143,9 @@ func ParseFreshAuth(seconds int) (FreshAuth, error) {
 	return FreshAuth{Set: true, Seconds: seconds}, nil
 }
 
-// Approvers names who may approve: groups, users, and the owners of the
-// unit in its context. An approver also needs the approve action of the
-// object, and is a person in a session.
+// Approvers names who may approve: groups, users, the owners of the unit in
+// its context, and machines. An approver also needs the approve action of the
+// object. Groups, Users and UnitOwners admit only a person in a session.
 type Approvers struct {
 	// Groups holds the names of the approver groups, for display. The name
 	// is never the identity of a group: GroupIDs is. The config service sets
@@ -159,6 +159,11 @@ type Approvers struct {
 	// UserIDs holds the stable principal ID of each user in Users, at the
 	// same index. Users is for display only.
 	UserIDs []string `json:"userIds"`
+	// MachineIDs holds the stable principal IDs of the service principals,
+	// and of the persons, that may approve a job with an access token. No
+	// other field admits an access token. An approval of a change order or a
+	// profile draft never counts a machine.
+	MachineIDs []string `json:"machineIds"`
 	// UnitOwners reads the owners of the unit from the context at the
 	// scope of the rule or at a wider scope only.
 	UnitOwners bool `json:"unitOwners"`
@@ -166,11 +171,12 @@ type Approvers struct {
 
 // Empty reports whether a names no approver.
 func (a Approvers) Empty() bool {
-	return len(a.Groups) == 0 && len(a.Users) == 0 && !a.UnitOwners
+	return len(a.Groups) == 0 && len(a.Users) == 0 && len(a.MachineIDs) == 0 && !a.UnitOwners
 }
 
 // Validate returns an error that wraps ErrInvalid for approvers that name an
-// empty or a too long entry, more than MaxApproverEntries groups or users, or
+// empty or a too long entry, more than MaxApproverEntries groups, users or
+// machines, or
 // a list of group IDs that is not as long as the list of group names. It does not check that the approvers are not
 // empty: a default may
 // name none.
@@ -178,7 +184,7 @@ func (a Approvers) Validate() error {
 	for _, l := range []struct {
 		kind string
 		list []string
-	}{{"group", a.Groups}, {"user", a.Users}} {
+	}{{"group", a.Groups}, {"user", a.Users}, {"machine", a.MachineIDs}} {
 		if len(l.list) > MaxApproverEntries {
 			return fmt.Errorf("%w: %d %ss: give at most %d", ErrInvalid, len(l.list), l.kind, MaxApproverEntries)
 		}

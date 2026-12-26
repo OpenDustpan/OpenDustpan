@@ -75,7 +75,8 @@ func (s *service) Approve(
 	now := s.now().UTC()
 	ap := Approval{
 		Gate: GateApproval, For: nil, Subject: a.Principal.Subject, Agent: string(a.Agent), Verdict: v,
-		Comment: comment, Plan: nil, At: now, Auth: "", AuthAt: time.Time{},
+		Comment: comment, Plan: nil, At: now, Auth: "", AuthAt: time.Time{}, Credential: credentialOf(a.Principal),
+		MachineID: "",
 	}
 
 	if v == VerdictApprove {
@@ -140,11 +141,13 @@ func (s *service) checkApproval(ctx context.Context, j *Job, a Actor, w waiting,
 // service without a guard fails closed.
 func checkDestroyAuth(a Actor, ap *Approval, w waiting) error {
 	if !w.freshRequired {
-		// Defense in depth: the HTTP handler and the job store also allow only a
-		// person here. This check stays so that a service, a workload or an agent
-		// never gets the authentication none, whatever credential it holds.
-		if a.Agent != "" || a.Principal.Kind != identity.KindPerson {
-			return fmt.Errorf("%w: only a person can approve a destroy when the setting is off", ErrAuthStale)
+		// Defense in depth: the HTTP handler and the job store also refuse a
+		// caller that cannot approve. This check stays so that a workload, a job
+		// token or an agent never gets the authentication none. checkMachine
+		// refuses a machine that no requirement names.
+		if a.Agent != "" || (!ApprovesAsPerson(a.Principal) && !ApprovesAsMachine(a.Principal)) {
+			return fmt.Errorf("%w: only a person or a named machine can approve a destroy when the setting is off",
+				ErrAuthStale)
 		}
 
 		ap.Auth, ap.AuthAt = ConfirmAuthNone, time.Time{}
@@ -310,7 +313,11 @@ func waitingGates(j *Job, policy gate.ApproverPolicy, freshRequired bool) ([]Gat
 // fill.
 func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	if a.Agent != "" {
-		return fmt.Errorf("%w: agent %q cannot approve; only a person can", ErrAgentDenied, clip(string(a.Agent)))
+		return fmt.Errorf(
+			"%w: agent %q cannot approve; only a person or a named machine can",
+			ErrAgentDenied,
+			clip(string(a.Agent)),
+		)
 	}
 
 	// Defense in depth: the matching does not count such a subject either, and
@@ -323,6 +330,22 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 		}
 	}
 
+	if ApprovesAsPerson(a.Principal) {
+		return s.checkPerson(ctx, j, a, gates, ap)
+	}
+
+	if ApprovesAsMachine(a.Principal) {
+		return s.checkMachine(ctx, j, a, gates, ap)
+	}
+
+	return refusedCredential(j, a)
+}
+
+// checkPerson refuses the approval of a person in a session for a job that the
+// person started when no gate allows it, for a phase that the person approved
+// already, and for a phase with no gate that holds the person. It sets ap.For
+// to the gates that the approval can fill.
+func (s *service) checkPerson(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	// The subject is the one test for the starter: a user who started the job
 	// through an agent is the starter by subject. Without a gate that allows
 	// it, the starter cannot approve.
@@ -357,6 +380,25 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 	ap.For = holding
 
 	return nil
+}
+
+// storeRefusal returns err, and a denial of action on unit when the store
+// refuses the approver. The principal can be disabled or made again after the
+// service read it.
+func storeRefusal(err error, action identity.Action, unit identity.Object) error {
+	if !errors.Is(err, ErrApproverCredential) {
+		return err
+	}
+
+	return &DeniedError{Action: action, Object: unit, Err: fmt.Errorf("%w: %w", identity.ErrDenied, err)}
+}
+
+// refusedCredential returns the denial of a caller that never approves.
+func refusedCredential(j *Job, a Actor) error {
+	return &DeniedError{
+		Action: ActionJobApprove, Object: j.Spec.Unit,
+		Err: fmt.Errorf("%w: %w: %s", identity.ErrDenied, ErrApproverCredential, credentialName(a.Principal)),
+	}
 }
 
 // approvedAlready reports whether subject has an approval on the phase.
@@ -452,7 +494,7 @@ func (s *service) holdsApprover(ctx context.Context, g *Gate, subject, id string
 		return false, err
 	}
 
-	if len(g.Users) == 0 && len(g.Groups) == 0 && !g.UnitOwners {
+	if len(g.Users) == 0 && len(g.Groups) == 0 && len(g.MachineIDs) == 0 && !g.UnitOwners {
 		return true, nil
 	}
 
@@ -609,7 +651,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{e})
 	if err != nil {
-		return Job{}, fmt.Errorf("record approval: %w", err)
+		return Job{}, fmt.Errorf("record approval: %w", storeRefusal(err, as.action, j.Spec.Unit))
 	}
 
 	return stored, nil
@@ -646,6 +688,19 @@ func (s *service) approvalEntry(
 		changes = append(changes, audit.Change{
 			Key: "requirements", Old: nil, New: strings.Join(ap.For, ","), Layer: "", TakesEffect: "",
 		})
+	}
+
+	if ap.Machine() {
+		changes = append(changes,
+			audit.Change{Key: "machine", Old: nil, New: "true", Layer: "", TakesEffect: ""},
+			audit.Change{Key: "credential", Old: nil, New: string(ap.Credential), Layer: "", TakesEffect: ""},
+		)
+
+		// The ID is empty for a rejection: any holder of job:approve can reject.
+		if ap.MachineID != "" {
+			changes = append(changes,
+				audit.Change{Key: "machineId", Old: nil, New: ap.MachineID, Layer: "", TakesEffect: ""})
+		}
 	}
 
 	if ap.Plan != nil {

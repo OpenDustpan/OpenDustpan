@@ -407,9 +407,21 @@ func gateAt(condition, unless string) gate.Gate {
 // group IDs groupIDs.
 func ruleAt(groupIDs []string) gate.ApprovalRule {
 	return gate.ApprovalRule{
-		Scope: gate.NamespaceScope("acme"), ID: "r1", Version: 1,
-		Approvers: gate.Approvers{Groups: nil, GroupIDs: groupIDs, Users: nil, UnitOwners: false, UserIDs: nil},
-		Count:     1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+		Scope:   gate.NamespaceScope("acme"),
+		ID:      "r1",
+		Version: 1,
+		Approvers: gate.Approvers{
+			Groups:     nil,
+			GroupIDs:   groupIDs,
+			Users:      nil,
+			UnitOwners: false,
+			UserIDs:    nil,
+			MachineIDs: nil,
+		},
+		Count:            1,
+		AuthorMayApprove: false,
+		FreshAuth:        gate.NoFreshAuth(),
+		Timeout:          0,
 	}
 }
 
@@ -417,9 +429,21 @@ func ruleAt(groupIDs []string) gate.ApprovalRule {
 // group names groups and no group IDs.
 func ruleNamed(groups []string) gate.ApprovalRule {
 	return gate.ApprovalRule{
-		Scope: gate.NamespaceScope("acme"), ID: "r1", Version: 1,
-		Approvers: gate.Approvers{Groups: groups, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil},
-		Count:     1, AuthorMayApprove: false, FreshAuth: gate.NoFreshAuth(), Timeout: 0,
+		Scope:   gate.NamespaceScope("acme"),
+		ID:      "r1",
+		Version: 1,
+		Approvers: gate.Approvers{
+			Groups:     groups,
+			GroupIDs:   nil,
+			Users:      nil,
+			UnitOwners: false,
+			UserIDs:    nil,
+			MachineIDs: nil,
+		},
+		Count:            1,
+		AuthorMayApprove: false,
+		FreshAuth:        gate.NoFreshAuth(),
+		Timeout:          0,
 	}
 }
 
@@ -765,9 +789,20 @@ func defaultAt(groupIDs []string) gate.ApprovalDefault {
 	}
 
 	return gate.ApprovalDefault{
-		Scope: gate.NamespaceScope("acme"), Version: 0, Count: 1, FreshAuth: gate.NoFreshAuth(),
-		Approvers: gate.Approvers{Groups: names, GroupIDs: groupIDs, Users: nil, UnitOwners: false, UserIDs: nil},
-		Unless:    "", Reads: nil,
+		Scope:     gate.NamespaceScope("acme"),
+		Version:   0,
+		Count:     1,
+		FreshAuth: gate.NoFreshAuth(),
+		Approvers: gate.Approvers{
+			Groups:     names,
+			GroupIDs:   groupIDs,
+			Users:      nil,
+			UnitOwners: false,
+			UserIDs:    nil,
+			MachineIDs: nil,
+		},
+		Unless: "",
+		Reads:  nil,
 	}
 }
 

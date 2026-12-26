@@ -46,7 +46,7 @@ type stripped struct {
 }
 
 // stripBody removes the dev subjects from approvers.users of one body. When
-// the removal leaves no approver at all (no group, no user, no unit owners),
+// the removal leaves no approver at all (no group, user, machine or unit owner),
 // it writes Users with the value gate.NoApprover, so the list is never empty
 // and the approval never widens. It reads each member of the body as raw JSON
 // and changes only approvers.users and the corresponding approvers.userIds.
@@ -163,7 +163,7 @@ func readApprovers(body string) (parsedBody, error) {
 		return out, nil
 	}
 
-	approvers, err := strictObject(raw, "groups", "users", "userIds", "unitOwners")
+	approvers, err := strictObject(raw, "groups", "users", "userIds", "machineIds", "unitOwners")
 	if err != nil {
 		return parsedBody{}, err
 	}
@@ -259,7 +259,7 @@ func readMember(dec *json.Decoder, members map[string]json.RawMessage, names []s
 }
 
 // namesNobody reports whether the approvers would name nobody if their users
-// were kept: no group, no user and no unit owners.
+// were kept: no group, no user, no machine and no unit owners.
 func namesNobody(approvers map[string]json.RawMessage, kept []string) (bool, error) {
 	if len(kept) > 0 {
 		return false, nil
@@ -272,6 +272,13 @@ func namesNobody(approvers map[string]json.RawMessage, kept []string) (bool, err
 		}
 	}
 
+	var machines []string
+	if raw, ok := approvers["machineIds"]; ok {
+		if err := json.Unmarshal(raw, &machines); err != nil {
+			return false, fmt.Errorf("%w", errApproverBody)
+		}
+	}
+
 	var unitOwners bool
 	if raw, ok := approvers["unitOwners"]; ok {
 		if err := json.Unmarshal(raw, &unitOwners); err != nil {
@@ -279,7 +286,7 @@ func namesNobody(approvers map[string]json.RawMessage, kept []string) (bool, err
 		}
 	}
 
-	return len(groups) == 0 && !unitOwners, nil
+	return len(groups) == 0 && len(machines) == 0 && !unitOwners, nil
 }
 
 // eachObject reads the gate objects that name approvers, one page at a time in

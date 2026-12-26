@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,10 +14,12 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -83,7 +86,7 @@ const goodApprove = `{"verdict":"approve","planBinding":{"plan":"pln-1","display
 const rejectNo = `{"verdict":"reject","comment":"no"}`
 
 // The service deliberately allows the request. The handler must refuse a
-// destroy without session proof without help from the service.
+// destroy by a named machine with no session proof, without help from the service.
 func TestApproveDestroyHandlerNeedsFreshStep(t *testing.T) {
 	t.Parallel()
 
@@ -110,11 +113,11 @@ func TestApproveDestroyHandlerNeedsFreshStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newApproveRig(t, holdsApprove()...)
-			j := runningJob(t, testJob)
-			j.Spec.Operation = job.OperationDestroy
-			j.State = tc.state
-			r.h = newStartHandler(t, r.authz, newFakeJobs(j), r.svc, r.entries)
+			r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) {
+				j := machineJob(t, job.OperationDestroy, machineGate("default", gate.NoFreshAuth(), "prn-1"))
+				j.State = tc.state
+				cfg.Jobs = newFakeJobs(j)
+			})
 
 			rec := r.send(t, testJob, tc.body)
 			if rec.Code != tc.status || len(r.svc.called()) != 0 {
@@ -461,6 +464,12 @@ func TestApproveMapsTheErrorsOfTheService(t *testing.T) {
 		{fmt.Errorf("%w: MFA", job.ErrAuthStale), http.StatusForbidden, "mfa.fresh-step-required"},
 		{fmt.Errorf("%w: wait", job.ErrAlreadyApproved), http.StatusConflict, "job.already-approved"},
 		{fmt.Errorf("%w: unit", identity.ErrDenied), http.StatusForbidden, errcode.AccessDenied},
+		{
+			&job.DeniedError{
+				Action: identity.ActionJobApprove, Object: identity.NamespaceObject("acme"),
+				Err: fmt.Errorf("%w: %w", identity.ErrDenied, job.ErrApproverCredential),
+			}, http.StatusForbidden, errcode.AccessDenied,
+		},
 		{fmt.Errorf("%w: queued", job.ErrTransition), http.StatusConflict, "job.not-awaiting-approval"},
 		{fmt.Errorf("%w: succeeded", job.ErrFinished), http.StatusConflict, "job.finished"},
 		{fmt.Errorf("%w: other plan", job.ErrPlanChanged), http.StatusConflict, "job.plan-changed"},
@@ -493,6 +502,35 @@ func TestApproveMapsTheErrorsOfTheService(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestApproveCleansTheRefusalOfAMachine proves that the answer to a machine at a
+// window holds no control character and no long text, also when the service gives
+// one.
+func TestApproveCleansTheRefusalOfAMachine(t *testing.T) {
+	t.Parallel()
+
+	r := newApproveRig(t, holdsApprove()...)
+	r.svc.err = fmt.Errorf("%w: %w: default\r\n\u202e%s", job.ErrAuthStale, job.ErrMachineWindow,
+		strings.Repeat("x", 2*problem.MaxMessageBytes))
+
+	rec := r.send(t, testJob, goodApprove)
+
+	var body struct {
+		Message   string `json:"message"`
+		ErrorCode string `json:"errorCode"`
+	}
+
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusForbidden ||
+		body.ErrorCode != errcode.MFAFreshStepRequired {
+		t.Fatalf("answer = %d %s, %v; want 403 with %s", rec.Code, rec.Body.String(), err, errcode.MFAFreshStepRequired)
+	}
+
+	if !strings.HasPrefix(body.Message, "default") || strings.ContainsAny(body.Message, "\r\n\u202e") ||
+		len(body.Message) > problem.MaxMessageBytes {
+		t.Errorf("message = %q with %d bytes, want clean text of at most %d", body.Message, len(body.Message),
+			problem.MaxMessageBytes)
 	}
 }
 
@@ -553,7 +591,11 @@ func TestApproveRefusalWritesOneAuditEntry(t *testing.T) {
 	}{
 		{"denied", fmt.Errorf("%w: unit", identity.ErrDenied), "denied by policy"},
 		{"agent", fmt.Errorf("%w: no", job.ErrAgentDenied), "an agent cannot do this"},
-		{"starter", fmt.Errorf("%w: other", job.ErrSelfApproval), "the person who started the job cannot approve it"},
+		{
+			"starter",
+			fmt.Errorf("%w: other", job.ErrSelfApproval),
+			"the principal that started the job cannot approve it",
+		},
 		{
 			"missing MFA step",
 			fmt.Errorf("%w: MFA", job.ErrAuthStale),

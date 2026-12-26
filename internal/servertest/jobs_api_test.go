@@ -22,33 +22,154 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// TestNamedUserJobsAPI gives both callers the same grant. Only the principal
-// named by the approval default may fill the stored gate.
+const (
+	approvalDefaultRoute = "/api/dustpan/v1/namespaces/acme/approval-default"
+	approveBody          = `{"verdict":"approve"}`
+)
+
+// TestNamedUserJobsAPI gives both people the same grant. Only the person
+// named by the approval default may fill the stored gate, and only in a session.
 func TestNamedUserJobsAPI(t *testing.T) {
 	t.Parallel()
 
 	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
 	h.createWorkspace("web")
 
-	allowed := approvalCaller(h, "release")
-	denied := approvalCaller(h, "other")
-	h.call(http.MethodPut, "/api/dustpan/v1/namespaces/acme/approval-default",
-		`{"count":1,"approvers":{"users":["release"]}}`, http.StatusOK)
+	role := approverRole(h)
+	allowed, denied := newJobPerson(h, "release"), newJobPerson(h, "other")
+	grantJobRole(h, allowed.id, role)
+	grantJobRole(h, denied.id, role)
+	h.call(http.MethodPut, approvalDefaultRoute, `{"count":1,"approvers":{"users":["release"]}}`, http.StatusOK)
 
 	path := waitingRefresh(h)
-	const approve = `{"verdict":"approve"}`
 
-	h.token = denied.secret
-	checkNamedApproval(h, h.call(http.MethodGet, path, "", http.StatusOK), allowed.id, 0)
-	refusal := h.call(http.MethodPost, path+"/approvals", approve, http.StatusForbidden)
+	checkNamedApproval(h, denied.request(h, path, http.StatusOK), allowed.id, 0)
+	refusal := denied.request(h, path+"/approvals", http.StatusForbidden)
 	if !strings.Contains(refusal, `"errorCode":"job.no-requirement"`) {
 		t.Fatalf("unlisted approver = %s, want job.no-requirement", refusal)
 	}
-	checkNamedApproval(h, h.call(http.MethodGet, path, "", http.StatusOK), allowed.id, 0)
 
-	h.token = allowed.secret
-	checkNamedApproval(h, h.call(http.MethodPost, path+"/approvals", approve, http.StatusCreated), allowed.id, 1)
-	checkNamedApproval(h, h.call(http.MethodGet, path, "", http.StatusOK), allowed.id, 1)
+	// The token of the named person is a machine, which the default does not name.
+	h.token = allowed.personalToken(h)
+	refusal = h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusForbidden)
+	if !strings.Contains(refusal, `"errorCode":"job.no-requirement"`) {
+		t.Fatalf("token of the named person = %s, want job.no-requirement", refusal)
+	}
+	checkNamedApproval(h, denied.request(h, path, http.StatusOK), allowed.id, 0)
+
+	checkNamedApproval(h, allowed.request(h, path+"/approvals", http.StatusCreated), allowed.id, 1)
+	checkNamedApproval(h, allowed.request(h, path, http.StatusOK), allowed.id, 1)
+}
+
+// TestMachineApprovalJobsAPI names one of two service principals with the same
+// grant. Only the named one approves with its access token, and the job and the
+// audit log mark the approval as one of a machine.
+func TestMachineApprovalJobsAPI(t *testing.T) {
+	t.Parallel()
+
+	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
+	h.createWorkspace("web")
+
+	named, other := approvalCaller(h, "release"), approvalCaller(h, "other")
+	h.call(http.MethodPut, approvalDefaultRoute, `{"count":1,"approvers":{"machineIds":["release"]}}`,
+		http.StatusUnprocessableEntity)
+	h.call(http.MethodPut, approvalDefaultRoute, `{"count":1,"approvers":{"machineIds":["`+named.id+`"]}}`,
+		http.StatusOK)
+
+	path := waitingRefresh(h)
+
+	h.token = other.secret
+	refusal := h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusForbidden)
+	if !strings.Contains(refusal, `"errorCode":"job.no-requirement"`) {
+		t.Fatalf("machine that is not named = %s, want job.no-requirement", refusal)
+	}
+
+	h.token = named.secret
+	h.call(http.MethodPost, path+"/approvals", `{"verdict":"approve","machine":false}`, http.StatusBadRequest)
+	h.call(http.MethodPost, path+"/approvals", approveBody, http.StatusCreated)
+
+	var doc machineJob
+	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &doc)
+
+	if len(doc.Phases) != 1 || len(doc.Phases[0].Gates) != 1 || len(doc.Phases[0].Approvals) != 1 ||
+		!slices.Equal(doc.Phases[0].Gates[0].MachineIDs, []string{named.id}) || !doc.Phases[0].Approvals[0].Machine {
+		t.Fatalf("job = %+v, want one gate that names the machine and one machine approval", doc)
+	}
+
+	if doc.State != "queued" && doc.State != "dispatched" {
+		t.Fatalf("state = %s, want queued or dispatched", doc.State)
+	}
+
+	checkApproveDenials(t, h, 1)
+	checkMachineAudit(t, h, named.id)
+}
+
+type machineJob struct {
+	State  string         `json:"state"`
+	Phases []machinePhase `json:"phases"`
+}
+
+type machinePhase struct {
+	Gates     []machineGate    `json:"gates"`
+	Approvals []machineVerdict `json:"approvals"`
+}
+
+type machineGate struct {
+	MachineIDs []string `json:"machineIds"`
+}
+
+type machineVerdict struct {
+	Machine bool `json:"machine"`
+}
+
+// checkMachineAudit checks that one audit entry marks the approval of the
+// machine id.
+func checkMachineAudit(t *testing.T, h *rtHarness, id string) {
+	t.Helper()
+
+	listing, err := h.cluster.Store(t, 0).List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	for i := range listing.Entries {
+		got := map[string]string{}
+		for _, c := range listing.Entries[i].Changes {
+			got[c.Key] = c.New
+		}
+
+		if got["machine"] == "true" && got["machineId"] == id &&
+			got["credential"] == string(identity.CredentialAccessToken) && listing.Entries[i].TokenID != "" {
+			return
+		}
+	}
+
+	t.Fatal("no audit entry marks the approval of the machine")
+}
+
+// approverRole creates a role that reads and approves jobs, and returns its ID.
+func approverRole(h *rtHarness) string {
+	h.t.Helper()
+
+	return createJobObject(h, "roles",
+		`{"name":"approvers","actions":["namespace:read","job:read","job:approve"]}`)
+}
+
+// tokenOf issues an access token of the principal id.
+func tokenOf(h *rtHarness, id string) string {
+	h.t.Helper()
+
+	var token struct {
+		Secret string `json:"secret"`
+	}
+	h.decode(h.call(http.MethodPost, "/api/server/principals/"+id+"/tokens", `{"name":"approver"}`,
+		http.StatusCreated), &token)
+
+	if token.Secret == "" {
+		h.t.Fatal("missing the token")
+	}
+
+	return token.Secret
 }
 
 type approvalCredentials struct {
@@ -68,16 +189,7 @@ func approvalCaller(h *rtHarness, subject string) approvalCredentials {
 	h.call(http.MethodPost, "/api/server/namespaces/acme/grants",
 		`{"subject":"principal:`+principal.ID+`","role":"admin"}`, http.StatusCreated)
 
-	var token struct {
-		Secret string `json:"secret"`
-	}
-	h.decode(h.call(http.MethodPost, "/api/server/principals/"+principal.ID+"/tokens",
-		`{"name":"approver"}`, http.StatusCreated), &token)
-	if token.Secret == "" || principal.ID == "" {
-		h.t.Fatal("missing approver token or ID")
-	}
-
-	return approvalCredentials{id: principal.ID, secret: token.Secret}
+	return approvalCredentials{id: principal.ID, secret: tokenOf(h, principal.ID)}
 }
 
 type workspaceMembership struct{ reader inventory.Reader }
@@ -218,8 +330,10 @@ func TestOwnerJobsAPI(t *testing.T) {
 
 	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
 	h.createWorkspace("web")
-	old := approvalCaller(h, "former")
-	current := approvalCaller(h, "release")
+	role := approverRole(h)
+	old, current := newJobPerson(h, "former"), newJobPerson(h, "release")
+	grantJobRole(h, old.id, role)
+	grantJobRole(h, current.id, role)
 	const ns = "/api/dustpan/v1/namespaces/acme"
 	setOwner := func(id string) {
 		h.call(http.MethodPatch, ns+"/context", `{"owners":["principal:`+id+`"]}`, http.StatusOK)
@@ -229,14 +343,11 @@ func TestOwnerJobsAPI(t *testing.T) {
 	path := waitingRefresh(h)
 	setOwner(current.id)
 
-	const approve = `{"verdict":"approve"}`
-	h.token = old.secret
-	h.call(http.MethodPost, path+"/approvals", approve, http.StatusForbidden)
+	old.request(h, path+"/approvals", http.StatusForbidden)
 	checkApproveDenials(t, h, 1)
-	h.token = current.secret
-	h.call(http.MethodPost, path+"/approvals", approve, http.StatusCreated)
+	current.request(h, path+"/approvals", http.StatusCreated)
 
-	answer := h.call(http.MethodGet, path, "", http.StatusOK)
+	answer := current.request(h, path, http.StatusOK)
 	var doc namedJob
 	h.decode(answer, &doc)
 	if len(doc.Phases) != 1 || len(doc.Phases[0].Gates) != 1 || len(doc.Phases[0].Approvals) != 1 ||
@@ -314,11 +425,7 @@ func requirementDefaults(h *rtHarness) ([]jobPerson, string) {
 		http.StatusOK,
 	)
 	group := createJobObject(h, "groups", `{"name":"platform"}`)
-	approver := createJobObject(
-		h,
-		"roles",
-		`{"name":"approvers","actions":["namespace:read","job:read","job:approve"]}`,
-	)
+	approver := approverRole(h)
 	first, second, release := newJobPerson(h, "alex"), newJobPerson(h, "sam"), newJobPerson(h, "release")
 	for _, id := range []string{first.id, second.id} {
 		grantJobRole(h, id, approver)
@@ -380,12 +487,38 @@ func newJobPerson(h *rtHarness, subject string) jobPerson {
 	return jobPerson{id: id, secret: secret}
 }
 
+// personalToken makes a personal access token in the session of p.
+func (p jobPerson) personalToken(h *rtHarness) string {
+	h.t.Helper()
+
+	var token struct {
+		Secret string `json:"secret"`
+	}
+	answer := p.send(h, http.MethodPost, "/api/dustpan/v1/me/tokens", `{"name":"laptop"}`, http.StatusCreated)
+	h.decode(answer, &token)
+
+	if token.Secret == "" {
+		h.t.Fatal("missing the personal token")
+	}
+
+	return token.Secret
+}
+
+// request reads the job at path, or approves it when path ends in /approvals.
 func (p jobPerson) request(h *rtHarness, path string, want int) string {
 	h.t.Helper()
 	method, body := http.MethodGet, ""
 	if strings.HasSuffix(path, "/approvals") {
-		method, body = http.MethodPost, `{"verdict":"approve"}`
+		method, body = http.MethodPost, approveBody
 	}
+	answer := p.send(h, method, path, body, want)
+	p.checkBody(h.t, answer)
+	return answer
+}
+
+// send sends one request in the session of p, and checks the headers of the answer.
+func (p jobPerson) send(h *rtHarness, method, path, body string, want int) string {
+	h.t.Helper()
 	req, err := http.NewRequestWithContext(h.t.Context(), method, h.cluster.URL(0)+path, strings.NewReader(body))
 	if err != nil {
 		h.t.Fatal(err)
@@ -402,15 +535,14 @@ func (p jobPerson) request(h *rtHarness, path string, want int) string {
 	if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
 		h.t.Fatalf("read response: %v %v", err, closeErr)
 	}
-	answer := string(data)
-	p.checkResponse(h.t, resp, answer)
 	if resp.StatusCode != want {
-		h.t.Fatalf("%s job: status %d, want %d", method, resp.StatusCode, want)
+		h.t.Fatalf("%s %s: status %d, want %d", method, path, resp.StatusCode, want)
 	}
-	return answer
+	p.checkHeaders(h.t, resp)
+	return string(data)
 }
 
-func (p jobPerson) checkResponse(t *testing.T, resp *http.Response, answer string) {
+func (p jobPerson) checkHeaders(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if resp.StatusCode >= 400 && (resp.Header.Get("ETag") != "" || resp.Header.Get("Location") != "") {
 		t.Fatal("job refusal returned success headers")
@@ -419,7 +551,12 @@ func (p jobPerson) checkResponse(t *testing.T, resp *http.Response, answer strin
 	if err := resp.Header.Write(&headers); err != nil {
 		t.Fatal(err)
 	}
-	answer = headers.String() + answer
+	p.checkBody(t, headers.String())
+}
+
+// checkBody checks that a part of an answer holds no session or principal data.
+func (p jobPerson) checkBody(t *testing.T, answer string) {
+	t.Helper()
 	for _, private := range []string{p.secret.Reveal(), session.CSRFValue(p.secret), p.id} {
 		if strings.Contains(answer, private) {
 			t.Fatal("job exposed session or principal data")

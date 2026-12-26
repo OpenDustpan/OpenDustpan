@@ -46,6 +46,14 @@ func CheckDestroyProofStepOff(j *job.Job, ap *job.Approval, now time.Time, appro
 	return checkDestroyProof(j, ap, rules)
 }
 
+// CheckWindowProofStepOn exposes checkWindowProof with the setting
+// freshAuthEnabled on to the black-box tests.
+func CheckWindowProofStepOn(j *job.Job, ap *job.Approval, now time.Time, approver identity.Kind, found bool) error {
+	rules := writeRules{now: now, freshRequired: true, approverFound: found, approverKind: approver}
+
+	return checkWindowProof(j, ap, rules)
+}
+
 // ReadFreshRequired exposes freshRequired of s, read in the transaction tx, to
 // the black-box tests.
 func ReadFreshRequired(ctx context.Context, s *Store, tx Tx) (bool, error) {
@@ -66,4 +74,12 @@ func BuildKeyExpiredEntries(
 	e []audit.Entry, old *job.Job, newUnit identity.Object, now time.Time,
 ) ([]audit.Entry, error) {
 	return keyExpiredEntries(e, old, newUnit, now)
+}
+
+// CheckNoneAuthOf runs the check of the authentication none alone, for an
+// approver of this kind.
+func CheckNoneAuthOf(j *job.Job, ap *job.Approval, now time.Time, kind identity.Kind) error {
+	return checkNoneAuth(j, ap, writeRules{
+		now: now, freshRequired: false, approverFound: true, approverKind: kind,
+	})
 }

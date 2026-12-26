@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -50,10 +52,20 @@ func staleStepOf(err error) staleStepError {
 // approval of a destroy counts only a factor, so its path is the passkey sign-in
 // for every session: a new sign-in at an identity provider or with a password
 // alone gets the same refusal again. The window of a requirement accepts the step
-// of an identity provider too.
+// of an identity provider too. The refusal of a machine names the requirement and no
+// path, because a machine cannot give a step.
 func approvalStepError(ctx context.Context, err error, t *target) error {
 	if !errors.Is(err, job.ErrAuthStale) {
 		return err
+	}
+
+	if errors.Is(err, job.ErrMachineWindow) {
+		// Defense in depth: the service cuts the names of the requirements. This
+		// clean stays so that a long name or a control character in the error
+		// never reaches the answer, and it does not rely on the service.
+		return staleStepError{
+			message: refusal.Clean(problem.Detail(err, job.ErrMachineWindow), problem.MaxMessageBytes), path: "",
+		}
 	}
 
 	stale := staleStepError{message: destroyFreshMessage, path: ""}

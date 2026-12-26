@@ -140,7 +140,8 @@ var (
 	ErrDelivered = errors.New("the change of the job is already in git")
 	// ErrAgentDenied reports an approval, a confirmation or a break-glass
 	// that an agent asks for, and a start that the agent mode does not
-	// allow. Only a person can approve, confirm or break a freeze.
+	// allow. A person approves, confirms or breaks a freeze.
+	// A machine approves only where a requirement names it.
 	//
 	// Code rule: docs/reference/code-rules.md lists it.
 	ErrAgentDenied = errors.New("an agent cannot do this")

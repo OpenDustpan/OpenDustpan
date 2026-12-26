@@ -48,6 +48,7 @@ func reconcileCases() []suiteCase {
 		{"the reconcile dispatches after the approver left the group", testReconcileApproverLeftGroup},
 		{"the reconcile opens a waiting job whose step meets the shorter window", testReconcileWindowStillMet},
 		{"the reconcile opens a waiting job when the setting goes off", testReconcileWindowSettingOff},
+		{"the approval of a machine stops counting when its default gets a window", testReconcileWindowMachine},
 		{"the reconcile dispatches a job with a none confirmation, with the setting off", testReconcileConfirmationOff},
 		{"the reconcile keeps a job whose confirmation records none, with the setting on", testReconcileConfirmationOn},
 		{
@@ -386,10 +387,10 @@ func testReconcileGate(t *testing.T, h Harness) {
 	j := newJob(f.unit, job.OperationRefresh, "")
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -409,10 +410,10 @@ func testReconcileApprovedGate(t *testing.T, h Harness) {
 	j := newJob(f.unit, job.OperationRefresh, "")
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -427,7 +428,7 @@ func testReconcileApprovedGate(t *testing.T, h Harness) {
 			Plan:    nil,
 			At:      time.Now().UTC(),
 			Auth:    "",
-			AuthAt:  time.Time{},
+			AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 		},
 	}
 	queued := create(t, h, f, j, nil)
@@ -476,10 +477,10 @@ func confirmationNoneRun(t *testing.T, h Harness, p freshstep.Policy) job.Reconc
 	j := newJob(f.unit, job.OperationRefresh, "")
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateConfirmation, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -493,7 +494,7 @@ func confirmationNoneRun(t *testing.T, h Harness, p freshstep.Policy) job.Reconc
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    job.ConfirmAuthNone,
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}}
 	queued := create(t, h, f, j, nil)
 
@@ -537,8 +538,18 @@ func testReconcileSeveralGates(t *testing.T, h Harness, people ...string) {
 
 	for _, who := range people {
 		j.Phases[0].Approvals = append(j.Phases[0].Approvals, job.Approval{
-			Gate: job.GateApproval, For: forOf[who], Subject: who, Agent: "", Verdict: job.VerdictApprove,
-			Comment: "", Plan: nil, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+			Gate:       job.GateApproval,
+			For:        forOf[who],
+			Subject:    who,
+			Agent:      "",
+			Verdict:    job.VerdictApprove,
+			Comment:    "",
+			Plan:       nil,
+			At:         time.Now().UTC(),
+			Auth:       "",
+			AuthAt:     time.Time{},
+			Credential: identity.CredentialSession,
+			MachineID:  "",
 		})
 	}
 
@@ -635,6 +646,7 @@ func queuedWithStep(t *testing.T, h Harness, age time.Duration) job.ID {
 	j.Phases[0].Approvals = []job.Approval{{
 		Gate: job.GateApproval, For: []string{recheckName}, Subject: "bo", Agent: "", Verdict: job.VerdictApprove,
 		Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now.Add(-age),
+		Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	return create(t, h, f, j, nil).ID
@@ -697,6 +709,60 @@ func testReconcileWindowSettingOff(t *testing.T, h Harness) {
 	checkWindowRun(t, h, id, windowRun{fresh: false, gated: 0, opened: 1, dispatched: 1, state: job.StateDispatched})
 }
 
+// testReconcileWindowMachine checks that the approval of a named machine opens a
+// gate with no window, and that it stops counting when the default gets one,
+// also while the setting is off: a machine has no sign-in step.
+func testReconcileWindowMachine(t *testing.T, h Harness) {
+	t.Helper()
+
+	const bot = "deploy-bot"
+
+	id := serviceID(t, h, bot)
+	open := windowDefault(shortWindow)
+	open.Name, open.FreshAuth, open.MachineIDs = recheckScoped, gate.NoFreshAuth(), []string{id}
+	windowed := open
+	windowed.FreshAuth = gate.FreshAuth{Set: true, Seconds: shortWindow}
+
+	f := setUp(t, h)
+
+	for _, tc := range []struct {
+		name    string
+		now     *job.Gate
+		fresh   bool
+		waiting bool
+	}{
+		{"no window", &open, true, false},
+		{"a window", &windowed, true, true},
+		{"a window with the setting off", &windowed, false, true},
+	} {
+		j := newJob(f.unit, job.OperationRefresh, "")
+		j.Phases[0].Gates = []job.Gate{open}
+		j.Phases[0].Approvals = []job.Approval{{
+			Gate: job.GateApproval, For: []string{open.Name}, Subject: bot, Agent: "",
+			Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: time.Now().UTC(), Auth: "", AuthAt: time.Time{},
+			Credential: identity.CredentialAccessToken, MachineID: id,
+		}}
+		queued := create(t, h, f, j, nil)
+
+		// The second run must not open the gate again.
+		for range 2 {
+			windowReconcile(t, h, tc.fresh, *tc.now)
+		}
+
+		want := job.StateDispatched
+		if tc.waiting {
+			want = job.StateAwaitingApproval
+		}
+
+		got, err := h.Jobs.Get(t.Context(), queued.ID)
+		if err != nil || got.State != want {
+			t.Fatalf("%s: job = %s, %v; want %s", tc.name, got.State, err, want)
+		}
+
+		apply(t, h, f, change(&got, job.EventCancel))
+	}
+}
+
 // Membership decides which gates the approval fills at approval time.
 func testReconcileApproverLeftGroup(t *testing.T, h Harness) {
 	t.Helper()
@@ -705,10 +771,6 @@ func testReconcileApproverLeftGroup(t *testing.T, h Harness) {
 
 	ctx := t.Context()
 	f := setUp(t, h)
-
-	if err := h.Domain.CreatePrincipal(ctx, subject, identity.KindPerson); err != nil {
-		t.Fatalf("create approver: %v", err)
-	}
 
 	id, err := h.Domain.CreateGroupWithMember(ctx, group, subject)
 	if err != nil {
@@ -1215,7 +1277,15 @@ func testRequireDefaults(t *testing.T, h Harness) {
 			For:     []string{recheckName},
 			Subject: "bo",
 			Verdict: job.VerdictApprove,
-			At:      time.Unix(0, 0).UTC(), Agent: "", Auth: "", AuthAt: time.Time{}, Comment: "", Plan: nil,
+			At: time.Unix(0, 0).
+				UTC(),
+			Agent:      "",
+			Auth:       "",
+			AuthAt:     time.Time{},
+			Credential: identity.CredentialSession,
+			MachineID:  "",
+			Comment:    "",
+			Plan:       nil,
 		},
 	}
 	stored := create(t, h, f, j, nil)

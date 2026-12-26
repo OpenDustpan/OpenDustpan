@@ -9,6 +9,8 @@ const (
 	GateApproversGroupInvalid = "gate.approvers-group-invalid"
 	// GateApproversGroupMissing means that an approver group does not exist.
 	GateApproversGroupMissing = "gate.approvers-group-missing"
+	// GateApproversMachineMissing means that a machine ID names no enabled service principal or person.
+	GateApproversMachineMissing = "gate.approvers-machine-missing"
 	// GateApproversUnmet means that no one can meet the approver list, and the caller may not read the principals.
 	GateApproversUnmet = "gate.approvers-unmet"
 	// GateApproversUserInvalid means that an approver user name is not a valid name.
@@ -45,25 +47,7 @@ const (
 // gateSpecs are the codes of a request that a gate or an access limit
 // refuses.
 func gateSpecs() []Spec {
-	return []Spec{
-		{
-			Code:    GateApproversCountAbove,
-			Meaning: "the approval count is above the number of people who can approve",
-			Args:    []Arg{{Name: "people", Kind: KindQuantity}},
-		},
-		{Code: GateApproversGroupInvalid, Meaning: "an approver group name is not a valid group name", Args: nil},
-		{Code: GateApproversGroupMissing, Meaning: "an approver group does not exist", Args: nil},
-		{
-			Code:    GateApproversUnmet,
-			Meaning: "no one can meet the approver list, and the caller may not read the principals",
-			Args:    nil,
-		},
-		{Code: GateApproversUserInvalid, Meaning: "an approver user name is not a valid name", Args: nil},
-		{
-			Code:    GateApproversUserMissing,
-			Meaning: "the named user does not exist, is disabled or cannot approve",
-			Args:    nil,
-		},
+	return append(gateApproverSpecs(), []Spec{
 		{Code: GateDenied, Meaning: "a gate refused the request", Args: nil},
 		{
 			Code:    GateFinal,
@@ -108,6 +92,35 @@ func gateSpecs() []Spec {
 		{
 			Code:    GateVersionConflict,
 			Meaning: "the stored version of a gate configuration object is not the version of the request",
+			Args:    nil,
+		},
+	}...)
+}
+
+// gateApproverSpecs are the codes of a gate whose approver list is not usable.
+func gateApproverSpecs() []Spec {
+	return []Spec{
+		{
+			Code:    GateApproversCountAbove,
+			Meaning: "the approval count is above the number of people who can approve",
+			Args:    []Arg{{Name: "people", Kind: KindQuantity}},
+		},
+		{Code: GateApproversGroupInvalid, Meaning: "an approver group name is not a valid group name", Args: nil},
+		{Code: GateApproversGroupMissing, Meaning: "an approver group does not exist", Args: nil},
+		{
+			Code:    GateApproversMachineMissing,
+			Meaning: "a machine ID names no enabled service principal or person",
+			Args:    nil,
+		},
+		{
+			Code:    GateApproversUnmet,
+			Meaning: "no one can meet the approver list, and the caller may not read the principals",
+			Args:    nil,
+		},
+		{Code: GateApproversUserInvalid, Meaning: "an approver user name is not a valid name", Args: nil},
+		{
+			Code:    GateApproversUserMissing,
+			Meaning: "the named user does not exist, is disabled or cannot approve",
 			Args:    nil,
 		},
 	}

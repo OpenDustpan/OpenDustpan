@@ -15,10 +15,11 @@ import (
 // contract in the smallest code, and the suite runs on it too, so a case that
 // no adapter can meet shows up here first.
 type memory struct {
-	mu      sync.Mutex
-	users   map[string]gate.UserRef
-	groups  map[string]*memoryGroup
-	nextRow int
+	mu       sync.Mutex
+	users    map[string]gate.UserRef
+	machines map[string]gate.UserRef
+	groups   map[string]*memoryGroup
+	nextRow  int
 }
 
 type memoryGroup struct {
@@ -34,7 +35,13 @@ type memberRow struct {
 // NewMemory returns a fixture over a directory that keeps its groups in
 // memory.
 func NewMemory(_ *testing.T) Fixture {
-	m := &memory{users: map[string]gate.UserRef{}, mu: sync.Mutex{}, groups: map[string]*memoryGroup{}, nextRow: 0}
+	m := &memory{
+		users:    map[string]gate.UserRef{},
+		machines: map[string]gate.UserRef{},
+		mu:       sync.Mutex{},
+		groups:   map[string]*memoryGroup{},
+		nextRow:  0,
+	}
 
 	return Fixture{
 		Directory: m,
@@ -58,6 +65,11 @@ func NewMemory(_ *testing.T) Fixture {
 			if !disabled && kind != principal.KindAgent {
 				m.users[subject] = gate.UserRef{ID: id, Name: subject, Person: kind == principal.KindPerson}
 			}
+
+			if !disabled && (kind == principal.KindPerson || kind == principal.KindService) {
+				m.machines[id] = gate.UserRef{ID: id, Name: subject, Person: kind == principal.KindPerson}
+			}
+
 			m.byName(group).members[id] = memberRow{kind: kind, disabled: disabled}
 
 			return id
@@ -139,6 +151,19 @@ func (m *memory) ResolveUser(_ context.Context, name string) (gate.UserRef, erro
 	if !ok {
 		return gate.UserRef{}, fmt.Errorf("%w: user", gate.ErrNotFound)
 	}
+	return ref, nil
+}
+
+// ResolveMachine implements gate.UserResolver.
+func (m *memory) ResolveMachine(_ context.Context, id string) (gate.UserRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ref, ok := m.machines[id]
+	if !ok {
+		return gate.UserRef{}, fmt.Errorf("%w: machine", gate.ErrNotFound)
+	}
+
 	return ref, nil
 }
 

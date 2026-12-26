@@ -426,7 +426,7 @@ func casePathSetReadDelete(t *testing.T, e *env) {
 	d := gate.ApprovalDefault{
 		Scope: e.fx.acme, Version: 0, Count: 1, FreshAuth: gate.NoFreshAuth(), Approvers: gate.Approvers{
 			Groups: []string{"sre"}, GroupIDs: nil, Users: nil, UnitOwners: false,
-			UserIDs: nil,
+			UserIDs: nil, MachineIDs: nil,
 		},
 		Unless: "", Reads: reads,
 	}
@@ -547,7 +547,7 @@ func caseDefaultRoundTrip(t *testing.T, e *env) {
 		GroupIDs:   nil,
 		Users:      []string{"alice"},
 		UnitOwners: true,
-		UserIDs:    nil,
+		UserIDs:    nil, MachineIDs: nil,
 	}
 
 	for _, scope := range []gate.Scope{e.fx.acme, e.fx.prod, e.fx.webProd} {
@@ -607,7 +607,7 @@ func caseDefaultResolves(t *testing.T, e *env) {
 	d := gate.ApprovalDefault{
 		Scope: e.fx.prod, Version: 0, Count: 1, FreshAuth: gate.NoFreshAuth(), Approvers: gate.Approvers{
 			Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false,
-			UserIDs: nil,
+			UserIDs: nil, MachineIDs: nil,
 		},
 		Unless: "", Reads: []gate.ID{"network"},
 	}
@@ -633,7 +633,14 @@ func caseRuleFieldsValid(t *testing.T, e *env) {
 		{
 			"no approver",
 			func(r *gate.ApprovalRule) {
-				r.Approvers = gate.Approvers{Groups: nil, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil}
+				r.Approvers = gate.Approvers{
+					Groups:     nil,
+					GroupIDs:   nil,
+					Users:      nil,
+					UnitOwners: false,
+					UserIDs:    nil,
+					MachineIDs: nil,
+				}
 			},
 		},
 		{"empty approver name", func(r *gate.ApprovalRule) {
@@ -642,7 +649,7 @@ func caseRuleFieldsValid(t *testing.T, e *env) {
 				GroupIDs:   nil,
 				Users:      nil,
 				UnitOwners: false,
-				UserIDs:    nil,
+				UserIDs:    nil, MachineIDs: nil,
 			}
 		}},
 		{"window below 60", func(r *gate.ApprovalRule) { r.FreshAuth = gate.FreshAuth{Set: true, Seconds: 59} }},

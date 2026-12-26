@@ -375,6 +375,7 @@ func TestScheduledDriftCheckNeverWaitsForApproval(t *testing.T) {
 					Approvals:  1,
 					Groups:     nil,
 					GroupIDs:   nil,
+					MachineIDs: nil,
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   true,

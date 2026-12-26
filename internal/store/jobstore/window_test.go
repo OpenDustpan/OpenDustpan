@@ -19,8 +19,20 @@ import (
 // windowGate returns the gate name of one approval with the window f.
 func windowGate(name string, f gate.FreshAuth) job.Gate {
 	return job.Gate{
-		Type: job.GateApproval, Name: name, Approvals: 1, Groups: nil, GroupIDs: nil, Users: nil, UserIDs: nil,
-		UnitOwners: false, Scope: gate.Scope{}, AllowSelf: false, FreshAuth: f, Timeout: 0, BindPlan: false,
+		Type:       job.GateApproval,
+		Name:       name,
+		Approvals:  1,
+		Groups:     nil,
+		GroupIDs:   nil,
+		Users:      nil,
+		UserIDs:    nil,
+		MachineIDs: nil,
+		UnitOwners: false,
+		Scope:      gate.Scope{},
+		AllowSelf:  false,
+		FreshAuth:  f,
+		Timeout:    0,
+		BindPlan:   false,
 	}
 }
 
@@ -56,10 +68,10 @@ func windowRows(now time.Time) []windowRow {
 		{"unknown kind", on, person, step("password", now), stale},
 		{"future step", on, person, step(job.ConfirmAuthMFA, now.Add(time.Minute)), stale},
 		{"agent", on, person, func(ap *job.Approval) { ap.Agent = "bot" }, stale},
-		{"service principal", on, identity.KindService, keep, stale},
-		{"workload", on, identity.KindWorkload, keep, stale},
-		{"agent principal", on, identity.KindAgent, keep, stale},
-		{"no principal row", on, "", keep, stale},
+		{"service principal", on, identity.KindService, keep, job.ErrApproverCredential},
+		{"workload", on, identity.KindWorkload, keep, job.ErrApproverCredential},
+		{"agent principal", on, identity.KindAgent, keep, job.ErrApproverCredential},
+		{"no principal row", on, "", keep, job.ErrApproverCredential},
 		{"stale step that names the open gate only", on, person, func(ap *job.Approval) {
 			ap.For = []string{"open"}
 			ap.Auth, ap.AuthAt = "", time.Time{}
@@ -114,8 +126,18 @@ func TestApplyChecksTheWindow(t *testing.T) {
 
 			c := changeOf(j.ID, j.Version, job.EventApprovalRecorded)
 			c.Approval = &job.Approval{
-				Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "", Verdict: job.VerdictApprove,
-				Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now,
+				Gate:       job.GateApproval,
+				For:        []string{"window"},
+				Subject:    "bo",
+				Agent:      "",
+				Verdict:    job.VerdictApprove,
+				Comment:    "",
+				Plan:       nil,
+				At:         now,
+				Auth:       job.ConfirmAuthMFA,
+				AuthAt:     now,
+				Credential: identity.CredentialSession,
+				MachineID:  "",
 			}
 			tc.edit(c.Approval)
 
@@ -172,7 +194,7 @@ func TestStoreCountsTheGatesWithTheSetting(t *testing.T) {
 			j.Phases[0].Approvals = []job.Approval{{
 				Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "",
 				Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA,
-				AuthAt: now.Add(-tc.age),
+				AuthAt: now.Add(-tc.age), Credential: identity.CredentialSession, MachineID: "",
 			}}
 
 			wantApproved, wantDispatch := error(nil), errPastGates
@@ -245,6 +267,7 @@ func TestStoreRefusesGatesWhenTheSettingFails(t *testing.T) {
 	j.Phases[0].Approvals = []job.Approval{{
 		Gate: job.GateApproval, For: []string{"window"}, Subject: "bo", Agent: "",
 		Verdict: job.VerdictApprove, Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now,
+		Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	fake := newFakeTx(now)

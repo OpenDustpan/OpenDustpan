@@ -312,6 +312,37 @@ func TestQueuedDefaultsKeepRestrictions(t *testing.T) {
 	checkIncompatibleDefaults(t, j, &g)
 }
 
+// TestQueuedDefaultsAddAMachineRequirement proves that a new default that names
+// a machine only reaches a queued job, and that a copy of the gates of a job
+// shares no list with it.
+func TestQueuedDefaultsAddAMachineRequirement(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var d job.Gate
+	d.Name, d.Type, d.Approvals = "default/namespace/acme", job.GateApproval, 1
+	d.MachineIDs = []string{"prn-machine"}
+
+	j := newFreezeJob(unit)
+	j.Phases[0].Gates = nil
+
+	got, changed, err := job.QueuedDefaults(j, []job.Gate{d})
+	if err != nil || !changed || len(got) != 1 || !got[0].NamesMachine("prn-machine") {
+		t.Fatalf("QueuedDefaults = %+v, %v, %v; want the gate of the machine", got, changed, err)
+	}
+
+	clone := job.CloneGates(got)
+	clone[0].MachineIDs[0] = "prn-other"
+
+	if !got[0].NamesMachine("prn-machine") {
+		t.Fatal("a change of the copy changed the gate")
+	}
+}
+
 func checkIncompatibleDefaults(t *testing.T, j *job.Job, g *job.Gate) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -321,6 +352,7 @@ func checkIncompatibleDefaults(t *testing.T, j *job.Job, g *job.Gate) {
 		{"replaced group", func(d *job.Gate) { d.GroupIDs = []string{"grp-other"} }},
 		{"plan", func(d *job.Gate) { d.BindPlan = true }},
 		{"self", func(d *job.Gate) { d.AllowSelf = true }},
+		{"another machine", func(d *job.Gate) { d.MachineIDs = []string{"prn-machine"} }},
 		{"no group ID", func(d *job.Gate) { d.GroupIDs = nil }},
 	} {
 		d := *g

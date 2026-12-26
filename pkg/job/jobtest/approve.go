@@ -22,6 +22,8 @@ func approveCases() []suiteCase {
 			"approval: several named gates keep their names and the approvals keep For, and the job opens after the third person",
 			testApprovalSeveralGates,
 		},
+		{"approval: a named machine keeps its marks, and another machine is refused", testMachineApproval},
+		{"approval: a disabled machine approves nothing", testDisabledMachineApproval},
 		{"approval: unit owners keep the scope of the default after a reload", testApprovalOwnerScope},
 		{"approval: named users and approval evidence survive a reload", testApprovalUserIDs},
 		{"approval: the window of each gate and the step of an approval survive a reload", testApprovalWindow},
@@ -90,9 +92,9 @@ func standardApprovalGates() []job.Gate {
 	return []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: needApprovals, Groups: nil, GroupIDs: nil, AllowSelf: false,
 		Timeout: 0, BindPlan: true,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -147,9 +149,6 @@ func testDestroyApprovalFresh(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
-		t.Fatal(err)
-	}
 	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +210,6 @@ func testDestroyApprovalProofStored(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
-		t.Fatal(err)
-	}
 	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
 	c := verdict(&j, "cy", job.VerdictApprove, job.EventApprovalRecorded)
 	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthMFA, c.Approval.At.Add(-time.Minute)
@@ -237,10 +233,6 @@ func testDestroyApprovalAuthNonePerson(t *testing.T, h Harness) {
 
 	f := setUp(t, h)
 	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
-	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
-		t.Fatalf("create the approver: %v", err)
-	}
-
 	c := verdict(&j, "cy", job.VerdictApprove, job.EventApprovalRecorded)
 	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthNone, time.Time{}
 	stored := apply(t, h, f, c)
@@ -297,10 +289,22 @@ func testDestroyApprovalAuthNoneNonPerson(t *testing.T, h Harness) {
 func verdict(j *job.Job, subject string, v job.Verdict, ev job.Event) job.Change {
 	c := change(j, ev)
 	c.Approval = &job.Approval{
-		Gate: job.GateApproval, For: []string{""}, Subject: subject, Agent: "", Verdict: v, Comment: "ok", Plan: nil,
+		Gate:    job.GateApproval,
+		For:     []string{""},
+		Subject: subject,
+		Agent:   "",
+		Verdict: v,
+		Comment: "ok",
+		Plan:    nil,
 		// The database can run on a different clock. Leave a second
 		// between the verdict and the write in the proof tests.
-		At: time.Now().UTC().Add(-time.Second), Auth: "", AuthAt: time.Time{},
+		At: time.Now().
+			UTC().
+			Add(-time.Second),
+		Auth:       "",
+		AuthAt:     time.Time{},
+		Credential: identity.CredentialSession,
+		MachineID:  "",
 	}
 
 	if v == job.VerdictApprove {
@@ -376,26 +380,26 @@ const (
 func severalGates() []job.Gate {
 	return []job.Gate{
 		{
-			Type:       job.GateApproval,
-			Name:       "default/namespace/acme",
-			Approvals:  needApprovals,
-			Groups:     []string{"platform"},
-			GroupIDs:   []string{"grp-a"},
-			AllowSelf:  false,
-			Timeout:    0,
-			BindPlan:   true,
-			FreshAuth:  gate.NoFreshAuth(),
-			Users:      nil,
-			UserIDs:    nil,
+			Type:      job.GateApproval,
+			Name:      "default/namespace/acme",
+			Approvals: needApprovals,
+			Groups:    []string{"platform"},
+			GroupIDs:  []string{"grp-a"},
+			AllowSelf: false,
+			Timeout:   0,
+			BindPlan:  true,
+			FreshAuth: gate.NoFreshAuth(),
+			Users:     nil,
+			UserIDs:   nil, MachineIDs: nil,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		},
 		{
 			Type: job.GateApproval, Name: "default", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
 			Timeout: 0, BindPlan: true,
-			FreshAuth:  gate.NoFreshAuth(),
-			Users:      nil,
-			UserIDs:    nil,
+			FreshAuth: gate.NoFreshAuth(),
+			Users:     nil,
+			UserIDs:   nil, MachineIDs: nil,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		},
@@ -408,6 +412,113 @@ func verdictFor(j *job.Job, subject string, ev job.Event, names ...string) job.C
 	c.Approval.For = names
 
 	return c
+}
+
+// serviceID makes a service principal and returns its stable ID.
+func serviceID(t *testing.T, h Harness, subject string) string {
+	t.Helper()
+
+	if err := h.Domain.CreatePrincipal(t.Context(), subject, identity.KindService); err != nil {
+		t.Fatalf("create %s: %v", subject, err)
+	}
+
+	id, err := h.Domain.IDOf(t.Context(), subject)
+	if err != nil {
+		t.Fatalf("ID of %s: %v", subject, err)
+	}
+
+	return id
+}
+
+// testMachineApproval checks that the approval of a named machine keeps its
+// marks in the store, and that the store refuses a machine that no gate accepts,
+// a replaced principal and a disabled one, with no help from the service.
+func testMachineApproval(t *testing.T, h Harness) {
+	t.Helper()
+
+	const bot, other = "deploy-bot", "other-bot"
+
+	f := setUp(t, h)
+	ids := map[string]string{bot: serviceID(t, h, bot), other: serviceID(t, h, other)}
+
+	gates := severalGates()
+	gates[0].Approvals = 1
+	gates[0].MachineIDs = []string{ids[bot]}
+	only := gates[1]
+	only.Name, only.MachineIDs = "default/collection/acme/prod", []string{ids[bot]}
+	gates = append(gates, only)
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+
+	if got := j.Phases[1].Gates; !slices.Equal(got[0].MachineIDs, []string{ids[bot]}) || len(got[1].MachineIDs) != 0 {
+		t.Fatalf("stored machine IDs = %v and %v, want one and none", got[0].MachineIDs, got[1].MachineIDs)
+	}
+
+	machine := func(subject, id string, names ...string) job.Change {
+		c := verdictFor(&j, subject, job.EventApprovalRecorded, names...)
+		c.Approval.Credential, c.Approval.MachineID = identity.CredentialAccessToken, id
+
+		return c
+	}
+
+	refuse := func(name string, c job.Change) {
+		t.Helper()
+
+		_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)
+		if !errors.Is(err, job.ErrApproverCredential) {
+			t.Fatalf("%s: Apply = %v, want ErrApproverCredential", name, err)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), j.ID)
+		if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
+			t.Fatalf("%s: job = version %d, %v; want no change", name, got.Version, err)
+		}
+	}
+
+	refuse("not named", machine(other, ids[other], gates[0].Name))
+	refuse("the ID of another machine", machine(other, ids[bot], gates[0].Name))
+	refuse("a gate that names nobody", machine(bot, ids[bot], gates[1].Name))
+	refuse("a person on a gate that names machines only",
+		verdictFor(&j, "bo", job.EventApprovalRecorded, only.Name))
+	refuse("no stored principal", machine("missing", ids[bot], gates[0].Name))
+
+	got := apply(t, h, f, machine(bot, ids[bot], gates[0].Name))
+
+	ap := got.Phases[1].Approvals[0]
+	if !ap.Machine() || ap.MachineID != ids[bot] || ap.Subject != bot {
+		t.Fatalf("stored approval = %+v, want the marks of the machine", ap)
+	}
+}
+
+// testDisabledMachineApproval checks that a disabled machine approves nothing.
+func testDisabledMachineApproval(t *testing.T, h Harness) {
+	t.Helper()
+
+	const bot = "deploy-bot"
+
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), bot, identity.KindService); err != nil {
+		t.Fatalf("create principal: %v", err)
+	}
+
+	id, err := h.Domain.IDOf(t.Context(), bot)
+	if err != nil {
+		t.Fatalf("ID = %v", err)
+	}
+
+	gates := standardApprovalGates()
+	gates[0].MachineIDs = []string{id}
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+
+	if err := h.Domain.DisablePrincipal(t.Context(), bot); err != nil {
+		t.Fatalf("disable principal: %v", err)
+	}
+
+	c := verdictFor(&j, bot, job.EventApprovalRecorded, gates[0].Name)
+	c.Approval.Credential, c.Approval.MachineID = identity.CredentialAccessToken, id
+
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrApproverCredential) {
+		t.Fatalf("Apply = %v, want ErrApproverCredential", err)
+	}
 }
 
 func testApprovalSeveralGates(t *testing.T, h Harness) {
@@ -594,7 +705,7 @@ func testApprovalRecordedElsewhere(t *testing.T, h Harness) {
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    "",
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}
 
 	_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)

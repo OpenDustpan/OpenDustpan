@@ -69,13 +69,16 @@ func RuleApprovers(a Approvers) Approvers {
 		return a
 	}
 
-	return Approvers{Groups: a.Groups, GroupIDs: nil, Users: []string{NoApprover}, UnitOwners: false, UserIDs: nil}
+	return Approvers{
+		Groups: a.Groups, GroupIDs: nil, Users: []string{NoApprover}, UnitOwners: false, UserIDs: nil,
+		MachineIDs: nil,
+	}
 }
 
-// NamesNobody reports whether nobody can meet a: it holds no group, does not
-// read the unit owners, and each user is NoApprover or there is no user.
+// NamesNobody reports whether nobody can meet a: it holds no group and no
+// machine, does not read the unit owners, and each user is NoApprover or there is no user.
 func (a Approvers) NamesNobody() bool {
-	if len(a.Groups) > 0 || a.UnitOwners {
+	if len(a.Groups) > 0 || len(a.MachineIDs) > 0 || a.UnitOwners {
 		return false
 	}
 
@@ -166,7 +169,7 @@ func (p ApproverPolicy) ruleApprovers(a Approvers) Approvers {
 	out := Approvers{
 		Groups: read.Groups, GroupIDs: read.GroupIDs, UnitOwners: read.UnitOwners,
 		Users:   slices.DeleteFunc(slices.Clone(read.Users), func(u string) bool { return !p.CountsAsSignature(u) }),
-		UserIDs: nil,
+		UserIDs: nil, MachineIDs: read.MachineIDs,
 	}
 
 	if out.Empty() {

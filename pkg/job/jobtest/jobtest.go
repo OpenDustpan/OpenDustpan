@@ -201,10 +201,10 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	j.State = job.StateAwaitingApproval
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
-		BindPlan:   false,
-		FreshAuth:  gate.NoFreshAuth(),
-		Users:      nil,
-		UserIDs:    nil,
+		BindPlan:  false,
+		FreshAuth: gate.NoFreshAuth(),
+		Users:     nil,
+		UserIDs:   nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 	}}
@@ -218,7 +218,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 		Plan:    nil,
 		At:      time.Now().UTC(),
 		Auth:    job.ConfirmAuthNone,
-		AuthAt:  time.Time{},
+		AuthAt:  time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 	}}
 
 	if _, _, err := h.Jobs.Create(t.Context(), *j, nil, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
@@ -424,6 +424,14 @@ func setUp(t *testing.T, h Harness) fixture {
 	unit, err := h.Domain.CreateUnit(t.Context(), fence, "opentofu", "network")
 	if err != nil {
 		t.Fatalf("CreateUnit: %v", err)
+	}
+
+	// The people of the approval cases. The store reads the kind of each
+	// approver.
+	for _, subject := range []string{"cy", "di", "ed"} {
+		if err := h.Domain.CreatePrincipal(t.Context(), subject, identity.KindPerson); err != nil {
+			t.Fatalf("CreatePrincipal(%s): %v", subject, err)
+		}
 	}
 
 	return fixture{fence: fence, unit: unit}

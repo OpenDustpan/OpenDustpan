@@ -66,7 +66,7 @@ func (s *service) Confirm(ctx context.Context, a Actor, id ID, v Verdict, plan P
 	now := s.now().UTC()
 	ap := Approval{
 		Gate: GateConfirmation, For: nil, Subject: a.Principal.Subject, Agent: "", Verdict: v, Comment: "",
-		Plan: nil, At: now, Auth: "", AuthAt: time.Time{},
+		Plan: nil, At: now, Auth: "", AuthAt: time.Time{}, Credential: credentialOf(a.Principal), MachineID: "",
 	}
 
 	// The rejection of a confirmation stops the job, as a cancel does. Only

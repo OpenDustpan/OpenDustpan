@@ -135,12 +135,6 @@ func windowCases() []windowCase {
 		},
 		hostile("no step", func(a *job.Actor, _ time.Time) { a.ConfirmAuth, a.AuthAt = "", time.Time{} }),
 		hostile("future step", age(-time.Minute)),
-		hostile(
-			"access token",
-			func(a *job.Actor, _ time.Time) { a.Principal.Credential = identity.CredentialAccessToken },
-		),
-		hostile("token ID", func(a *job.Actor, _ time.Time) { a.Principal.TokenID = "tok-1" }),
-		hostile("service principal", func(a *job.Actor, _ time.Time) { a.Principal.Kind = identity.KindService }),
 		hostile("kind none", func(a *job.Actor, _ time.Time) { a.ConfirmAuth = job.ConfirmAuthNone }),
 		hostile("no time", func(a *job.Actor, _ time.Time) { a.AuthAt = time.Time{} }),
 	}

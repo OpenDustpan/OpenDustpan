@@ -248,7 +248,7 @@ func TestCreateNoneAuthKinds(t *testing.T) {
 			j.Spec.Operation = tc.op
 			j.Phases[0].Approvals = []job.Approval{{
 				Gate: "", For: nil, Subject: subject, Agent: "", Verdict: job.VerdictApprove, Comment: "", Plan: nil,
-				At: now, Auth: tc.auth, AuthAt: time.Time{},
+				At: now, Auth: tc.auth, AuthAt: time.Time{}, Credential: identity.CredentialSession, MachineID: "",
 			}}
 			if tc.auth == job.ConfirmAuthMFA {
 				j.Phases[0].Approvals[0].AuthAt = now

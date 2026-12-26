@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -14,8 +15,8 @@ func matchGate(name string, n int, allowSelf bool) job.Gate {
 	return job.Gate{
 		Type: job.GateApproval, Name: name, Approvals: n, Groups: nil, GroupIDs: nil, AllowSelf: allowSelf,
 		Timeout: 0, BindPlan: false,
-		Users:      nil,
-		UserIDs:    nil,
+		Users:   nil,
+		UserIDs: nil, MachineIDs: nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
 		FreshAuth:  gate.NoFreshAuth(),
@@ -26,8 +27,18 @@ func matchGate(name string, n int, allowSelf bool) job.Gate {
 // names.
 func matchApproval(subject string, names ...string) job.Approval {
 	return job.Approval{
-		Gate: job.GateApproval, For: names, Subject: subject, Agent: "", Verdict: job.VerdictApprove,
-		Comment: "", Plan: nil, At: time.Time{}, Auth: "", AuthAt: time.Time{},
+		Gate:       job.GateApproval,
+		For:        names,
+		Subject:    subject,
+		Agent:      "",
+		Verdict:    job.VerdictApprove,
+		Comment:    "",
+		Plan:       nil,
+		At:         time.Time{},
+		Auth:       "",
+		AuthAt:     time.Time{},
+		Credential: identity.CredentialSession,
+		MachineID:  "",
 	}
 }
 
