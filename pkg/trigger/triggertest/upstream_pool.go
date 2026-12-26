@@ -57,7 +57,7 @@ func caseUpstreamPoolDenied(t *testing.T, h Harness, rec *Recorder) {
 }
 
 // caseScheduledPool checks that a due schedule slot gets the run-as refusal
-// before any pool check: a schedule trigger has no run-as principal, so the
+// before any pool check: this trigger names no run-as principal, so the
 // starter is not called and the entry is the entry of the run-as refusal.
 func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 	t.Helper()

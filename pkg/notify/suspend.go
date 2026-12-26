@@ -8,8 +8,14 @@ import (
 )
 
 // ReasonCreatorAccess is the reason of a subscription that the dispatcher
-// suspends because its creator lost the actions to read the scope.
+// suspends because its creator lost the action to read the scope or the action
+// to manage its notifications.
 const ReasonCreatorAccess = "the creator lost access"
+
+// ReasonCreatorAddress is the reason of a subscription that the dispatcher
+// suspends because an IP allowlist refused the access check of its creator. The
+// server sends notifications by itself, so the check has no client address.
+const ReasonCreatorAddress = "an IP allowlist refuses the server: the access check of the creator has no client address"
 
 // subscriptionNoticeAttributes returns the attributes of a notice about the
 // subscription sub: the subscription, its sink and the reason.

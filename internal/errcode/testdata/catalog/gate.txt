@@ -11,5 +11,6 @@ gate.limit
 gate.limit-group-reach
 gate.limit-membership
 gate.not-found
+gate.object-exists
 gate.version-conflict
 gate.not-in-error
