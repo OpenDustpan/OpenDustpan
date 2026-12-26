@@ -305,6 +305,7 @@ func TestStartFailure(t *testing.T) {
 		{err: job.ErrUnsupported, want: selfservice.StateFailed, final: true},
 		{err: fmt.Errorf("start: %w", runner.ErrPoolRequired), want: selfservice.StateFailed, final: true},
 		{err: errDatabase, want: "", final: false},
+		{err: fmt.Errorf("%w: %w", job.ErrInvalid, job.ErrCheckUnavailable), want: "", final: false},
 	}
 
 	for _, tc := range cases {

@@ -1265,3 +1265,32 @@ func TestCompleteLDAPGroupsUseTheLDAPSource(t *testing.T) {
 		t.Fatalf("removal sources = %+v, want %+v", w.removals, want)
 	}
 }
+
+// TestCompleteSubjectMissingReason checks that an answer of a plain OAuth 2.0
+// provider with no subject gives a refusal with its own code in one audit
+// entry, and the answer of a failed sign-in, which tells the browser nothing.
+func TestCompleteSubjectMissingReason(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	p := oidcProvider()
+	p.Kind = session.MethodOAuth
+
+	var none session.Assertion
+
+	cause := fmt.Errorf("%w: %w", session.ErrMethodAnswer, oauth.ErrSubjectMissing)
+
+	_, err := w.service(t).Complete(t.Context(), requestOf(p, none, cause))
+	r := refusalOf(t, err)
+
+	if r.Reason != errcode.SignInSubjectMissing || r.Answer != signinsvc.AnswerFailed {
+		t.Fatalf("refusal = %q %d, want %q failed", r.Reason, r.Answer, errcode.SignInSubjectMissing)
+	}
+
+	checkRefusedEntry(t, w, "sign-in.subject-missing", "corp", session.MethodOAuth)
+	checkRefusalCause(t, err, oauth.ErrSubjectMissing)
+
+	if len(w.signInInputs) != 0 {
+		t.Fatalf("an answer with no subject reached the principal service: %+v", w.signInInputs)
+	}
+}
