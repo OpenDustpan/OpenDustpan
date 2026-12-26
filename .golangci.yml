@@ -314,6 +314,7 @@ linters:
             - "**/internal/incident/**"
             - "**/internal/selfservice/**"
             - "**/internal/policy/**"
+            - "**/internal/serviceclass/**"
             - "**/pkg/gate/**"
             - "**/internal/quota/**"
             - "**/pkg/blob/*.go"

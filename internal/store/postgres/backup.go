@@ -653,6 +653,7 @@ func pgProfileOpenSessionColumns() []string {
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
+		pgUploadAttemptTables(),
 		pgSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
@@ -717,6 +718,23 @@ func pgSessionKeyTables() []pgCopyTable {
 				pgColRetiredAtMs,
 			},
 			orderBy: []string{"id"},
+		},
+	}
+}
+
+func pgUploadAttemptTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: "plan_upload_attempts",
+			columns: []string{
+				"attempt_id",
+				pgColNamespaceID,
+				pgColWorkspaceID,
+				"display_key",
+				"apply_key",
+				pgColCreatedAtMs,
+			},
+			orderBy: []string{"attempt_id"},
 		},
 	}
 }
