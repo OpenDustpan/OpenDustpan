@@ -607,7 +607,7 @@ func TestApplyPutRecordsTheNextSlot(t *testing.T) {
 	// A claim moves it, and a replace with the same frequency keeps the move.
 	tx.clock = first
 
-	if _, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(first)); err != nil {
+	if err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(first), new(audit.Entry)); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 
@@ -647,12 +647,14 @@ func TestApplyClaimMovesTheSlotOnce(t *testing.T) {
 
 	tx.clock = slot
 
-	unitID, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot))
-	if err != nil || unitID != "a" || tx.moves != 1 {
-		t.Fatalf("claim = %q, %v, moves %d", unitID, err, tx.moves)
+	var entry audit.Entry
+
+	err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot), &entry)
+	if err != nil || entry.ObjectID != "a" || tx.moves != 1 {
+		t.Fatalf("claim = %q, %v, moves %d", entry.ObjectID, err, tx.moves)
 	}
 
-	_, err = triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot))
+	err = triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot), new(audit.Entry))
 	if !errors.Is(err, trigger.ErrNotDue) {
 		t.Fatalf("second claim = %v, want ErrNotDue", err)
 	}
@@ -672,18 +674,25 @@ func TestApplyClaimMoveThatChangesNoRow(t *testing.T) {
 
 	tx.clock = slot
 
+	var entry audit.Entry
+
+	err := triggerstore.ApplyClaim(t.Context(), failedClock{tx}, claimAt(slot), &entry)
+	if !errors.Is(err, errTxRead) || tx.moves != 0 || entry.Changes != nil || entry.Outcome != "" {
+		t.Fatalf("clock failure = %v, want read error without a move or success entry", err)
+	}
+
 	tx.stale = true
 
-	_, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot))
-	if !errors.Is(err, trigger.ErrNotDue) {
-		t.Fatalf("claim = %v, want ErrNotDue", err)
+	err = triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot), &entry)
+	if !errors.Is(err, trigger.ErrNotDue) || tx.moves != 0 || entry.Changes != nil || entry.Outcome != "" {
+		t.Fatalf("lost move = %v, want ErrNotDue without a move or success entry", err)
 	}
 }
 
 func TestApplyClaimUnknownTrigger(t *testing.T) {
 	t.Parallel()
 
-	_, err := triggerstore.ApplyClaim(t.Context(), newMemTx(), claimAt(claimSlot()))
+	err := triggerstore.ApplyClaim(t.Context(), newMemTx(), claimAt(claimSlot()), new(audit.Entry))
 	if !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatalf("claim = %v, want ErrNotFound", err)
 	}
@@ -717,7 +726,7 @@ func TestApplyClaimRefusesARowThatFailsItsChecks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := triggerstore.ApplyClaim(t.Context(), tc.tx, claimAt(claimSlot()))
+			err := triggerstore.ApplyClaim(t.Context(), tc.tx, claimAt(claimSlot()), new(audit.Entry))
 			if !errors.Is(err, triggerstore.ErrCorrupt) || !errors.Is(err, tc.want) || tc.tx.moves != 0 {
 				t.Fatalf("claim = %v, moves %d, want ErrCorrupt and %v", err, tc.tx.moves, tc.want)
 			}
@@ -1012,7 +1021,7 @@ func TestApplyClaimRefusesASlotLaterThanTheClockOfTheStore(t *testing.T) {
 	before := tx.rows["s1"].NextSlotMs
 	far := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	_, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(far))
+	err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(far), new(audit.Entry))
 	if !errors.Is(err, trigger.ErrInvalid) || tx.moves != 0 || tx.rows["s1"].NextSlotMs != before {
 		t.Fatalf("claim of a slot in 2100 = %v, moves %d, want ErrInvalid and no move", err, tx.moves)
 	}

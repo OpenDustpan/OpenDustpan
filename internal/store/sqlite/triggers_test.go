@@ -200,6 +200,14 @@ func triggerHarness(t *testing.T, starter trigger.Starter) triggertest.Harness {
 	}
 }
 
+func TestClaimDueCounts(t *testing.T) {
+	t.Parallel()
+	var noSource graph.Unit
+
+	tr := triggerOf("s1", trigger.KindSchedule, graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}, noSource)
+	storetest.CheckClaimCounts(t, triggerHarness, tr, triggerEntry())
+}
+
 func TestClaimDueAuditRollback(t *testing.T) {
 	t.Parallel()
 	s := open(t)

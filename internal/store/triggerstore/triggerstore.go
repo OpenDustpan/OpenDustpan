@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
@@ -551,18 +552,18 @@ func CheckClaim(c trigger.Claim, fence namespace.Fence, e audit.Entry) error {
 
 // ApplyClaim takes the slot of c in tx. It reads the row, applies
 // trigger.CheckClaim to it, and moves the next slot from the value that it read
-// to the slot after c.Slot. It returns the stable ID of the unit of the trigger,
-// for the audit entry. It returns trigger.ErrNotFound for an unknown trigger, the
+// to the slot after c.Slot. It fills the claim fields of e only after the move
+// succeeds. It returns trigger.ErrNotFound for an unknown trigger, the
 // errors of trigger.CheckClaim, and trigger.ErrNotDue when the move changed no
 // row because the slot moved since the read.
-func ApplyClaim(ctx context.Context, tx Tx, c trigger.Claim) (string, error) {
+func ApplyClaim(ctx context.Context, tx Tx, c trigger.Claim, e *audit.Entry) error {
 	row, found, err := tx.Find(ctx, c.Namespace, c.Trigger)
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	if !found {
-		return "", trigger.ErrNotFound
+		return trigger.ErrNotFound
 	}
 
 	// A row that fails its checks is not claimed: Trigger fails closed, so a
@@ -570,29 +571,62 @@ func ApplyClaim(ctx context.Context, tx Tx, c trigger.Claim) (string, error) {
 	// the rules refuse.
 	t, err := Trigger(row)
 	if err != nil {
-		return "", fmt.Errorf("claim trigger: %w", err)
+		return fmt.Errorf("claim trigger: %w", err)
 	}
 
 	clock, err := tx.Now(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	next, err := trigger.CheckClaim(c, t, NextSlot(row), clock)
 	if err != nil {
-		return "", fmt.Errorf("claim trigger: %w", err)
+		return fmt.Errorf("claim trigger: %w", err)
+	}
+
+	changes, err := claimChanges(t, NextSlot(row), c.Slot)
+	if err != nil {
+		return err
 	}
 
 	moved, err := tx.MoveNextSlot(ctx, c.Namespace, c.Trigger, row.NextSlotMs, toMs(next))
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	if !moved {
-		return "", trigger.ErrNotDue
+		return trigger.ErrNotDue
 	}
 
-	return row.UnitID, nil
+	e.Object, e.ObjectID = t.Unit.String(), row.UnitID
+	e.Action, e.Kind, e.Outcome = "trigger:claim", audit.KindChange, audit.OutcomeSuccess
+	e.Changes = changes
+	e.Reason = ""
+	e.Version, e.ValuePath, e.ValueCount = "", "", nil
+
+	return nil
+}
+
+// claimChanges uses the same unit spread as NextSlot. Replace the caller's
+// changes as a whole so duplicate keys cannot give a second account of a claim.
+func claimChanges(t trigger.Trigger, from, slot time.Time) ([]audit.Change, error) {
+	expr, err := t.Frequency.Expression(t.Unit)
+	if err != nil {
+		return nil, fmt.Errorf("claim frequency: %w", err)
+	}
+
+	schedule, err := cron.Parse(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: claim frequency: %w", trigger.ErrInvalid, err)
+	}
+
+	skipped := schedule.Count(from, slot)
+
+	return []audit.Change{
+		{Key: "trigger", Old: nil, New: string(t.ID), Layer: "", TakesEffect: ""},
+		{Key: "slot", Old: nil, New: slot.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
+		{Key: "skipped-periods", Old: nil, New: strconv.FormatInt(skipped, 10), Layer: "", TakesEffect: ""},
+	}, nil
 }
 
 // ApplyDelete removes the trigger id of ns in tx. It returns the stable ID of

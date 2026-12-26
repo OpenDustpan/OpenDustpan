@@ -209,14 +209,7 @@ func (t triggers) ClaimDue(ctx context.Context, c trigger.Claim, fence namespace
 	defer t.s.mu.RUnlock()
 
 	return t.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		unitID, err := triggerstore.ApplyClaim(ctx, triggerTx{q: q}, c)
-		if err != nil {
-			return err
-		}
-
-		e.ObjectID = unitID
-
-		return nil
+		return triggerstore.ApplyClaim(ctx, triggerTx{q: q}, c, &e)
 	})
 }
 
