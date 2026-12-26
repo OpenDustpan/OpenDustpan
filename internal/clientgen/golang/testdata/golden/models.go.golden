@@ -125,7 +125,7 @@ const (
 	ErrorCodeAgentConnectionSecretNotFound         ErrorCode = "agent-connection.secret-not-found"
 	ErrorCodeAgentSponsorInvalid                   ErrorCode = "agent.sponsor-invalid"
 	ErrorCodeAgentSubjectReserved                  ErrorCode = "agent.subject-reserved"
-	ErrorCodeAuditChainChanged                     ErrorCode = "audit.chain-changed"
+	ErrorCodeAuditChainChanged                     ErrorCode = "audit-chain.changed"
 	ErrorCodeAuditEntryNotFound                    ErrorCode = "audit.entry-not-found"
 	ErrorCodeAuditEntryReadUnavailable             ErrorCode = "audit.entry-read-unavailable"
 	ErrorCodeAuditExportNotRecorded                ErrorCode = "audit.export-not-recorded"
