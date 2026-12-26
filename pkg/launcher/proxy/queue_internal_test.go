@@ -752,6 +752,34 @@ func checkNoRecord(t *testing.T, name string, c noRecordCase) {
 	}
 }
 
+// checkEndWins ends the queue ended with the phase, after stopped stopped for another
+// reason, and checks that both ways into the queues give the end of the phase.
+func checkEndWins(t *testing.T, stopped, ended *recordQueue) {
+	t.Helper()
+
+	qs := recordQueues{stopped, ended}
+
+	qs.lock()
+	ended.end(ErrRecordsEnded)
+	qs.unlock()
+
+	if err := qs.reserve(slotsPerRequest); !errors.Is(err, ErrRecordsEnded) {
+		t.Errorf("reserve = %v, want %v", err, ErrRecordsEnded)
+	}
+
+	if err := qs.start(queued{rec: *new(Record), to: toServer, size: 0}); !errors.Is(err, ErrRecordsEnded) {
+		t.Errorf("start = %v, want %v", err, ErrRecordsEnded)
+	}
+
+	if n := stopped.used + ended.used; n != 0 {
+		t.Errorf("%d slots in use, want 0", n)
+	}
+
+	if err := errors.Join(stopped.close(), ended.close()); err != nil {
+		t.Errorf("close = %v", err)
+	}
+}
+
 // TestTheEndOfThePhaseWins checks that no tunnel to the server passes after the end of the
 // phase of one sink, also when another sink stopped for a reason that lets it pass.
 //
@@ -759,44 +787,25 @@ func checkNoRecord(t *testing.T, name string, c noRecordCase) {
 func TestTheEndOfThePhaseWins(t *testing.T) {
 	t.Parallel()
 
-	for _, first := range []error{ErrRecordsFull, ErrRecordsRefused} {
-		synctest.Test(t, func(t *testing.T) {
-			slots := 10
-			if errors.Is(first, ErrRecordsFull) {
-				slots = 0
-			}
+	for name, tt := range map[string]struct {
+		slots int
+		stop  func(q *recordQueue)
+	}{
+		"the records are full":    {0, func(*recordQueue) {}},
+		"the records are refused": {10, func(q *recordQueue) { q.end(ErrRecordsRefused) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			stopped, ended := newQueueEnv(t, slots, nil), newQueueEnv(t, 10, nil)
-			qs := recordQueues{stopped.q, ended.q}
+			synctest.Test(t, func(t *testing.T) {
+				stopped := newQueueEnv(t, tt.slots, nil).q
 
-			qs.lock()
+				stopped.mu.Lock()
+				tt.stop(stopped)
+				stopped.mu.Unlock()
 
-			if slots != 0 {
-				stopped.q.end(first)
-			}
-
-			ended.q.end(ErrRecordsEnded)
-			qs.unlock()
-
-			if err := qs.reserve(slotsPerRequest); !errors.Is(err, ErrRecordsEnded) {
-				t.Errorf("%v: reserve = %v, want %v", first, err, ErrRecordsEnded)
-			}
-
-			if slots != 0 {
-				if err := qs.start(queued{rec: *new(Record), to: toServer, size: 0}); !errors.Is(err, ErrRecordsEnded) {
-					t.Errorf("%v: start = %v, want %v", first, err, ErrRecordsEnded)
-				}
-			}
-
-			if n := stopped.q.used + ended.q.used; n != 0 {
-				t.Errorf("%v: %d slots in use, want 0", first, n)
-			}
-
-			for _, q := range qs {
-				if err := q.close(); err != nil {
-					t.Errorf("%v: close = %v", first, err)
-				}
-			}
+				checkEndWins(t, stopped, newQueueEnv(t, 10, nil).q)
+			})
 		})
 	}
 }
