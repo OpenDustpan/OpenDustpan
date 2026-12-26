@@ -172,7 +172,7 @@ func exportDataImporter(t *testing.T, fset *token.FileSet, packages map[string]s
 			return nil, fmt.Errorf("%w: %s", errNoExportData, path)
 		}
 
-		return os.Open(file) //nolint:gosec // The go command printed the path.
+		return os.OpenInRoot(filepath.Dir(file), filepath.Base(file))
 	})
 }
 
