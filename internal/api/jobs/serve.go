@@ -67,9 +67,13 @@ type jobResponse struct {
 	Cleanup      *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed       *closedResponse    `json:"closed,omitempty"`
 	Verification string             `json:"verification,omitempty"`
-	Version      int64              `json:"version"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
+	// VerifiedBy is the rule that showed that the commit of the state has the change.
+	VerifiedBy string `json:"verifiedBy,omitempty"`
+	// VerificationReason tells why the job is not verified.
+	VerificationReason string    `json:"verificationReason,omitempty"`
+	Version            int64     `json:"version"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 type unitResponse struct {
@@ -414,44 +418,47 @@ func unitOf(u identity.Object) unitResponse {
 
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
+	note := verificationNoteOf(j)
 	out := jobResponse{
-		ID:             string(j.ID),
-		Namespace:      j.Spec.Unit.Namespace().String(),
-		Unit:           unitOf(j.Spec.Unit),
-		Operation:      string(j.Spec.Operation),
-		Purpose:        string(j.Spec.Purpose),
-		Executor:       string(j.Spec.Executor),
-		State:          string(j.State),
-		Wait:           string(j.Wait),
-		WaitsFor:       j.WaitsFor,
-		Reason:         j.Reason,
-		Location:       answerLocation(&j.Spec),
-		Pool:           "",
-		PoolID:         j.Spec.Pool,
-		Profile:        j.Spec.Profile,
-		Defaulted:      slices.Clone(j.Spec.Defaulted),
-		RefProtected:   j.Spec.RefProtected,
-		RequiredLabels: requiredLabelsOf(&j.Spec),
-		MissingLabels:  nil,
-		LabelWait:      nil,
-		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),
-		Phases:         make([]phaseResponse, 0, len(j.Phases)),
-		Current:        j.Current,
-		StartedBy:      j.StartedBy,
-		Source:         string(j.Source),
-		Agent:          j.Agent,
-		AgentMode:      string(j.AgentMode),
-		BreakGlass:     nil,
-		Trigger:        nil,
-		WriteBack:      writeBackOf(j),
-		Notice:         "",
-		Delivery:       deliveryOf(j.Delivery),
-		Cleanup:        cleanupOf(j),
-		Closed:         nil,
-		Verification:   string(j.Verification),
-		Version:        j.Version,
-		CreatedAt:      j.CreatedAt,
-		UpdatedAt:      j.UpdatedAt,
+		ID:                 string(j.ID),
+		Namespace:          j.Spec.Unit.Namespace().String(),
+		Unit:               unitOf(j.Spec.Unit),
+		Operation:          string(j.Spec.Operation),
+		Purpose:            string(j.Spec.Purpose),
+		Executor:           string(j.Spec.Executor),
+		State:              string(j.State),
+		Wait:               string(j.Wait),
+		WaitsFor:           j.WaitsFor,
+		Reason:             j.Reason,
+		Location:           answerLocation(&j.Spec),
+		Pool:               "",
+		PoolID:             j.Spec.Pool,
+		Profile:            j.Spec.Profile,
+		Defaulted:          slices.Clone(j.Spec.Defaulted),
+		RefProtected:       j.Spec.RefProtected,
+		RequiredLabels:     requiredLabelsOf(&j.Spec),
+		MissingLabels:      nil,
+		LabelWait:          nil,
+		Steps:              make([]stepResponse, 0, len(j.Spec.Steps)),
+		Phases:             make([]phaseResponse, 0, len(j.Phases)),
+		Current:            j.Current,
+		StartedBy:          j.StartedBy,
+		Source:             string(j.Source),
+		Agent:              j.Agent,
+		AgentMode:          string(j.AgentMode),
+		BreakGlass:         nil,
+		Trigger:            nil,
+		WriteBack:          writeBackOf(j),
+		Notice:             "",
+		Delivery:           deliveryOf(j.Delivery),
+		Cleanup:            cleanupOf(j),
+		Closed:             nil,
+		Verification:       string(j.Verification),
+		VerifiedBy:         string(note.Rule),
+		VerificationReason: note.Reason,
+		Version:            j.Version,
+		CreatedAt:          j.CreatedAt,
+		UpdatedAt:          j.UpdatedAt,
 	}
 
 	for i := range j.Spec.Steps {
@@ -490,6 +497,24 @@ func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
 		Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
 		MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
 	}
+}
+
+// reasonPending tells why a job has no result yet, and what to do when it gets none.
+const reasonPending = "the server has no result yet; after 1 day without a result, " +
+	"look for a denial of job:reconcile in the audit log and check that the commit that you applied has the change"
+
+// verificationNoteOf returns the note of the verification of j. A job with no result has
+// a reason too, so that a person can see why.
+func verificationNoteOf(j *job.Job) job.VerificationNote {
+	if j.Verification == job.VerificationPending {
+		return job.VerificationNote{Rule: "", Reason: reasonPending}
+	}
+
+	if j.VerificationNote == nil {
+		return job.VerificationNote{Rule: "", Reason: ""}
+	}
+
+	return *j.VerificationNote
 }
 
 func cleanupOf(j *job.Job) *cleanupResponse {

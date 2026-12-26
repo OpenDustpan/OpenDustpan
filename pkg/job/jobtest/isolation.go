@@ -38,7 +38,7 @@ func testForeignNamespace(t *testing.T, h Harness) {
 	_, err = h.Jobs.Apply(t.Context(), change(&stored, job.EventCancel), other, nil)
 	wantError(t, "Apply with the fence of another namespace", err, job.ErrNotFound)
 
-	err = h.Jobs.SetVerification(t.Context(), stored.ID, job.VerificationVerified, other, nil)
+	err = h.Jobs.SetVerification(t.Context(), stored.ID, verifiedBy(job.RuleContent), other, nil)
 	wantError(t, "SetVerification with the fence of another namespace", err, job.ErrNotFound)
 
 	gone := job.Cleanup{State: job.CleanupAbsent, Reason: "", At: time.Time{}}

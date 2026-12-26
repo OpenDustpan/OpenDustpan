@@ -667,7 +667,9 @@ schedule.
 | `delivery` | The result of the deliver phase of a write-back job. `mergedAt` is the time at which a person merged the review request. See [The review request of a write-back](#the-review-request-of-a-write-back). |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
-| `verification` | `pending`, `verified` or `unverified`, after the job closed |
+| `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
+| `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
+| `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |
 | `version` | A number that grows with each change of the job record |
 | `createdAt`, `updatedAt` | Times in RFC 3339 format |
 
@@ -682,6 +684,46 @@ not change it. To find the current stack or workspace, use `unit.id`.
 A step never shows its arguments or its variables. The document does not show
 the idempotency key, the durable operation of a phase or
 the item key of a plan or of a log.
+
+### The verification of a write-back
+
+The next state version of the stack or workspace closes a write-back job. The server
+then asks the Git host if the commit of this state version has the change of the job. It
+uses these rules in order, and the first rule that answers gives `verified`:
+
+| `verifiedBy` | Rule |
+| --- | --- |
+| `delivered-commit` | The commit of the state version contains the commit of the job. |
+| `merge-commit` | The commit of the state version contains the commit that the Git host made at the merge. This covers a squash and a rebase. |
+| `content` | The files at the commit of the state version have the values of the edits. Other lines can differ. |
+
+When no rule answers, the job is `unverified`. The job is `unknown` when the server
+cannot find out:
+
+- The Git host gives no answer, or the server cannot open the connection. The server
+  tries again for more than one hour before it writes this result.
+- The Git host cannot compare the commits, and the files do not have the edits.
+- The server cannot read the files, for example because a file is too large or is now a
+  link.
+- The server cannot read the edits of the job.
+
+`verificationReason` has the cause.
+
+The tool reports the commit of the state version, so a person can make it wrong. Do not
+use the verification as an access control. The Pulumi CLI reports the commit of its Git
+checkout. The OpenTofu CLI reports no commit, so a job of a workspace is `unverified`
+with the reason `the state version names no commit`.
+
+The server does this as the principal `housekeeping:job-reconcile`, with the action
+`job:reconcile`. Without this permission the job stays `pending`, and the audit log has
+the denial. A later permission does not start the check again. Each result has an audit
+entry with the rule or the reason.
+
+A job can also stay `pending` after a restore of a backup from the time between the close
+and the result, or when the store of the server fails at the last try. The change itself
+is not at risk: `state` is `succeeded`. The job ended, so it holds no lock and no other
+job waits for it. There is nothing to cancel. To check the change yourself, see
+[the guide](../guides/unit-config-edits.md).
 
 ### Phases
 

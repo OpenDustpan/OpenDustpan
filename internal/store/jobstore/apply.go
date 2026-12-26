@@ -105,7 +105,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := closeLate(ctx, tx, &next, c.Event); err != nil {
+	if err := closeLate(ctx, tx, &next, c.Event, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -420,7 +420,7 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	from := j.State
 
-	if err := closeJob(ctx, c.tx, &j, closing); err != nil {
+	if err := closeJob(ctx, c.tx, &j, closing, now); err != nil {
 		return none, false, err
 	}
 
@@ -428,8 +428,8 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	prev := j.Version
 	j.Version++
-	// The update time moves; the state change stays on the clock.
-	j.UpdatedAt, j.StateChangedAt = at, now
+	// The update time moves. closeJob set the state change to the time of the clock.
+	j.UpdatedAt = at
 
 	if err := updateAndNotify(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}, prev); err != nil {
 		return none, false, err
@@ -448,7 +448,7 @@ func (c closeRun) logger() *slog.Logger {
 }
 
 // SetVerification implements job.Store.
-func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (s *Store) SetVerification(ctx context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	if err := checkEntries(e, fence); err != nil {
@@ -456,7 +456,7 @@ func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verificati
 	}
 
 	return s.run.Write(ctx, fence, func(tx Tx) error {
-		changed, err := setVerificationIn(ctx, tx, id, v, fence.Namespace)
+		changed, err := setVerificationIn(ctx, tx, id, r, fence.Namespace)
 		if err != nil || !changed {
 			return err
 		}
@@ -502,22 +502,19 @@ func (s *Store) SetCleanup(ctx context.Context, id job.ID, c job.Cleanup, fence 
 	})
 }
 
-// setVerificationIn records v as the verification of the closed job id, and
+// setVerificationIn records r as the verification of the closed job id, and
 // reports whether it changed the job.
 func setVerificationIn(
-	ctx context.Context, tx Tx, id job.ID, v job.Verification, ns namespace.Name,
+	ctx context.Context, tx Tx, id job.ID, r job.VerificationResult, ns namespace.Name,
 ) (bool, error) {
 	j, err := loadJob(ctx, tx, id, ns)
 	if err != nil {
 		return false, err
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return false, fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
-	}
-
-	if j.Verification == v {
-		return false, nil
+	changed, err := job.SetVerificationRecord(&j, r)
+	if err != nil || !changed {
+		return false, err
 	}
 
 	now, err := tx.Now(ctx)
@@ -528,7 +525,7 @@ func setVerificationIn(
 	now = nextUpdateAt(now, j.UpdatedAt)
 
 	prev := j.Version
-	j.Verification, j.Version, j.UpdatedAt = v, prev+1, now
+	j.Version, j.UpdatedAt = prev+1, now
 
 	return true, update(ctx, tx, &j, prev)
 }

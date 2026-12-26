@@ -35,6 +35,7 @@ Changed by:
 - ADR 439 changes decision 9: after a recorded changing start with no result, the outcome is unknown and not failed.
 - ADR 439 changes decision 14: `job.reconcile` gives the outcome unknown in the same case.
 - ADR 452 extends decision 4: a refresh that a CLI starts has the phases plan and apply.
+- ADR 472 changes decision 15: the `job.verify` operation uses three rules in order, and records the rule that answered.
 
 ## Context
 

@@ -275,7 +275,7 @@ func (*svcStore) List(context.Context, job.Filter) (job.Page, error) {
 	return job.Page{Jobs: nil, Damaged: nil, After: ""}, nil
 }
 
-func (*svcStore) SetVerification(context.Context, job.ID, job.Verification, namespace.Fence, []audit.Entry,
+func (*svcStore) SetVerification(context.Context, job.ID, job.VerificationResult, namespace.Fence, []audit.Entry,
 ) error {
 	return nil
 }

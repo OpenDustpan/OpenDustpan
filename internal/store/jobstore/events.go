@@ -330,8 +330,13 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 // followUp starts the follow-up operation of kind k of the job j.
 func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error {
 	key := job.FollowUpKey(j.ID, k)
-	if k == job.KindAbandon {
+
+	switch k {
+	case job.KindAbandon:
 		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(j.ID, j.StateChangedAt)
+	default:
 	}
 
 	req := durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil}
@@ -358,26 +363,27 @@ func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 }
 
 // closeJob applies EventStateObserved with the closing version v to next,
-// sets its verification to pending and starts its verify operation.
-func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion) error {
+// sets its verification to pending and starts its verify operation. The state changes at
+// now, and the key of the operation holds this time.
+func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion, now time.Time) error {
 	to, err := job.Next(next.State, job.EventStateObserved)
 	if err != nil {
 		return err
 	}
 
-	if err := followUp(ctx, tx, next, job.KindVerify); err != nil {
-		return err
-	}
-
 	closing := v
 	next.State, next.Closed, next.Verification = to, &closing, job.VerificationPending
+	next.StateChangedAt = now
+	// A restored row can have a note before its close. A pending job with a note does not
+	// decode.
+	next.VerificationNote = nil
 
-	return nil
+	return followUp(ctx, tx, next, job.KindVerify)
 }
 
 // closeLate closes next on the last final state version of its unit, after
 // EventMerged or EventDelivered, when that version closes it.
-func closeLate(ctx context.Context, tx Tx, next *job.Job, ev job.Event) error {
+func closeLate(ctx context.Context, tx Tx, next *job.Job, ev job.Event, now time.Time) error {
 	if ev != job.EventMerged && ev != job.EventDelivered {
 		return nil
 	}
@@ -394,5 +400,5 @@ func closeLate(ctx context.Context, tx Tx, next *job.Job, ev job.Event) error {
 		return nil
 	}
 
-	return closeJob(ctx, tx, next, v)
+	return closeJob(ctx, tx, next, v, now)
 }

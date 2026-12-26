@@ -42,7 +42,7 @@ func startedJob() job.Job {
 		ID: "job-started", NamespaceID: "", Spec: emptySpec(), State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "",
 		Reason: "", Phases: nil, Current: 0, StartedBy: "", Source: job.SourceAPI, Agent: "", AgentMode: "",
 		Intent: nil, Cleanup: nil,
-		BreakGlass: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
+		BreakGlass: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, VerificationNote: nil, IdempotencyKey: "",
 		RequestHash: "", Version: 1, Trigger: nil, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",

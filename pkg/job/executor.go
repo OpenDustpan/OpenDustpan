@@ -26,7 +26,7 @@ const (
 	// AbandonKey in the transaction of the end.
 	KindAbandon durable.Kind = "job.abandon"
 	// KindVerify asks the forge whether the commit of the closing state
-	// version contains the delivered commit, and records the
+	// version holds the change of the job, and records the
 	// Verification. The store starts it in the transaction of the close.
 	KindVerify durable.Kind = "job.verify"
 	// KindReviewWatch is the polling fallback of the review watcher: it
@@ -55,7 +55,8 @@ func PhaseKey(id ID, phase int) string {
 }
 
 // FollowUpKey returns the durable start key of the follow-up operation of
-// kind k of the job id: one for each job and kind. KindAbandon has AbandonKey.
+// kind k of the job id: one for each job and kind. KindAbandon has
+// AbandonKey, and KindVerify has VerifyKey.
 func FollowUpKey(id ID, k durable.Kind) string {
 	return string(id) + "/" + string(k)
 }

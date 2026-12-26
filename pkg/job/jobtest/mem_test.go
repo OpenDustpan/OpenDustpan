@@ -773,7 +773,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 }
 
 // SetVerification implements job.Store.
-func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (m *memDB) SetVerification(_ context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	m.mu.Lock()
@@ -788,16 +788,17 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 		return job.ErrNotFound
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
+	next := copyJob(j)
+
+	changed, err := job.SetVerificationRecord(&next, r)
+	if err != nil {
+		return fmt.Errorf("set verification: %w", err)
 	}
 
-	if j.Verification == v {
+	if !changed {
 		return nil
 	}
 
-	next := copyJob(j)
-	next.Verification = v
 	next.Version++
 	m.jobs[id] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)
@@ -1360,8 +1361,13 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 // followUp starts the follow-up operation of kind k of the job j.
 func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
 	key := job.FollowUpKey(j.ID, k)
-	if k == job.KindAbandon {
+
+	switch k {
+	case job.KindAbandon:
 		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(j.ID, j.StateChangedAt)
+	default:
 	}
 
 	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})
