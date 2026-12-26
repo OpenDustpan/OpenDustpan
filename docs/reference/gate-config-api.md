@@ -339,17 +339,17 @@ same value in quotes. A new object has version 1.
 
 ## Idempotency-Key
 
-A set and a delete of an ownership rule take the optional header
-`Idempotency-Key`. A client that sends a call again after a time-out sends the
-same key and the same request. The key has 1 to 255 printable ASCII characters.
-The server keeps the answer of a key for 24 hours. The other routes on this page
-ignore the header.
+Each `PUT` and `DELETE` on this page, and the install of a starter pack, take the
+optional header `Idempotency-Key`. A client that sends a call again after a
+time-out sends the same key and the same request. The key has 1 to 255 printable
+ASCII characters. The server keeps the answer of a key for 24 hours.
 
 - The first request runs. The server stores its answer in the same transaction
   as the change and its audit entry.
 - A second request with the same key and the same request changes nothing. It
-  gets the first answer, with the header `Idempotent-Replayed: true`. It asks for
-  no new sign-in, because it changes nothing.
+  gets the first answer, with the header `Idempotent-Replayed: true`.
+- Where a write needs a fresh sign-in, a second request needs one too. The
+  exception is an ownership rule: its second request needs none.
 - The server checks the action of the caller again before it sends a stored
   answer. A caller who lost the action gets 403.
 - The body, the query, the `If-Match` header and the `If-None-Match` header are

@@ -134,7 +134,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 247, 286.
 - Quote: "Resource-oriented paths. A path names a collection or a resource in it."
 - Quote: "**Every mutating route takes an `Idempotency-Key` (owner decision 2026-10-18).**"
-- Effect: The routes use resource paths under the namespace, use ETag with If-Match, follow the JSON style guide and take Idempotency-Key on writes (task 2.6). The other gate routes ignore the header until a separate change adds it.
+- Effect: The routes use resource paths under the namespace, use ETag with If-Match, follow the JSON style guide and take Idempotency-Key on writes (task 2.6). The other gate routes take it too.
 - Conflict: none.
 
 **ADR 227: One fresh-authentication window** (not owner-tagged).

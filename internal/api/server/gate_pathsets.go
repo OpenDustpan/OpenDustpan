@@ -104,34 +104,41 @@ func (h *Handler) readPathSet(w http.ResponseWriter, r *http.Request, _ identity
 // writePathSet serves PUT {scope}/path-sets/{id}. It answers 200 with the
 // stored path set. A new path set takes no If-Match, the version 0, or
 // If-None-Match: *. A replace needs the version that it replaces.
-func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+func (h *Handler) writePathSet(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	serveGateSet(h, w, r, p, gateSet[gate.PathSet]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.PathSet, error) {
+			return h.putPathSet(w, r, p, obj)
+		},
+		answer: pathSetAnswer,
+		refuse: h.refuseGate,
+	})
+}
+
+// putPathSet reads, checks and stores the path set of the request r.
+func (h *Handler) putPathSet(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.PathSet, error) {
 	ctx := r.Context()
 
 	scope, id, err := h.gateObjectKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.PathSet{}, err
 	}
 
 	var in pathSetBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.PathSet{}, decodeErr
 	}
 
 	if in.ID != "" {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
+		return gate.PathSet{}, errInvalidBody
 	}
 
 	want, sent, err := strictVersion(r)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.PathSet{}, err
 	}
 
 	set := gate.PathSet{Scope: scope, ID: id, Version: 0, Globs: in.Globs}
@@ -145,33 +152,35 @@ func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identit
 			err = errPathSetVersionRequired
 		}
 
-		h.writeError(ctx, w, want.failure(err))
-
-		return
+		return gate.PathSet{}, want.failure(err)
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, pathSetOf(stored))
+	return stored, nil
 }
 
 // removePathSet serves DELETE {scope}/path-sets/{id}. It answers 204. It needs
 // the version that it deletes. The query parameter reason holds the reason that
 // the delete of a path set of a final gate needs.
-func (h *Handler) removePathSet(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+func (h *Handler) removePathSet(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deletePathSet(r, p, obj) }, h.refuseGate)
+}
+
+// deletePathSet deletes the path set of the request r.
+func (h *Handler) deletePathSet(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) error {
 	ctx := r.Context()
 
 	scope, id, err := h.gateObjectKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	version, sent, err := ifMatch(r)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	if !sent {
@@ -180,19 +189,11 @@ func (h *Handler) removePathSet(w http.ResponseWriter, r *http.Request, p identi
 			err = errPathSetVersionRequired
 		}
 
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	ref := gate.ObjectRef{Scope: scope, ID: id, Version: version}
-	if err = h.gates.DeletePathSet(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p, obj)); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	return h.gates.DeletePathSet(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p, obj))
 }
 
 // strictVersion returns what a put expects of a stored object whose replace needs

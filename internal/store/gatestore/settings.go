@@ -140,7 +140,10 @@ func (s *Settings) PutApprovalDefault(
 		}
 		version, err = w.store(ctx, tx)
 
-		return nil, err
+		stored := d
+		stored.Version = version
+
+		return stored, err
 	})
 	if err != nil {
 		return 0, err
@@ -173,7 +176,7 @@ func (s *Settings) DeleteApprovalDefault(
 	}
 
 	return s.run.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
-		return nil, removeSetting(ctx, tx, scope, KindApprovalDefault, prev)
+		return scope, removeSetting(ctx, tx, scope, KindApprovalDefault, prev)
 	})
 }
 
@@ -249,7 +252,10 @@ func (s *Settings) PutCarryOver(
 
 		version, err = putCarryOver(ctx, tx, c, prev)
 
-		return nil, err
+		stored := c
+		stored.Version = version
+
+		return stored, err
 	})
 	if err != nil {
 		return 0, err

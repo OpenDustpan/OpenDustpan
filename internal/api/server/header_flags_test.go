@@ -311,7 +311,11 @@ func installPackScenario(t *testing.T) headertest.Probe {
 	return headertest.Probe{
 		ETag: "",
 		Send: func(headers map[string]string) headertest.Answer {
-			rec := serveGate(t, h, gateCall{http.MethodPost, gateBase + packInstall, "", headers["If-Match"]})
+			rec := serveGate(
+				t,
+				keyedGate{h: h, key: headers["Idempotency-Key"]},
+				gateCall{http.MethodPost, gateBase + packInstall, "", headers["If-Match"]},
+			)
 
 			return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 		},
