@@ -91,7 +91,7 @@ func (s plainSetup) signIn(t *testing.T, opts oauth.Options) plainResult {
 func TestPlainSignIn(t *testing.T) {
 	t.Parallel()
 
-	s := newPlainSetup(t, noFaults(), oauth.Claims{Subject: "", Name: "", Username: "", Email: ""})
+	s := newPlainSetup(t, noFaults(), oauth.Claims{Name: "", Username: "", Email: ""})
 
 	got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: true})
 	if got.err != nil {
@@ -128,15 +128,14 @@ func checkPlainQuery(t *testing.T, q url.Values) {
 	}
 }
 
-// TestPlainClaimMapping proves that the mapping names the claims, and that
-// a subject that is a whole number, as GitHub sends its user IDs, is read
-// in base 10.
+// TestPlainClaimMapping proves that the mapping names the display claims, and
+// that a sub claim that is a whole number is read in base 10.
 func TestPlainClaimMapping(t *testing.T) {
 	t.Parallel()
 
-	body := `{"id":12345678901,"login":"octocat","name":"Mona Octocat","email":null}`
+	body := `{"sub":12345678901,"login":"octocat","name":"Mona Octocat","email":null}`
 	s := newPlainSetup(t, fault(func(f *oauthtest.Faults) { f.UserinfoBody = body }),
-		oauth.Claims{Subject: "id", Name: "name", Username: "login", Email: "email"})
+		oauth.Claims{Name: "name", Username: "login", Email: "email"})
 
 	got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
 	if got.err != nil {
@@ -211,7 +210,7 @@ func TestPlainRefusesAnswers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newPlainSetup(t, fault(tc.set), oauth.Claims{Subject: "", Name: "", Username: "", Email: ""})
+			s := newPlainSetup(t, fault(tc.set), oauth.Claims{Name: "", Username: "", Email: ""})
 
 			got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
 			if !errors.Is(got.err, tc.want) {
@@ -229,7 +228,7 @@ func TestPlainRefusesAnswers(t *testing.T) {
 func TestPlainNeedsTheVerifier(t *testing.T) {
 	t.Parallel()
 
-	s := newPlainSetup(t, noFaults(), oauth.Claims{Subject: "", Name: "", Username: "", Email: ""})
+	s := newPlainSetup(t, noFaults(), oauth.Claims{Name: "", Username: "", Email: ""})
 
 	authURL, pending, err := s.client.Begin(t.Context(), oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
 	if err != nil {
@@ -255,7 +254,7 @@ func TestNewPlainRefusesConfig(t *testing.T) {
 			HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, AuthorizationURL: "https://idp.example/authorize",
 			TokenURL: "https://idp.example/token", UserinfoURL: "https://idp.example/userinfo", ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: nil,
-			Claims: oauth.Claims{Subject: "", Name: "", Username: "", Email: ""},
+			Claims: oauth.Claims{Name: "", Username: "", Email: ""},
 		}
 	}
 
@@ -294,8 +293,8 @@ func TestNewPlainRefusesConfig(t *testing.T) {
 func TestClaimsWithDefaults(t *testing.T) {
 	t.Parallel()
 
-	got := oauth.Claims{Subject: "id", Name: "", Username: "login", Email: ""}.WithDefaults()
-	want := oauth.Claims{Subject: "id", Name: "name", Username: "login", Email: "email"}
+	got := oauth.Claims{Name: "", Username: "login", Email: ""}.WithDefaults()
+	want := oauth.Claims{Name: "name", Username: "login", Email: "email"}
 
 	if got != want {
 		t.Fatalf("WithDefaults = %+v, want %+v", got, want)
@@ -327,7 +326,7 @@ func TestPlainRefusesRedirects(t *testing.T) {
 			// The provider serves HTTP, as the other host does, so the rule
 			// against a redirect from HTTPS to HTTP does not apply: only the
 			// rule against every redirect refuses it.
-			s := newPlainSetupTLS(t, fault(set), oauth.Claims{Subject: "", Name: "", Username: "", Email: ""}, false)
+			s := newPlainSetupTLS(t, fault(set), oauth.Claims{Name: "", Username: "", Email: ""}, false)
 
 			got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
 			if !errors.Is(got.err, oauth.ErrProvider) || got.id.Subject != "" {
@@ -350,7 +349,7 @@ func TestPlainRefusesLargeUserinfo(t *testing.T) {
 
 	body := `{"sub":"alice","pad":"` + strings.Repeat("a", 1<<20) + `"}`
 	s := newPlainSetup(t, fault(func(f *oauthtest.Faults) { f.UserinfoBody = body }),
-		oauth.Claims{Subject: "", Name: "", Username: "", Email: ""})
+		oauth.Claims{Name: "", Username: "", Email: ""})
 
 	got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
 	if !errors.Is(got.err, oauth.ErrUserInfo) || !strings.Contains(got.err.Error(), "1 MiB") {
@@ -365,11 +364,68 @@ func TestPlainKeepsLargeSubjects(t *testing.T) {
 
 	for _, subject := range []string{"9007199254740993", "18446744073709551615"} {
 		s := newPlainSetup(t, fault(func(f *oauthtest.Faults) { f.UserinfoBody = `{"sub":` + subject + `}` }),
-			oauth.Claims{Subject: "", Name: "", Username: "", Email: ""})
+			oauth.Claims{Name: "", Username: "", Email: ""})
 
 		got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
 		if got.err != nil || got.id.Subject != subject {
 			t.Fatalf("subject %s = %q, %v; want every digit", subject, got.id.Subject, got.err)
 		}
+	}
+}
+
+// TestPlainSubjectIsSubOnly proves that the subject of a person is the sub
+// claim of the user-info answer only. The test gives the client hostile
+// answers directly: each one names the person with other claims and has no
+// usable sub claim. No mapping of the display claims makes one of them the
+// subject.
+func TestPlainSubjectIsSubOnly(t *testing.T) {
+	t.Parallel()
+
+	const others = `"id":12345678901,"name":"Mona Octocat","preferred_username":"octocat","email":"mona@example.com"`
+
+	for name, body := range map[string]string{
+		"no sub":           `{` + others + `}`,
+		"null sub":         `{"sub":null,` + others + `}`,
+		"empty sub":        `{"sub":"",` + others + `}`,
+		"sub in a list":    `{"sub":["alice"],` + others + `}`,
+		"sub as an object": `{"sub":{"id":"alice"},` + others + `}`,
+		"upper-case SUB":   `{"SUB":"alice",` + others + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkSubjectMissing(t, body, oauth.Claims{Name: "", Username: "", Email: ""})
+			checkSubjectMissing(t, body, oauth.Claims{Name: "id", Username: "id", Email: "id"})
+		})
+	}
+
+	t.Run("sub wins over the display claims", func(t *testing.T) {
+		t.Parallel()
+
+		body := `{"sub":"248289761001",` + others + `}`
+		s := newPlainSetup(t, fault(func(f *oauthtest.Faults) { f.UserinfoBody = body }),
+			oauth.Claims{Name: "email", Username: "id", Email: "name"})
+
+		got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
+		if got.err != nil || got.id.Subject != "248289761001" || got.id.Name != "mona@example.com" {
+			t.Fatalf("finish = %+v, %v; want the subject of sub and the mapped display name", got.id, got.err)
+		}
+	})
+}
+
+// checkSubjectMissing fails unless a sign-in with the user-info answer body
+// and the display claims gives ErrSubjectMissing and no identity.
+func checkSubjectMissing(t *testing.T, body string, claims oauth.Claims) {
+	t.Helper()
+
+	s := newPlainSetup(t, fault(func(f *oauthtest.Faults) { f.UserinfoBody = body }), claims)
+
+	got := s.signIn(t, oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
+	if !errors.Is(got.err, oauth.ErrSubjectMissing) || !errors.Is(got.err, oauth.ErrUserInfo) {
+		t.Fatalf("finish = %v, want ErrSubjectMissing, which wraps ErrUserInfo", got.err)
+	}
+
+	if got.id.Subject != "" || got.id.Name != "" || got.id.Email != "" {
+		t.Fatalf("a refused answer gave the identity %+v", got.id)
 	}
 }
