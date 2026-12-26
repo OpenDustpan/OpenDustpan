@@ -242,7 +242,7 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -372,7 +372,7 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -448,7 +448,7 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
