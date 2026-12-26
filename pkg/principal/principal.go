@@ -677,16 +677,6 @@ func (p Principal) Validate() error {
 	return p.validateFields()
 }
 
-// validateChosenSubject checks the subject of a principal that a caller names.
-// The server sets the subject of an agent and of a built-in principal.
-func (p Principal) validateChosenSubject() error {
-	if p.Kind == KindAgent || p.Source == SourceBuiltin {
-		return nil
-	}
-
-	return ValidateSubject(p.Subject)
-}
-
 // ValidateLocalPerson is Validate for the person of a local user: it
 // accepts only the subject LocalSubjectPrefix and the ID of the record, in
 // lowercase, for a person.
@@ -704,6 +694,16 @@ func (p Principal) ValidateLocalPerson(userID string) error {
 	}
 
 	return p.validateFields()
+}
+
+// validateChosenSubject checks the subject of a principal that a caller names.
+// The server sets the subject of an agent and of a built-in principal.
+func (p Principal) validateChosenSubject() error {
+	if p.Kind == KindAgent || p.Source == SourceBuiltin {
+		return nil
+	}
+
+	return ValidateSubject(p.Subject)
 }
 
 // validateStored is Validate for a record that the store holds already. It
