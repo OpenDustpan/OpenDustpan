@@ -124,7 +124,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 382 extends ADR 250 decision 3. ADR 396 extends ADR 250 decision 5. Current rule: ADR 250, with ADR 382, 396.
 - Quote: "Every denial and every use of a privilege goes to the audit log."
 - Quote: "A new domain refusal that a caller can repeat records its audit entry through the shared denial limiter."
-- Effect: A refused fire by hand goes through the limiter. An automatic refusal has one entry for each delivery: no caller repeats it, a delivery ends one time, and the entry names the trigger and the version, or says that it could not read them. A try with no valid receipt goes through the limiter, because a fault can repeat it. The limiter would join the entries of the followers that share a run-as principal.
+- Effect: A refused fire by hand goes through the limiter. An automatic refusal has one entry for each delivery: no caller repeats it, a delivery ends one time, and the entry names the trigger and the version, or says that it could not read them. A try with no valid receipt goes through the limiter, because a fault can repeat it. A follower that a publication skips has no delivery. A person who writes state can repeat that skip, so its entry goes through the limiter too, and the count stays in the database. The limiter would join the entries of the followers that share a run-as principal.
 - Conflict: none.
 
 **ADR 407: A feature that needs the server to act needs a runner** (owner).
