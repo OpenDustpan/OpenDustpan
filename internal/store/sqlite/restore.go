@@ -122,7 +122,10 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 		return backup.ErrCorrupt
 	}
 
-	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{
+		restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil,
+		prepare: nil, before: nil, after: nil,
+	}
 	if _, err := s.swapStaged(ctx, plan); err != nil {
 		return err
 	}
@@ -142,8 +145,11 @@ type swapPlan struct {
 	// keepSettings lists the keys of the installation settings whose live rows
 	// replace the staged rows, with or without keepAccess.
 	keepSettings []string
-	// before runs under the store write lock, before the first change to
-	// the staged file: the check of the step fence on the live database.
+	// prepare runs before the store write lock, on the work copy at work: the
+	// first pass of the copy of the durable control tables.
+	prepare func(ctx context.Context, work string) error
+	// before runs under the store write lock, before the first change that
+	// needs the lock: the check of the step fence on the live database.
 	before func(ctx context.Context) error
 	// after runs in the fence transaction of the staged file, after the copy
 	// of the control tables: the record of the step in the staged file, so
@@ -179,6 +185,28 @@ func (s *Store) checkSwapLocked(ctx context.Context, staged string) error {
 // that keeps the access tables, and the count of the update leases that the
 // fence expired.
 func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAccessResult, error) {
+	// Each attempt changes its own copy of the staged file. The fence commits
+	// to the file that it changes, so a retry after a failed rename must start
+	// from the staged file as the backup made it. A second run of the fence on
+	// the same file would write its audit entries again, and a retry can decide
+	// another way than the failed attempt.
+	//
+	// The copy comes before the write lock: its time grows with the size of
+	// the database, and the lock would hold each write for that time.
+	work, err := s.workCopy(ctx, plan.staged)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+
+	// After a successful rename the name is free and the call removes nothing.
+	defer removeSnapshot(work)
+
+	if plan.prepare != nil {
+		if prepareErr := plan.prepare(ctx, work); prepareErr != nil {
+			return backup.KeepAccessResult{}, prepareErr
+		}
+	}
+
 	// The audit chain record is bookkeeping of this installation: the
 	// staged file takes the value of the live database. The control tables
 	// stay across the swap with the live rows, so the running restore row
@@ -193,8 +221,8 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	keep.keepAccess = plan.keepAccess
 
 	// Hold the write lock from the fence through the swap, so a durable
-	// claim, a control write or a revoke cannot land between the copy and
-	// the rename. Lock order is stagingMu before mu.
+	// claim, a control write or a revoke cannot land between the copy of the
+	// control tables and the rename. Lock order is stagingMu before mu.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -204,37 +232,16 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		}
 	}
 
-	if checkErr := s.checkSwapLocked(ctx, plan.staged); checkErr != nil {
+	// The checks read the file that the rename makes live.
+	if checkErr := s.checkSwapLocked(ctx, work); checkErr != nil {
 		return backup.KeepAccessResult{}, checkErr
 	}
 
-	// A swap that keeps live rows works on a copy of the staged file, made
-	// for this attempt alone. The keeps commit to the file that they change, so
-	// a retry that decides another way must start from the staged file as the
-	// backup made it, not from the keeps of the failed attempt.
-	work, err := s.keepOnWorkCopy(ctx, plan)
-	if work != plan.staged {
-		// After a successful rename the name is free and the call removes nothing.
-		defer removeSnapshot(work)
+	if keepErr := s.keepOnWorkCopy(ctx, work, plan); keepErr != nil {
+		return backup.KeepAccessResult{}, keepErr
 	}
 
-	if err != nil {
-		return backup.KeepAccessResult{}, err
-	}
-
-	var after func(context.Context, *sql.Tx, int64) error
-
-	if plan.after != nil {
-		after = func(ctx context.Context, tx *sql.Tx, expired int64) error {
-			return plan.after(
-				ctx,
-				tx,
-				backup.KeepAccessResult{ExpiredUpdateLeases: expired},
-			)
-		}
-	}
-
-	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, after)
+	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, s.lastInFence(plan))
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
@@ -245,12 +252,28 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 
 	s.dropSwappedGuard(ctx, work)
 
-	if work != plan.staged {
-		// The copy is live now. The staged file has no more use.
-		removeSnapshot(plan.staged)
-	}
+	// The copy is live now. The staged file has no more use.
+	removeSnapshot(plan.staged)
 
 	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
+}
+
+// lastInFence returns the last function of the fence transaction of plan: the
+// record of plan.after, then the hook of the test.
+func (s *Store) lastInFence(plan swapPlan) func(ctx context.Context, tx *sql.Tx, expired int64) error {
+	return func(ctx context.Context, tx *sql.Tx, expired int64) error {
+		if plan.after != nil {
+			if err := plan.after(ctx, tx, backup.KeepAccessResult{ExpiredUpdateLeases: expired}); err != nil {
+				return err
+			}
+		}
+
+		if s.swapBeforeCommitHook != nil {
+			return s.swapBeforeCommitHook(ctx)
+		}
+
+		return nil
+	}
 }
 
 // dropSwappedGuard removes the guard file of the staged file work after the
@@ -264,38 +287,25 @@ func (s *Store) dropSwappedGuard(ctx context.Context, work string) {
 	}
 }
 
-// keepOnWorkCopy makes the file that one swap attempt changes, keeps the live
-// rows of plan in it, and runs the hook of the test. It returns the path of
-// the file, which the caller removes when it is not plan.staged.
-func (s *Store) keepOnWorkCopy(ctx context.Context, plan swapPlan) (string, error) {
-	work, err := s.workCopy(ctx, plan)
-	if err != nil {
-		return plan.staged, err
-	}
-
+// keepOnWorkCopy keeps the live rows of plan in the work copy at work, and
+// runs the hook of the test.
+func (s *Store) keepOnWorkCopy(ctx context.Context, work string, plan swapPlan) error {
 	if err := s.keepLive(ctx, work, plan); err != nil {
-		return work, err
+		return err
 	}
 
 	if s.swapAfterKeepHook != nil {
-		if hookErr := s.swapAfterKeepHook(ctx); hookErr != nil {
-			return work, hookErr
-		}
+		return s.swapAfterKeepHook(ctx)
 	}
 
-	return work, nil
+	return nil
 }
 
-// workCopy returns the path of the file that one swap attempt changes. A plan
-// that keeps no live row changes no data of the staged file before the fence,
-// so it uses the staged file itself. A plan that keeps rows gets a new copy of
-// the staged file, made with VACUUM INTO, that the caller removes.
-func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
-	if !plan.keepAccess && len(plan.keepSettings) == 0 {
-		return plan.staged, nil
-	}
-
-	conn, err := openStagedAccess(ctx, plan.staged)
+// workCopy makes a new copy of the staged file at staged with VACUUM INTO and
+// returns its path: the file that one swap attempt changes. The caller removes
+// it. The staged file does not change.
+func (s *Store) workCopy(ctx context.Context, staged string) (string, error) {
+	conn, err := openStagedAccess(ctx, staged)
 	if err != nil {
 		return "", err
 	}
@@ -306,7 +316,7 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 		}
 	}()
 
-	work, err := workCopyPath(plan.staged)
+	work, err := workCopyPath(staged)
 	if err != nil {
 		return "", err
 	}
@@ -322,7 +332,7 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 	// modeof gives the copy the mode of the staged file while SQLite writes
 	// it. checkWorkCopy sets the mode again after the copy, and it does not
 	// rely on this parameter.
-	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, plan.staged)); execErr != nil {
+	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, staged)); execErr != nil {
 		removeSnapshot(work)
 
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
@@ -589,10 +599,8 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if after != nil {
-		if err := after(ctx, tx, expired); err != nil {
-			return 0, errors.Join(err, tx.Rollback())
-		}
+	if err := after(ctx, tx, expired); err != nil {
+		return 0, errors.Join(err, tx.Rollback())
 	}
 
 	if err := tx.Commit(); err != nil {

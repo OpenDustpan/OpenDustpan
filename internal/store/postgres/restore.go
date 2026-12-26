@@ -271,8 +271,19 @@ func (s *Store) swapLockedTx(
 		return err
 	}
 
+	return s.endSwapTx(ctx, tx, plan, *kept)
+}
+
+// endSwapTx runs the last step of plan and the hook before the commit in tx.
+func (s *Store) endSwapTx(ctx context.Context, tx pgx.Tx, plan swapPlan, kept backup.KeepAccessResult) error {
 	if plan.after != nil {
-		return plan.after(tx, *kept)
+		if err := plan.after(tx, kept); err != nil {
+			return err
+		}
+	}
+
+	if s.swapBeforeCommitHook != nil {
+		return s.swapBeforeCommitHook(ctx)
 	}
 
 	return nil

@@ -521,6 +521,13 @@ DROP SCHEMA "restore_prev_<id>" CASCADE;
 This command deletes the data from before the restore. Make sure that you do not
 need it, and that the restore ended.
 
+On SQLite, the swap step first makes a copy of the staged database file, next
+to the live database file, and swaps in the copy. When the swap step fails or
+stops, a worker runs it again from the staged file, which did not change. Thus
+the disk needs free space for two more files of the size of the restored
+database: the staged file and its copy. The copy does not block a write. In one
+run, the copy of a file of 491 MiB took 0.8 s to 1.4 s.
+
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end
 can leave them: the next restore drops them. A restore that you cancel counts

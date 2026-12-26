@@ -5812,6 +5812,7 @@ func pkg/store/storetest.AddPortableRows(t *testing.T, files map[string][]byte, 
 func pkg/store/storetest.ApplyStagedAs(t *testing.T, s pkg/backup.Applier, kind pkg/store/storetest.RestoreKind)
 func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
 func pkg/store/storetest.BenchUnitLookup(b *testing.B, s pkg/store/storetest.Store)
+func pkg/store/storetest.CheckSwapRetryAfterFaults(t *testing.T, s pkg/store/storetest.SwapFaultStore, ports pkg/store/storetest.RunnerPorts, faults []pkg/store/storetest.SwapFault, keepAccess bool)
 func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/storetest.StagedAreaStore, settings pkg/setting.Store, install func(hook func(context.Context) error), tc pkg/store/storetest.SwapRetryCase)
 func pkg/store/storetest.DevAgentPrincipalRow(id string) map[string]any
 func pkg/store/storetest.DevAgentRecordRow(principalID string, creatorID string) map[string]any
@@ -8235,6 +8236,8 @@ type pkg/store/storetest.StoredBlobBackupInput struct{Key pkg/secret.Wrapper; Ta
 type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
 type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error}
 type pkg/store/storetest.SupersededMarkAger interface{AgeSupersededMarks(ctx context.Context, stackID pkg/stack.ID, at time.Time) error}
+type pkg/store/storetest.SwapFault struct{Name string; Install func(hook func(context.Context) error)}
+type pkg/store/storetest.SwapFaultStore interface{pkg/store/storetest.RestoreStore; pkg/store/storetest.StagedAreaStore; pkg/store/storetest.ClaimTouchStore}
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore
 type pkg/store/storetest.SweepPrincipalStore interface{DurableOperationsPort() pkg/durable.Store; pkg/audit.ServerStore; pkg/audit.EntryReader; internal/authgate.NameLockCounter}
