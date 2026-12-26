@@ -479,7 +479,7 @@ func TestProduceErrorHoldsNoTextOfThePlan(t *testing.T) {
 		var f gate.Facts
 
 		err = p.Produce(t.Context(), changeOf(unit), 0, &f)
-		if !errors.Is(err, planfacts.ErrUnknown) || !errors.Is(err, refusal) ||
+		if err == nil || !errors.Is(err, planfacts.ErrUnknown) || !errors.Is(err, refusal) ||
 			strings.Contains(err.Error(), "made-up-password") {
 			t.Fatalf("Produce() = %v, want %v with no text of the plan", err, refusal)
 		}
