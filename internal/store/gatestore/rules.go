@@ -147,7 +147,17 @@ func checkPut(ctx context.Context, tx Tx, obj any, previous *gate.Gate, reason s
 			scope: v.Scope, ref: Ref{Kind: RefApprovalRule, ID: string(v.ID)}, widerErr: gate.ErrFinal, reason: reason,
 		})
 	case gate.OwnershipRule:
-		return requireReads(ctx, tx, v.Scope, v.Reads)
+		if err := requireReads(ctx, tx, v.Scope, v.Reads); err != nil {
+			return err
+		}
+
+		// One ID gives one requirement, so two scopes of a chain cannot hold it.
+		return checkPutShadowing(ctx, tx, shadow{
+			scope:    v.Scope,
+			ref:      Ref{Kind: KindOwnershipRule, ID: string(v.ID)},
+			widerErr: gate.ErrInvalid,
+			reason:   reason,
+		})
 	case gate.PathSet:
 		return checkPutShadowing(ctx, tx, shadow{
 			scope: v.Scope, ref: Ref{Kind: RefPathSet, ID: string(v.ID)}, widerErr: gate.ErrInvalid, reason: reason,
@@ -401,9 +411,10 @@ func ParseScope(key string) (gate.Scope, error) {
 // A unit that joins a collection falls under its final gates, so it must not
 // shadow one. That error wraps gate.ErrFinal too. An approval rule and a path
 // set never shadow another one: a gate names them by ID only, so two with one
-// ID in a chain do not say which one holds.
+// ID in a chain do not say which one holds. An ownership rule never shadows
+// another one either: Put refuses the ID of a rule of a wider scope.
 func CheckJoin(ctx context.Context, tx Tx, unit, coll gate.Scope) error {
-	for _, kind := range []string{KindApprovalRule, KindPathSet} {
+	for _, kind := range []string{KindApprovalRule, KindOwnershipRule, KindPathSet} {
 		held, err := sharedIDs(ctx, tx, kind, unit, coll)
 		if err != nil {
 			return err
