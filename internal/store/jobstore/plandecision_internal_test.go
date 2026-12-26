@@ -15,12 +15,14 @@ import (
 func TestClaimRefusesAnUndecidedApply(t *testing.T) {
 	t.Parallel()
 
+	at := time.Unix(1_790_000_000, 0).UTC()
+
 	var plan job.PlanRef
 
 	plan.ID, plan.StateVersion = "pln-1", "7"
 
 	decision := func(result gate.Result, plan job.PlanBinding) *job.PlanDecision {
-		return &job.PlanDecision{Record: gate.NewRecordID(), Result: result, Plan: plan, At: time.Now()}
+		return &job.PlanDecision{Record: gate.NewRecordID(), Result: result, Plan: plan, At: at}
 	}
 
 	other := plan.Binding()
@@ -49,7 +51,7 @@ func TestClaimRefusesAnUndecidedApply(t *testing.T) {
 			j.Phases[1].Kind, j.Phases[1].Decision = job.PhaseApply, tc.decision
 			c.Executor = "runner-1"
 
-			err := claim(t.Context(), nil, &j, &c, time.Now())
+			err := claim(t.Context(), nil, &j, &c, at)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("claim = %v, want %v", err, tc.want)
 			}
