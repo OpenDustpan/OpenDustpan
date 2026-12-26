@@ -16,6 +16,16 @@ type jobLease struct {
 	id    stack.UpdateID
 }
 
+// newJobUpdateFixture is newUpdateFixture with a service that can read each job.
+func newJobUpdateFixture(t *testing.T) updateFixture {
+	t.Helper()
+
+	return newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
+		manual: nil, jobs: anyJob{}, checker: nil, limit: 0, cutoff: 0, replayer: nil,
+		guard: nil, placer: nil, placement: nil,
+	})
+}
+
 // startByJob creates an update as creator and starts it as job-1.
 func startByJob(t *testing.T, f updateFixture, creator string, version int64) jobLease {
 	t.Helper()
@@ -111,7 +121,7 @@ func TestLateLeaseRequestLeavesARecord(t *testing.T) {
 		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newUpdateFixture(t, allowAll())
+			f := newJobUpdateFixture(t)
 			l := sendLate(t, f, "alice", r)
 
 			denied := noCollectionDenials(f)
@@ -157,7 +167,7 @@ func TestLateLeaseRequestCountsALostRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newUpdateFixture(t, allowAll())
+			f := newJobUpdateFixture(t)
 			if tc.broken {
 				f.audit.breakStore()
 			}
@@ -176,7 +186,7 @@ func TestLateLeaseRequestCountsALostRecord(t *testing.T) {
 func TestStartWithoutLiveClaimLeavesARecord(t *testing.T) {
 	t.Parallel()
 
-	f := newUpdateFixture(t, allowAll())
+	f := newJobUpdateFixture(t)
 
 	u, err := f.updates.Create(
 		t.Context(), f.ref,

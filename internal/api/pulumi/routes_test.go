@@ -564,7 +564,14 @@ func newPlacingHandler(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       stores,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -1859,7 +1866,14 @@ func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, 
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: o.state, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       stores,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       o.state,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -1874,6 +1888,7 @@ func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, 
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            exportPanicsStore{UpdateStore: nil, EventStore: nil},
 		Tokens:             nil,
 		Checkpoints:        exportPanicsStore{UpdateStore: nil, EventStore: nil},
@@ -2338,6 +2353,7 @@ func newUnusedUpdates(t *testing.T, namespaces *namespace.Service) *stack.Update
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            stores,
 		Tokens:             nil,
 		Checkpoints:        stores,
@@ -2440,6 +2456,7 @@ func newEnforcingUpdates(t *testing.T, namespaces *namespace.Service) *stack.Upd
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            stores,
 		Tokens:             nil,
 		Checkpoints:        stores,

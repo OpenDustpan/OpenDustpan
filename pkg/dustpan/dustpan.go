@@ -2417,6 +2417,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,

@@ -136,6 +136,46 @@ func TestUnitOfJob(t *testing.T) {
 	}
 }
 
+// TestUnitOfJobReadsThePhase proves that the reader answers the phase of the
+// job on each read: a plan phase did not pass the apply decision, the apply
+// phase did, and a job with no phase did not.
+func TestUnitOfJobReadsThePhase(t *testing.T) {
+	t.Parallel()
+
+	var plan, apply job.Phase
+
+	plan.Kind, apply.Kind = job.PhasePlan, job.PhaseApply
+
+	for _, tc := range []struct {
+		name    string
+		phases  []job.Phase
+		current int
+		want    bool
+	}{
+		{"the plan phase", []job.Phase{plan, apply}, 0, false},
+		{"the apply phase", []job.Phase{plan, apply}, 1, true},
+		{"no phase", nil, 0, false},
+		{"a phase out of range", []job.Phase{plan, apply}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := worldJob("job-1", worldUnit(t, "acme", "unt-1"), job.StateRunning)
+			j.Phases, j.Current = tc.phases, tc.current
+
+			units, err := jobunits.New(&fakeJobs{Store: nil, jobs: map[job.ID]job.Job{j.ID: j}, err: nil})
+			if err != nil {
+				t.Fatalf("unit reader: %v", err)
+			}
+
+			got, err := units.UnitOfJob(t.Context(), string(j.ID))
+			if err != nil || got.PassedApply() != tc.want {
+				t.Fatalf("UnitOfJob = passed apply %t, %v, want %t", got.PassedApply(), err, tc.want)
+			}
+		})
+	}
+}
+
 // checkUnitCase proves one case of the table of the reader.
 func checkUnitCase(t *testing.T, tc unitCase) {
 	t.Helper()

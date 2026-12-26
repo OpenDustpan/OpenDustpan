@@ -3,6 +3,8 @@ package identity_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -74,7 +76,7 @@ func (a *allowingAuthorizer) ListObjects(
 func unitOfJob(t *testing.T, obj identity.Object) identity.JobUnit {
 	t.Helper()
 
-	unit, err := identity.NewJobUnit(obj)
+	unit, err := identity.NewJobUnit(obj, true)
 	if err != nil {
 		t.Fatalf("unit of a job: %v", err)
 	}
@@ -293,6 +295,161 @@ func TestJobTokenRuleOtherUnitError(t *testing.T) {
 
 	if len(next.seen) != 0 {
 		t.Errorf("the next authorizer was asked %d times, want 0", len(next.seen))
+	}
+}
+
+// planActionsWanted are the actions of a token of a plan phase, written by hand
+// so that a change of the list of the rule fails the test.
+func planActionsWanted() []identity.Action {
+	return []identity.Action{
+		"unit:read", "unit:read-outputs", "unit:read-secrets", "unit:decrypt",
+		"unit:write", "unit:claim-register", "job:read", "job:read-logs", "job:read-plans",
+	}
+}
+
+// applyOnlyActionsWanted are the actions that a token gets only after the apply
+// decision.
+func applyOnlyActionsWanted() []identity.Action {
+	return []identity.Action{"unit:encrypt"}
+}
+
+// refusedActionsWanted are the actions that a job token never gets on its unit.
+// Add a new action here to leave it out on purpose, or to a list of the rule.
+func refusedActionsWanted() []identity.Action {
+	return []identity.Action{
+		"agent:start-run", "agent:use", "blueprint:publish", "blueprint:read", "blueprint:retire",
+		"blueprint:set-context",
+		"caller:manage-agent-opt-ins", "caller:manage-git-host-links", "caller:manage-preferences",
+		"caller:manage-sign-in", "caller:read", "caller:redeem-first-administrator", "changeorder:author",
+		"changeorder:read", "collection:create", "collection:create-unit", "collection:delete",
+		"collection:manage-access", "collection:read", "collection:read-access", "collection:set-context",
+		"collection:update", "installation:manage-gates", "installation:read-gates", "installation:store-check",
+		"job:approve", "job:cancel", "job:clean-up", "job:reconcile", "namespace:admin", "namespace:break-freeze",
+		"namespace:manage-access", "namespace:manage-agent", "namespace:manage-agent-runs",
+		"namespace:manage-freezes", "namespace:manage-gates", "namespace:manage-git-host-connections",
+		"namespace:manage-ip-allowlist", "namespace:manage-issuer", "namespace:manage-notifications",
+		"namespace:manage-placement-rules", "namespace:manage-principal-tokens", "namespace:manage-principals",
+		"namespace:manage-proxy-rules", "namespace:manage-runners", "namespace:manage-settings",
+		"namespace:manage-sweeps", "namespace:manage-trust-rules", "namespace:read", "namespace:read-access",
+		"namespace:read-audit", "namespace:read-gates", "namespace:read-git-host-connections",
+		"namespace:read-placement-rules", "namespace:read-runners", "namespace:read-settings",
+		"namespace:read-unmanaged", "namespace:set-context", "namespace:set-overrides", "namespace:start-sweep",
+		"namespace:triage-unmanaged", "namespace:use-git-host-connection", "principal:manage-tokens",
+		"profile:manage", "profile:open", "profile:purge", "profile:read", "profile:write", "registry:manage",
+		"registry:manage-keys", "registry:publish", "registry:read", "role:read", "runner:claim", "runner:join",
+		"server:accept-agent-secret-access", "server:backup", "server:create-namespace",
+		"server:delete-instance", "server:disable-audit-chain", "server:expire-grants",
+		"server:expire-temporary-administrators", "server:link-namespaces", "server:maintenance",
+		"server:manage-access", "server:manage-agent", "server:manage-audit", "server:manage-git-host",
+		"server:manage-groups", "server:manage-principals", "server:manage-roles",
+		"server:manage-service-tokens", "server:manage-settings", "server:manage-sign-in",
+		"server:manage-token-policy", "server:manage-tokens", "server:observe",
+		"server:offer-first-administrator", "server:prune-name-locks", "server:read-access",
+		"server:read-audit", "server:read-first-administrator", "server:read-git-host", "server:read-instances",
+		"server:read-principals", "server:read-settings", "server:read-tokens", "server:restore",
+		"server:restore-access", "server:set-audit-chain", "server:sweep-agent-reveals",
+		"server:sweep-artifacts", "server:sweep-blobs", "server:sweep-checkpoints", "token:manage-own",
+		"unit:define-steps", "unit:delete-forced", "unit:lock", "unit:manage", "unit:manage-access",
+		"unit:manage-proxy-rules", "unit:manage-sharing", "unit:move", "unit:observe", "unit:purge",
+		"unit:read-access", "unit:redact", "unit:restore", "unit:run-apply", "unit:run-destroy",
+		"unit:run-plan", "unit:set-context", "unit:set-overrides", "unit:write-back", "unit:write-forced",
+		"unit:write-unlocked", "view:create", "view:delete", "view:read",
+	}
+}
+
+// TestEachActionIsDecidedForJobTokens reads the catalog of actions. It fails when
+// the project gets an action that no list above names, and when an action is on
+// two lists.
+func TestEachActionIsDecidedForJobTokens(t *testing.T) {
+	t.Parallel()
+
+	listed := slices.Concat(planActionsWanted(), applyOnlyActionsWanted(), refusedActionsWanted())
+	slices.Sort(listed)
+
+	catalog := identity.Actions()
+	slices.Sort(catalog)
+
+	for _, action := range catalog {
+		if !slices.Contains(listed, action) {
+			t.Errorf("no list decides %q for a job token: add it to a list of the rule or to the refused ones", action)
+		}
+	}
+
+	if !slices.Equal(listed, catalog) {
+		t.Errorf("the lists hold %d actions and the catalog holds %d, want each action once", len(listed), len(catalog))
+	}
+}
+
+// TestJobTokenRulePhases asks the rule for each action of the project on the unit
+// of the job, and for an action that does not exist, with a next authorizer that
+// allows everything. A token gets the listed actions of its phase only, in
+// Authorize and in ListObjects. It fails when the rule stops reading the phase
+// and when a list changes.
+func TestJobTokenRulePhases(t *testing.T) {
+	t.Parallel()
+
+	unit := jobUnitObject(t, "acme", "web/prod", "unt-1")
+
+	for passed, wanted := range map[bool][]identity.Action{
+		false: planActionsWanted(),
+		true:  slices.Concat(planActionsWanted(), applyOnlyActionsWanted()),
+	} {
+		for _, action := range append(identity.Actions(), "unit:not-an-action") {
+			t.Run(fmt.Sprintf("%s/passed apply %t", action, passed), func(t *testing.T) {
+				t.Parallel()
+
+				job, err := identity.NewJobUnit(unit, passed)
+				if err != nil {
+					t.Fatalf("unit of the job: %v", err)
+				}
+
+				next := &allowingAuthorizer{seen: nil, scope: unitScope(unit), err: nil}
+				rule := identity.JobTokenRule{
+					Next:    next,
+					Units:   &fakeJobUnits{units: map[string]identity.JobUnit{"job-1": job}, err: nil, reads: nil},
+					UnitIDs: nil,
+				}
+
+				if slices.Contains(wanted, action) {
+					checkActionAllowed(t, rule, action, unit)
+				} else {
+					checkActionRefused(t, rule, action, unit)
+				}
+			})
+		}
+	}
+}
+
+// checkActionAllowed fails t unless rule allows action on unit and lists unit
+// for it.
+func checkActionAllowed(t *testing.T, rule identity.JobTokenRule, action identity.Action, unit identity.Object) {
+	t.Helper()
+
+	if err := rule.Authorize(t.Context(), jobToken(), action, unit); err != nil {
+		t.Errorf("Authorize = %v, want allowed", err)
+	}
+
+	scope, err := rule.ListObjects(t.Context(), jobToken(), action)
+	if err != nil || len(scope.Units) != 1 {
+		t.Errorf("ListObjects = %d units, %v, want 1", len(scope.Units), err)
+	}
+}
+
+// checkActionRefused fails t unless rule refuses action on unit for the phase of
+// the job and lists no unit for it.
+func checkActionRefused(t *testing.T, rule identity.JobTokenRule, action identity.Action, unit identity.Object) {
+	t.Helper()
+
+	err := rule.Authorize(t.Context(), jobToken(), action, unit)
+
+	var denied *identity.DeniedError
+	if !errors.Is(err, identity.ErrJobTokenPhase) || !errors.Is(err, identity.ErrDenied) || !errors.As(err, &denied) {
+		t.Errorf("Authorize = %v, want ErrJobTokenPhase with the denial", err)
+	}
+
+	scope, err := rule.ListObjects(t.Context(), jobToken(), action)
+	if err != nil || len(scope.Units) != 0 {
+		t.Errorf("ListObjects = %d units, %v, want 0", len(scope.Units), err)
 	}
 }
 
