@@ -297,7 +297,8 @@ The answer holds no detail of the failed check. Read the error text in
 
 - Restore another backup, for example the backup that the server took before
   the restore. When the data of that restore passes its checks, the server
-  leaves maintenance mode.
+  leaves maintenance mode. If an operator entered the mode before the failed
+  restore, the mode stays: end it with a leave that names no restore.
 - Check the data, then leave maintenance mode. Name the restore whose data you
   checked:
 
@@ -317,7 +318,9 @@ A leave that names a restore when none keeps the mode answers 409 with the
 code `maintenance.no-unchecked-restore`. Each of these refusals changes nothing
 and writes a denied audit entry. When the installation is already in normal
 operation, a leave answers 200 and changes nothing. A leave that names a restore
-needs a server with a backup target (`--backup-target`).
+needs a server with a backup target (`--backup-target`). A server with no target
+answers 503, and its `GET /api/dustpan/v1/maintenance` names no restore. Restart
+it with `--backup-target`, then send the leave again.
 
 While the server checks the live data, the restore still runs. In this time each
 leave answers 409 with the code `maintenance.restore-unchecked`, also a leave
@@ -615,8 +618,9 @@ curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
 Each cancel of a known restore writes an audit entry. A canceled restore
 leaves the live data unchanged. The server leaves the maintenance mode that
 it entered, unless an earlier restore left live data that did not pass its
-checks. In all other cases the state of the installation is `normal` when the restore
-is `failed`. The audit log of a restore that stopped before the swap holds an
+checks, or a change of the audit chain waits. A maintenance mode that an operator
+entered before the restore stays too. In all other cases the state of the
+installation is `normal` when the restore is `failed`. The audit log of a restore that stopped before the swap holds an
 entry with the outcome `failure` and the text `canceled before the swap` (or
 `failed before the swap`, or `stopped before the swap` for a restore that
 ended with no end write). The text says that the live state, history and
@@ -910,6 +914,8 @@ A binary version is `MAJOR.MINOR.PATCH`, with or without a `v`. A version that `
 A recorded minimum is always `vMAJOR.MINOR.PATCH`. Older binaries refuse a minimum in any other form, so this form does not change. When such a build starts on a schema with a minimum, it logs the warning `dev build ignores the minimum binary version of the database schema`. The upgrade check prints a warning when the command or the server is such a build.
 
 For several nodes, start one new node first. The first new node migrates the database. An older node that still runs does not stop. Its next start fails only when the new schema raised the minimum above its version. Then start the other new nodes.
+
+Do not start a restore while nodes of two versions run. Wait until each node runs the new version. A node of an older version can end the restore of a newer node. It can then leave maintenance mode, also when nobody checked the restored data.
 
 The project supports no downgrade. There are no down migrations. To go back, restore the backup made before the upgrade through the API. Then start the older binary. When the older binary is below the minimum binary version of the schema, it refuses to start. The error names the binary version and the minimum.
 
