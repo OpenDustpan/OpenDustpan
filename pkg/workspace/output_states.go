@@ -110,7 +110,8 @@ func (s *OutputStates) Outputs(
 
 	for _, name := range slices.Sorted(maps.Keys(stored)) {
 		entry := stored[name]
-		output := outputshare.Output{Name: name, Secret: entry.Sensitive, Value: nil}
+		// OpenTofu marks whole outputs only, so no plain output holds a secret.
+		output := outputshare.Output{Name: name, Secret: entry.Sensitive, Value: nil, HoldsSecret: false}
 
 		if !entry.Sensitive {
 			output.Value = entry.Value

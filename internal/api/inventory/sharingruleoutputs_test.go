@@ -96,8 +96,8 @@ func producerReader(t *testing.T, fail error) (*outputsharesvc.Reader, *outputsS
 		fail:  fail,
 		reads: 0,
 		stored: []outputshare.Output{
-			{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`)},
-			{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`)},
+			{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`), HoldsSecret: false},
+			{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`), HoldsSecret: false},
 		},
 	}
 

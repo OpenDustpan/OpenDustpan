@@ -2,6 +2,8 @@ package stack_test
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -84,6 +86,69 @@ func wantNoCiphertext(t *testing.T, outputs []outputshare.Output) {
 		if strings.Contains(string(output.Value), "c2VjcmV0") || strings.Contains(string(output.Value), "ciphertext") {
 			t.Errorf("output %q holds ciphertext: %s", output.Name, output.Value)
 		}
+	}
+}
+
+// rootMarkCase is one value of a root output and the marks that it must have.
+type rootMarkCase struct {
+	name, output  string
+	secret, holds bool
+}
+
+// TestRootOutputsHoldsSecret proves where the mark HoldsSecret comes from: the place
+// of a secret in the deployment, and never the shape of a plain value.
+func TestRootOutputsHoldsSecret(t *testing.T) {
+	t.Parallel()
+
+	const marker = `{"secret":true,"path":"/resources/0/outputs/a"}`
+
+	for _, tt := range []rootMarkCase{
+		{"a plain value", `"x"`, false, false},
+		{"a secret", sealedOutput, true, false},
+		{"a secret in an object", `{"k":` + sealedOutput + `}`, false, true},
+		{"a secret in a list", `["x",` + sealedOutput + `]`, false, true},
+		{"a secret three levels down", `[{"k":[` + sealedOutput + `]}]`, false, true},
+		{"a plain value with the shape of the marker", marker, false, false},
+		{"the shape of the marker inside an object", `{"k":` + marker + `}`, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, name := range []string{"a", "a/b", "a~1b", "/", ""} {
+				tt.check(t, name)
+			}
+		})
+	}
+}
+
+// check reads the output with the name name. The output z shows that a mark stays
+// with its own output.
+func (tt *rootMarkCase) check(t *testing.T, name string) {
+	t.Helper()
+
+	got, err := stack.ParseRootOutputs(rootDeployment(fmt.Sprintf(`{%q:%s,"z":"plain"}`, name, tt.output)))
+	if err != nil || len(got) != 2 || got[0].Name != name {
+		t.Fatalf("ParseRootOutputs = %+v, %v; want %q and z", got, err, name)
+	}
+
+	if got[0].Secret != tt.secret || got[0].HoldsSecret != tt.holds || (got[0].Value == nil) != tt.secret {
+		t.Errorf("output %q = %+v (%s), want secret %t and HoldsSecret %t",
+			name, got[0], got[0].Value, tt.secret, tt.holds)
+	}
+
+	if got[1].Secret || got[1].HoldsSecret {
+		t.Errorf("the other output = %+v, want no mark", got[1])
+	}
+}
+
+// TestRootOutputsOfOneSecret reads a stack whose outputs are one secret in place of an
+// object. The members of its marker are not outputs, so the read fails.
+func TestRootOutputsOfOneSecret(t *testing.T) {
+	t.Parallel()
+
+	got, err := stack.ParseRootOutputs(rootDeployment(sealedOutput))
+	if !errors.Is(err, stack.ErrUnreadableState) || got != nil {
+		t.Fatalf("ParseRootOutputs = %+v, %v; want %v and no output", got, err, stack.ErrUnreadableState)
 	}
 }
 

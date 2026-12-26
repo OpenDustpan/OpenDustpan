@@ -1802,6 +1802,8 @@ const pkg/outputshare/outputsharetest.OutputNestedName untyped string = "nested"
 const pkg/outputshare/outputsharetest.OutputPlainName untyped string = "plain"
 const pkg/outputshare/outputsharetest.OutputPlainValue untyped string = "a"
 const pkg/outputshare/outputsharetest.OutputSecretName untyped string = "secret"
+const pkg/outputshare/outputsharetest.OutputShapeName untyped string = "shape"
+const pkg/outputshare/outputsharetest.OutputShapeValue untyped string = "{\"path\":\"/resources/0/outputs/shape\",\"secret\":true}"
 const pkg/outputshare/outputsharetest.Pending untyped string = "no adapter implements this output sharing port yet; the slice that adds the first adapter writes this case"
 const pkg/outputshare/outputsharetest.ToolOpenTofu untyped string = "opentofu"
 const pkg/outputshare/outputsharetest.ToolPulumi untyped string = "pulumi"
@@ -7281,7 +7283,7 @@ type pkg/outputshare.Decision struct{Kind pkg/outputshare.ReadKind; Rules []pkg/
 type pkg/outputshare.Default string
 type pkg/outputshare.DeniedError struct{Err error; Check string; Producer pkg/identity.Object; Consumer pkg/identity.Object; Hidden bool}
 type pkg/outputshare.ID string
-type pkg/outputshare.Output struct{Name string; Secret bool; Value encoding/json.RawMessage}
+type pkg/outputshare.Output struct{Name string; Secret bool; Value encoding/json.RawMessage; HoldsSecret bool}
 type pkg/outputshare.OutputName struct{Name string; Secret bool}
 type pkg/outputshare.Outputs interface{Outputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)}
 type pkg/outputshare.Placement struct{Unit pkg/identity.Object; Collection pkg/identity.Object}

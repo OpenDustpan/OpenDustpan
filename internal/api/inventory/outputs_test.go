@@ -133,8 +133,8 @@ func newOutputsFixtureWith(
 		fail:  nil,
 		reads: 0,
 		stored: []outputshare.Output{
-			{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`)},
-			{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`)},
+			{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`), HoldsSecret: false},
+			{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`), HoldsSecret: false},
 		},
 	}
 	auditStore := &memAudit{mu: sync.Mutex{}, entries: nil}

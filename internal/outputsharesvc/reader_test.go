@@ -35,8 +35,8 @@ func newReaderRig(t *testing.T) (*outputsharesvc.Reader, *checkerRig, *recording
 
 	rig := newCheckerRig(t)
 	source := &recordingSource{outputs: []outputshare.Output{
-		{Name: "a", Secret: false, Value: json.RawMessage(`1`)},
-		{Name: "b", Secret: true, Value: json.RawMessage(`"leak"`)},
+		{Name: "a", Secret: false, Value: json.RawMessage(`1`), HoldsSecret: false},
+		{Name: "b", Secret: true, Value: json.RawMessage(`"leak"`), HoldsSecret: false},
 	}, err: nil, reads: 0, gotID: ""}
 
 	reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{

@@ -27,6 +27,11 @@ const (
 	// A tool that marks a value inside an object marks "inner" secret. A tool
 	// that marks whole outputs only marks the whole output sensitive.
 	OutputNestedName = "nested"
+	// OutputShapeName is a plain object output with the value OutputShapeValue. It
+	// has the shape of the marker of a secret, and it holds no secret.
+	OutputShapeName = "shape"
+	// OutputShapeValue is the JSON value of the output OutputShapeName.
+	OutputShapeValue = `{"path":"/resources/0/outputs/shape","secret":true}`
 	// OutputHiddenText is the plain text of each secret value. A tool that
 	// stores a secret as ciphertext stores the base64 of this text as the
 	// ciphertext. No answer holds the text, its base64 or a ciphertext member.
@@ -43,6 +48,10 @@ func outputsCases() []suiteCase {
 		{
 			testOutputsSecret,
 			"outputs: a secret output has no value, and no value holds a secret, its ciphertext or its plain text",
+		},
+		{
+			testOutputsHoldsSecret,
+			"outputs: a plain output with a secret inside has the mark HoldsSecret, and one with only the shape of a marker does not",
 		},
 		{testOutputsMoved, "outputs: a state ID that is not the latest answers ErrStateMoved, also with no state"},
 		{testOutputsOtherUnit, "outputs: a stable ID of another unit answers ErrUnknownProducer"},
@@ -106,7 +115,7 @@ func wantOutputsErr(t *testing.T, h Harness, unit identity.Object, id string, wa
 	}
 }
 
-// testOutputsRead proves that the latest state answers its three root outputs
+// testOutputsRead proves that the latest state answers its four root outputs
 // in the order of their names, and the value of the plain output.
 func testOutputsRead(t *testing.T, h Harness) {
 	t.Helper()
@@ -116,10 +125,10 @@ func testOutputsRead(t *testing.T, h Harness) {
 
 		got := readRoot(t, h, unit, h.SaveOutputs(t, unit))
 
-		if len(got) != 3 || got[0].Name != OutputNestedName || got[1].Name != OutputPlainName ||
-			got[2].Name != OutputSecretName {
-			t.Fatalf("outputs = %+v, want %s, %s and %s in order", got, OutputNestedName, OutputPlainName,
-				OutputSecretName)
+		if len(got) != 4 || got[0].Name != OutputNestedName || got[1].Name != OutputPlainName ||
+			got[2].Name != OutputSecretName || got[3].Name != OutputShapeName {
+			t.Fatalf("outputs = %+v, want %s, %s, %s and %s in order", got, OutputNestedName, OutputPlainName,
+				OutputSecretName, OutputShapeName)
 		}
 
 		want, err := json.Marshal(OutputPlainValue)
@@ -144,6 +153,34 @@ func testOutputsSecret(t *testing.T, h Harness) {
 
 		for _, output := range readRoot(t, h, unit, h.SaveOutputs(t, unit)) {
 			wantHidden(t, output)
+		}
+	})
+}
+
+// testOutputsHoldsSecret proves that the mark HoldsSecret is true only for a plain
+// output with a secret inside its value.
+func testOutputsHoldsSecret(t *testing.T, h Harness) {
+	t.Helper()
+
+	eachTool(t, h, func(t *testing.T, _ string, unit outputshare.Placement) {
+		t.Helper()
+
+		for _, output := range readRoot(t, h, unit, h.SaveOutputs(t, unit)) {
+			// A tool that marks whole outputs only gives a secret nested output.
+			want := output.Name == OutputNestedName && !output.Secret
+			if output.HoldsSecret != want {
+				t.Errorf("output %q has HoldsSecret %t, want %t", output.Name, output.HoldsSecret, want)
+			}
+
+			if output.Name == OutputShapeName && (output.Secret || string(output.Value) != OutputShapeValue) {
+				t.Errorf(
+					"output %q = %+v (%s), want the plain value %s",
+					output.Name,
+					output,
+					output.Value,
+					OutputShapeValue,
+				)
+			}
 		}
 	})
 }
