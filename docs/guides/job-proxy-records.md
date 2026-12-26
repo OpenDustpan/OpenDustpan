@@ -83,7 +83,7 @@ same value as `proxyRecords` in each phase with a job proxy.
 | `state` | What it means |
 | --- | --- |
 | `complete` | Each job proxy of the phase said that it sent all its records. |
-| `not-complete` | The connection records are not complete. `missing` is the number of missing records, or `null` when it is not known. |
+| `not-complete` | The connection records are not complete, or a runner that ran a step opened no log for them. `missing` is the number of missing records, or `null` when it is not known. |
 | `pending` | The phase runs, or it ended less than about 30 seconds ago. The job proxy can still send records. |
 
 After the end of a phase, the server takes the last records for 30 seconds. It

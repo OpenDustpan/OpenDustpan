@@ -28,7 +28,7 @@ func (p *proxyEnv) endPhase() {
 func TestProxyRecordsAfterThePhase(t *testing.T) {
 	t.Parallel()
 
-	p := newProxyEnv(t)
+	p := newRecordsEnv(t)
 	proxy, _ := p.openProxy()
 	live := p.opState().Claim
 
@@ -45,7 +45,10 @@ func TestProxyRecordsAfterThePhase(t *testing.T) {
 	p.jobs.mu.Lock()
 	defer p.jobs.mu.Unlock()
 
-	if want := []job.ProxyLogMark{{Batches: 1, Missing: 4}}; len(p.jobs.batches) != 1 || !slices.Equal(p.jobs.marks, want) {
+	if want := []job.ProxyLogMark{
+		{Batches: 1, Missing: 4},
+	}; len(p.jobs.batches) != 1 ||
+		!slices.Equal(p.jobs.marks, want) {
 		t.Errorf("stored %d batches and the marks %+v, want 1 and %+v", len(p.jobs.batches), p.jobs.marks, want)
 	}
 
@@ -71,7 +74,7 @@ func TestEndedProxySessionDoesNothingElse(t *testing.T) {
 		protocol.PathSessionCredentials:      "",
 		protocol.PathSessionFinish:           "",
 	} {
-		p := newProxyEnv(t)
+		p := newRecordsEnv(t)
 		proxy, _ := p.openProxy()
 		p.endPhase()
 
@@ -85,7 +88,7 @@ func TestEndedProxySessionDoesNothingElse(t *testing.T) {
 		}
 	}
 
-	p := newProxyEnv(t)
+	p := newRecordsEnv(t)
 	p.openProxy()
 	l := p.launch()
 	p.endPhase()
@@ -105,7 +108,7 @@ func TestEndedProxySessionDoesNothingElse(t *testing.T) {
 func TestProxyRecordsTooLate(t *testing.T) {
 	t.Parallel()
 
-	p := newProxyEnv(t)
+	p := newRecordsEnv(t)
 	proxy, _ := p.openProxy()
 	p.endPhase()
 
@@ -142,7 +145,7 @@ func TestProxyRecordsHostileMarks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := newProxyEnv(t)
+			p := newRecordsEnv(t)
 			proxy, _ := p.openProxy()
 
 			status, body := proxy.do(recordsCall(proxy, tt.seq, tt.body))

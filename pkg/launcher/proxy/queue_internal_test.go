@@ -656,6 +656,11 @@ func TestARequestWithNoRecordIsMissed(t *testing.T) {
 
 	for name, call := range map[string]func(p *Proxy) bool{
 		"begin": func(p *Proxy) bool { return p.begin(httptest.NewRecorder()) },
+		"begin after Close began": func(p *Proxy) bool {
+			p.closed = true
+
+			return p.begin(httptest.NewRecorder())
+		},
 		"note": func(p *Proxy) bool {
 			p.note(new(Record))
 

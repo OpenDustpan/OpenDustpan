@@ -55,3 +55,11 @@ The server SHALL show for each phase with a job proxy if its connection records 
 #### Scenario: No end mark
 - **WHEN** no end mark came in the 30 seconds after the end of the phase
 - **THEN** the job shows that the connection records are not complete, with no number
+
+#### Scenario: A later claim opened no log
+- **WHEN** one claim of the phase sent its mark with no missing record, and a later claim ran a step and opened no proxy log
+- **THEN** the job shows that the connection records are not complete, with no number
+
+#### Scenario: No proxy rule
+- **WHEN** the unit of the claim has no proxy rule
+- **THEN** the server opens no proxy log, and the job shows no connection records for the phase

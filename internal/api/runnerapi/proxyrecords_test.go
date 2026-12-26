@@ -35,6 +35,17 @@ func batchOf(records ...string) []byte {
 	return []byte(`{"records":[` + strings.Join(records, ",") + `]}`)
 }
 
+// newRecordsEnv returns a proxyEnv whose unit has a proxy rule. The server opens a proxy
+// log only for such a unit.
+func newRecordsEnv(t *testing.T) *proxyEnv {
+	t.Helper()
+
+	p := newProxyEnv(t)
+	p.saveProxyRule()
+
+	return p
+}
+
 // recordsCall returns a call with the raw body to the path of the batch seq.
 func recordsCall(l *launcher, seq string, body []byte) lcall {
 	c := l.post(recordsPath(seq), nil)
@@ -48,7 +59,7 @@ func recordsCall(l *launcher, seq string, body []byte) lcall {
 func TestProxyRecords(t *testing.T) {
 	t.Parallel()
 
-	p := newProxyEnv(t)
+	p := newRecordsEnv(t)
 	proxy, resp := p.openProxy()
 
 	if got := p.jobs.proxyOpen; got.Session != proxy.id || "sha256:"+got.RulesDigest != resp.Assignment.RulesDigest {
@@ -140,7 +151,7 @@ func TestProxyRecordsHostileBatches(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := newProxyEnv(t)
+			p := newRecordsEnv(t)
 			proxy, _ := p.openProxy()
 
 			status, body := proxy.do(recordsCall(proxy, tt.seq, tt.body))
@@ -220,7 +231,7 @@ func TestProxyRecordsRefusesOtherCallers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := newProxyEnv(t)
+			p := newRecordsEnv(t)
 
 			if status, body := tt.run(p); status != tt.status || codeOf(t, body) != tt.code {
 				t.Errorf("answer = %d %s, want %d %s", status, body, tt.status, tt.code)
@@ -265,7 +276,7 @@ func TestProxyRecordsRecorderErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := newProxyEnv(t)
+			p := newRecordsEnv(t)
 			proxy, _ := p.openProxy()
 			p.jobs.failure["proxy-append"] = tt.err
 
@@ -291,7 +302,7 @@ func TestProxyRecordsRecorderErrors(t *testing.T) {
 func TestProxySessionNeedsAProxyLog(t *testing.T) {
 	t.Parallel()
 
-	p := newProxyEnv(t)
+	p := newRecordsEnv(t)
 	p.jobs.failure["proxy-open"] = namespace.ErrUnavailable
 
 	status, body := p.proxyExchange(p.newExchange(p.proxyHandoff()))
@@ -307,7 +318,7 @@ func TestProxySessionNeedsAProxyLog(t *testing.T) {
 func TestProxyRecordsRateLimit(t *testing.T) {
 	t.Parallel()
 
-	p := newProxyEnv(t)
+	p := newRecordsEnv(t)
 	proxy, _ := p.openProxy()
 
 	// The limit is 50 in one second. The clock of the server goes back to the same

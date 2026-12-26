@@ -522,13 +522,10 @@ func (p *Proxy) begin(w http.ResponseWriter) bool {
 			return true
 		}
 
-		// After the end of the phase no log shows a request.
-		if !errors.Is(err, ErrRecordsEnded) {
-			p.queue.miss()
-		}
-
-		p.wg.Done()
+		defer p.wg.Done()
 	}
+
+	p.queue.miss()
 
 	// The error is one of a few fixed texts.
 	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: "+err.Error())
@@ -604,9 +601,7 @@ func (p *Proxy) note(rec *Record) {
 		return
 	}
 
-	if !errors.Is(err, ErrRecordsEnded) {
-		p.queue.miss()
-	}
+	p.queue.miss()
 }
 
 // cleanRecord empties a method, a host or a path that a record must not hold, before

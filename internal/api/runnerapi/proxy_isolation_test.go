@@ -198,6 +198,11 @@ func TestProxyPathsOfAUnitWithNoRule(t *testing.T) {
 				t.Errorf("rules = %+v, want none", resp.Assignment.Rules)
 			}
 
+			// No job proxy starts, so a log would never get its end mark.
+			if got := p.jobs.proxyOpen; got.Session != "" {
+				t.Errorf("proxy log = %+v, want none", got)
+			}
+
 			status, body := proxy.do(proxy.post(protocol.PathProxyUpstreamCredential, nil))
 			if status != http.StatusNotFound || codeOf(t, body) != protocol.ErrorNoUpstream {
 				t.Errorf("upstream credential = %d, want 404 no-upstream", status)

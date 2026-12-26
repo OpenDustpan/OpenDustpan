@@ -535,11 +535,15 @@ func (q *recordQueue) rest(d time.Duration, early func() bool) bool {
 }
 
 // miss counts a request that the job proxy refused with no record.
+//
+// After the end of the phase no log shows a request, so it counts none.
 func (q *recordQueue) miss() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	q.missed++
+	if !errors.Is(q.final, ErrRecordsEnded) {
+		q.missed++
+	}
 }
 
 // endTries is the number of the calls of End after errors that are not final.

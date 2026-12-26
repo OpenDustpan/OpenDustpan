@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -17,10 +18,18 @@ const (
 	recordsNotComplete = "not-complete"
 )
 
+// stepWithNoLog reports whether a claim ran a step of p and has no proxy log. A log of
+// another claim says nothing about the requests of that step.
+func stepWithNoLog(p *job.Phase) bool {
+	return slices.ContainsFunc(p.Steps, func(s job.StepRecord) bool {
+		return !slices.ContainsFunc(p.ProxyLogs, func(l job.ProxyLog) bool { return l.Token == s.Token })
+	})
+}
+
 // proxyRecordsCompleteness returns the completeness of the records of the phase p at the
 // time now, or nil for a phase with no job proxy. p is a phase of j. The worst log of the
 // phase decides. The records are never complete while the phase can run on: a later claim
-// can open another log.
+// can open another log. They are not complete when a claim ran a step and opened no log.
 func proxyRecordsCompleteness(j *job.Job, p *job.Phase, now time.Time) *recordsCompleteness {
 	if len(p.ProxyLogs) == 0 {
 		return nil
@@ -28,7 +37,7 @@ func proxyRecordsCompleteness(j *job.Job, p *job.Phase, now time.Time) *recordsC
 
 	var (
 		missing int64
-		unknown bool
+		unknown = stepWithNoLog(p)
 	)
 
 	pending := !j.State.Terminal() && p.FinishedAt.IsZero()
