@@ -1843,7 +1843,7 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.Finish{Succeeded: false, Message: ""}
+	req := protocol.Finish{Succeeded: false, Message: "", LeaseLost: false}
 	ignored, err := decodeBody(c.body, &req)
 	if err != nil {
 		h.refuseBody(r, actionFinishRefused, c.session.Runner)

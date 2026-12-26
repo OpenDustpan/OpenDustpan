@@ -231,7 +231,8 @@ step. After the grace period it sends `SIGKILL`. The grace period is
 step. A step with no timeout has a timeout of 1 hour.
 
 When the claim ends under the launcher, the launcher sends `SIGKILL` to the process group at
-once, reports nothing more, and stops with the exit code 69.
+once, and stops with the exit code 69. It reports nothing more, except the result of a phase that
+changes resources (see "The result after the lease").
 
 ### The lease of the claim
 
@@ -254,6 +255,21 @@ On Linux, the time that the machine was suspended counts too.
 If your server is not available for longer, for example during an upgrade, set a
 longer `lease` on the runner pool. The longest lease is 10 minutes.
 
+#### The result after the lease
+
+When a step that changes resources began, the launcher still reports the result of the phase after
+the claim is lost. Without the result, nobody knows if the change was complete. The launcher sends
+only `POST /runner/v1/session/finish`, with `leaseLost: true`. It tries for 15 minutes, with at most
+30 seconds between two calls. An answer of the server ends the tries, except 429 and each 5xx. The log of
+the launcher says `the server took the result of the phase` or `the server did not take the result of
+the phase`. The exit code is 69 in both cases.
+
+The result is a success only when each step ended with success. A step that the
+launcher killed makes the result a failure, also with `allowFailure`.
+
+While the claim is live, the launcher sends the normal finish of such a phase again until the server
+answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.
+
 ## Exit codes
 
 The runner reads the exit code to decide what to do with the claim.
@@ -266,7 +282,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
-| 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
+| 69 | The claim ended under the launcher. The server can still have the result of a change. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
 

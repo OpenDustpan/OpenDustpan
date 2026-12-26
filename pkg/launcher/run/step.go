@@ -191,6 +191,12 @@ func (r *phaseRun) freshStepWith(
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
 	}
 
+	// The mark comes before the call: the server can record the begin, and its
+	// answer can get lost.
+	if step.ChangesResources {
+		r.set(func() { r.beganChange = true })
+	}
+
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
 		return r.callFailed("record the begin of the step", err)
 	}
@@ -268,6 +274,13 @@ type stepFinish struct {
 // claim is lost.
 func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *stepFinish) stepResult {
 	res := end.res
+
+	// The launcher kills a step whose claim is lost, so such an end is no
+	// failure that the step may have.
+	if r.isLost() && res.exitCode != 0 && res.reason == "" {
+		res.reason = claimLostReason
+	}
+
 	if end.logErr != nil && res.reason == "" {
 		res.reason = end.logErr.Error()
 	}
@@ -955,15 +968,21 @@ func (r *phaseRun) endReason() string {
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
 	// signal; this check stays so that a step after a stop never starts a
 	// process.
-	if stop := r.cfg.Stop; stop != nil {
-		select {
-		case <-stop:
-			return stopReason
-		default:
-		}
+	if r.isStopped() {
+		return stopReason
 	}
 
 	return ""
+}
+
+// isStopped reports whether the platform stops the launcher.
+func (r *phaseRun) isStopped() bool {
+	select {
+	case <-r.cfg.Stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // execStep starts the process of the step and waits for its end, its

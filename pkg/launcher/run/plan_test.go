@@ -315,7 +315,9 @@ func TestALostClaimEndsThePlanUpload(t *testing.T) {
 func TestAStalePlanEndsThePhase(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(planStep("plan", "echo x > tfplan", output(planKind, planPath)), step("after", "true"))
+	// A step that changes resources gives a late result after a lost claim. The
+	// phase that the server ended gives none.
+	f := newFake(changing(planStep("plan", "echo x > tfplan", output(planKind, planPath))), step("after", "true"))
 	f.commitAnswer = refusal(409, protocol.ErrorPlanStale)
 
 	wantExit(t, config(t, f), launcher.ExitClaimLost)
@@ -353,6 +355,42 @@ func TestACancelEndsThePlanUpload(t *testing.T) {
 
 	wantExit(t, cfg, launcher.ExitOK)
 	wantFailed(t, f, "the job was canceled")
+}
+
+// TestAStopEndsTheWaitForAPlanCall checks the reason of a stop signal that comes
+// while the launcher waits to try the upload again.
+func TestAStopEndsTheWaitForAPlanCall(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(planStep("plan", "echo x > tfplan", output(planKind, planPath)))
+	stop, waits := make(chan struct{}), make(chan struct{})
+
+	cfg := config(t, f)
+	cfg.Stop = stop
+	cfg.Client.Transport = &awayStream{fakeServer: f}
+	cfg.Sleep = func(ctx context.Context, _ time.Duration) bool {
+		close(waits)
+		<-ctx.Done()
+
+		return false
+	}
+
+	go func() {
+		<-waits
+		close(stop)
+	}()
+
+	wantExit(t, cfg, launcher.ExitOK)
+	wantFailed(t, f, "the launcher got a stop signal")
+}
+
+var errAway = errors.New("the server is away")
+
+// awayStream is a fakeServer that is away for each stream.
+type awayStream struct{ *fakeServer }
+
+func (s *awayStream) Stream(context.Context, *session.StreamRequest) (*session.Response, error) {
+	return nil, errAway
 }
 
 // stuckStream is a fakeServer whose streams wait for the end of their context.

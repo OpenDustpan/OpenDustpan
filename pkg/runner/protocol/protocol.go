@@ -768,6 +768,12 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
+	// LeaseLost is true when the launcher counted the claim as lost before
+	// this report and ended its steps. The claim can still be live on the
+	// server, because the answer to a renewal can get lost. The last state
+	// write of the step can be missing then, so the server keeps the lock of
+	// the unit.
+	LeaseLost bool `json:"leaseLost,omitempty"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of

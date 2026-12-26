@@ -69,7 +69,7 @@ func sendNewFields(t *testing.T, s *sessionEnv) {
 	l := s.launch()
 	s.jobs.endPlan()
 	l.expect(t, "finish", l.post(protocol.PathSessionFinish,
-		newMembers(t, protocol.Finish{Succeeded: true, Message: ""})), http.StatusNoContent, "")
+		newMembers(t, protocol.Finish{Succeeded: true, Message: "", LeaseLost: false})), http.StatusNoContent, "")
 
 	if out := s.claimer.outcome.Load(); out == nil || !out.Succeeded {
 		t.Fatalf("outcome = %+v, want the success of the known field", out)

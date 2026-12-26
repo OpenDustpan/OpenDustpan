@@ -533,7 +533,11 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 		name: "state read with an unknown token", status: http.StatusUnauthorized, text: tokenEndText,
 	}, status, body, token)
 
-	resp, err := sess.Post(t.Context(), protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""})
+	resp, err := sess.Post(
+		t.Context(),
+		protocol.PathSessionFinish,
+		protocol.Finish{Succeeded: false, Message: "", LeaseLost: false},
+	)
 	if err != nil || resp.Status != http.StatusNoContent {
 		t.Fatalf("finish = %+v, %v; want 204", resp, err)
 	}

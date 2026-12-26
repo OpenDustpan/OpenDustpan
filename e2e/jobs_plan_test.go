@@ -133,7 +133,12 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
 	run.endsTheSteps(ctx, t, run.launcher.Assignment.Steps)
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
-		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return run.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+		)
 	})
 
 	// The summary shows the changes of the plan and the hash that an approval
