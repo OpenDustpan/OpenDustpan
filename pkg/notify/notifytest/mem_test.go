@@ -715,17 +715,6 @@ func (m *memStore) CountBefore(
 	return min(count, maxCount), nil
 }
 
-// sinkOf returns the stored sink of d, and the zero Sink for a delivery to a contact.
-func (m *memStore) sinkOf(d notify.Delivery) notify.Sink {
-	if d.Contact != "" {
-		var none notify.Sink
-
-		return none
-	}
-
-	return m.sinks[d.Sink]
-}
-
 func (m *memStore) Redeliver(
 	_ context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
 ) (notify.Delivery, notify.Sink, error) {
@@ -780,6 +769,17 @@ func (m *memStore) Redeliver(
 	}), "delivery "+id)
 
 	return stored, sink, err
+}
+
+// sinkOf returns the stored sink of d, and the zero Sink for a delivery to a contact.
+func (m *memStore) sinkOf(d notify.Delivery) notify.Sink {
+	if d.Contact != "" {
+		var none notify.Sink
+
+		return none
+	}
+
+	return m.sinks[d.Sink]
 }
 
 // appendKeyNotice appends the notice of a write of s that changes the signing
