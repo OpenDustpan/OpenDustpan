@@ -48,6 +48,10 @@ var (
 	// ErrReference reports an expression that reads a name other than
 	// values. The message names the profile and the path.
 	ErrReference = errors.New("profile expression reads an unknown name")
+	// ErrUnfinished reports an expression that did not finish: it reached the
+	// time limit, or the server had no free run. The expression can be correct,
+	// so a second open can succeed. The message names the profile and the path.
+	ErrUnfinished = errors.New("profile expression did not finish")
 	// ErrImportCycle reports imports that make a cycle. The message names
 	// the cycle.
 	ErrImportCycle = errors.New("profile imports make a cycle")

@@ -26,6 +26,9 @@ type Label struct {
 	// IfMatchRequired is true when the route takes the If-Match header and
 	// answers 428 without it.
 	IfMatchRequired bool
+	// CreateOnly is true when the route takes the If-None-Match header with the
+	// value *.
+	CreateOnly bool
 	// ETag is true when the answer of the route holds the ETag header.
 	ETag bool
 	// Object is the kind of the object that the actions of the route apply
@@ -47,8 +50,17 @@ type Label struct {
 // and the tags.
 func Name(id string, tags ...string) Label {
 	return Label{
-		ID: id, Tags: tags, IdempotencyKey: false, IfMatch: false, IfMatchRequired: false, ETag: false,
-		Object: "", Query: nil, Statuses: nil, Bodies: nil,
+		ID:              id,
+		Tags:            tags,
+		IdempotencyKey:  false,
+		IfMatch:         false,
+		IfMatchRequired: false,
+		CreateOnly:      false,
+		ETag:            false,
+		Object:          "",
+		Query:           nil,
+		Statuses:        nil,
+		Bodies:          nil,
 	}
 }
 
@@ -74,8 +86,8 @@ func (l Label) On(kind string) Label {
 }
 
 // WithBodies returns the label for a route with the body of its request and
-// the body of its success answer. A body is a Go type or NoBody. A GET, a HEAD
-// and a DELETE send no request, and take NoBody.
+// the body of its success answer. Only a POST request can use BinaryRequest.
+// GET, HEAD and DELETE take NoBody for the request.
 func (l Label) WithBodies(request, response Body) Label {
 	l.Bodies = &Bodies{Request: request, Response: response}
 
@@ -112,6 +124,14 @@ func (l Label) WithIfMatch() Label {
 // header and answers 428 without it.
 func (l Label) WithIfMatchRequired() Label {
 	l.IfMatchRequired = true
+
+	return l
+}
+
+// WithCreateOnly returns the label for a route that takes the If-None-Match
+// header with the value *, and answers 412 when the object exists.
+func (l Label) WithCreateOnly() Label {
+	l.CreateOnly = true
 
 	return l
 }
@@ -211,6 +231,7 @@ func Collect(rows []Row, labels map[string]Label) []Operation {
 			IdempotencyKey:  row.IdempotencyKey || label.IdempotencyKey,
 			IfMatch:         label.IfMatch,
 			IfMatchRequired: label.IfMatchRequired,
+			CreateOnly:      label.CreateOnly,
 			ETag:            label.ETag,
 			Statuses:        label.statuses(),
 			Query:           sortedQuery(label.Query),

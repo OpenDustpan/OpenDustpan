@@ -58,10 +58,9 @@ steps get the address of the proxy in the variables `HTTP_PROXY`,
 `HTTPS_PROXY`, `http_proxy` and `https_proxy`. A step of one claim cannot use
 the proxy of another claim.
 
-This version does not set a route for the sandbox, and it does not drop other
-packets. A step that does not use the address of the proxy can still connect
-to the network directly. The proxy checks only the connections that go
-through it.
+No runner of this version makes a sandbox with no network. A step that does
+not use the address of the proxy can still connect to the network directly.
+The proxy checks only the connections that go through it.
 
 To see if a unit has proxy rules, read its joined set:
 
@@ -163,6 +162,11 @@ credential of its own claim. The reason `proxy-lost` says that the proxy
 stopped during the phase. The reason `start-failed` says that the proxy or the
 sandbox did not start.
 
+A job proxy holds at most 512 open connections of the steps. The next
+connection waits until one ends. A connection with no byte in either direction
+for 150 seconds ends. These limits are fixed, and they apply to each claim: the
+job proxies of one runner share its file descriptors.
+
 One job log holds at most 1000 blocked lines. After the 1000th line, the proxy
 writes this one line and no more blocked lines:
 
@@ -211,7 +215,10 @@ reason and no step output.
 1. Read the reason in the blocked line. The reason `rules-not-renderable`
    says that the server cannot make the proxy rules of the job. The reasons
    `claim-lost`, `bad-proof` and `wrong-session-kind` say that the server
-   refused the proxy session of the claim. The reason `start-failed` says that
+   refused the proxy session of the claim. The reason `isolation-refused` says
+   that the unit has proxy rules and the runner uses the isolation `process`,
+   which cannot keep them. Run the job on a pool with another isolation. The
+   reason `start-failed` says that
    the proxy or the sandbox did not start. The reason `unavailable` says that
    the open of the proxy session failed for another cause.
 2. Read the rules that the job got. This is the one command that helps. Use the

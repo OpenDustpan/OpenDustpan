@@ -9,7 +9,7 @@ or workspace. A trigger has one kind:
 - [`follows`](follows-triggers.md) declares a dependency on another stack or workspace.
   An apply on the source does not yet start a plan.
   A workspace of OpenTofu can follow a stack of the Pulumi CLI, and the reverse.
-- `schedule`: specifies the times for a plan.
+- [`schedule`](schedule-triggers.md) specifies the times for a plan.
 - `review-request-push`: specifies a push to a review request that changes
   the code of the stack or workspace.
 
@@ -47,7 +47,7 @@ target stack or workspace. The table gives the other actions you need.
 | Read or list triggers | None |
 | Save or replace a trigger | `unit:manage` and `unit:run-plan` on the target. For `follows`, you also need `unit:read` on the source. |
 | Delete a trigger | `unit:manage` on the target |
-| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target. |
+| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target, and `namespace:use-git-host-connection` on the namespace when it has a `connection`. |
 
 The built-in role `admin` of a namespace holds these actions. A caller who
 lacks `unit:read` gets 404, the same answer as for a trigger that does not
@@ -104,7 +104,7 @@ curl -q -fsS -H @access.header -d '{"kind":"schedule","frequency":{"preset":"dai
 | `kind` | `follows`, `schedule` or `review-request-push` |
 | `frequency` | For `schedule` only. Either `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron`, a custom expression of 5 fields in UTC. A custom expression cannot start a plan more than once an hour. |
 | `source` | For `follows` only. `id`: the stable ID of the source, which must be in the same namespace. |
-| `runAsPrincipal` | Optional for `follows` only. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
+| `runAsPrincipal` | Optional for `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You must have permission to issue a token for it. |
 | `enabled` | Optional. The default is `true`. A trigger that is off keeps its rule and starts nothing. |
 
 A field that is not in the table fails the request with 400. A trigger belongs
@@ -148,7 +148,12 @@ or change its source.
 
 If a stack has no managed resources but has followers, a normal stack delete
 returns 409 with `trigger.dependents`. The message gives the count of distinct
-follower stacks and workspaces without their names. Use `pulumi stack rm --force`
+follower stacks and workspaces. If you can read the source, the message can
+include up to three follower names. You must have read access to each named
+follower. The count includes a follower that is deleted but not yet purged. The
+message does not name it. If the server cannot check the names or your access,
+or if more than 5,000 stacks and workspaces follow the source, it gives only the
+count and the command. Use `pulumi stack rm --force`
 only if you intend to delete the stack despite its followers. The TFE-compatible
 API treats a workspace DELETE request as a forced delete.
 
@@ -234,8 +239,8 @@ In this version, a start that no person makes does not reach the job service:
 
 - A `follows` trigger can name its run-as principal, but the job service cannot
   check it yet, so an apply of the source starts no plan.
-- A `schedule` trigger has no run-as principal, so a time of its frequency
-  starts no plan.
+- A `schedule` trigger can name its run-as principal. The server still refuses
+  each scheduled start, even with that selection.
 
 Each such refusal writes a denied audit entry with the reason
 `trigger.run-as-denied`. A fire by hand acts as the caller.

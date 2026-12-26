@@ -89,11 +89,12 @@ type Store interface {
 	// nothing changes. It returns audit.ErrInvalidEntry if e fails validation or
 	// names another namespace.
 	ReleaseUnfenced(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
-	// SaveReleased saves a released unit like SaveWorkspace and appends the
-	// audit entry e in the same transaction; if the append fails, nothing
-	// changes. It returns audit.ErrInvalidEntry if e fails validation or names
+	// SaveWorkspaceRecording saves w like SaveWorkspace and appends the audit
+	// entry e in the same transaction; if the append fails, nothing changes. A
+	// release of a unit with no state and a change of the override switches use
+	// it. It returns audit.ErrInvalidEntry if e fails validation or names
 	// another namespace.
-	SaveReleased(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
+	SaveWorkspaceRecording(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
 	// DeleteWorkspace soft-deletes the workspace called ref at the time e.At,
 	// in one fenced transaction (ADR 47), and appends the audit entry e to the
 	// chain of the namespace in the same transaction. If the append fails,
@@ -357,6 +358,10 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a workspace. Nil refuses each state write that names a job: the service
+	// fails closed. A write that names no job never asks it.
+	JobWrites jobWrites
 	// BlobSweep names the principal that the sweep of state blobs acts as,
 	// the authorizer that checks it, and the audit log that records its
 	// denials. The sweep deletes the content of expired pending versions and
@@ -364,6 +369,17 @@ type Config struct {
 	// authorizer or no audit log is a construction error, and the sweep has no
 	// default principal.
 	BlobSweep SweepAccess
+}
+
+// jobWrites is the job model of a state write. The service asks it before each
+// state write that names a job with WithJob, also under a lock of that job.
+type jobWrites interface {
+	// CheckStateWrite returns nil when the job jobID holds the workspace id
+	// and its current phase passed change.apply. It returns an error that
+	// wraps identity.ErrDenied for each other job, for a job that ended, for
+	// a job that does not exist and for an empty ID. Any other error means
+	// that the answer is not known, and it refuses the write too.
+	CheckStateWrite(ctx context.Context, jobID string, id ID) error
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -415,6 +431,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
+	jobWrites    jobWrites
 	blobSweep    SweepAccess
 	claims       ClaimStore
 	registry     *ClaimRegistry
@@ -480,6 +497,7 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
+		jobWrites:    cfg.JobWrites,
 		blobSweep:    cfg.BlobSweep,
 		claims:       nil,
 		registry:     nil,
@@ -1233,13 +1251,45 @@ func releasedLockChange(key, old string) audit.Change {
 	return audit.Change{Key: key, Old: &old, New: "", Layer: "", TakesEffect: ""}
 }
 
-// SetOverrides replaces the override switch of the unit.
-func (s *Service) SetOverrides(ctx context.Context, id ID, ov namespace.Overrides) (Workspace, error) {
-	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		w.Overrides = ov
+// SetOverrides replaces the override switches of the unit. The store appends
+// the audit entry e, with the time of the change and the old and the new
+// values of the switches, in the transaction of the change: both commit, or
+// neither does. A request that changes no switch saves nothing and appends no
+// entry.
+func (s *Service) SetOverrides(
+	ctx context.Context, id ID, ov namespace.Overrides, e audit.Entry,
+) (Workspace, error) {
+	w, err := s.GetByID(ctx, id)
+	if err != nil {
+		return Workspace{}, err
+	}
 
-		return w.bump(now), nil
-	})
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return Workspace{}, err
+	}
+
+	if w.Overrides == ov {
+		return w, nil
+	}
+
+	// The save compares the revision, so the old values of the entry are the
+	// values that the write replaces.
+	now := s.clock()
+	e.At = now
+	e.Namespace = w.Ref.Namespace
+	e.ObjectID = w.ID.String()
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(w.Overrides, ov)...)
+
+	w.Overrides = ov
+	w = w.bump(now)
+	w.Origin = originFrom(ctx)
+
+	if err := s.workspaces.SaveWorkspaceRecording(ctx, w, fence, e); err != nil {
+		return Workspace{}, fmt.Errorf("save workspace %s: %w", id, err)
+	}
+
+	return w, nil
 }
 
 // PendingState is a state version waiting for its content, and the
@@ -2000,7 +2050,7 @@ func (s *Service) releaseWithoutState(
 
 	released.Origin = originFrom(ctx)
 
-	err = s.workspaces.SaveReleased(ctx, released, fence, forceUnlockEntry(entry, current, by, now))
+	err = s.workspaces.SaveWorkspaceRecording(ctx, released, fence, forceUnlockEntry(entry, current, by, now))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("save workspace %s: %w", w.ID, err)
 	}
@@ -2207,9 +2257,14 @@ func (s *Service) predecessorIn(
 	return none, false, nil
 }
 
-// takeRestoreLock holds w for holder: it takes the lock when w is free and
-// reports whether the caller must release it afterwards.
+// takeRestoreLock holds w for holder, after the check of the job of ctx. It
+// takes the lock when w is free and reports whether the caller must release it
+// afterwards.
 func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder string) (Workspace, bool, error) {
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, jobErr)
+	}
+
 	switch {
 	case !w.Lock.Locked():
 		locked, err := s.Lock(ctx, w.ID, holder, "restore")
@@ -2807,6 +2862,7 @@ func rejected(err error) bool {
 		ErrUploadDenied,
 		ErrAlreadyRestored,
 		ErrNotLocked,
+		ErrLocked,
 		ErrLockedByOther,
 		ErrLineageMismatch,
 		ErrStaleSerial,
@@ -3443,6 +3499,10 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, jobErr)
+	}
+
 	current, hasState, err := s.followedState(ctx, w, in)
 	if err != nil {
 		return PendingState{}, err
@@ -3460,7 +3520,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 
 	// A write that holds no lock is not the write of a tool that holds its own
 	// lock, so a manual lock stops it. The check runs before the override is
-	// recorded: a refused write leaves no override entry. A write under the lock
+	// recorded, so a write that it refuses leaves no override entry. The store
+	// checks the lock again in its transaction, after that entry. A write under the lock
 	// of the caller is never refused here.
 	if unlocked {
 		if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
@@ -3486,6 +3547,35 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
 	})
+}
+
+// checkJobWrite refuses a state write of the job that ctx names when that job
+// may not write the state of w. A context with no job passes.
+//
+// Defense in depth: the adapters ask the state.write guard about the job too.
+// This check does not rely on the guard, on the lock of the workspace or on a
+// server that keeps gates, so an adapter that skips the guard cannot let a
+// plan phase write state.
+func (s *Service) checkJobWrite(ctx context.Context, w Workspace) error {
+	jobID := JobFrom(ctx)
+	if jobID == "" {
+		return nil
+	}
+
+	if s.jobWrites == nil {
+		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
+	}
+
+	err := s.jobWrites.CheckStateWrite(ctx, jobID, w.ID)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, identity.ErrDenied):
+		return fmt.Errorf("%w: %w", ErrJobWrite, err)
+	default:
+		return fmt.Errorf("read the job of the state write: %w", err)
+	}
 }
 
 // checkDeclareScope refuses a declare into a workspace that no collection

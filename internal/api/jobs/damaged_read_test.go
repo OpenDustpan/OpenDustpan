@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -31,6 +33,7 @@ func damagedReadRoutes() []damagedRoute {
 		{"approvals", http.MethodPost, "/approvals"},
 		{"confirmations", http.MethodPost, "/confirmations"},
 		{"log redactions", http.MethodPost, "/log-redactions"},
+		{"plan summary", http.MethodGet, "/plan/summary"},
 	}
 }
 
@@ -58,6 +61,7 @@ func damagedReadRig(
 		jobs: store, units: units, starter: svc,
 		entries:   &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
 		artifacts: newFakeLogs(fakeLog{data: "", bad: "", err: nil}), logs: fastLogs(), cursors: nil,
+		planReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}},
 	}, nil)
 
 	return h, svc
@@ -68,6 +72,7 @@ func readerHolds() []string {
 		"job:approve opentofu:acme/net-"+testUnit,
 		"unit:redact opentofu:acme/net-"+testUnit,
 		"job:read-logs opentofu:acme/net-"+testUnit,
+		"job:read-plans opentofu:acme/net-"+testUnit,
 	)
 }
 

@@ -34,12 +34,18 @@ type giveBackOps struct {
 
 	mu    sync.Mutex
 	gives int
+	// held is true while a claim holds the operation.
+	held bool
 	// next names the job of the operation. Empty means job-1.
 	next job.ID
 }
 
 // Claim implements durable.Store.
 func (o *giveBackOps) Claim(context.Context, durable.ClaimRequest) (durable.Operation, error) {
+	if !o.take() {
+		return durable.Operation{}, durable.ErrNoWork
+	}
+
 	claim := durable.Claim{Operation: "op-1", Owner: "runner-1", Token: 1, ExpiresAt: time.Time{}}
 
 	return durable.Operation{
@@ -55,8 +61,20 @@ func (o *giveBackOps) GiveBack(context.Context, durable.Claim) error {
 	defer o.mu.Unlock()
 
 	o.gives++
+	o.held = false
 
 	return nil
+}
+
+// take takes the operation, and reports false when a claim holds it.
+func (o *giveBackOps) take() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	free := !o.held
+	o.held = true
+
+	return free
 }
 
 // given returns the number of give-backs.
@@ -280,7 +298,7 @@ func newGiveBackClaimer(
 
 	unit, held := claimerUnit(t)
 	jobs, namespaces, gates := tc.build(unit, held)
-	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
+	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, held: false, next: ""}
 
 	ctr := claimdenial.New(clock.now)
 
@@ -432,7 +450,7 @@ func TestGiveBackWithoutAuditorStillGivesBack(t *testing.T) {
 
 			unit, held := claimerUnit(t)
 			jobs, namespaces, gates := tc.build(unit, held)
-			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
+			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, held: false, next: ""}
 			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(nil, nil, nil))
 
 			if err := pollOnce(t, c); !tc.matches(err) || ops.given() != 1 {
@@ -496,7 +514,7 @@ func TestGiveBackEntryPassesTheStore(t *testing.T) {
 	tc := giveBackCases()[0]
 	unit, held := claimerUnit(t)
 	jobs, namespaces, gates := tc.build(unit, held)
-	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
+	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, held: false, next: ""}
 	ctr := claimdenial.New(nil)
 	c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(st, ctr.Count, ctr.Drain))
 
@@ -554,7 +572,7 @@ func TestGiveBackComesBeforeTheAudit(t *testing.T) {
 
 			unit, held := claimerUnit(t)
 			jobs, namespaces, gates := tc.build(unit, held)
-			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
+			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, held: false, next: ""}
 			a := &orderAudit{ops: ops, mu: sync.Mutex{}, given: nil, left: nil}
 			ctr := claimdenial.New(nil)
 			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(a, ctr.Count, ctr.Drain))

@@ -20,11 +20,23 @@ type waiter struct {
 	granted bool
 }
 
+// waitersPerHash is the number of calls that can wait for each default hash that
+// fits in the budget. A hash that takes 30 ms ends about this number of times in
+// localuser.HashWait, so a call behind them would fail at the end of its wait.
+// The count of the failed sign-ins of a name starts after the hash has its memory,
+// so it does not limit this list.
+const waitersPerHash = 64
+
+// minWaiters is the limit of the list for the default budget and each smaller
+// one.
+const minWaiters = 256
+
 // Budget is the memory that the password hashes of one instance can use at
 // the same time, in KiB. Each hash takes its own memory cost from it and
 // gives it back when it ends. A hash that finds no room, or finds other
 // hashes that wait, joins the end of the list of waiters and waits at most
-// the wait of the budget, and then fails with localuser.ErrHashBusy.
+// the wait of the budget, and then fails with localuser.ErrHashBusy. It fails at
+// once when the list has maxWaiters calls.
 type Budget struct {
 	// waiters are the Acquire calls that wait, first come first.
 	waiters  []*waiter
@@ -32,6 +44,8 @@ type Budget struct {
 	wait     time.Duration
 	capacity uint32
 	used     uint32
+	// maxWaiters is the longest list of waiters.
+	maxWaiters int
 }
 
 // NewBudget returns a budget of capacityKiB with the wait
@@ -54,11 +68,12 @@ func NewBudgetWithWait(capacityKiB uint32, wait time.Duration) (*Budget, error) 
 	}
 
 	return &Budget{
-		waiters:  nil,
-		mu:       sync.Mutex{},
-		wait:     wait,
-		capacity: capacityKiB,
-		used:     0,
+		waiters:    nil,
+		mu:         sync.Mutex{},
+		wait:       wait,
+		capacity:   capacityKiB,
+		used:       0,
+		maxWaiters: max(minWaiters, waitersPerHash*int(capacityKiB/localuser.DefaultMemoryKiB)),
 	}, nil
 }
 
@@ -66,7 +81,8 @@ func NewBudgetWithWait(capacityKiB uint32, wait time.Duration) (*Budget, error) 
 // they called it: a call that finds waiters joins the end of the list, also
 // when the free memory is enough for it. It waits until the budget gives it
 // memory, the wait of the budget ends (localuser.ErrHashBusy), or ctx ends
-// (the error of ctx). It returns localuser.ErrInvalid for 0 or for more than
+// (the error of ctx). It does not wait when maxWaiters calls wait already
+// (localuser.ErrHashBusy). It returns localuser.ErrInvalid for 0 or for more than
 // the capacity. The caller calls the returned function once, when the hash
 // ends.
 func (b *Budget) Acquire(ctx context.Context, kib uint32) (func(), error) {
@@ -81,6 +97,12 @@ func (b *Budget) Acquire(ctx context.Context, kib uint32) (func(), error) {
 		b.mu.Unlock()
 
 		return b.releaser(kib), nil
+	}
+
+	if len(b.waiters) >= b.maxWaiters {
+		b.mu.Unlock()
+
+		return nil, fmt.Errorf("%w: %d hashes wait already", localuser.ErrHashBusy, b.maxWaiters)
 	}
 
 	w := &waiter{ready: make(chan struct{}), kib: kib, granted: false}

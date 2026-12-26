@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -63,7 +64,8 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 // changes the fields of its path only.
 func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 	return job.Job{
-		ID: "job-1", NamespaceID: "",
+		ID:          "job-1",
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
@@ -75,11 +77,28 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
-		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
-		Current: 0, StartedBy: "ada", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 1, CreatedAt: updatedAt.Add(-time.Hour), UpdatedAt: updatedAt,
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         []job.Phase{testPhase(job.PhaseApply, "")},
+		Current:        0,
+		StartedBy:      "ada",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        1,
+		CreatedAt:      updatedAt.Add(-time.Hour),
+		UpdatedAt:      updatedAt,
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
 	}
@@ -325,6 +344,9 @@ func checkPhaseFinishedAt(t *testing.T, got *job.Job, want time.Time) {
 type fakeTx struct {
 	jobstore.Tx
 
+	// restarted holds the operations of the calls of RestartOperation.
+	restarted []durable.ID
+
 	now   time.Time
 	rows  map[job.ID]jobstore.Row
 	order []job.ID
@@ -350,7 +372,7 @@ func (f *fakeTx) AppendNotice(context.Context, namespace.Name, notify.Notificati
 func newFakeTx(now time.Time) *fakeTx {
 	return &fakeTx{
 		Tx: nil, now: now, rows: map[job.ID]jobstore.Row{}, order: nil, keyRead: nil, audits: nil, auditErr: nil,
-		noticeErr: nil,
+		noticeErr: nil, restarted: nil,
 	}
 }
 
@@ -472,6 +494,28 @@ func (f *fakeTx) Awaiting(_ context.Context, ns namespace.Name, unitID string) (
 // StartOperation implements jobstore.Tx.
 func (f *fakeTx) StartOperation(_ context.Context, req *durable.StartRequest) (string, error) {
 	return "op-" + string(req.Kind), nil
+}
+
+// CoveringLocks implements jobstore.Tx. No lock covers a unit.
+func (*fakeTx) CoveringLocks(context.Context, namespace.Name, string) ([]manuallock.Lock, error) {
+	return nil, nil
+}
+
+// HolderOf implements jobstore.Tx. No job holds a unit.
+func (*fakeTx) HolderOf(context.Context, namespace.Name, string, job.ID) (job.ID, bool, error) {
+	return "", false, nil
+}
+
+// ActiveFreeze implements jobstore.Tx. No freeze is active.
+func (*fakeTx) ActiveFreeze(context.Context, namespace.Name, time.Time) (string, bool, error) {
+	return "", false, nil
+}
+
+// RestartOperation implements jobstore.Tx.
+func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID) error {
+	f.restarted = append(f.restarted, id)
+
+	return nil
 }
 
 // CheckClaim implements jobstore.Tx.

@@ -5,8 +5,10 @@ package e2e_test
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,8 +20,11 @@ import (
 // file that can hold a secret value, so the scenario also proves that the blob
 // directory holds none of its text.
 const (
-	planDisplayText = `{"changes": 3}`
 	planApplySecret = "plan-secret-value-"
+	// planDisplayFile is a readable plan that OpenTofu wrote, and
+	// planDisplaySecret is the sensitive value in it.
+	planDisplayFile   = "../internal/tofuplan/testdata/summary/plan.json"
+	planDisplaySecret = "made-up-password"
 )
 
 // planPartsScenario drives the upload and the commit of a plan through the job
@@ -34,6 +39,13 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	ctx := t.Context()
 	run := openLaunchedSession(t, env)
 	applyText := planApplySecret + run.job
+
+	planDisplay, err := os.ReadFile(planDisplayFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	planDisplayText := string(planDisplay)
 
 	upload := func(part string, content []byte) (int, []byte) {
 		return run.launcher.PutLog(ctx, t, planPartPath(protocol.PathSessionPlanUpload, part), content)
@@ -83,6 +95,8 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	// The parts are staged, not stored: the job has no plan yet.
 	wantNoPlanInTheJob(ctx, t, env, run.job, display.SHA256, apply.SHA256)
 
+	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+
 	// A commit that names another hash than the one the server holds changes
 	// nothing, and the staged parts stay.
 	wrong := apply
@@ -114,13 +128,112 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 		},
 	})
 
+	// A tool can fail after it wrote its plan, so the server shows no plan while
+	// the phase runs.
+	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+	run.endsTheSteps(ctx, t, run.launcher.Assignment.Steps)
+	wantNoContent(t, "finish the phase", func() (int, []byte) {
+		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+	})
+
+	// The summary shows the changes of the plan and the hash that an approval
+	// takes back, and it masks the sensitive value.
+	wantPlanSummary(t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
+		`"state":"masked"`)
+
+	wantPlanReveal(ctx, t, env, run.job)
+
 	if env.InProcess() {
 		return
 	}
 
+	wantPlanCommand(ctx, t, env, run.job)
+
 	// The stored parts are sealed: no file of the blob directory holds the text.
 	if env.BlobDirHolds(t, applyText) || env.BlobDirHolds(t, planDisplayText) {
 		t.Fatal("a blob of the blob directory holds the plaintext of a plan part")
+	}
+}
+
+// wantPlanSummary reads the summary of the plan of the job id. It fails the test
+// when the answer has another status, lacks one of the texts, or holds the
+// sensitive value of the plan.
+func wantPlanSummary(t *testing.T, env *e2e.Env, id string, status int, texts ...string) {
+	t.Helper()
+
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the plan summary", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: status, Scheme: "token",
+		Check: func(body string) error {
+			if strings.Contains(body, planDisplaySecret) {
+				return fmt.Errorf("%w: the summary holds the sensitive value of the plan", errLauncherFlow)
+			}
+
+			for _, want := range texts {
+				if !strings.Contains(body, want) {
+					return fmt.Errorf("%w: the summary lacks %s: %s", errLauncherFlow, want, body)
+				}
+			}
+
+			return nil
+		},
+	})
+}
+
+// wantPlanReveal reads the plain values of the plan of the job id, and sends a
+// reveal of a plan that the job does not have.
+func wantPlanReveal(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	var summary struct {
+		PlanBinding map[string]string `json:"planBinding"`
+	}
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the plan ID", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error { return json.Unmarshal([]byte(body), &summary) },
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "reveal the plan", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"` + summary.PlanBinding["plan"] + `"}`,
+		Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error {
+			if !strings.Contains(body, planDisplaySecret) || !strings.Contains(body, `"revealed":true`) {
+				return fmt.Errorf("%w: the reveal lacks the plain value of the plan", errLauncherFlow)
+			}
+
+			return nil
+		},
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "reveal another plan", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"pln-other"}`,
+		Want: http.StatusConflict, Scheme: "token", Check: nil,
+	})
+}
+
+// wantPlanCommand reads the plan of the job id with the command job plan, as a
+// text and as JSON. Neither output holds the sensitive value of the plan.
+func wantPlanCommand(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	for output, want := range map[string]string{"": "(masked: sensitive)", "json": `"state":"masked"`} {
+		res := env.RunBinary(ctx, t, "job", "plan", "--server", env.URL, "--ca-file", env.CABundle(),
+			"--namespace", e2e.Namespace, "--output", output, id)
+		if res.ExitCode != 0 || !strings.Contains(res.Stdout, want) ||
+			strings.Contains(res.Stdout+res.Stderr, planDisplaySecret) {
+			t.Fatalf("job plan --output %q ends with status %d and lacks %q, or shows the secret:\n%s%s",
+				output, res.ExitCode, want, res.Stdout, res.Stderr)
+		}
+	}
+
+	res := env.RunBinary(ctx, t, "job", "plan", "--server", env.URL, "--ca-file", env.CABundle(),
+		"--namespace", e2e.Namespace, "job-00000000000000000000")
+	if res.ExitCode != 1 || res.Stdout != "" {
+		t.Fatalf("job plan of an unknown job ends with status %d, want 1:\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 }
 

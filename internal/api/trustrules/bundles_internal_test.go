@@ -177,8 +177,7 @@ func TestBundleVersionDeleteRefusesAVersionBelowOne(t *testing.T) {
 
 	// A fresh console session, so that only the version guard refuses the
 	// request: without the guard, the write runs and reaches the store.
-	ctx := sessionauth.WithSession(t.Context())
-	ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: guardNow(), Provider: "local"})
+	ctx := sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: guardNow(), Provider: "local"})
 
 	r := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/x", http.NoBody)
 	r.SetPathValue("bundle", string(bundles.bundle.ID))

@@ -3,6 +3,7 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -77,12 +78,23 @@ func (f *followsRead) corruptRule(t *testing.T, change func(*outputshare.Rule)) 
 	t.Helper()
 	var consumer outputshare.Placement
 	consumer.Unit = f.jobs.current.Spec.Unit
-	rule, err := f.rules.Find(t.Context(), f.request.Producer, consumer)
+	found, err := f.rules.Find(t.Context(), f.request.Producer, consumer)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rule := found[0]
 	change(&rule)
 	f.rules.override = &rule
+}
+
+// otherToolUnit returns a unit of another tool than the producer of the fixture.
+func otherToolUnit(t *testing.T) identity.Object {
+	t.Helper()
+	o, err := identity.UnitObject("pulumi", "acme", "web/prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
 }
 
 func TestFollowsAuthority(t *testing.T) {
@@ -96,6 +108,9 @@ func TestFollowsAuthority(t *testing.T) {
 		{"binding namespace", func(f *followsRead) { f.binding.current.Source.Namespace = "other" }},
 		{"rule producer", func(f *followsRead) {
 			f.corruptRule(t, func(r *outputshare.Rule) { r.Producer = r.Producer.WithUnitID("ws-2") })
+		}},
+		{"rule tool", func(f *followsRead) {
+			f.corruptRule(t, func(r *outputshare.Rule) { r.Producer = otherToolUnit(t).WithUnitID("ws-1") })
 		}},
 		{"rule consumer", func(f *followsRead) { f.corruptRule(t, func(r *outputshare.Rule) { r.Consumer.ID = "stk-3" }) }},
 		{"rule namespace", func(f *followsRead) { f.corruptRule(t, func(r *outputshare.Rule) { r.Consumer.Namespace = "other" }) }},
@@ -247,7 +262,7 @@ func TestFollowsSecretRefusal(t *testing.T) {
 	dec, err := f.checker.CheckRead(t.Context(), f.request)
 	wantHiddenGrant(t, err)
 	var empty outputshare.Decision
-	if dec != empty {
+	if !reflect.DeepEqual(dec, empty) {
 		t.Fatalf("decision %+v error %v", dec, err)
 	}
 	if f.states.calls != 0 || f.rules.calls != 0 ||
@@ -297,7 +312,7 @@ func TestFollowsStaleCaller(t *testing.T) {
 		var empty outputshare.Decision
 		dec, err := f.checker.CheckRead(t.Context(), f.request)
 		wantDenial(t, err, outputshare.CheckCaller, outputshare.ErrUnknownProducer)
-		if dec != empty || len(f.actions) != 0 || f.rules.calls != 0 || f.states.calls != 0 {
+		if !reflect.DeepEqual(dec, empty) || len(f.actions) != 0 || f.rules.calls != 0 || f.states.calls != 0 {
 			t.Fatalf("decision %+v grants %v rules %d states %d", dec, f.actions, f.rules.calls, f.states.calls)
 		}
 		wantJobRefusal(
