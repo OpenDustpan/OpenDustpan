@@ -1,48 +1,95 @@
 package scopeaudit_test
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
-// TestHoldKeepsTheEntriesUntilWrite proves that a refusal in the context of
-// Hold reaches the store only at Write, one time, and that a refusal in
-// another context reaches it at once.
-func TestHoldKeepsTheEntriesUntilWrite(t *testing.T) {
+var errWriteFailed = errors.New("the write failed")
+
+// liveStore is a fakeServerStore that refuses an append with an ended context.
+type liveStore struct{ fakeServerStore }
+
+func (s *liveStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
+	return s.fakeServerStore.AppendServer(ctx, e)
+}
+
+// TestHoldDuringKeepsTheEntriesUntilTheEnd proves that a refusal in the
+// context of the write reaches the store only after the write, one time, for
+// each end of the write, and that a refusal in another context reaches it at
+// once.
+func TestHoldDuringKeepsTheEntriesUntilTheEnd(t *testing.T) {
 	t.Parallel()
 
+	for _, tt := range []struct {
+		name string
+		end  func(cancel context.CancelFunc) error
+		want error
+	}{
+		{"the write passes", func(context.CancelFunc) error { return nil }, nil},
+		{"the write fails", func(context.CancelFunc) error { return errWriteFailed }, errWriteFailed},
+		{"the context ends", func(cancel context.CancelFunc) error { cancel(); return errWriteFailed }, errWriteFailed},
+		{"the write panics", func(context.CancelFunc) error { panic("the write panics") }, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHold(t, tt.end, tt.want)
+		})
+	}
+}
+
+// checkHold records one refusal in a write that ends with end.
+func checkHold(t *testing.T, end func(cancel context.CancelFunc) error, want error) {
+	t.Helper()
+
 	at := time.Date(2026, time.October, 20, 12, 0, 0, 0, time.UTC)
-	store := &fakeServerStore{err: nil, entries: nil}
+	store := &liveStore{fakeServerStore{err: nil, entries: nil}}
 
 	rec, err := scopeaudit.New(store, itemFamily(), func() time.Time { return at })
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
 
-	ctx, held := scopeaudit.Hold(t.Context())
-	if !scopeaudit.Holding(ctx) || scopeaudit.Holding(t.Context()) {
-		t.Error("Holding does not name the context of Hold only")
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 
-	if err = rec.RecordOutOfScope(ctx, nsA, "put", scopeaudit.OutsideNamespace); err != nil {
-		t.Fatalf("record: %v", err)
-	}
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				t.Logf("recovered: %v", v)
+			}
+		}()
 
-	if n := len(store.entries); n != 0 {
-		t.Fatalf("%d entries before Write, want 0", n)
-	}
+		err = scopeaudit.HoldDuring(ctx, nil, func(ctx context.Context) error {
+			recErr := rec.RecordOutOfScope(ctx, nsA, "put", scopeaudit.OutsideNamespace)
+			if recErr != nil || len(store.entries) != 0 || !scopeaudit.Holding(ctx) {
+				t.Errorf("record = %v with %d entries in the write, want none", recErr, len(store.entries))
+			}
 
-	for range 2 {
-		if err = held.Write(t.Context()); err != nil {
-			t.Fatalf("write: %v", err)
-		}
+			return end(cancel)
+		})
+	}()
+
+	if !errors.Is(err, want) {
+		t.Errorf("HoldDuring = %v, want %v", err, want)
 	}
 
 	if n := len(store.entries); n != 1 {
-		t.Fatalf("%d entries after two calls of Write, want 1", n)
+		t.Fatalf("%d entries after the write, want 1", n)
 	}
 
 	checkSecurityEntry(t, &store.entries[0], at)
@@ -52,25 +99,47 @@ func TestHoldKeepsTheEntriesUntilWrite(t *testing.T) {
 	}
 
 	if n := len(store.entries); n != 2 {
-		t.Errorf("%d entries after a refusal with no Hold, want 2", n)
+		t.Errorf("%d entries after a refusal outside a write, want 2", n)
 	}
 }
 
-// TestWriteReportsAFailedAppend proves that a lost entry is not silent.
-func TestWriteReportsAFailedAppend(t *testing.T) {
+// TestHoldDuringReportsAFailedAppend proves that a lost entry is not silent:
+// it is in the error of a write that failed, and in the log of a write that
+// passed, whose change is stored.
+func TestHoldDuringReportsAFailedAppend(t *testing.T) {
 	t.Parallel()
 
-	rec, err := scopeaudit.New(&fakeServerStore{err: errAppendFailed, entries: nil}, itemFamily(), nil)
-	if err != nil {
-		t.Fatalf("new: %v", err)
-	}
+	for _, tt := range []struct {
+		name     string
+		writeErr error
+		logged   bool
+	}{{"the write failed", errWriteFailed, false}, {"the write passed", nil, true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	ctx, held := scopeaudit.Hold(t.Context())
-	if err = rec.RecordOutOfScope(ctx, nsA, "put", scopeaudit.OutsideNamespace); err != nil {
-		t.Fatalf("record: %v", err)
-	}
+			rec, err := scopeaudit.New(&fakeServerStore{err: errAppendFailed, entries: nil}, itemFamily(), nil)
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
 
-	if err = held.Write(t.Context()); !errors.Is(err, errAppendFailed) {
-		t.Errorf("Write = %v, want %v", err, errAppendFailed)
+			var log bytes.Buffer
+
+			err = scopeaudit.HoldDuring(t.Context(), slog.New(slog.NewTextHandler(&log, nil)),
+				func(ctx context.Context) error {
+					if recErr := rec.RecordOutOfScope(ctx, nsA, "put", scopeaudit.OutsideNamespace); recErr != nil {
+						t.Errorf("record: %v", recErr)
+					}
+
+					return tt.writeErr
+				})
+
+			if !errors.Is(err, tt.writeErr) || errors.Is(err, errAppendFailed) == tt.logged {
+				t.Errorf("HoldDuring = %v, want %v and the append error only when the write failed", err, tt.writeErr)
+			}
+
+			if got := strings.Contains(log.String(), errAppendFailed.Error()); got != tt.logged {
+				t.Errorf("log names the append error = %t, want %t", got, tt.logged)
+			}
+		})
 	}
 }

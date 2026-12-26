@@ -4,18 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 )
 
-// Held keeps the audit entries of the refusals of one store write until the
-// write ended. A blob call can run inside the transaction of a store, for
-// example the write of the blob of a new item key. The store holds its lock
-// and its write transaction then, so an append of an entry there waits for the
-// caller of the append. The store writes the entries after it released both.
-// A Held is safe to use from many goroutines.
-type Held struct {
+// heldWriteLimit is the longest time of the appends of one HoldDuring. It is
+// longer than the busy timeout of SQLite.
+const heldWriteLimit = 15 * time.Second
+
+// held keeps the audit entries of the refusals of one store write.
+type held struct {
 	mu      sync.Mutex
 	entries []heldEntry
 }
@@ -28,29 +29,56 @@ type heldEntry struct {
 
 type heldKey struct{}
 
-// Hold returns a context in which an Audit keeps its entries in the returned
-// Held. The caller must call Write after the write ended, also when it failed.
-func Hold(ctx context.Context) (context.Context, *Held) {
-	h := &Held{mu: sync.Mutex{}, entries: nil}
+// HoldDuring runs write, a store write that can call a blob store inside its
+// transaction, for example for the blob of a new item key. The store holds its
+// lock and its write transaction there, so an append of an audit entry would
+// wait for its own caller. An Audit that gets the context of write keeps its
+// entries. HoldDuring appends them after write returned, also when write
+// failed or panicked and when ctx ended: a refusal always leaves its entry.
+//
+// It returns the error of write, joined with the error of an append that
+// failed. When write passed, its change is stored, so a failed append is not
+// an error of the call: it goes to logger, which can be nil.
+func HoldDuring(ctx context.Context, logger *slog.Logger, write func(ctx context.Context) error) (err error) {
+	h := &held{mu: sync.Mutex{}, entries: nil}
 
-	return context.WithValue(ctx, heldKey{}, h), h
+	defer func() {
+		appendErr := h.write(ctx)
+
+		switch {
+		case err != nil:
+			err = errors.Join(err, appendErr)
+		case appendErr != nil && logger != nil:
+			logger.LogAttrs(ctx, slog.LevelError, "the audit entry of a refused blob is lost",
+				slog.String("error", appendErr.Error()))
+		default:
+		}
+	}()
+
+	return write(context.WithValue(ctx, heldKey{}, h))
 }
 
-// Holding reports whether ctx is a context of Hold.
+// Holding reports whether ctx is the context of a write of HoldDuring.
 func Holding(ctx context.Context) bool {
-	_, ok := ctx.Value(heldKey{}).(*Held)
+	_, ok := ctx.Value(heldKey{}).(*held)
 
 	return ok
 }
 
-// Write appends the kept entries, each at most one time. It tries each entry
-// and returns the errors of those that it could not append. The context must
-// not be the one that Hold returned.
-func (h *Held) Write(ctx context.Context) error {
+// write appends the kept entries. It tries each entry and returns the errors
+// of those that it could not append.
+func (h *held) write(ctx context.Context) error {
 	h.mu.Lock()
 	entries := h.entries
 	h.entries = nil
 	h.mu.Unlock()
+
+	if len(entries) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heldWriteLimit)
+	defer cancel()
 
 	var errs []error
 
@@ -64,10 +92,10 @@ func (h *Held) Write(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// keep adds the entry e for store to the Held of ctx. It reports false when
-// ctx has none.
+// keep adds the entry e for store to the entries that the write of ctx holds.
+// It reports false when ctx is not the context of such a write.
 func keep(ctx context.Context, store audit.ServerStore, e audit.Entry) bool {
-	h, ok := ctx.Value(heldKey{}).(*Held)
+	h, ok := ctx.Value(heldKey{}).(*held)
 	if !ok {
 		return false
 	}

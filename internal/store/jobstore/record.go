@@ -231,10 +231,9 @@ var errNoHold = errors.New("a new item key needs the transaction of writeItemKey
 func (s *Store) writeItemKey(
 	ctx context.Context, fence namespace.Fence, fn func(ctx context.Context, tx Tx) error,
 ) error {
-	writeCtx, held := scopeaudit.Hold(ctx)
-	err := s.run.Write(writeCtx, fence, func(tx Tx) error { return fn(writeCtx, tx) })
-
-	return errors.Join(err, held.Write(ctx))
+	return scopeaudit.HoldDuring(ctx, s.run.Logger(), func(ctx context.Context) error {
+		return s.run.Write(ctx, fence, func(tx Tx) error { return fn(ctx, tx) })
+	})
 }
 
 // newItemKey creates the item key of the new item of kind and ID item, in the

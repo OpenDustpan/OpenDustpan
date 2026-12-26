@@ -36,10 +36,9 @@ var (
 func (s *Store) CreateUpdate(
 	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
 ) error {
-	writeCtx, held := scopeaudit.Hold(ctx)
-	err := s.insertUpdate(writeCtx, u, key, fence)
-
-	return errors.Join(err, held.Write(ctx))
+	return scopeaudit.HoldDuring(ctx, s.logger, func(ctx context.Context) error {
+		return s.insertUpdate(ctx, u, key, fence)
+	})
 }
 
 // insertUpdate stores the update u and the record of its item key.

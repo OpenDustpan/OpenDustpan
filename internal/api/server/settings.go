@@ -424,7 +424,7 @@ func (h *Handler) patchSettingsOf(
 	// The store calls build in the transaction of the change. The check of the
 	// permissions reads the store and can write an audit entry, so it runs
 	// before: inside, it would wait for the lock that the change holds.
-	target := settingsTarget{obj: obj, group: group, hidden: h.hiddenSettings(ctx, p, obj)}
+	target := h.settingsTargetFor(ctx, p, obj, group)
 
 	h.keyed(w, r, p, keyedCall{
 		build: func(result any) (idempotency.Answer, error) {
@@ -537,6 +537,15 @@ func settingExtraActions(level setting.Level) map[string]identity.Action {
 	return map[string]identity.Action{
 		backup.SettingRestoreAccessTables: identity.ActionServerRestoreAccess,
 	}
+}
+
+// settingsTargetFor returns the target of a call of p on the settings of obj.
+// It is the only constructor of a settingsTarget: a target with no hidden
+// settings shows each setting.
+func (h *Handler) settingsTargetFor(
+	ctx context.Context, p identity.Principal, obj identity.Object, group settingsGroup,
+) settingsTarget {
+	return settingsTarget{obj: obj, group: group, hidden: h.hiddenSettings(ctx, p, obj)}
 }
 
 // hiddenSettings returns the keys of the settings of obj whose extra action
