@@ -395,6 +395,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0)
+) STRICT;
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -1514,6 +1519,9 @@ CREATE TABLE triggers (
     source_namespace   TEXT    NOT NULL,
     source_tool        TEXT    NOT NULL,
     source_unit_id     TEXT    NOT NULL,
+    -- The paths filter of a review-request-push trigger, one pattern on each line.
+    -- It is empty for a trigger with no filter of its own.
+    paths              TEXT    NOT NULL,
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,

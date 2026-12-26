@@ -28,7 +28,10 @@ func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAcces
 		return backup.KeepAccessResult{}, backup.ErrCorrupt
 	}
 
-	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: true, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{
+		restore: "", staged: s.stagingPath, keepAccess: true, keepSettings: nil,
+		prepare: nil, before: nil, after: nil,
+	}
 
 	kept, err := s.swapStaged(ctx, plan)
 	if err != nil {
@@ -131,10 +134,11 @@ func (s *Store) readOneAccessTable(
 		columns = append(columns, `"`+sqliteColumnName(spec.Table, column.Name)+`"`)
 	}
 
+	where, args := keptRows(spec.Table)
 	query := "SELECT " + strings.Join(columns, ", ") + // #nosec G202 // Constant names from the portable spec.
-		` FROM "` + spec.Table + `"`
+		` FROM "` + spec.Table + `"` + where
 
-	rows, err := statementOf(query).query(ctx, s.conn)
+	rows, err := statementOf(query).query(ctx, s.conn, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read live access table %q: %w", spec.Table, backup.ErrExportRead)
 	}
@@ -314,8 +318,9 @@ func overwriteStagedAccessTables(
 	}()
 
 	for _, table := range keepClearTables() {
-		clearQuery := `DELETE FROM "` + table + `"` // #nosec G202 // Table names are the fixed access tables.
-		if _, err := statementOf(clearQuery).exec(ctx, tx); err != nil {
+		where, args := keptRows(table)
+		clearQuery := `DELETE FROM "` + table + `"` + where // #nosec G202 // Table names are the fixed access tables.
+		if _, err := statementOf(clearQuery).exec(ctx, tx, args...); err != nil {
 			return fmt.Errorf("clear staged access table %q: %w", table, backup.ErrExportRead)
 		}
 	}
@@ -343,6 +348,19 @@ func overwriteStagedAccessTables(
 	committed = true
 
 	return nil
+}
+
+// keptRows returns the condition for the rows of the access table that stay
+// live, with its arguments. It is empty for a table that stays live as a
+// whole. An installation key that seals a value of the backup comes from the
+// backup.
+func keptRows(table string) (string, []any) {
+	if table != backup.TableInstallationSecretKeys {
+		return "", nil
+	}
+
+	return " WHERE NOT (scope_id = ?1 OR substr(scope_id, 1, length(?2)) = ?2)",
+		[]any{backup.RestoredKeyScope, backup.RestoredKeyScopePrefix}
 }
 
 // keepClearTables lists the access tables that a keep clears from the
@@ -612,6 +630,8 @@ func openStagedAccess(ctx context.Context, path string) (*sql.DB, error) {
 	}
 
 	query := url.Values{}
+	// The staged file must exist: an open never makes a new file in its place.
+	query.Set("mode", "rw")
 	query.Set("_txlock", "immediate")
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "foreign_keys(on)")
