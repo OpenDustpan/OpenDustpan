@@ -458,9 +458,10 @@ func lateEndWithNoExitCode(t *testing.T, b backend, tc lateCase) {
 		t.Fatalf("answer = %d %s, want a refusal", status, answer)
 	}
 
-	for _, e := range log.endRefusals() {
-		if strings.Contains(e.Reason, "exit code") {
-			t.Fatalf("entry = %q, want none with an exit code", e.Reason)
+	refusals := log.endRefusals()
+	for i := range refusals {
+		if strings.Contains(refusals[i].Reason, "exit code") {
+			t.Fatalf("entry = %q, want none with an exit code", refusals[i].Reason)
 		}
 	}
 }
