@@ -15,10 +15,123 @@
 #   minor version that the Kubernetes project supports. The ServiceMonitor
 #   kind is not in the core schemas, so kubeconform skips it and fetches no
 #   schema for it.
+# - kubeconform downloads each schema one time in a run, because the files
+#   share a cache. A failed download is not a fault of the chart. The script
+#   tries again two times in a run, and then stops with a message of its own.
+#   It never tries a refused output again.
+#
+# `chart-lint.sh --selftest` tests the last step with stand-ins for helm and
+# kubeconform. It needs no tool and no network.
 set -eu
+
+# only_download_errors reads the output of a failed kubeconform. It succeeds
+# if each error is a failed download. Any other line is a refusal, also when a
+# download failed too. The texts are those of kubeconform v0.7.0.
+only_download_errors() {
+  errors=$(printf '%s\n' "$1" | grep -v '^Summary: ' || true)
+  [ -n "$errors" ] || return 1
+  ! printf '%s\n' "$errors" | grep -qvE \
+    ' failed validation: (failed downloading schema at|error while downloading schema at|failed parsing schema from) http'
+}
+
+# check_output renders the chart with the values file $1 for the Kubernetes
+# version $2, and checks the result with kubeconform. It returns 1 for a
+# refusal. It ends the script if a schema cannot be downloaded, because the
+# next file needs the same host.
+check_output() {
+  if ! helm template release "$chart" -f "$1" --namespace dustpan --kube-version "$2" >"$work/rendered.yaml"; then
+    echo "FAIL: helm template refused $1 on Kubernetes $2" >&2
+    return 1
+  fi
+  while :; do
+    if out=$(kubeconform -strict -summary -skip ServiceMonitor -kubernetes-version "$2" \
+      -cache "$work/schemas" <"$work/rendered.yaml" 2>&1); then
+      return 0
+    fi
+    printf '%s\n' "$out" >&2
+    if ! only_download_errors "$out"; then
+      echo "FAIL: kubeconform refused the output for $1 on Kubernetes $2" >&2
+      return 1
+    fi
+    if [ "$retries" -eq 0 ]; then
+      echo "FAIL: kubeconform could not download a schema for $1 on Kubernetes $2. The chart is not checked. Run 'make chart-lint' again." >&2
+      exit 1
+    fi
+    retries=$((retries - 1))
+    echo "A schema download failed. Trying again in $retry_wait seconds." >&2
+    sleep "$retry_wait"
+  done
+}
+
+# selftest runs check_output with a stand-in for helm and one for kubeconform.
+# The stand-in of kubeconform prints the file `answer-<n>` for call n and fails,
+# or succeeds if that file does not exist.
+selftest() {
+  retry_wait=0
+  helm() { [ "$2" = release ] && [ ! -e "$work/helm-fails" ] && echo "kind: Service"; }
+  kubeconform() {
+    n=$(($(cat "$work/calls") + 1))
+    echo "$n" >"$work/calls"
+    case " $* " in *" -cache $work/schemas "*) ;; *) echo "no cache"; return 1 ;; esac
+    [ -e "$work/answer-$n" ] || return 0
+    cat "$work/answer-$n"
+    return 1
+  }
+  down='stdin - Service a failed validation: failed downloading schema at https://host/v1.json: no route'
+  status='stdin - Service a failed validation: error while downloading schema at https://host/v1.json - received HTTP status 503'
+  cut='stdin - Service a failed validation: failed parsing schema from https://host/v1.json: unexpected EOF'
+  bad='stdin - Service a is invalid: problem validating schema. Check JSON formatting: at /spec: got string, want object'
+  unknown='stdin - Servise a failed validation: could not find schema for Servise'
+
+  # expect <name> <exit code> <calls of kubeconform> <text> [<answer>...]
+  expect() {
+    name=$1 want_code=$2 want_calls=$3 want_text=$4
+    shift 4
+    rm -f "$work"/answer-*
+    echo 0 >"$work/calls"
+    i=0
+    for answer in "$@"; do
+      i=$((i + 1))
+      printf '%s\nSummary: 1 resource found parsing stdin - Valid: 0, Invalid: 1, Errors: 1, Skipped: 0\n' "$answer" >"$work/answer-$i"
+    done
+    code=0
+    got=$(retries=2; check_output values.yaml 1.37.0 2>&1) || code=$?
+    calls=$(cat "$work/calls")
+    if [ "$code" -ne "$want_code" ] || [ "$calls" -ne "$want_calls" ] || ! printf '%s\n' "$got" | grep -qF -- "$want_text"; then
+      echo "selftest: $name: exit $code after $calls calls, want $want_code after $want_calls with '$want_text':" >&2
+      printf '%s\n' "$got" >&2
+      exit 1
+    fi
+  }
+  expect "good output" 0 1 ""
+  expect "refused output" 1 1 "$bad" "$bad"
+  expect "refused output, the message" 1 1 "FAIL: kubeconform refused the output for values.yaml" "$bad"
+  expect "unknown kind" 1 1 "FAIL: kubeconform refused" "$unknown"
+  expect "no text" 1 1 "FAIL: kubeconform refused" ""
+  expect "a refusal beside a failed download" 1 1 "FAIL: kubeconform refused" "$down
+$bad"
+  expect "one failed download" 0 2 "$down" "$down"
+  expect "two failed downloads" 0 3 "Trying again" "$status" "$cut"
+  expect "a refusal after a failed download" 1 2 "FAIL: kubeconform refused" "$down" "$bad"
+  expect "no answer from the host" 1 3 "FAIL: kubeconform could not download a schema" "$down" "$down" "$down" "$down"
+  touch "$work/helm-fails"
+  expect "helm fails" 1 0 "FAIL: helm template refused values.yaml"
+  echo "chart-lint: selftest ok"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/schemas"
+retries=2
+retry_wait=5
 
 chart=deploy/helm/opendustpan
 kube_versions=${KUBE_VERSIONS:-"1.35.0 1.37.0"}
+
+if [ "${1:-}" = --selftest ]; then
+  selftest
+  exit 0
+fi
 
 missing=0
 if ! command -v helm >/dev/null 2>&1; then
@@ -71,11 +184,7 @@ done
 
 for v in $kube_versions; do
   for f in "$chart"/ci/*.yaml; do
-    if ! helm template release "$chart" -f "$f" --namespace dustpan --kube-version "$v" |
-      kubeconform -strict -summary -skip ServiceMonitor -kubernetes-version "$v" >/dev/null; then
-      echo "FAIL: kubeconform refused the output for $f on Kubernetes $v" >&2
-      fail=1
-    fi
+    check_output "$f" "$v" || fail=1
   done
 done
 
