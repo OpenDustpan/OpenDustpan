@@ -1,0 +1,4 @@
+upload.forbidden
+upload.plan-required
+upload.unavailable
+upload.unavailable-service

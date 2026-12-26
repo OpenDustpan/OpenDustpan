@@ -90,6 +90,8 @@ type editor struct {
 	// lookup returns a text for the value of each key of keys that doc holds.
 	// Two values are equal when their texts are equal.
 	lookup func(doc []byte, keys []string) (map[string]string, error)
+	// values returns the value of each key of keys that doc holds.
+	values func(doc []byte, keys []string) (map[string]Value, error)
 }
 
 // edit is one key and its new value. A nil value deletes the key.
@@ -107,11 +109,12 @@ func (f Format) editor() (editor, error) {
 			apply:      applyTofu,
 			verify:     verifyTofu,
 			lookup:     lookupTofu,
+			values:     valuesTofu,
 		}, nil
 	case FormatPulumiSettings:
 		return editor{
 			checkKey: checkPulumiKey, checkValue: checkPulumiValue, apply: applyPulumi, verify: verifyPulumi,
-			lookup: lookupPulumi,
+			lookup: lookupPulumi, values: valuesPulumi,
 		}, nil
 	default:
 		var none editor

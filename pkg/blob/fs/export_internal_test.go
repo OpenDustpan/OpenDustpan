@@ -28,3 +28,13 @@ func PruneWaits(s *Store) bool {
 
 	return true
 }
+
+// The steps of a ListPage that SetListStep reports.
+const (
+	StepOpen = stepOpen
+	StepRead = stepRead
+)
+
+// SetListStep makes s call f in each ListPage before it opens a directory
+// and before it reads the open directory.
+func SetListStep(s *Store, f func(step, name string)) { s.hooks.listStep = f }

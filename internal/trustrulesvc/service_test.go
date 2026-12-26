@@ -685,9 +685,7 @@ func TestDeleteOfAnInvalidIDIsNotFound(t *testing.T) {
 func freshSessionContext(t *testing.T) context.Context {
 	t.Helper()
 
-	ctx := sessionauth.WithSession(t.Context())
-
-	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: exchangeNow(), Provider: "password"})
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: exchangeNow(), Provider: "password"})
 }
 
 func TestNewServiceNeedsItsPorts(t *testing.T) {
