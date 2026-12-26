@@ -10,7 +10,7 @@
 
 **The state after the restore in one place.** `ipallow.AfterRestore(live, backup, lock)` gives the switch and the list that apply after the restore. Today it takes both from the backup and applies the lock. The warnings read only its result and the live list. After a yes to question 5 of ADR 461, it takes both from the live data, and no other code changes.
 
-**Ranges, not text.** `ipallow.List` gets one method, `AllowsBeyond(other List) bool`: it reports whether the list allows an address that the other does not. It works on the merged ranges. The two directions are two calls of the same method, so they cannot use different rules.
+**Ranges, not text.** `ipallow.List` gets one method, `AllowsBeyond(other List) bool`: it reports whether the list allows an address that the other does not. It works on the merged ranges. The caller tells what an empty list means, because the scopes differ: for a namespace or a token it is all addresses, and for the installation it is no address. The two directions are two calls of the same method, so they cannot use different rules.
 
 ## Where the counts are taken
 
@@ -159,6 +159,7 @@ Action `restore:compare-with-live-data`, object `@server`, actor the server, wit
 ended after the backup, works again: 1 output-sharing-rules, 2 triggers
 set after the backup, gone: 2 freezes
 IP allowlists: the backup allows more in 1 installation; the live data allows more in 3 namespaces
+to see the live addresses, you need server:read-settings; for a namespace, namespace:read-settings and namespace:manage-ip-allowlist
 ```
 
 With `--check-only`, "would work again" and "would be gone". With no live data: `compared with the live data: not possible, the installation was empty`. The command prints each warning when it first appears in the answer, so the lines of the check come before the swap.
