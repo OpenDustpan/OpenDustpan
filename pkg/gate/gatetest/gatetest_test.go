@@ -14,7 +14,7 @@ import (
 func newHarness(*testing.T) gatetest.Harness {
 	s := newMemStore()
 
-	return gatetest.Harness{Store: s, Domain: s}
+	return gatetest.Harness{Store: s, Domain: s, Records: s.db.records}
 }
 
 func TestObjectsConformance(t *testing.T) {
@@ -53,9 +53,10 @@ func portOf() map[gatetest.Port][]reflect.Type {
 			reflect.TypeFor[gate.Objects[gate.OwnershipRule]](),
 			reflect.TypeFor[gate.Objects[gate.PathSet]](),
 		},
-		gatetest.PortSettings: {reflect.TypeFor[gate.Settings]()},
-		gatetest.PortStore:    {reflect.TypeFor[gate.Store]()},
-		gatetest.PortRecords:  {reflect.TypeFor[gate.Records]()},
+		gatetest.PortSettings:       {reflect.TypeFor[gate.Settings]()},
+		gatetest.PortStore:          {reflect.TypeFor[gate.Store]()},
+		gatetest.PortOwnershipRules: {reflect.TypeFor[gate.ReplaceObjects[gate.OwnershipRule]]()},
+		gatetest.PortRecords:        {reflect.TypeFor[gate.Records]()},
 	}
 }
 
@@ -200,7 +201,7 @@ func TestEveryStoreCaseRuns(t *testing.T) {
 func newDevHarness(*testing.T) gatetest.Harness {
 	s := newMemStoreOfKind(true)
 
-	return gatetest.Harness{Store: s, Domain: s}
+	return gatetest.Harness{Store: s, Domain: s, Records: s.db.records}
 }
 
 func TestApprovers(t *testing.T) {

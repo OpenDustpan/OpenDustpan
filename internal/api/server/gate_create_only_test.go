@@ -157,7 +157,13 @@ func TestCreateOnlyRefusalLeavesARecord(t *testing.T) {
 				wantStatus(t, putPrecondition(t, h, target, res.doc, onlyCreate()), http.StatusOK)
 				wantCode(t, putPrecondition(t, h, target, res.doc, tt.pre), tt.code)
 
-				checkDeniedGateEntry(t, listNamespaceEntries(t, st, "acme"), tt.code)
+				reason := tt.code
+				if res.segment == "ownership-rules" {
+					// The entry of an ownership rule names the rule too.
+					reason += ": ownership rule namespace/acme/once"
+				}
+
+				checkDeniedGateEntry(t, listNamespaceEntries(t, st, "acme"), reason)
 			})
 		}
 	}
@@ -209,8 +215,15 @@ func TestCreateOnlyPutIsCheckedInTheWrite(t *testing.T) {
 			wantCode(t, late, errcode.GateObjectExists)
 
 			plain := putPrecondition(t, h, target, res.doc, preconditions{noneMatch: nil, match: nil})
-			wantStatus(t, plain, http.StatusConflict)
-			wantCode(t, plain, errcode.GateVersionConflict)
+
+			if res.segment == "path-sets" || res.segment == "ownership-rules" {
+				// A replace of these objects needs the version.
+				wantStatus(t, plain, http.StatusPreconditionRequired)
+				wantCode(t, plain, errcode.RequestPreconditionRequired)
+			} else {
+				wantStatus(t, plain, http.StatusConflict)
+				wantCode(t, plain, errcode.GateVersionConflict)
+			}
 
 			if got := successfulWrites(t, h, strings.TrimPrefix(target, gateBase+"acme/")); got != 1 {
 				t.Errorf("the audit log holds %d writes of the object, want 1", got)

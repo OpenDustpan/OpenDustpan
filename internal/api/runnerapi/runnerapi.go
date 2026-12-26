@@ -130,6 +130,9 @@ type Config struct {
 	// Without it, the read of a plan part answers not-found. Artifacts needs
 	// Jobs too.
 	Artifacts job.ArtifactReader
+	// Sources reads the code of the jobs. Without it, the source path answers
+	// source-failed for a job that names a commit.
+	Sources SourceReader
 	// Proxies serves the proxy session of a job proxy: its assignment and the
 	// upstream credential of the pool. Without it, the paths of the job proxy
 	// answer not-found.
@@ -209,6 +212,7 @@ type Handler struct {
 	routes        []Route
 	plans         job.PlanRecorder
 	artifacts     job.ArtifactReader
+	sources       *jobSources
 	proxies       *proxysessionsvc.Service
 	claims        *workspace.ClaimRegistry
 	authenticator identity.Authenticator
@@ -224,6 +228,15 @@ func (cfg Config) handlerClock() func() time.Time {
 	}
 
 	return func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+}
+
+// pollInterval returns the time between two looks for a job in one poll.
+func (cfg Config) pollInterval() time.Duration {
+	if cfg.PollInterval <= 0 {
+		return defaultPollInterval
+	}
+
+	return cfg.PollInterval
 }
 
 // handoffTokenChecker is the read-only check of a handoff token. The session
@@ -347,11 +360,6 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	now := cfg.handlerClock()
 
-	interval := cfg.PollInterval
-	if interval <= 0 {
-		interval = defaultPollInterval
-	}
-
 	h := &Handler{
 		namespaces:          cfg.Namespaces,
 		pools:               cfg.Pools,
@@ -377,7 +385,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		release:             cfg.Release,
 		serverURL:           cfg.ServerURL,
 		now:                 now,
-		interval:            interval,
+		interval:            cfg.pollInterval(),
 		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
@@ -387,6 +395,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		routes:              nil,
 		plans:               cfg.Plans,
 		artifacts:           cfg.Artifacts,
+		sources:             newJobSources(cfg.Sources),
 		proxies:             cfg.Proxies,
 		claims:              cfg.Claims,
 		authenticator:       cfg.Authenticator,
