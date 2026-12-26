@@ -141,6 +141,9 @@ type fakeBackupStore struct {
 	// mem is the store of durable operations of the fake. Reopened handles
 	// share it, as handles on one database do.
 	mem *durabletest.Mem
+	// chain is the record of the audit chain of the installation, which a
+	// restore keeps. Reopened handles share it.
+	chain *audit.ChainRecord
 }
 
 var (
@@ -188,6 +191,10 @@ func newFakeBackupStore() *fakeBackupStore {
 		dropOnClose:      false,
 		closed:           false,
 		mem:              durabletest.NewMem(),
+		chain: &audit.ChainRecord{
+			ChangedAt: time.Time{}, ChangedBy: "", State: audit.ChainStateOff, Pending: false,
+			EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+		},
 	}
 }
 
@@ -2298,14 +2305,70 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 		return maintenance.ErrInvalidState
 	}
 
-	s.data.installation = state
+	s.setInstallation(state)
 
 	return nil
 }
 
 // LeaveMaintenance implements maintenance.Store.
-func (s *fakeBackupStore) LeaveMaintenance(ctx context.Context) error {
-	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+func (s *fakeBackupStore) LeaveMaintenance(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case s.closed:
+		return errFakeClosed
+	case s.data.installation != maintenance.StateMaintenance:
+		return maintenance.ErrStateChanged
+	case s.chain.Pending:
+		return maintenance.ErrHeld
+	}
+
+	s.data.installation = maintenance.StateNormal
+	s.chain.EnteredMaintenance = false
+
+	return nil
+}
+
+// setInstallation stores state. An enter clears the maintenance note of the audit
+// chain, which an earlier stay can leave. The caller holds the lock.
+func (s *fakeBackupStore) setInstallation(state maintenance.State) {
+	if state == maintenance.StateMaintenance {
+		s.chain.EnteredMaintenance = false
+	}
+
+	s.data.installation = state
+}
+
+// ChainRecord answers the record of the audit chain, as audit.ChainStore does.
+func (s *fakeBackupStore) ChainRecord(context.Context) (audit.ChainRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return audit.ChainRecord{}, errFakeClosed
+	}
+
+	return *s.chain, nil
+}
+
+// SwapChainRecord stores next when the record is still old, as audit.ChainStore
+// does.
+func (s *fakeBackupStore) SwapChainRecord(_ context.Context, old, next audit.ChainRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return errFakeClosed
+	}
+
+	if *s.chain != old {
+		return audit.ErrChainRecordChanged
+	}
+
+	*s.chain = next
+
+	return nil
 }
 
 // SetStateIf implements maintenance.Store.
@@ -2331,7 +2394,7 @@ func (s *fakeBackupStore) SetStateIf(
 		return maintenance.ErrStateChanged
 	}
 
-	s.data.installation = next
+	s.setInstallation(next)
 
 	return nil
 }
@@ -2973,6 +3036,7 @@ func (s *fakeBackupStore) Reopen() storetest.BackupStore { //nolint:ireturn // R
 		dropOnClose:      s.dropOnClose,
 		closed:           false,
 		mem:              s.mem,
+		chain:            s.chain,
 	}
 }
 
