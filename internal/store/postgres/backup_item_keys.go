@@ -209,12 +209,28 @@ func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string)
 		return err
 	}
 
+	var unnamed int64
+
+	// The walk below starts after the empty ID, so it would not see these rows. The store
+	// never writes one.
+	err := statementOf(
+		"SELECT COUNT(*) FROM "+stagingTable(staging, "job_logs")+" WHERE job_id = ''",
+	).queryRow(ctx, pool).
+		Scan(&unnamed)
+	if err != nil {
+		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
+	}
+
+	if unnamed > 0 {
+		return fmt.Errorf("staged job_logs has %d rows with no job ID: %w", unnamed, backup.ErrCorrupt)
+	}
+
 	next := statementOf(
 		"SELECT COALESCE(MIN(job_id), '') FROM " + stagingTable(staging, "job_logs") + " WHERE job_id > $1",
 	)
 
 	for jobID := ""; ; {
-		if err := next.queryRow(ctx, pool, jobID).Scan(&jobID); err != nil {
+		if err = next.queryRow(ctx, pool, jobID).Scan(&jobID); err != nil {
 			return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
 		}
 
@@ -222,7 +238,7 @@ func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string)
 			return nil
 		}
 
-		if err := checkStagedLogsOfJob(ctx, pool, staging, jobID); err != nil {
+		if err = checkStagedLogsOfJob(ctx, pool, staging, jobID); err != nil {
 			return err
 		}
 	}

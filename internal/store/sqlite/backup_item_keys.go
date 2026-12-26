@@ -181,10 +181,23 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 // It reads the body of each job one time and apart from the log rows. A join gives the
 // body again for each log version, which exhausts the memory for a job with many of them.
 func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
+	var unnamed int64
+
+	// The walk below starts after the empty ID, so it would not see these rows. The store
+	// never writes one.
+	err := statementOf("SELECT COUNT(*) FROM job_logs WHERE job_id = ''").queryRow(ctx, conn).Scan(&unnamed)
+	if err != nil {
+		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
+	}
+
+	if unnamed > 0 {
+		return fmt.Errorf("staged job_logs has %d rows with no job ID: %w", unnamed, backup.ErrCorrupt)
+	}
+
 	next := statementOf("SELECT COALESCE(MIN(job_id), '') FROM job_logs WHERE job_id > ?")
 
 	for jobID := ""; ; {
-		if err := next.queryRow(ctx, conn, jobID).Scan(&jobID); err != nil {
+		if err = next.queryRow(ctx, conn, jobID).Scan(&jobID); err != nil {
 			return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
 		}
 
@@ -192,7 +205,7 @@ func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
 			return nil
 		}
 
-		if err := checkStagedLogsOfJob(ctx, conn, jobID); err != nil {
+		if err = checkStagedLogsOfJob(ctx, conn, jobID); err != nil {
 			return err
 		}
 	}

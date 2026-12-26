@@ -211,6 +211,25 @@ SELECT printf('jlv-%05d', g.i), n.id, 'job-1', 0, 'plan', 1, 1, ?1 FROM namespac
 	}
 }
 
+// TestCheckStagedJobArtifactsRefusesALogWithNoJobID proves that a log version with an
+// empty job ID is corrupt. The walk over the job IDs does not see such a row.
+func TestCheckStagedJobArtifactsRefusesALogWithNoJobID(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	seedItemKey(t, s)
+
+	insert := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+SELECT 'jlv-1', n.id, '', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
+	if _, err := s.conn.ExecContext(t.Context(), insert); err != nil {
+		t.Fatalf("insert the log version: %v", err)
+	}
+
+	if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("check = %v, want ErrCorrupt", err)
+	}
+}
+
 // TestCheckStagedJobArtifactsRefusesAMissingNamespace proves that a plan, a
 // log version or a chunk of a namespace that the backup does not hold is
 // corrupt. An inner join would skip such a row.
