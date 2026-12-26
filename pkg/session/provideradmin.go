@@ -251,25 +251,27 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 // Update applies c to the provider id. It returns ErrProviderStatic,
 // ErrProviderNotFound, ErrProviderChanged when the provider has another
 // version than c.Version, ErrIssuerChanged for an issuer that the ID did
-// not have, and ErrInvalidProvider.
+// not have, and ErrInvalidProvider. The second result is true when the change
+// disabled the provider for a temporary administrator, and no site
+// administrator whose role has no end can sign in now.
 func (a *ProviderAdmin) Update(
 	ctx context.Context,
 	e audit.Entry,
 	id string,
 	c ProviderChange,
-) (ProviderConfig, error) {
+) (ProviderConfig, bool, error) {
 	if a.Static(id) {
-		return ProviderConfig{}, staticError(id)
+		return ProviderConfig{}, false, staticError(id)
 	}
 
 	old, err := a.store.GetProviderConfig(ctx, id)
 	if err != nil {
-		return ProviderConfig{}, fmt.Errorf("get sign-in provider: %w", err)
+		return ProviderConfig{}, false, fmt.Errorf("get sign-in provider: %w", err)
 	}
 
 	err = checkChange(old, c)
 	if err != nil {
-		return ProviderConfig{}, err
+		return ProviderConfig{}, false, err
 	}
 
 	at := a.now().UTC()
@@ -282,13 +284,13 @@ func (a *ProviderAdmin) Update(
 	// Any other change validates the whole merged row.
 	disable, err := checkMerged(old, p, c)
 	if err != nil {
-		return ProviderConfig{}, err
+		return ProviderConfig{}, false, err
 	}
 
 	// A disable of a provider that is already disabled changes nothing, so
 	// it writes no row, no audit entry and no new version.
 	if disable && !old.Enabled {
-		return old, nil
+		return old, false, nil
 	}
 
 	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable})
@@ -373,11 +375,11 @@ type writeInput struct {
 
 // write seals the new client secret of c and writes p with an audit entry. The
 // store binds the issuer of p in the same transaction.
-func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput) (ProviderConfig, error) {
+func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput) (ProviderConfig, bool, error) {
 	old, p, c, at, disable, id := in.old, in.p, in.c, in.at, in.disable, in.p.ID
 
 	if err := a.sealChange(ctx, &p, c); err != nil {
-		return ProviderConfig{}, err
+		return ProviderConfig{}, false, err
 	}
 
 	changes := changedChanges(old, p)
@@ -390,20 +392,24 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	// A change that only disables the provider takes the narrowing write,
 	// which works in maintenance mode. Any other change, also one that
 	// disables and changes a setting, takes the general write.
-	var storeErr error
+	var (
+		storeErr error
+		noneLeft bool
+	)
+
 	if disable {
-		storeErr = a.store.DisableProviderConfig(ctx, p, entry, a.guard)
+		noneLeft, storeErr = a.store.DisableProviderConfig(ctx, p, entry, a.guard)
 	} else {
 		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard)
 	}
 
 	if storeErr != nil {
-		return ProviderConfig{}, writeError("update", storeErr)
+		return ProviderConfig{}, false, writeError("update", storeErr)
 	}
 
 	a.alert(ctx, id, alertChange, changes)
 
-	return p, nil
+	return p, noneLeft, nil
 }
 
 // Kinds of a change of a provider in its alert.

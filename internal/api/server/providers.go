@@ -82,7 +82,15 @@ type providerResponse struct {
 	UserinfoURL      string          `json:"userinfoURL,omitempty"`
 	Claims           *providerClaims `json:"claims,omitempty"`
 	LDAP             *providerLDAP   `json:"ldap,omitempty"`
+	// Warnings says what the caller must do after the change. Only the answer
+	// of a change can have it.
+	Warnings []string `json:"warnings,omitempty"`
 }
+
+// warningNoAdministratorLeft is the warning of a disable after which no site
+// administrator whose role has no end can sign in.
+const warningNoAdministratorLeft = "no site administrator whose role has no end can sign in now. " +
+	"Make a new site administrator before the temporary access ends"
 
 // providerClaims is the claim mapping of a provider in the oauth mode: the
 // names of the claims of the user-info answer that give the display name. The
@@ -331,40 +339,46 @@ func (h *Handler) changeSignInProvider(
 	ctx := r.Context()
 	id := r.PathValue("id")
 
-	p, err := h.changeProvider(w, r, caller, id)
+	p, noneLeft, err := h.changeProvider(w, r, caller, id)
 	if err != nil {
 		h.failProviderChange(w, r, caller, id, err)
 
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, storedProviderOf(&p))
+	answer := storedProviderOf(&p)
+	if noneLeft {
+		answer.Warnings = []string{warningNoAdministratorLeft}
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, answer)
 }
 
 // changeProvider checks the freshness of a console session, decodes the
-// body of r and changes the provider id.
+// body of r and changes the provider id. The second result is that of
+// session.ProviderAdmin.Update.
 func (h *Handler) changeProvider(
 	w http.ResponseWriter, r *http.Request, caller identity.Principal, id string,
-) (session.ProviderConfig, error) {
+) (session.ProviderConfig, bool, error) {
 	if err := h.checkFreshAuth(r); err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
 	var req providerChangeRequest
 
 	if err := decodeChange(w, r, &req, errProviderChangeBody, req.empty); err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
 	if req.Mode == nil || session.ProviderMode(*req.Mode) == session.ModeOIDC {
 		if err := checkProviderIssuer(req.Issuer); err != nil {
-			return session.ProviderConfig{}, err
+			return session.ProviderConfig{}, false, err
 		}
 	}
 
 	if req.Enabled != nil && !*req.Enabled {
 		if err := h.checkProviderRemovalLockout(r.Context(), id); err != nil {
-			return session.ProviderConfig{}, err
+			return session.ProviderConfig{}, false, err
 		}
 	}
 
@@ -374,12 +388,17 @@ func (h *Handler) changeProvider(
 		AutoCreate: req.AutoCreate, Enabled: req.Enabled, Version: *req.Version,
 	}
 
-	p, err := h.signIn.admin.Update(r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), id, c)
+	p, noneLeft, err := h.signIn.admin.Update(
+		r.Context(),
+		callerEntry(r, caller, identity.ActionServerManageSignIn),
+		id,
+		c,
+	)
 	if err != nil {
-		return session.ProviderConfig{}, err
+		return session.ProviderConfig{}, false, err
 	}
 
-	return p, nil
+	return p, noneLeft, nil
 }
 
 // checkProviderIssuer refuses an issuer of a request body that
@@ -500,6 +519,7 @@ func storedProviderOf(p *session.ProviderConfig) providerResponse {
 		UserinfoURL:      "",
 		Claims:           nil,
 		LDAP:             nil,
+		Warnings:         nil,
 	}
 
 	out.IssuerRefused = p.Mode == session.ModeOIDC && session.CheckIssuer(p.Issuer) != nil
@@ -592,6 +612,7 @@ func staticProviderOf(p SignInProvider) providerResponse {
 		UserinfoURL:      "",
 		Claims:           nil,
 		LDAP:             nil,
+		Warnings:         nil,
 	}
 }
 

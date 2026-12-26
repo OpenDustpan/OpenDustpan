@@ -14,12 +14,36 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
+// writer is the caller of a write: the subject and the access token of its audit
+// entry.
+type writer struct {
+	subject string
+	token   string
+}
+
+// adminSubject is the subject of a caller that no case makes a principal.
+const adminSubject = "admin"
+
+// operator returns a caller that is no temporary administrator.
+func operator() writer { return writer{subject: adminSubject, token: ""} }
+
+// change returns the audit entry of a change of object that w makes.
+func (w writer) change(object string) audit.Entry {
+	e := storetest.ServerChange(caseTime(), object)
+	e.Subject, e.TokenID = w.subject, w.token
+
+	return e
+}
+
+// disableWrite is the name of the write that disables a provider.
+const disableWrite = "disable of a provider"
+
 // signInWrite is one write that takes the way to sign in of the one site
 // administrator that can sign in, and not the role.
 type signInWrite struct {
 	// seed makes that administrator.
 	seed func(t *testing.T, h LastingAdministratorHarness)
-	run  func(t *testing.T, h LastingAdministratorHarness) error
+	run  func(t *testing.T, h LastingAdministratorHarness, by writer) error
 	// kept fails the test when the write changed something.
 	kept func(t *testing.T, h LastingAdministratorHarness)
 	name string
@@ -38,10 +62,14 @@ func signInWrites() []signInWrite {
 		{
 			name: "create of an enabled provider beside an administrator with a password",
 			seed: password, kept: wantNoCorp,
-			run: func(t *testing.T, h LastingAdministratorHarness) error {
+			run: func(t *testing.T, h LastingAdministratorHarness, by writer) error {
 				t.Helper()
 
-				return createCorp(t, h, true)
+				return h.Providers.CreateProviderConfig(
+					t.Context(),
+					corpProvider(true),
+					by.change("sign-in-provider:corp"),
+				)
 			},
 		},
 		{
@@ -54,11 +82,11 @@ func signInWrites() []signInWrite {
 			kept: wantCorp(corpProvider(true)),
 			run:  updateCorp(false),
 		},
-		{name: "disable of a provider", seed: corp, kept: wantCorp(corpProvider(true)), run: disableCorp},
+		{name: disableWrite, seed: corp, kept: wantCorp(corpProvider(true)), run: disableCorp},
 		{
 			name: "removal of a passkey while the password does not count",
 			seed: seeds(password, seedFacts("", "okta"), seedKeeperPasskey), kept: wantKeeperPasskey,
-			run: func(t *testing.T, h LastingAdministratorHarness) error {
+			run: func(t *testing.T, h LastingAdministratorHarness, by writer) error {
 				t.Helper()
 
 				const id = "pky-" + keeperID
@@ -67,7 +95,7 @@ func signInWrites() []signInWrite {
 					t.Context(),
 					keeperID,
 					id,
-					storetest.ServerChange(caseTime(), "passkey:"+id),
+					by.change("passkey:"+id),
 				)
 			},
 		},
@@ -91,14 +119,14 @@ func RunLastingAdministratorSignIn(t *testing.T, newHarness func(t *testing.T) L
 			h := newHarness(t)
 			w.seed(t, h)
 
-			if err := w.run(t, h); !errors.Is(err, access.ErrLastSiteAdministrator) {
+			if err := w.run(t, h, operator()); !errors.Is(err, access.ErrLastSiteAdministrator) {
 				t.Fatalf("with one administrator that can sign in = %v, want access.ErrLastSiteAdministrator", err)
 			}
 
 			w.kept(t, h)
 			seeds(seedOther("local:other", true), seedPasskey)(t, h)
 
-			if err := w.run(t, h); err != nil {
+			if err := w.run(t, h, operator()); err != nil {
 				t.Fatalf("with a second administrator that can sign in: %v", err)
 			}
 		})
@@ -160,27 +188,32 @@ func nextCorp(enabled bool) session.ProviderConfig {
 }
 
 // updateCorp returns a change of the provider corp that sets the flag enabled.
-func updateCorp(enabled bool) func(*testing.T, LastingAdministratorHarness) error {
-	return func(t *testing.T, h LastingAdministratorHarness) error {
+func updateCorp(enabled bool) func(*testing.T, LastingAdministratorHarness, writer) error {
+	return func(t *testing.T, h LastingAdministratorHarness, by writer) error {
 		t.Helper()
 
 		return h.Providers.UpdateProviderConfig(
-			t.Context(), nextCorp(enabled), storetest.ServerChange(caseTime(), "sign-in-provider:corp"), nil,
+			t.Context(), nextCorp(enabled), by.change("sign-in-provider:corp"), nil,
 		)
 	}
 }
 
 // disableCorp disables the provider corp.
-func disableCorp(t *testing.T, h LastingAdministratorHarness) error {
+func disableCorp(t *testing.T, h LastingAdministratorHarness, by writer) error {
 	t.Helper()
 
-	return h.Providers.DisableProviderConfig(
-		t.Context(), nextCorp(false), storetest.ServerChange(caseTime(), "sign-in-provider:corp"), nil,
+	noneLeft, err := h.Providers.DisableProviderConfig(
+		t.Context(), nextCorp(false), by.change("sign-in-provider:corp"), nil,
 	)
+	if noneLeft {
+		t.Fatal("the disable of another caller reports that no administrator is left")
+	}
+
+	return err
 }
 
 // turnPasswordOff sets the password sign-in to "false" with no guard.
-func turnPasswordOff(t *testing.T, h LastingAdministratorHarness) error {
+func turnPasswordOff(t *testing.T, h LastingAdministratorHarness, by writer) error {
 	t.Helper()
 
 	reg, err := setting.NewRegistry(localuser.SettingDeclarations())
@@ -188,7 +221,7 @@ func turnPasswordOff(t *testing.T, h LastingAdministratorHarness) error {
 		t.Fatalf("registry: %v", err)
 	}
 
-	e := storetest.ServerChange(caseTime(), audit.ServerScope.String())
+	e := by.change(audit.ServerScope.String())
 	e.Action = string(identity.ActionServerManageSettings)
 
 	_, err = h.Settings.Update(

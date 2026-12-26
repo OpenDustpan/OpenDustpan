@@ -350,6 +350,7 @@ func passwordProviderOf(p *PasswordProvider) providerResponse {
 		TokenURL:         "",
 		UserinfoURL:      "",
 		Claims:           nil,
+		Warnings:         nil,
 		LDAP: &providerLDAP{
 			AllowedRanges: nonNilRanges(
 				s.AllowedRanges,

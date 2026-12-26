@@ -2689,6 +2689,34 @@ func (q *Queries) CountStoreChecksEndedSince(ctx context.Context, arg CountStore
 	return count, err
 }
 
+const countTempAdminCallers = `-- name: CountTempAdminCallers :one
+SELECT COUNT(*)
+FROM temp_admins t
+JOIN principals p ON p.id = t.principal_id
+JOIN access_tokens a ON a.principal_id = p.id
+WHERE p.subject = CAST(?1 AS TEXT) AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND t.ended_at_ms IS NULL AND t.expires_at_ms > CAST(?2 AS INTEGER)
+  AND a.id = CAST(?3 AS TEXT) AND a.revoked_at_ms IS NULL AND a.disabled_at_ms IS NULL
+  AND a.expires_at_ms > CAST(?2 AS INTEGER)
+`
+
+type CountTempAdminCallersParams struct {
+	Subject string
+	AtMs    int64
+	TokenID string
+}
+
+// Answers 1 when the subject is a temporary administrator that did not end,
+// and the token is a live access token of the same person. Defense in depth:
+// the authentication refuses an ended person and an ended token too; the query
+// reads both again in the transaction of the change and does not rely on it.
+func (q *Queries) CountTempAdminCallers(ctx context.Context, arg CountTempAdminCallersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTempAdminCallers, arg.Subject, arg.AtMs, arg.TokenID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countTriggerFollowers = `-- name: CountTriggerFollowers :one
 SELECT count(*) FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id

@@ -679,7 +679,7 @@ func seedAdministrator(t *testing.T, h LastingAdministratorHarness, id, subject 
 
 	grant := access.Grant{
 		ExpiresAt: nil, CreatedAt: caseTime(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
-		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
+		Role: access.RoleSiteAdministrator, CreatedBy: adminSubject,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	}
 	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}

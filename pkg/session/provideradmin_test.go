@@ -104,16 +104,16 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 
 func (m *memProviderConfigs) DisableProviderConfig(
 	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
-) error {
+) (bool, error) {
 	id, version, updatedAt := p.ID, p.Version-1, p.UpdatedAt
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[id]
 
 	switch {
 	case !ok:
-		return session.ErrProviderNotFound
+		return false, session.ErrProviderNotFound
 	case old.Version != version:
-		return session.ErrProviderChanged
+		return false, session.ErrProviderChanged
 	}
 
 	old.Enabled, old.UpdatedAt, old.Version = false, updatedAt, version+1
@@ -121,7 +121,7 @@ func (m *memProviderConfigs) DisableProviderConfig(
 	m.entries = append(m.entries, e)
 	m.disables++
 
-	return nil
+	return false, nil
 }
 
 func (m *memProviderConfigs) DeleteProviderConfig(
@@ -338,7 +338,7 @@ func TestProviderAdminUpdate(t *testing.T) {
 
 	name, secret, disabled := "Corp SSO", "new-secret", false
 
-	p, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
+	p, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: &secret, Scopes: nil,
 		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &disabled, Version: 1,
 	})
@@ -356,7 +356,13 @@ func TestProviderAdminUpdate(t *testing.T) {
 		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
 		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: 1,
 	}
-	if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", stale); !errors.Is(err, session.ErrProviderChanged) {
+	_, _, err = f.admin.Update(
+		ctx,
+		sessionCallerEntry(),
+		"corp",
+		stale,
+	)
+	if !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
 	}
 
@@ -372,7 +378,7 @@ func TestProviderAdminUpdate(t *testing.T) {
 			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: current,
 		}
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c); !errors.Is(err, tc.want) {
+		if _, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c); !errors.Is(err, tc.want) {
 			t.Errorf("update to the issuer %s = %v, want %v", *tc.issuer, err, tc.want)
 		}
 	}
@@ -538,7 +544,7 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 
 		tc.change.Version = stored.Version
 
-		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change); err != nil {
+		if _, _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", tc.change); err != nil {
 			t.Fatalf("%s: update: %v", tc.name, err)
 		}
 
@@ -583,7 +589,7 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: 2,
 		},
 	} {
-		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c); err != nil {
+		if _, _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c); err != nil {
 			t.Fatalf("update: %v", err)
 		}
 	}
@@ -637,9 +643,9 @@ func (s *auditFailingConfigs) UpdateProviderConfig(
 
 func (s *auditFailingConfigs) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
-) error {
+) (bool, error) {
 	if s.fail {
-		return errAuditWrite
+		return false, errAuditWrite
 	}
 
 	return s.memProviderConfigs.DisableProviderConfig(ctx, p, e, guard)
@@ -786,7 +792,7 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 		c.Version = before.Version
 		f.store.fail = true
 
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); !errors.Is(err, errAuditWrite) {
+		if _, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); !errors.Is(err, errAuditWrite) {
 			t.Fatalf("change with a failed audit write = %v, want the error of the write", err)
 		}
 
@@ -796,7 +802,7 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 
 		f.store.fail = false
 
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); err != nil {
+		if _, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c); err != nil {
 			t.Fatalf("change: %v", err)
 		}
 

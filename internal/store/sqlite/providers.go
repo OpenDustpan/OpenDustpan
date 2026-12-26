@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -309,9 +310,13 @@ func endDisabledProvider(ctx context.Context, q *db.Queries, id string, guard se
 // control path, so it works in maintenance mode, and the transaction
 // journals it there. It cannot enable a provider or change its issuer or
 // client: it sets one flag.
+//
+// A temporary administrator can disable the provider of the last site
+// administrator that can sign in: the provider can be broken or in wrong
+// hands, and no other person can then repair the installation.
 func (s *Store) DisableProviderConfig(
 	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
-) error {
+) (bool, error) {
 	id, version := p.ID, p.Version-1
 
 	s.mu.RLock()
@@ -319,7 +324,9 @@ func (s *Store) DisableProviderConfig(
 
 	rev := revocation{kind: maintenance.RevokedProvider, target: id, endReason: string(session.ReasonEnded)}
 
-	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	noneLeft := false
+
+	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.signInFacts, func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})
@@ -345,7 +352,38 @@ func (s *Store) DisableProviderConfig(
 		}
 
 		return nil
+	}, func(q *db.Queries) error {
+		if err := checkTempAdminCaller(ctx, q, e); err != nil {
+			return err
+		}
+
+		e.Reason, noneLeft = session.ReasonNoAdministratorLeft, true
+
+		return nil
 	}))
+	if err != nil {
+		return false, err
+	}
+
+	return noneLeft, nil
+}
+
+// checkTempAdminCaller returns nil when the caller of e is a temporary
+// administrator that did not end, with its own live access token. It returns
+// access.ErrLastSiteAdministrator for each other caller.
+func checkTempAdminCaller(ctx context.Context, q *db.Queries, e audit.Entry) error {
+	n, err := q.CountTempAdminCallers(ctx, db.CountTempAdminCallersParams{
+		Subject: e.Subject, TokenID: e.TokenID, AtMs: codec.Millis(e.At),
+	})
+	if err != nil {
+		return fmt.Errorf("read the temporary administrator: %w", err)
+	}
+
+	if n != 1 {
+		return access.ErrLastSiteAdministrator
+	}
+
+	return nil
 }
 
 // DeleteProviderConfig implements session.ProviderConfigStore. It runs on the

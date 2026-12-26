@@ -185,8 +185,38 @@ its ID, and write the ID down, because step 8 enables the provider again:
 temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{version, enabled: false}' |
   temp_api -X PATCH -d @- "$SERVER/api/server/sign-in-providers/<provider>" |
-  jq '{id, enabled}'
+  jq '{id, enabled, warnings}'
 ```
+
+The warning `no site administrator whose role has no end can sign in now` is
+expected: no administrator is left until you finish step 4. Do step 4 before the
+temporary administrator ends.
+
+Only the temporary administrator can disable the provider of the last
+administrator. Each other caller, also the bootstrap admin token, gets the error
+`access.last-site-administrator`. The rule has two limits:
+
+- With the fresh step on, the server refuses the change with
+  `mfa.fresh-step-required`. Turn it off first, as this step says.
+- In maintenance mode, `opendustpan host create-temp-admin` refuses to make a
+  temporary administrator. [Leave maintenance mode](backup-restore-upgrade.md)
+  first. A temporary administrator that you made before the mode started can
+  still disable the provider.
+
+### A provider in wrong hands
+
+Use this order when an attacker controls the provider of your administrators:
+
+1. If the server is in maintenance mode, leave the mode with the bootstrap admin
+   token. Until step 3 is done, the attacker can sign in, so go on at once.
+2. Do steps 1 and 2 of this page. If the fresh step is on, turn it off as above.
+3. Disable the provider with the command above. The server ends each session of
+   the people of the provider in the same step.
+4. Do step 4 of this page. Then add a passkey to the new administrator, or
+   [make a break-glass account](break-glass-accounts.md).
+5. Revoke the access tokens and the grants of the people of the provider that
+   you do not trust. The disable does not revoke them.
+6. Do step 8. Do not enable the provider again until its owner has it back.
 
 ## 4. Make a new administrator with a password
 
@@ -322,6 +352,11 @@ temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   temp_api -X PATCH -d @- "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{id, enabled}'
 ```
+
+The error `access.last-site-administrator` says that no person of the provider
+is a site administrator. The provider would then lock out the new administrator.
+[Create a person of the provider and give it the role](console-sign-in.md#set-providers-through-the-api)
+first.
 
 When you restarted the server in step 3, start it again with its usual options:
 without `--fresh-auth-enabled=false`, and with each option of the repaired

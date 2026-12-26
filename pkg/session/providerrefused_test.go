@@ -102,7 +102,7 @@ func requireIssuerChangeRefused(t *testing.T, f adminFixture, stored session.Pro
 
 	fixed := "https://idp.example/fixed"
 
-	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
+	_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
 		Mode: nil, Issuer: &fixed, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
 		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: stored.Version,
 	})
@@ -122,7 +122,7 @@ func requireDisableWorks(t *testing.T, f adminFixture, stored session.ProviderCo
 
 	off := false
 
-	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
+	got, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
 		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: stored.Version,
 	})
@@ -174,7 +174,7 @@ func TestProviderAdminRefusedRowHostileChanges(t *testing.T) {
 			}
 			tc.change(&c)
 
-			_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, c)
+			_, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, c)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("update = %v, want %v", err, tc.wantErr)
 			}
@@ -210,7 +210,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 		}
 	}
 
-	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(stored.Version, &off, &same))
+	got, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(stored.Version, &off, &same))
 	if err != nil || got.Enabled || f.store.disables != 1 {
 		t.Fatalf("disable with the same issuer = %v, enabled %v, narrowing writes %d, want ok, false, 1",
 			err, got.Enabled, f.store.disables)
@@ -218,7 +218,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 
 	entries, row := len(f.store.entries), f.store.providers[stored.ID]
 
-	again, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &off, nil))
+	again, _, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &off, nil))
 	if err != nil || again.Enabled || again.Version != got.Version {
 		t.Fatalf("disable of a disabled row = %v, enabled %v, version %d, want ok, false, %d",
 			err, again.Enabled, again.Version, got.Version)
@@ -230,7 +230,7 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 			f.store.disables, len(f.store.entries)-entries)
 	}
 
-	_, err = f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &on, nil))
+	_, _, err = f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &on, nil))
 	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("enable after the disable = %v, want ErrInvalidProvider", err)
 	}

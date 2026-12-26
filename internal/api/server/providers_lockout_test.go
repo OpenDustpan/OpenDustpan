@@ -360,7 +360,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 			if !tt.enabled {
 				disabled := false
 
-				_, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
+				_, _, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
 					Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
 					OAuth: session.OAuthChange{
 						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,

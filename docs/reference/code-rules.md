@@ -174,6 +174,12 @@ suffix" for each reason that gets this text.
   create, the change and the disable of a stored provider, the removal of a
   passkey, and a change of the installation settings. For these changes, the
   audit entry has the outcome `denied`.
+  One caller has an exception: a temporary administrator that did not end, with
+  its own live access token, can disable a stored provider. The change can hold
+  nothing else. The audit entry then has the outcome `success` and the reason
+  `sign-in-provider.no-administrator-left`, and the answer has a warning. This is
+  the way back when the provider is broken or in wrong hands. In maintenance mode
+  the exception holds too.
 - In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not

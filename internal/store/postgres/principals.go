@@ -1039,6 +1039,18 @@ func isCheckViolation(err error) bool {
 func guardSiteAdministrator(
 	ctx context.Context, facts signinpath.Facts, change func(q *db.Queries) error,
 ) func(q *db.Queries) error {
+	return guardSiteAdministratorExcept(ctx, facts, change, func(*db.Queries) error {
+		return access.ErrLastSiteAdministrator
+	})
+}
+
+// guardSiteAdministratorExcept is guardSiteAdministrator for a change with an
+// exception. When the change takes the last site administrator that can sign
+// in, noneLasting decides: nil lets the change pass. The end of the last holder
+// of the role has no exception.
+func guardSiteAdministratorExcept(
+	ctx context.Context, facts signinpath.Facts, change, noneLasting func(q *db.Queries) error,
+) func(q *db.Queries) error {
 	return func(q *db.Queries) error {
 		before, err := countSiteAdministrators(ctx, facts, q)
 		if err != nil {
@@ -1058,8 +1070,12 @@ func guardSiteAdministrator(
 			return err
 		}
 
-		if after.Holders == 0 || (before.Lasting > 0 && after.Lasting == 0) {
+		if after.Holders == 0 {
 			return access.ErrLastSiteAdministrator
+		}
+
+		if before.Lasting > 0 && after.Lasting == 0 {
+			return noneLasting(q)
 		}
 
 		return nil

@@ -199,6 +199,12 @@ The rules:
   The rule applies in maintenance mode too, and maintenance mode refuses a new
   passkey and a new account. Leave maintenance mode first, then do the steps.
 
+  One caller has an exception: a temporary administrator of the host command can
+  disable such a provider, and change nothing else of it. The answer then has a
+  text in `warnings`, and the audit entry has the reason
+  `sign-in-provider.no-administrator-left`. Use it when the provider is broken or
+  in wrong hands ([Nobody can sign in](nobody-can-sign-in.md)).
+
   Check the issuer, the client ID and the client secret before step 4. The
   server cannot check them before the first sign-in.
 - A change from a console session needs a sign-in inside the token
