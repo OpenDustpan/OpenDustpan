@@ -65,6 +65,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a stored sign-in provider round trips", test: testProviderRoundTrip},
 		{name: "a stored provider in the OAuth mode round trips", test: testProviderOAuthRoundTrip},
 		{name: "a stored provider in the CAS mode round trips", test: testProviderCASRoundTrip},
+		{name: "a stored provider in the header mode round trips", test: testProviderHeaderRoundTrip},
 		{name: "an invalid sign-in provider is refused", test: testProviderRefusesInvalid},
 		{name: "an update of a provider checks its version", test: testProviderUpdate},
 		{name: "a provider with principals is not deleted", test: testProviderDelete},

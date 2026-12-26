@@ -1,7 +1,6 @@
 package headerauth
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"net/netip"
 	"net/textproto"
@@ -23,62 +22,17 @@ func checkProxies(list []netip.Prefix) error {
 	return nil
 }
 
-// emptyJWT reports whether j holds no setting.
-func emptyJWT(j JWTConfig) bool {
-	return j == JWTConfig{
-		Preset: PresetCustom, Issuer: "", Audience: "", KeyURL: "", Region: "", SignerARN: "", ClientID: "",
-		GroupsClaim: "",
-	}
-}
-
 // canonicalHeader returns the canonical form of the header name h, or an
 // error when h is not a header name of the allowlist.
-func canonicalHeader(h, what string) (string, error) {
+func canonicalHeader(h string) (string, error) {
 	if !headerNamePattern.MatchString(h) {
-		return "", fmt.Errorf("%w: the %s header name is not valid", ErrConfig, what)
+		return "", fmt.Errorf("%w: the user header name is not valid", ErrConfig)
 	}
 
 	return textproto.CanonicalMIMEHeaderKey(h), nil
 }
 
-// configurePlain checks and keeps the settings of the plain mode.
-func configurePlain(m *Method, cfg Config) error {
-	var err error
-
-	if m.userHeader, err = canonicalHeader(cfg.UserHeader, "user"); err != nil {
-		return err
-	}
-
-	if m.secretHeader, err = canonicalHeader(cfg.SecretHeader, "secret"); err != nil {
-		return err
-	}
-
-	if cfg.GroupsHeader != "" {
-		if m.groupsHeader, err = canonicalHeader(cfg.GroupsHeader, "groups"); err != nil {
-			return err
-		}
-	}
-
-	if m.userHeader == m.secretHeader || m.userHeader == m.groupsHeader || m.secretHeader == m.groupsHeader {
-		return fmt.Errorf("%w: each header of the provider must have its own name", ErrConfig)
-	}
-
-	secret := cfg.Secret.Reveal()
-	if len(secret) < MinSecretBytes || len(secret) > MaxSecretBytes || !printableASCII(secret) {
-		return fmt.Errorf("%w: the shared secret must have %d to %d printable ASCII bytes",
-			ErrConfig, MinSecretBytes, MaxSecretBytes)
-	}
-
-	if !emptyJWT(cfg.JWT) {
-		return fmt.Errorf("%w: the plain mode has no JWT settings", ErrConfig)
-	}
-
-	m.secretSum = sha256.Sum256([]byte(secret))
-
-	return nil
-}
-
-// configureJWT checks and keeps the settings of the jwt mode, with the
+// configureJWT checks and keeps the settings of the signed token, with the
 // values of the preset.
 func configureJWT(m *Method, cfg Config) error {
 	if err := checkJWTSettings(cfg); err != nil {
@@ -90,12 +44,12 @@ func configureJWT(m *Method, cfg Config) error {
 		return err
 	}
 
-	if m.userHeader, err = canonicalHeader(m.userHeader, "user"); err != nil {
+	if m.userHeader, err = canonicalHeader(m.userHeader); err != nil {
 		return err
 	}
 
 	if m.issuer == "" || (m.preset != PresetAWSALB && m.audience == "") {
-		return fmt.Errorf("%w: the jwt mode needs an issuer and an audience", ErrConfig)
+		return fmt.Errorf("%w: the method needs an issuer and an audience", ErrConfig)
 	}
 
 	if err := checkKeyURL(keyURL); err != nil {
@@ -112,14 +66,10 @@ func configureJWT(m *Method, cfg Config) error {
 	return nil
 }
 
-// checkJWTSettings refuses the settings that the jwt mode cannot have.
+// checkJWTSettings refuses settings that the method cannot use.
 func checkJWTSettings(cfg Config) error {
 	if cfg.HTTPClient == nil {
-		return fmt.Errorf("%w: the jwt mode needs an HTTP client", ErrConfig)
-	}
-
-	if cfg.GroupsHeader != "" || cfg.SecretHeader != "" || cfg.Secret.Reveal() != "" {
-		return fmt.Errorf("%w: the jwt mode reads groups from a claim and has no shared secret", ErrConfig)
+		return fmt.Errorf("%w: the method needs an HTTP client", ErrConfig)
 	}
 
 	if cfg.JWT.GroupsClaim != "" && !claimNamePattern.MatchString(cfg.JWT.GroupsClaim) {
@@ -178,7 +128,7 @@ func albKeyBase(j JWTConfig) (string, error) {
 		)
 	}
 
-	if len(j.ClientID) > MaxSecretBytes || !printableASCII(j.ClientID) {
+	if len(j.ClientID) > maxALBClientID || !printableASCII(j.ClientID) {
 		return "", fmt.Errorf("%w: the client ID must be printable ASCII", ErrConfig)
 	}
 

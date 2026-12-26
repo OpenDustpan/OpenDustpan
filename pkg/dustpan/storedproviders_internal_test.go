@@ -107,6 +107,8 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -129,6 +131,8 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: nil, Version: 1,
 	})
 
@@ -144,6 +148,8 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: &disabled, Version: 2,
 	})
 
@@ -188,6 +194,8 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 			UserinfoURL:      "https://api.hub.example/user", NameClaim: "",
 			UsernameClaim: "login", EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -218,6 +226,8 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	}
 
 	if _, err := f.admin.Create(ctx, adminEntry(), in); err != nil {
@@ -290,8 +300,12 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 
 	f := newStoredFixture(t)
 
-	for _, mode := range []session.ProviderMode{
-		session.ModeSAML, session.ModeLDAP, session.ModeHeader, "", "kerberos",
+	// The header mode has a method, and the build refuses a record with no header
+	// settings.
+	for mode, want := range map[session.ProviderMode]error{
+		session.ModeSAML: session.ErrInvalidProvider, session.ModeLDAP: session.ErrInvalidProvider,
+		session.ModeHeader: session.ErrInvalidProvider, "": session.ErrInvalidProvider,
+		"kerberos": session.ErrInvalidProvider,
 	} {
 		p := session.ProviderConfig{
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
@@ -300,11 +314,13 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
 			}, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
-		if !errors.Is(err, session.ErrInvalidProvider) || got.Method != nil {
-			t.Fatalf("build of mode %q = %+v, %v, want ErrInvalidProvider", mode, got, err)
+		if !errors.Is(err, want) || got.Method != nil || got.Header != nil {
+			t.Fatalf("build of mode %q = %+v, %v, want %v", mode, got, err, want)
 		}
 	}
 }
@@ -324,6 +340,8 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -344,6 +362,8 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: &off, Version: 1,
 	})
 

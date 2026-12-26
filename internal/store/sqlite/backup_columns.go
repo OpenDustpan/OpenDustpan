@@ -977,30 +977,44 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 			table:   "installation_secret_keys",
 			columns: []string{backupColScopeID, backupColWrapperID, "ciphertext", backupColCreatedAtMs},
 		},
-		{
-			table: "sign_in_providers",
-			columns: []string{
-				backupColProviderID,
-				"issuer",
-				backupColDisplayName,
-				"client_id",
-				"client_secret",
-				"scopes",
-				"auto_create",
-				backupColEnabled,
-				backupColCreatedAtMs,
-				"updated_at_ms",
-				"version",
-				"mode",
-				"authorization_url",
-				"token_url",
-				"userinfo_url",
-				"name_claim",
-				"username_claim",
-				"email_claim",
-				"cas_server_url",
-				"cas_subject_attribute",
-			},
+		sqliteProviderBackupTable(),
+	}
+}
+
+// sqliteProviderBackupTable returns the column list of the stored sign-in
+// providers.
+func sqliteProviderBackupTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "sign_in_providers",
+		columns: []string{
+			backupColProviderID,
+			"issuer",
+			backupColDisplayName,
+			"client_id",
+			"client_secret",
+			"scopes",
+			"auto_create",
+			backupColEnabled,
+			backupColCreatedAtMs,
+			"updated_at_ms",
+			"version",
+			"mode",
+			"authorization_url",
+			"token_url",
+			"userinfo_url",
+			"name_claim",
+			"username_claim",
+			"email_claim",
+			"cas_server_url",
+			"cas_subject_attribute",
+			"header_preset",
+			"header_name",
+			"header_issuer",
+			"header_audience",
+			"header_key_url",
+			"header_signer_arn",
+			"header_client_id",
+			"header_trusted_proxies",
 		},
 	}
 }

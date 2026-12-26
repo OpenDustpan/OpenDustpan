@@ -2,7 +2,6 @@ package headerauth_test
 
 import (
 	"errors"
-	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/headerauth"
@@ -40,24 +39,6 @@ func TestTheEmailAndTheGroupsOfAJWTRefuseSpoofingCharacters(t *testing.T) {
 			if !errors.Is(err, session.ErrMethodAnswer) {
 				t.Fatalf("%s %q: FromRequest() = %v, want %v", name, v, err, session.ErrMethodAnswer)
 			}
-		}
-	}
-}
-
-// Layer 1, the boundary: the groups header of the plain mode refuses each
-// spoofing character.
-func TestTheGroupsHeaderRefusesSpoofingCharacters(t *testing.T) {
-	t.Parallel()
-
-	m := newMethod(t, plainConfig(&atomic.Bool{}, groupsHeader))
-
-	for _, v := range spoofText() {
-		f := facts(map[string][]string{
-			"X-Auth-User": {"carol"}, "X-Proxy-Secret": {sharedSecret}, groupsHeader: {"ops," + v},
-		})
-
-		if _, err := m.FromRequest(t.Context(), f); !errors.Is(err, session.ErrMethodInput) {
-			t.Fatalf("groups %q: FromRequest() = %v, want %v", v, err, session.ErrMethodInput)
 		}
 	}
 }

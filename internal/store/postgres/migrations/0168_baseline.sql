@@ -1815,7 +1815,15 @@ CREATE TABLE sign_in_providers (
     email_claim text DEFAULT ''::text NOT NULL,
     cas_server_url text DEFAULT ''::text NOT NULL,
     cas_subject_attribute text DEFAULT ''::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text]))),
+    header_preset text DEFAULT ''::text NOT NULL,
+    header_name text DEFAULT ''::text NOT NULL,
+    header_issuer text DEFAULT ''::text NOT NULL,
+    header_audience text DEFAULT ''::text NOT NULL,
+    header_key_url text DEFAULT ''::text NOT NULL,
+    header_signer_arn text DEFAULT ''::text NOT NULL,
+    header_client_id text DEFAULT ''::text NOT NULL,
+    header_trusted_proxies text DEFAULT '[]'::text NOT NULL,
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text, 'header'::text]))),
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))
 );
 

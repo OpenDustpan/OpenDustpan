@@ -416,6 +416,8 @@ How-to guides:
   let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through
   a CAS server.
+- [Sign-in with a trusted header](docs/guides/trusted-header-sign-in.md): the
+  settings and the checks of a sign-in through an identity-aware proxy.
 
 Reference:
 

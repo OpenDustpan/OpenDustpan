@@ -73,12 +73,32 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 	t.Helper()
 
 	p := session.ProviderConfig{
-		CreatedAt: now(), UpdatedAt: now(), ID: id, Mode: session.ModeOIDC, Issuer: "https://" + id + ".example",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"), Scopes: nil,
+		CreatedAt:    now(),
+		UpdatedAt:    now(),
+		ID:           id,
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://" + id + ".example",
+		DisplayName:  "Corp",
+		ClientID:     "dustpan",
+		SealedSecret: []byte("sealed secret"),
+		Scopes:       nil,
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: enabled,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
+		Version:              1,
+		AutoCreate:           false,
+		Enabled:              enabled,
 	}
 
 	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
@@ -91,11 +111,32 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 // time of it.
 func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 	return session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: at, ID: id, Mode: "", Issuer: "", DisplayName: "", ClientID: "",
-		SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
+		CreatedAt:    time.Time{},
+		UpdatedAt:    at,
+		ID:           id,
+		Mode:         "",
+		Issuer:       "",
+		DisplayName:  "",
+		ClientID:     "",
+		SealedSecret: nil,
+		Scopes:       nil,
+		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, CASServerURL: "", CASSubjectAttribute: "", Version: version + 1, AutoCreate: false, Enabled: false,
+		},
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
+		Version:              version + 1,
+		AutoCreate:           false,
+		Enabled:              false,
 	}
 }
 

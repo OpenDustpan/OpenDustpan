@@ -14,6 +14,8 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/casauth"
+	"opendustpan.org/opendustpan/internal/egress/egresshttp"
+	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -30,9 +32,9 @@ func WithSignInHTTPClient(c *http.Client) Option {
 	return func(o *settings) { o.signInHTTPClient = c }
 }
 
-// WithSignInLoopbackForTests lets the server store and reach a CAS server on a
-// loopback address, with a certificate of roots, for tests. The egress rules
-// refuse loopback otherwise. No flag and no setting reaches it.
+// WithSignInLoopbackForTests lets the server store and reach a CAS server or
+// the key URL of a trusted header on a loopback address, with a certificate of
+// roots, for tests. The egress rules refuse loopback otherwise. No flag and no setting reaches it.
 func WithSignInLoopbackForTests(roots *x509.CertPool) Option {
 	return func(o *settings) { o.signInLoopback, o.signInRoots = true, roots }
 }
@@ -97,6 +99,7 @@ func newProviderAdmin(cfg *settings, s providerStores, base string) (*session.Pr
 
 // signInEgress returns the address rules of the server URL of a stored provider
 // and of the requests to it: public addresses only, and the loopback for tests.
+// It holds no allowed range of the CAS servers.
 func signInEgress(loopback bool) egress.Rules {
 	return egress.Rules{Allow: nil, LoopbackForTests: loopback}
 }
@@ -118,7 +121,10 @@ type storedProviders struct {
 	base    string
 	// casRules are the egress rules of the requests to a CAS server.
 	casRules egress.Rules
-	mu       sync.Mutex
+	// headerRules are the egress rules of the read of the keys of a trusted
+	// header. They never hold the allowed ranges of the CAS servers.
+	headerRules egress.Rules
+	mu          sync.Mutex
 }
 
 // storedProvidersConfig holds the dependencies of storedProviders. Base is the
@@ -151,7 +157,7 @@ func newStoredProviders(cfg *storedProvidersConfig) *storedProviders {
 	return &storedProviders{
 		admin: cfg.Admin, http: cfg.HTTPClient, tls: cfg.TLS, now: cfg.Now, tickets: cfg.Tickets,
 		roots: cfg.RootCAs, cache: map[string]cachedProvider{}, base: cfg.Base,
-		casRules: casRules, mu: sync.Mutex{},
+		casRules: casRules, headerRules: signInEgress(cfg.Loopback), mu: sync.Mutex{},
 	}
 }
 
@@ -205,7 +211,7 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 	s.cache[id] = cachedProvider{provider: provider, record: p}
 	s.mu.Unlock()
 
-	closeIdle(replaced.provider.Method)
+	closeIdle(replaced.provider)
 
 	return provider, true, nil
 }
@@ -259,15 +265,17 @@ func (s *storedProviders) forget(id string) {
 	delete(s.cache, id)
 	s.mu.Unlock()
 
-	closeIdle(dropped.provider.Method)
+	closeIdle(dropped.provider)
 }
 
-// closeIdle closes the idle connections of a method that keeps its own, so a
+// closeIdle closes the idle connections of p when its method keeps its own, so a
 // change of a provider leaves none open. A sign-in that still uses the method
 // goes on: only idle connections close.
-func closeIdle(m session.RedirectMethod) {
-	if c, ok := m.(interface{ Close() }); ok {
-		c.Close()
+func closeIdle(p serverapi.SignInProvider) {
+	for _, m := range []any{p.Method, p.Header} {
+		if c, ok := m.(interface{ Close() }); ok {
+			c.Close()
+		}
 	}
 }
 
@@ -301,6 +309,38 @@ func (s *storedProviders) casMethod(p *session.ProviderConfig) (*casauth.Method,
 	return method, nil
 }
 
+// headerMethod makes the sign-in method of the stored provider p, which is in
+// the header mode. The read of the keys of the issuer goes through the egress
+// rules, over HTTPS only, and follows no redirect.
+//
+// Defense in depth: the store refuses a header provider that is not valid. This
+// check stays so that a row from a restore or an edit of the database, for
+// example with another key URL of a load balancer, signs nobody in.
+func (s *storedProviders) headerMethod(p *session.ProviderConfig) (*headerauth.Method, error) {
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("stored settings: %w", err)
+	}
+
+	method, err := headerauth.New(headerauth.Config{
+		HTTPClient: egresshttp.ClientWith(s.headerRules, egress.NoRedirect, egress.HTTPSOnly, egresshttp.Options{
+			TLS: s.tls, RootCAs: s.roots, Resolver: nil,
+		}),
+		Enabled: s.enabled(p.ID), Now: s.now, ProviderID: p.ID, Mode: headerauth.ModeJWT,
+		TrustedProxies: p.HeaderTrustedProxies, UserHeader: p.HeaderName,
+		JWT: headerauth.JWTConfig{
+			Preset: headerauth.Preset(p.HeaderPreset), Issuer: p.HeaderIssuer, Audience: p.HeaderAudience,
+			KeyURL: p.HeaderKeyURL, Region: "", SignerARN: p.HeaderSignerARN, ClientID: p.HeaderClientID,
+			GroupsClaim: "",
+		},
+		KeyTimeout: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("trusted header method: %w", err)
+	}
+
+	return method, nil
+}
+
 // sameRecord reports whether a and b are the same stored record: each
 // field, with the creation time, the sealed secret and the scopes.
 func sameRecord(a, b *session.ProviderConfig) bool {
@@ -315,9 +355,17 @@ func sameTimes(a, b *session.ProviderConfig) bool {
 // sameSettings reports whether a and b have the same settings.
 func sameSettings(a, b *session.ProviderConfig) bool {
 	return a.Mode == b.Mode && a.Issuer == b.Issuer && a.OAuth == b.OAuth && a.CASServerURL == b.CASServerURL &&
-		a.CASSubjectAttribute == b.CASSubjectAttribute && a.DisplayName == b.DisplayName &&
+		a.CASSubjectAttribute == b.CASSubjectAttribute && sameHeader(a, b) && a.DisplayName == b.DisplayName &&
 		a.ClientID == b.ClientID && bytes.Equal(a.SealedSecret, b.SealedSecret) && slices.Equal(a.Scopes, b.Scopes) &&
 		a.AutoCreate == b.AutoCreate && a.Enabled == b.Enabled
+}
+
+// sameHeader reports whether a and b have the same settings of a trusted header.
+func sameHeader(a, b *session.ProviderConfig) bool {
+	return a.HeaderPreset == b.HeaderPreset && a.HeaderName == b.HeaderName && a.HeaderIssuer == b.HeaderIssuer &&
+		a.HeaderAudience == b.HeaderAudience && a.HeaderKeyURL == b.HeaderKeyURL &&
+		a.HeaderSignerARN == b.HeaderSignerARN && a.HeaderClientID == b.HeaderClientID &&
+		slices.Equal(a.HeaderTrustedProxies, b.HeaderTrustedProxies)
 }
 
 // build makes the method of the stored provider p.
@@ -330,6 +378,7 @@ func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) 
 	// before the read of the client secret, so such a row opens no secret.
 	var (
 		method session.RedirectMethod
+		header session.RequestMethod
 		err    error
 	)
 
@@ -338,7 +387,9 @@ func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) 
 		method, err = s.clientMethod(ctx, p)
 	case session.ModeCAS:
 		method, err = s.casMethod(p)
-	case session.ModeSAML, session.ModeLDAP, session.ModeHeader:
+	case session.ModeHeader:
+		header, err = s.headerMethod(p)
+	case session.ModeSAML, session.ModeLDAP:
 		err = fmt.Errorf("%w: the mode %q has no sign-in method", session.ErrInvalidProvider, p.Mode)
 	default:
 		err = fmt.Errorf("%w: the mode %q is not known", session.ErrInvalidProvider, p.Mode)
@@ -349,7 +400,7 @@ func (s *storedProviders) build(ctx context.Context, p *session.ProviderConfig) 
 	}
 
 	return serverapi.SignInProvider{
-		Method: method, ID: p.ID, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+		Method: method, Header: header, ID: p.ID, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
 		AutoCreate: p.AutoCreate, Stored: true,
 	}, nil
 }

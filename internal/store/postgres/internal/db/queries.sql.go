@@ -3970,32 +3970,43 @@ const createSignInProvider = `-- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim, cas_server_url, cas_subject_attribute
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+    username_claim, email_claim, cas_server_url, cas_subject_attribute,
+    header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
+    header_client_id, header_trusted_proxies
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+    $21, $22, $23, $24, $25, $26, $27, $28)
 ON CONFLICT DO NOTHING
 `
 
 type CreateSignInProviderParams struct {
-	ProviderID          string
-	Issuer              string
-	DisplayName         string
-	ClientID            string
-	ClientSecret        []byte
-	Scopes              string
-	AutoCreate          bool
-	Enabled             bool
-	CreatedAtMs         int64
-	UpdatedAtMs         int64
-	Version             int64
-	Mode                string
-	AuthorizationUrl    string
-	TokenUrl            string
-	UserinfoUrl         string
-	NameClaim           string
-	UsernameClaim       string
-	EmailClaim          string
-	CasServerUrl        string
-	CasSubjectAttribute string
+	ProviderID           string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	ClientSecret         []byte
+	Scopes               string
+	AutoCreate           bool
+	Enabled              bool
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	Version              int64
+	Mode                 string
+	AuthorizationUrl     string
+	TokenUrl             string
+	UserinfoUrl          string
+	NameClaim            string
+	UsernameClaim        string
+	EmailClaim           string
+	CasServerUrl         string
+	CasSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyUrl         string
+	HeaderSignerArn      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
 }
 
 func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProviderParams) (int64, error) {
@@ -4020,6 +4031,14 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.EmailClaim,
 		arg.CasServerUrl,
 		arg.CasSubjectAttribute,
+		arg.HeaderPreset,
+		arg.HeaderName,
+		arg.HeaderIssuer,
+		arg.HeaderAudience,
+		arg.HeaderKeyUrl,
+		arg.HeaderSignerArn,
+		arg.HeaderClientID,
+		arg.HeaderTrustedProxies,
 	)
 	if err != nil {
 		return 0, err
@@ -13371,7 +13390,9 @@ func (q *Queries) GetSettingsState(ctx context.Context, scopeID string) (GetSett
 const getSignInProvider = `-- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim, cas_server_url, cas_subject_attribute
+    username_claim, email_claim, cas_server_url, cas_subject_attribute,
+    header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
+    header_client_id, header_trusted_proxies
 FROM sign_in_providers
 WHERE provider_id = $1
 `
@@ -13400,6 +13421,14 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.EmailClaim,
 		&i.CasServerUrl,
 		&i.CasSubjectAttribute,
+		&i.HeaderPreset,
+		&i.HeaderName,
+		&i.HeaderIssuer,
+		&i.HeaderAudience,
+		&i.HeaderKeyUrl,
+		&i.HeaderSignerArn,
+		&i.HeaderClientID,
+		&i.HeaderTrustedProxies,
 	)
 	return i, err
 }
@@ -25342,7 +25371,9 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim, cas_server_url, cas_subject_attribute
+    username_claim, email_claim, cas_server_url, cas_subject_attribute,
+    header_preset, header_name, header_issuer, header_audience, header_key_url, header_signer_arn,
+    header_client_id, header_trusted_proxies
 FROM sign_in_providers
 ORDER BY provider_id COLLATE "C"
 `
@@ -25377,6 +25408,14 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.EmailClaim,
 			&i.CasServerUrl,
 			&i.CasSubjectAttribute,
+			&i.HeaderPreset,
+			&i.HeaderName,
+			&i.HeaderIssuer,
+			&i.HeaderAudience,
+			&i.HeaderKeyUrl,
+			&i.HeaderSignerArn,
+			&i.HeaderClientID,
+			&i.HeaderTrustedProxies,
 		); err != nil {
 			return nil, err
 		}
@@ -33533,29 +33572,41 @@ SET issuer = $1, display_name = $2, client_id = $3,
     userinfo_url = $10, name_claim = $11,
     username_claim = $12, email_claim = $13,
     cas_server_url = $14, cas_subject_attribute = $15,
-    updated_at_ms = $16, version = $17
-WHERE provider_id = $18 AND version = $17 - 1
+    header_preset = $16, header_name = $17,
+    header_issuer = $18, header_audience = $19,
+    header_key_url = $20, header_signer_arn = $21,
+    header_client_id = $22, header_trusted_proxies = $23,
+    updated_at_ms = $24, version = $25
+WHERE provider_id = $26 AND version = $25 - 1
 `
 
 type UpdateSignInProviderParams struct {
-	Issuer              string
-	DisplayName         string
-	ClientID            string
-	ClientSecret        []byte
-	Scopes              string
-	AutoCreate          bool
-	Enabled             bool
-	AuthorizationUrl    string
-	TokenUrl            string
-	UserinfoUrl         string
-	NameClaim           string
-	UsernameClaim       string
-	EmailClaim          string
-	CasServerUrl        string
-	CasSubjectAttribute string
-	UpdatedAtMs         int64
-	Version             int64
-	ProviderID          string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	ClientSecret         []byte
+	Scopes               string
+	AutoCreate           bool
+	Enabled              bool
+	AuthorizationUrl     string
+	TokenUrl             string
+	UserinfoUrl          string
+	NameClaim            string
+	UsernameClaim        string
+	EmailClaim           string
+	CasServerUrl         string
+	CasSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyUrl         string
+	HeaderSignerArn      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
+	UpdatedAtMs          int64
+	Version              int64
+	ProviderID           string
 }
 
 // The update applies only to the version that the change read. The mode
@@ -33577,6 +33628,14 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.EmailClaim,
 		arg.CasServerUrl,
 		arg.CasSubjectAttribute,
+		arg.HeaderPreset,
+		arg.HeaderName,
+		arg.HeaderIssuer,
+		arg.HeaderAudience,
+		arg.HeaderKeyUrl,
+		arg.HeaderSignerArn,
+		arg.HeaderClientID,
+		arg.HeaderTrustedProxies,
 		arg.UpdatedAtMs,
 		arg.Version,
 		arg.ProviderID,

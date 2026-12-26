@@ -127,7 +127,13 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 
 	var noAssertion session.Assertion
 
-	ref := &Request{MethodErr: nil, Entry: req.Entry, Provider: req.Provider, Assertion: noAssertion}
+	ref := &Request{
+		MethodErr: nil,
+		Peer:      netip.Addr{},
+		Entry:     req.Entry,
+		Provider:  req.Provider,
+		Assertion: noAssertion,
+	}
 
 	if reason := s.checkPasswordRequest(req); reason != "" {
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: nil})
@@ -160,7 +166,10 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 		}
 	}
 
-	res, err := s.Complete(ctx, &Request{MethodErr: methodErr, Entry: req.Entry, Provider: req.Provider, Assertion: a})
+	res, err := s.Complete(
+		ctx,
+		&Request{MethodErr: methodErr, Peer: netip.Addr{}, Entry: req.Entry, Provider: req.Provider, Assertion: a},
+	)
 	if err != nil {
 		return none, err
 	}

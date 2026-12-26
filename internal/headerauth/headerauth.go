@@ -2,16 +2,15 @@
 // session.RequestMethod that reads the identity of a person from a request
 // that a trusted proxy sends.
 //
-// Each mode has two layers. The peer of the request must be in the proxy
+// The method has two layers. The peer of the request must be in the proxy
 // list of the provider, which is separate from the proxy list that the
-// server uses to read the client address. In the jwt mode, the request must
-// also carry a JWT that the keys of the issuer sign. In the plain mode, the
-// request must also carry a shared secret header.
+// server uses to read the client address. The request must also carry a JWT
+// that the keys of the issuer sign. A header with no signature never names a
+// person.
 package headerauth
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,27 +28,21 @@ import (
 // Mode is the mode of a header provider.
 type Mode string
 
-// Modes of a header provider.
-const (
-	// ModeJWT reads a signed JWT from the user header.
-	ModeJWT Mode = "jwt"
-	// ModePlain reads the subject from the user header and needs a shared
-	// secret header.
-	ModePlain Mode = "plain"
-)
+// ModeJWT reads a signed JWT from the user header. It is the only mode.
+const ModeJWT Mode = "jwt"
 
 // Preset fills the header name, the key URL and the issuer of a known
-// proxy in the jwt mode.
+// proxy.
 type Preset string
 
-// Presets of the jwt mode.
+// Presets of a header provider.
 const (
 	// PresetCustom is a custom issuer with a JWKS URL.
-	PresetCustom Preset = ""
+	PresetCustom Preset = session.HeaderPresetCustom
 	// PresetGoogleIAP is Google Cloud Identity-Aware Proxy.
-	PresetGoogleIAP Preset = "google-iap"
+	PresetGoogleIAP Preset = session.HeaderPresetGoogleIAP
 	// PresetAWSALB is the AWS Application Load Balancer.
-	PresetAWSALB Preset = "aws-alb"
+	PresetAWSALB Preset = session.HeaderPresetAWSALB
 )
 
 // Values of the presets.
@@ -64,25 +57,11 @@ const (
 	AWSALBHeader = "X-Amzn-Oidc-Data"
 )
 
-// Limits of the method.
-const (
-	// MaxSubject is the longest subject of the plain mode, in bytes.
-	MaxSubject = session.MaxAssertionSubject
-	// MaxSecretBytes is the longest shared secret, in bytes.
-	MaxSecretBytes = 1024
-	// MinSecretBytes is the shortest shared secret, in bytes.
-	MinSecretBytes = 32
-	// maxGroupsHeader is the longest groups header, in bytes: the most
-	// groups, each of the longest name, with a comma.
-	maxGroupsHeader = session.MaxAssertionGroups * (session.MaxAssertionGroup + 1)
-)
+// maxALBClientID is the longest client ID of the AWS ALB, in bytes.
+const maxALBClientID = 1024
 
 // ErrConfig reports a configuration of the method that is not valid.
 var ErrConfig = errors.New("trusted header configuration is not valid")
-
-// subjectPattern is the allowlist of the characters of a subject of the
-// plain mode.
-var subjectPattern = regexp.MustCompile(`^[A-Za-z0-9._@+:-]{1,255}$`)
 
 // albKeyIDPattern is the allowlist of a key ID of the AWS ALB. The key ID
 // goes into the key URL, so it can hold no path character.
@@ -97,7 +76,7 @@ var regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d{1,2}$`)
 // claimNamePattern is the form of the name of the groups claim.
 var claimNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 
-// JWTConfig is the configuration of the jwt mode.
+// JWTConfig is the configuration of the signed token.
 type JWTConfig struct {
 	// Preset is the known proxy, or PresetCustom.
 	Preset Preset
@@ -130,7 +109,7 @@ type JWTConfig struct {
 // Config is the configuration of a Method.
 type Config struct {
 	// HTTPClient reads the keys of the issuer. It must apply the egress
-	// rules (egresshttp.ClientWith). The jwt mode needs it.
+	// rules (egresshttp.ClientWith). Required.
 	HTTPClient *http.Client
 	// Enabled reports whether the provider is on. Nil means on.
 	Enabled func(ctx context.Context) (bool, error)
@@ -138,23 +117,14 @@ type Config struct {
 	Now func() time.Time
 	// ProviderID names the sign-in provider.
 	ProviderID string
-	// Mode is the mode of the provider.
+	// Mode is the mode of the provider: ModeJWT.
 	Mode Mode
 	// TrustedProxies are the addresses and the ranges of the proxies of
 	// this provider. An empty list turns the provider off.
 	TrustedProxies []netip.Prefix
-	// UserHeader names the header of the subject (plain) or of the JWT
-	// (jwt). A preset fills it.
+	// UserHeader names the header of the JWT. A preset fills it.
 	UserHeader string
-	// GroupsHeader names the header of the groups in the plain mode, or is
-	// empty for no groups.
-	GroupsHeader string
-	// SecretHeader names the header of the shared secret of the plain
-	// mode.
-	SecretHeader string
-	// Secret is the shared secret of the plain mode.
-	Secret session.Password
-	// JWT is the configuration of the jwt mode.
+	// JWT is the configuration of the signed token.
 	JWT JWTConfig
 	// KeyTimeout bounds one read of the keys of the issuer. Zero means
 	// egress.Timeout.
@@ -163,22 +133,18 @@ type Config struct {
 
 // Method is the trusted header sign-in method.
 type Method struct {
-	enabled      func(ctx context.Context) (bool, error)
-	now          func() time.Time
-	keys         *keyCache
-	secretSum    [sha256.Size]byte
-	providerID   string
-	mode         Mode
-	preset       Preset
-	userHeader   string
-	groupsHeader string
-	secretHeader string
-	issuer       string
-	audience     string
-	signerARN    string
-	albClient    string
-	groupsClaim  string
-	proxies      []netip.Prefix
+	enabled     func(ctx context.Context) (bool, error)
+	now         func() time.Time
+	keys        *keyCache
+	providerID  string
+	preset      Preset
+	userHeader  string
+	issuer      string
+	audience    string
+	signerARN   string
+	albClient   string
+	groupsClaim string
+	proxies     []netip.Prefix
 }
 
 var _ session.RequestMethod = (*Method)(nil)
@@ -187,11 +153,10 @@ var _ session.RequestMethod = (*Method)(nil)
 // that is not valid.
 func New(cfg Config) (*Method, error) {
 	m := &Method{
-		enabled: cfg.Enabled, now: cfg.Now, providerID: cfg.ProviderID, mode: cfg.Mode,
-		preset: cfg.JWT.Preset, userHeader: cfg.UserHeader, groupsHeader: cfg.GroupsHeader,
-		secretHeader: cfg.SecretHeader, issuer: cfg.JWT.Issuer, audience: cfg.JWT.Audience,
+		enabled: cfg.Enabled, now: cfg.Now, providerID: cfg.ProviderID,
+		preset: cfg.JWT.Preset, userHeader: cfg.UserHeader, issuer: cfg.JWT.Issuer, audience: cfg.JWT.Audience,
 		signerARN: cfg.JWT.SignerARN, albClient: cfg.JWT.ClientID, groupsClaim: cfg.JWT.GroupsClaim,
-		proxies: slices.Clone(cfg.TrustedProxies), keys: nil, secretSum: [sha256.Size]byte{},
+		proxies: slices.Clone(cfg.TrustedProxies), keys: nil,
 	}
 
 	if m.now == nil {
@@ -206,18 +171,13 @@ func New(cfg Config) (*Method, error) {
 		return nil, err
 	}
 
-	var err error
-
-	switch cfg.Mode {
-	case ModePlain:
-		err = configurePlain(m, cfg)
-	case ModeJWT:
-		err = configureJWT(m, cfg)
-	default:
-		err = fmt.Errorf("%w: the mode must be %q or %q", ErrConfig, ModeJWT, ModePlain)
+	// Fail closed: a mode of another version, for example one that reads a
+	// header with no signature, makes no method.
+	if cfg.Mode != ModeJWT {
+		return nil, fmt.Errorf("%w: the mode must be %q", ErrConfig, ModeJWT)
 	}
 
-	if err != nil {
+	if err := configureJWT(m, cfg); err != nil {
 		return nil, err
 	}
 
@@ -229,18 +189,15 @@ func (*Method) Kind() session.MethodKind {
 	return session.MethodHeader
 }
 
-// Headers implements session.RequestMethod: the user header, and the groups
-// header and the secret header when the provider has them.
+// Headers implements session.RequestMethod: the user header.
 func (m *Method) Headers() []string {
-	out := []string{m.userHeader}
+	return []string{m.userHeader}
+}
 
-	for _, h := range []string{m.groupsHeader, m.secretHeader} {
-		if h != "" {
-			out = append(out, h)
-		}
-	}
-
-	return out
+// Close closes the idle connections of the reads of the keys. A sign-in that
+// still uses the method goes on.
+func (m *Method) Close() {
+	m.keys.client.CloseIdleConnections()
 }
 
 // Strip removes each header of the method from r when peer is not in the
@@ -254,21 +211,6 @@ func (m *Method) Strip(r *http.Request, peer netip.Addr) bool {
 	}
 
 	return removeHeaders(r, m.Headers())
-}
-
-// Consume removes the secret header of the plain mode from r after the
-// caller read the request facts and called FromRequest, and reports
-// whether it removed a header. The HTTP adapter calls the methods in this
-// order: Strip, then FromRequest, then Consume after a successful sign-in
-// and after a refused one, then the next handler. So no handler reads the
-// shared secret of the proxy. The jwt mode has no secret header, so
-// Consume removes nothing.
-func (m *Method) Consume(r *http.Request) bool {
-	if r == nil || m.secretHeader == "" {
-		return false
-	}
-
-	return removeHeaders(r, []string{m.secretHeader})
 }
 
 // removeHeaders removes each name in names from r in each spelling of the
@@ -294,6 +236,27 @@ func removeHeaders(r *http.Request, names []string) bool {
 // PeerOf returns the TCP peer of r for Strip. It never reads a header.
 func PeerOf(r *http.Request) netip.Addr {
 	return clientip.Peer(r)
+}
+
+// FactsOf returns the part of r that a method can read for the provider with the
+// ID providerID: the address of the connection and the headers in names. An
+// administrator selects the name of a header, so no list of the API description
+// can hold it. FactsOf passes no other header, no cookie and no forwarded
+// address. The time of the request is at.
+func FactsOf(r *http.Request, names []string, providerID string, at time.Time) session.RequestFacts {
+	headers := make(map[string][]string, len(names))
+
+	for _, name := range names {
+		if values := r.Header.Values(name); len(values) > 0 {
+			headers[name] = slices.Clone(values)
+		}
+	}
+
+	peer := PeerOf(r)
+
+	return session.RequestFacts{
+		ReceivedAt: at, Headers: headers, ProviderID: providerID, ClientChain: nil, Peer: peer, Client: peer,
+	}
 }
 
 // FromRequest implements session.RequestMethod.
@@ -345,10 +308,7 @@ func (m *Method) assertionFromRequest(ctx context.Context, f session.RequestFact
 		return none, fmt.Errorf("%w: the user header comes more than once", session.ErrMethodInput)
 	}
 
-	if m.mode == ModePlain {
-		return m.fromPlain(f, users[0])
-	}
-
+	// Layer 2: the signature and the claims of the token.
 	return m.fromJWT(ctx, users[0])
 }
 
@@ -393,7 +353,7 @@ func (m *Method) checkEnabled(ctx context.Context) error {
 	return nil
 }
 
-// fromJWT returns the Assertion of the jwt mode.
+// fromJWT returns the Assertion of the signed token raw.
 func (m *Method) fromJWT(ctx context.Context, raw string) (session.Assertion, error) {
 	var none session.Assertion
 

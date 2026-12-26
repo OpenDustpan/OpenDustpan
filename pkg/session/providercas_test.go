@@ -175,7 +175,7 @@ func TestProviderAdminDisablesARefusedCASServer(t *testing.T) {
 func casBindingProvider(serverURL, attribute string) session.Provider {
 	return session.Provider{
 		ID: "campus", Issuer: "", UserinfoURL: "", DirectoryURL: "", CASServerURL: serverURL,
-		CASSubjectAttribute: attribute,
+		CASSubjectAttribute: attribute, HeaderIssuer: "", HeaderKeySource: "",
 	}
 }
 

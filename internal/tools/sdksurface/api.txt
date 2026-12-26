@@ -1901,6 +1901,7 @@ const pkg/principal.SideAfter pkg/principal.Side = 2
 const pkg/principal.SideBefore pkg/principal.Side = 1
 const pkg/principal.SourceBuiltin pkg/principal.Source = "builtin"
 const pkg/principal.SourceCAS pkg/principal.Source = "cas"
+const pkg/principal.SourceHeader pkg/principal.Source = "header"
 const pkg/principal.SourceLDAP pkg/principal.Source = "ldap"
 const pkg/principal.SourceLocal pkg/principal.Source = "local"
 const pkg/principal.SourceOAuth pkg/principal.Source = "oauth"
@@ -2316,6 +2317,9 @@ const pkg/session.FreshNone pkg/session.FreshKind = ""
 const pkg/session.FreshPasskey pkg/session.FreshKind = "passkey"
 const pkg/session.FreshPassword pkg/session.FreshKind = "password"
 const pkg/session.FreshSSO pkg/session.FreshKind = "sso"
+const pkg/session.HeaderPresetAWSALB untyped string = "aws-alb"
+const pkg/session.HeaderPresetCustom untyped string = "custom"
+const pkg/session.HeaderPresetGoogleIAP untyped string = "google-iap"
 const pkg/session.KeyIDPrefix untyped string = "sk-"
 const pkg/session.KeyOnDemandReloadEvery time.Duration = 10000000000
 const pkg/session.KeyReloadInterval time.Duration = 60000000000
@@ -7775,13 +7779,13 @@ type pkg/session.PrincipalState struct{Owner pkg/session.Owner; Policy pkg/sessi
 type pkg/session.PrincipalStateStore interface{BumpGeneration(ctx context.Context, id string, cause pkg/session.BumpCause, expected uint64, e pkg/audit.Entry) (uint64, error); PrincipalState(ctx context.Context, id string) (pkg/session.PrincipalState, error)}
 type pkg/session.ProofTarget struct{Method string; URL string}
 type pkg/session.ProofVerifier interface{Verify(ctx context.Context, raw string, want pkg/session.ProofTarget, now time.Time) (pkg/session.VerifiedProof, error)}
-type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string; CASServerURL string; CASSubjectAttribute string}
+type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string; CASServerURL string; CASSubjectAttribute string; HeaderIssuer string; HeaderKeySource string}
 type pkg/session.ProviderAdmin struct{}
 type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string; PublicURL string; CASAllowed []net/netip.Prefix; Egress pkg/egress.Rules}
-type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; AutoCreate *bool; Enabled *bool; Version int64}
-type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; Version int64; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; HeaderPreset *string; HeaderName *string; HeaderIssuer *string; HeaderAudience *string; HeaderKeyURL *string; HeaderSignerARN *string; HeaderClientID *string; HeaderTrustedProxies *[]net/netip.Prefix; AutoCreate *bool; Enabled *bool; Version int64}
+type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; Version int64; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error; GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error}
-type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderMode string
 type pkg/session.ProviderSessionStore interface{CreateProviderSession(ctx context.Context, s pkg/session.Session, d pkg/session.Digest, e pkg/audit.Entry) error}
 type pkg/session.ProviderStore interface{BindProvider(ctx context.Context, id string, issuer string, at time.Time) (string, error)}
@@ -7831,7 +7835,7 @@ type pkg/session/sessiontest.MemoryTickets struct{}
 type pkg/session/sessiontest.PairFactory func(t *testing.T) (pkg/session/sessiontest.Store, pkg/session/sessiontest.Store)
 type pkg/session/sessiontest.PasswordFixture struct{Method pkg/session.PasswordMethod; AddUser func(t *testing.T, p pkg/session/sessiontest.TestPerson, password string) string; UserNameForms func(name string) []string; Stop func(t *testing.T); Disable func(t *testing.T); Now func() time.Time; Directory *pkg/session/sessiontest.Directory; ProviderID string; Groups bool; ReportsDisabled bool}
 type pkg/session/sessiontest.RedirectFixture struct{Method pkg/session.RedirectMethod; Answer func(t *testing.T, r pkg/session.Redirect, p pkg/session/sessiontest.TestPerson) pkg/session.Callback; Broken func(t *testing.T, r pkg/session.Redirect, p pkg/session/sessiontest.TestPerson) pkg/session.Callback; AsksFresh func(t *testing.T, r pkg/session.Redirect) bool; Stop func(t *testing.T); Disable func(t *testing.T); Now func() time.Time; ProviderID string; AuthTime bool; Groups bool; ReportsDisabled bool; CAS *pkg/session/sessiontest.CASFixture}
-type pkg/session/sessiontest.RequestFixture struct{Method pkg/session.RequestMethod; Facts func(t *testing.T, p pkg/session/sessiontest.TestPerson) pkg/session.RequestFacts; Disable func(t *testing.T); Stop func(t *testing.T); Hang func(t *testing.T) pkg/session.RequestMethod; Refused func(t *testing.T) pkg/session.RequestMethod; Now func() time.Time; JWT *pkg/session/sessiontest.RequestJWT; ProviderID string; UserHeader string; SecretHeader string; UntrustedPeer net/netip.Addr; ClientProxyPeer net/netip.Addr; Groups bool}
+type pkg/session/sessiontest.RequestFixture struct{Method pkg/session.RequestMethod; Facts func(t *testing.T, p pkg/session/sessiontest.TestPerson) pkg/session.RequestFacts; Disable func(t *testing.T); Stop func(t *testing.T); Hang func(t *testing.T) pkg/session.RequestMethod; Refused func(t *testing.T) pkg/session.RequestMethod; Now func() time.Time; JWT *pkg/session/sessiontest.RequestJWT; ProviderID string; UserHeader string; UntrustedPeer net/netip.Addr; ClientProxyPeer net/netip.Addr; Groups bool}
 type pkg/session/sessiontest.RequestJWT struct{Header func() map[string]any; Claims func(p pkg/session/sessiontest.TestPerson) map[string]any; Sign func(t *testing.T, header map[string]any, claims map[string]any) string; SignOther func(t *testing.T, header map[string]any, claims map[string]any) string; KeyRequests func() []string; PublicKeys [][]byte; SignerMember string; Audience bool; KeyIDInURL bool; HeaderClaims bool}
 type pkg/session/sessiontest.StateFactory func(t *testing.T) pkg/session/sessiontest.StateStore
 type pkg/session/sessiontest.StateStore interface{pkg/session/sessiontest.Store; pkg/session.PrincipalStateStore; pkg/session/sessiontest.auditLister}

@@ -1,18 +1,13 @@
 package sessiontest
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"hash"
 	"maps"
-	"math/big"
 	"net/netip"
 	"net/textproto"
 	"slices"
@@ -24,41 +19,34 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// RequestFixture is a request method with a test proxy and, in the jwt
-// mode, a test issuer.
+// RequestFixture is a request method with a test proxy and a test issuer.
 type RequestFixture struct {
 	// Method is the method under test.
 	Method session.RequestMethod
 	// Facts returns the facts of a request that the trusted test proxy
 	// sends for the person p, with each proof of the proxy. A person with
-	// GroupsPresent false gets no groups header and no groups claim.
+	// GroupsPresent false gets no groups claim.
 	Facts func(t *testing.T, p TestPerson) session.RequestFacts
 	// Disable turns the provider of the method off.
 	Disable func(t *testing.T)
-	// Stop makes the key endpoint of the test issuer stop answering. It is
-	// nil for a method with no key endpoint.
+	// Stop makes the key endpoint of the test issuer stop answering.
 	Stop func(t *testing.T)
 	// Hang makes the key endpoint of the test issuer answer later than the
 	// timeout of the method that it returns. The method is of the same
-	// provider and has a short key timeout. It is nil for a method with no
-	// key endpoint.
+	// provider and has a short key timeout.
 	Hang func(t *testing.T) session.RequestMethod
 	// Refused returns a method of the same provider whose key URL resolves
-	// to an address that the egress rules refuse. It is nil for a method
-	// with no key endpoint.
+	// to an address that the egress rules refuse.
 	Refused func(t *testing.T) session.RequestMethod
 	// Now is the clock of the method.
 	Now func() time.Time
-	// JWT holds the test issuer of the jwt mode, or is nil for a method
-	// that reads a plain header.
+	// JWT holds the test issuer. It is required: a method that trusts a header
+	// with no signature is not a sign-in method.
 	JWT *RequestJWT
 	// ProviderID names the provider of the method.
 	ProviderID string
-	// UserHeader is the canonical name of the header of the person.
+	// UserHeader is the canonical name of the header of the token.
 	UserHeader string
-	// SecretHeader is the canonical name of the header of the shared
-	// secret, or empty for a method with no shared secret.
-	SecretHeader string
 	// UntrustedPeer is an address outside the proxy list of the provider.
 	UntrustedPeer netip.Addr
 	// ClientProxyPeer is an address in the proxy list that the server uses
@@ -69,7 +57,7 @@ type RequestFixture struct {
 	Groups bool
 }
 
-// RequestJWT is the test issuer of a request method in the jwt mode.
+// RequestJWT is the test issuer of a request method.
 type RequestJWT struct {
 	// Header returns a valid JWT header.
 	Header func() map[string]any
@@ -109,26 +97,26 @@ type requestCase struct {
 // Conditions of the request cases.
 func reqHasGroups(f RequestFixture) bool { return f.Groups }
 func reqNoGroups(f RequestFixture) bool  { return !f.Groups }
-func reqPlain(f RequestFixture) bool     { return f.JWT == nil }
-func reqJWT(f RequestFixture) bool       { return f.JWT != nil }
-func reqAudience(f RequestFixture) bool  { return f.JWT != nil && f.JWT.Audience }
-func reqKeyInURL(f RequestFixture) bool  { return f.JWT != nil && f.JWT.KeyIDInURL }
-func reqSigner(f RequestFixture) bool    { return f.JWT != nil && f.JWT.SignerMember != "" }
+func reqAudience(f RequestFixture) bool  { return f.JWT.Audience }
+func reqKeyInURL(f RequestFixture) bool  { return f.JWT.KeyIDInURL }
+func reqSigner(f RequestFixture) bool    { return f.JWT.SignerMember != "" }
 
 // RunRequestMethod runs the conformance suite of a session.RequestMethod.
 // The factory returns a fixture over a fresh test proxy and test issuer.
 // Each case that sends hostile input tests one layer alone: the peer, the
 // boundary of the headers, the signature and the claims, the time limits,
-// the second proof of the proxy, and the fail-closed answers.
+// and the fail-closed answers.
 func RunRequestMethod(t *testing.T, factory func(t *testing.T) RequestFixture) {
 	t.Helper()
 
 	probe := factory(t)
+	if probe.JWT == nil {
+		t.Fatal("the fixture has no test issuer: a request method must check a signed token")
+	}
 
 	cases := requestCases()
 	cases = append(cases, requestBoundaryCases()...)
 	cases = append(cases, requestJWTCases()...)
-	cases = append(cases, requestProofCases()...)
 
 	for _, c := range cases {
 		if c.when != nil && !c.when(probe) {
@@ -151,12 +139,12 @@ func requestCases() []requestCase {
 		{name: "TheAssertionHasAuthTimeKnownFalse", when: nil, run: rqAuthTimeKnownFalse},
 		{name: "TheAssertionHoldsNoFactor", when: nil, run: rqNoFactor},
 		{name: "TheAssertionHasTheKindOfTheMethod", when: nil, run: rqKind},
-		{name: "GroupsComeFromTheGroupsHeaderOrClaim", when: reqHasGroups, run: rqGroups},
-		{name: "AnEmptyGroupsHeaderIsPresentAndEmpty", when: reqHasGroups, run: rqEmptyGroups},
+		{name: "GroupsComeFromTheGroupsClaim", when: reqHasGroups, run: rqGroups},
+		{name: "AnEmptyGroupsClaimIsPresentAndEmpty", when: reqHasGroups, run: rqEmptyGroups},
 		{name: "AMethodWithNoGroupsReturnsGroupsPresentFalse", when: reqNoGroups, run: rqNoGroups},
 		{name: "ARequestWithNoHeaderIsErrNoAssertion", when: nil, run: rqNoHeader},
 		{name: "ADisabledProviderReturnsErrProviderDisabled", when: nil, run: rqDisabled},
-		{name: "GroupsOnAndNoGroupsHeaderIsErrGroupsMissing", when: reqHasGroups, run: rqGroupsMissing},
+		{name: "GroupsOnAndNoGroupsClaimIsErrGroupsMissing", when: reqHasGroups, run: rqGroupsMissing},
 		{name: "EachErrorReturnsTheZeroAssertion", when: nil, run: rqEachErrorZero},
 	}
 }
@@ -167,7 +155,6 @@ func requestBoundaryCases() []requestCase {
 	return []requestCase{
 		{name: "APeerOutsideTheProxyListOfTheProviderIsErrUntrustedSource", when: nil, run: rqUntrustedPeer},
 		{name: "APeerInTheClientAddressProxiesOnlyIsErrUntrustedSource", when: nil, run: rqClientProxyPeer},
-		{name: "ASubjectOutsideTheAllowlistIsErrMethodInput", when: reqPlain, run: rqSubjectAllowlist},
 		{name: "AHeaderWithControlCharactersIsErrMethodInput", when: nil, run: rqControlCharacters},
 		{name: "TwoValuesOfTheUserHeaderAreErrMethodInput", when: nil, run: rqTwoUsers},
 		{name: "MoreGroupsThanTheLimitAreErrMethodAnswer", when: reqHasGroups, run: rqTooManyGroups},
@@ -178,33 +165,23 @@ func requestBoundaryCases() []requestCase {
 // requestJWTCases are the cases of the signed header.
 func requestJWTCases() []requestCase {
 	return []requestCase{
-		{name: "AJWTWithAnotherIssuerIsErrMethodAnswer", when: reqJWT, run: rqOtherIssuer},
+		{name: "AJWTWithAnotherIssuerIsErrMethodAnswer", when: nil, run: rqOtherIssuer},
 		{name: "AJWTWithAnotherAudienceIsErrMethodAnswer", when: reqAudience, run: rqOtherAudience},
-		{name: "AJWTSignedWithAnotherKeyIsErrMethodAnswer", when: reqJWT, run: rqOtherKey},
-		{name: "AJWTWithTheAlgorithmNoneIsErrMethodAnswer", when: reqJWT, run: rqAlgNone},
-		{name: "AJWTWithAnAlgorithmOutsideTheAllowlistIsErrMethodAnswer", when: reqJWT, run: rqAlgHMAC},
+		{name: "AJWTSignedWithAnotherKeyIsErrMethodAnswer", when: nil, run: rqOtherKey},
+		{name: "AJWTWithTheAlgorithmNoneIsErrMethodAnswer", when: nil, run: rqAlgNone},
+		{name: "AJWTWithAnAlgorithmOutsideTheAllowlistIsErrMethodAnswer", when: nil, run: rqAlgHMAC},
 		{name: "AKeyIDOutsideTheAllowlistIsErrMethodInputBeforeTheKeyURL", when: reqKeyInURL, run: rqKeyIDAllowlist},
 		{name: "AnALBSignerThatIsNotTheConfiguredARNIsErrMethodAnswer", when: reqSigner, run: rqOtherSigner},
-		{name: "TheKeyURLGoesThroughTheEgressRules", when: reqJWT, run: rqKeyURLEgress},
-		{name: "AJWTOutsideTheClockSkewIsErrMethodAnswer", when: reqJWT, run: rqFutureIssuedAt},
-		{name: "AnExpiredJWTIsErrMethodAnswer", when: reqJWT, run: rqExpired},
-		{name: "AJWTWithNoSubjectIsErrMethodAnswer", when: reqJWT, run: rqNoSubject},
-		{name: "AKeyEndpointThatDoesNotAnswerInTimeIsErrMethodUnavailable", when: reqJWT, run: rqKeyHang},
-		{name: "AStoppedKeyEndpointIsErrMethodUnavailable", when: reqJWT, run: rqKeyStopped},
+		{name: "TheKeyURLGoesThroughTheEgressRules", when: nil, run: rqKeyURLEgress},
+		{name: "AJWTOutsideTheClockSkewIsErrMethodAnswer", when: nil, run: rqFutureIssuedAt},
+		{name: "AnExpiredJWTIsErrMethodAnswer", when: nil, run: rqExpired},
+		{name: "AJWTWithNoSubjectIsErrMethodAnswer", when: nil, run: rqNoSubject},
+		{name: "AKeyEndpointThatDoesNotAnswerInTimeIsErrMethodUnavailable", when: nil, run: rqKeyHang},
+		{name: "AStoppedKeyEndpointIsErrMethodUnavailable", when: nil, run: rqKeyStopped},
 	}
 }
 
-// requestProofCases are the cases of the second proof of the plain mode.
-func requestProofCases() []requestCase {
-	return []requestCase{
-		{name: "APlainHeaderFromATrustedPeerWithNoSecondProofIsErrUntrustedSource", when: reqPlain, run: rqNoSecret},
-		{name: "AWrongSharedSecretIsErrUntrustedSource", when: reqPlain, run: rqWrongSecret},
-		{name: "AClientCertificateOfAnotherBundleIsErrUntrustedSource", when: reqPlain, run: rqClientCertificate},
-	}
-}
-
-// carol is the person of the request cases. Her subject passes the
-// subject allowlist of each mode.
+// carol is the person of the request cases.
 func carol() TestPerson {
 	return TestPerson{
 		AuthTime: time.Time{}, Subject: "carol-0001", UserName: "carol", Name: "Carol Example",
@@ -288,10 +265,8 @@ func rqHeadersNamesEachHeader(t *testing.T, f RequestFixture) {
 		}
 	}
 
-	for _, want := range []string{f.UserHeader, f.SecretHeader} {
-		if want != "" && !slices.Contains(names, want) {
-			t.Fatalf("Headers() = %v, want it to hold %q", names, want)
-		}
+	if !slices.Contains(names, f.UserHeader) {
+		t.Fatalf("Headers() = %v, want it to hold %q", names, f.UserHeader)
 	}
 }
 
@@ -417,19 +392,6 @@ func rqClientProxyPeer(t *testing.T, f RequestFixture) {
 	facts := f.Facts(t, carol())
 	facts.Peer = f.ClientProxyPeer
 	requestRefused(t, f.Method, facts, session.ErrUntrustedSource)
-}
-
-func rqSubjectAllowlist(t *testing.T, f RequestFixture) {
-	t.Helper()
-
-	for _, s := range []string{
-		"carol smith", "carol/../admin", "carol,admin", "carol;admin", "<carol>", "carol\"", "carol*",
-		"carol\u00e9", strings.Repeat("a", session.MaxAssertionSubject+1),
-	} {
-		facts := f.Facts(t, carol())
-		facts.Headers[f.UserHeader] = []string{s}
-		requestRefused(t, f.Method, facts, session.ErrMethodInput)
-	}
 }
 
 func rqControlCharacters(t *testing.T, f RequestFixture) {
@@ -692,75 +654,4 @@ func rqKeyStopped(t *testing.T, f RequestFixture) {
 	facts := f.Facts(t, carol())
 	f.Stop(t)
 	requestRefused(t, f.Method, facts, session.ErrMethodUnavailable)
-}
-
-func rqNoSecret(t *testing.T, f RequestFixture) {
-	t.Helper()
-
-	facts := f.Facts(t, carol())
-	delete(facts.Headers, f.SecretHeader)
-	requestRefused(t, f.Method, facts, session.ErrUntrustedSource)
-}
-
-func rqWrongSecret(t *testing.T, f RequestFixture) {
-	t.Helper()
-
-	secrets := f.Facts(t, carol()).Headers[f.SecretHeader]
-	if len(secrets) != 1 || secrets[0] == "" {
-		t.Fatalf("the request of the proxy carries %d values of %q, want one secret", len(secrets), f.SecretHeader)
-	}
-
-	good := secrets[0]
-
-	for _, v := range [][]string{
-		{good[:len(good)-1]},
-		{good + "x"},
-		{strings.ToUpper(good)},
-		{""},
-		{good, good},
-		{strings.Repeat("x", len(good))},
-	} {
-		facts := f.Facts(t, carol())
-		facts.Headers[f.SecretHeader] = v
-		requestRefused(t, f.Method, facts, session.ErrUntrustedSource)
-	}
-}
-
-func rqClientCertificate(t *testing.T, f RequestFixture) {
-	t.Helper()
-
-	facts := f.Facts(t, carol())
-	delete(facts.Headers, f.SecretHeader)
-	facts.ClientChain = []*x509.Certificate{selfSigned(t)}
-	requestRefused(t, f.Method, facts, session.ErrUntrustedSource)
-}
-
-// selfSigned returns a new self-signed certificate of no bundle.
-func selfSigned(t *testing.T) *x509.Certificate {
-	t.Helper()
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-
-	// The template sets only the fields that a client certificate needs.
-	tmpl := new(x509.Certificate)
-	tmpl.SerialNumber = big.NewInt(1)
-	tmpl.Subject.CommonName = "proxy.example.com"
-	tmpl.NotBefore = time.Now().Add(-time.Hour)
-	tmpl.NotAfter = time.Now().Add(time.Hour)
-	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("create certificate: %v", err)
-	}
-
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse certificate: %v", err)
-	}
-
-	return cert
 }
