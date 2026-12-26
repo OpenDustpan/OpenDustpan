@@ -203,7 +203,10 @@ func TestTheTransportQuotesNoProxyStatus(t *testing.T) {
 
 	tr.tr.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
 
-	_, err = tr.Do(t.Context(), &session.Request{Method: http.MethodGet, Path: "/", Body: nil, Header: nil})
+	_, err = tr.Do(
+		t.Context(),
+		&session.Request{Method: http.MethodGet, Path: "/", Body: nil, Header: nil, NewConn: false},
+	)
 
 	want := "the proxy refused the connection with the status 407: check the user and the password of the proxy"
 	if err == nil || err.Error() != want {
