@@ -28,35 +28,6 @@ func (f *fixedExecution) Resolve(context.Context, *job.Spec) (job.ResolvedExecut
 	return f.answer, f.err
 }
 
-// replayStore is a svcStore that finds the job of a key, as each SQL store does.
-type replayStore struct {
-	*svcStore
-
-	err    error
-	probes []job.Job
-}
-
-func (r *replayStore) Replay(_ context.Context, j *job.Job) (job.Job, bool, error) {
-	var none job.Job
-
-	r.probes = append(r.probes, *j)
-
-	if r.err != nil {
-		return none, false, r.err
-	}
-
-	first, ok := r.keys[j.IdempotencyKey]
-	if !ok {
-		return none, false, nil
-	}
-
-	if first.RequestHash != j.RequestHash {
-		return none, false, job.ErrKeyConflict
-	}
-
-	return first, true, nil
-}
-
 func blockSteps() []job.Step {
 	return []job.Step{{
 		Name: "mine", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil, Dir: "",
@@ -93,16 +64,14 @@ func refusedExecution() *job.ExecutionRefusedError {
 	}
 }
 
-// executionRig is a rig whose service resolves with x over a store that finds retries.
-func executionRig(t *testing.T, x job.ExecutionResolver) (*rig, *replayStore) {
+// executionRig is a rig whose service resolves with x.
+func executionRig(t *testing.T, x job.ExecutionResolver) *rig {
 	t.Helper()
 
 	r := newRig(t)
-	s := &replayStore{svcStore: r.store, err: nil, probes: nil}
+	r.rebuild(t, func(cfg *job.ServiceConfig) { cfg.Execution = x })
 
-	r.rebuild(t, func(cfg *job.ServiceConfig) { cfg.Store, cfg.Execution = s, x })
-
-	return r, s
+	return r
 }
 
 // TestStartFixesTheExecution starts a job. It has the steps, the limit and the evidence
@@ -110,7 +79,7 @@ func executionRig(t *testing.T, x job.ExecutionResolver) (*rig, *replayStore) {
 func TestStartFixesTheExecution(t *testing.T) {
 	t.Parallel()
 
-	r, _ := executionRig(t, fromProfile(t, blockSteps()))
+	r := executionRig(t, fromProfile(t, blockSteps()))
 
 	j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
 	if err != nil {
@@ -129,7 +98,7 @@ func TestStartFixesTheExecution(t *testing.T) {
 func TestStartKeepsTheDefaultSteps(t *testing.T) {
 	t.Parallel()
 
-	r, _ := executionRig(t, fromProfile(t, nil))
+	r := executionRig(t, fromProfile(t, nil))
 
 	j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
 	if err != nil {
@@ -152,7 +121,7 @@ func TestStartChecksTheStepsOfTheResolver(t *testing.T) {
 	bad := blockSteps()
 	bad[0].Dir = "../outside"
 
-	r, _ := executionRig(t, fromProfile(t, bad))
+	r := executionRig(t, fromProfile(t, bad))
 
 	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("")); !errors.Is(err, job.ErrInvalid) {
 		t.Errorf("Start = %v, want ErrInvalid", err)
@@ -178,7 +147,7 @@ func TestSettingsMissingDeniedAudit(t *testing.T) {
 			refused := refusedExecution()
 			refused.Reason = reason
 
-			r, _ := executionRig(t, failedExecution(refused))
+			r := executionRig(t, failedExecution(refused))
 
 			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1"))
 			if !errors.Is(err, job.ErrExecutionRefused) {
@@ -207,7 +176,7 @@ func TestSettingsMissingDeniedAudit(t *testing.T) {
 func TestRefusedStartKeepsTheRefusalWithAnAuditFault(t *testing.T) {
 	t.Parallel()
 
-	r, _ := executionRig(t, failedExecution(refusedExecution()))
+	r := executionRig(t, failedExecution(refusedExecution()))
 	r.store.denyErr = errDenyWrite
 
 	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
@@ -221,26 +190,25 @@ func TestRefusedStartKeepsTheRefusalWithAnAuditFault(t *testing.T) {
 func TestStartWithASettingsFault(t *testing.T) {
 	t.Parallel()
 
-	r, s := executionRig(t, failedExecution(errSettingsDown))
+	r := executionRig(t, failedExecution(errSettingsDown))
 
 	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1"))
 	if !errors.Is(err, errSettingsDown) || errors.Is(err, job.ErrExecutionRefused) {
 		t.Errorf("Start = %v, want the error of the store", err)
 	}
 
-	if len(r.store.creates) != 0 || len(r.store.denials) != 0 || len(s.probes) != 0 {
-		t.Errorf("creates, denials, replays = %d, %d, %d, want none", len(r.store.creates), len(r.store.denials),
-			len(s.probes))
+	if len(r.store.creates) != 0 || len(r.store.denials) != 0 {
+		t.Errorf("creates, denials = %d, %d, want none", len(r.store.creates), len(r.store.denials))
 	}
 }
 
 // TestSettingsRetry starts a job, then the source goes away. The retry with the same key gets
-// the first job. Another request, and another caller, do not.
+// the first job. Another request does not.
 func TestSettingsRetry(t *testing.T) {
 	t.Parallel()
 
 	x := fromProfile(t, blockSteps())
-	r, _ := executionRig(t, x)
+	r := executionRig(t, x)
 
 	first, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("key-1"))
 	if err != nil || !created {
@@ -254,8 +222,9 @@ func TestSettingsRetry(t *testing.T) {
 		t.Errorf("retry = %s, %v, %v, want the job %s", again.ID, created, err, first.ID)
 	}
 
-	if len(r.store.denials) != 0 {
-		t.Errorf("the retry wrote %d denied entries", len(r.store.denials))
+	if x.calls != 1 || len(r.store.denials) != 0 {
+		t.Errorf("the settings were read %d times with %d denied entries, want 1 and none: a retry reads no source",
+			x.calls, len(r.store.denials))
 	}
 
 	other := r.plan("key-1")
@@ -264,8 +233,22 @@ func TestSettingsRetry(t *testing.T) {
 	if _, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), other); !errors.Is(err, job.ErrKeyConflict) {
 		t.Errorf("another request with the key = %v, want ErrKeyConflict", err)
 	}
+}
 
-	// The key belongs to its subject: another caller gets the refusal.
+// TestSettingsRetryOfAnotherCaller proves that a key belongs to its subject: another caller
+// with the same key gets the refusal of the source, and not the job.
+func TestSettingsRetryOfAnotherCaller(t *testing.T) {
+	t.Parallel()
+
+	x := fromProfile(t, blockSteps())
+	r := executionRig(t, x)
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1")); err != nil {
+		t.Fatal(err)
+	}
+
+	x.err = refusedExecution()
+
 	if _, _, err := r.svc.StartOnce(t.Context(), actorOf("carol"), r.plan("key-1")); !errors.Is(
 		err, job.ErrExecutionRefused,
 	) {
@@ -284,7 +267,7 @@ func TestSettingsRetryNeedsTheAction(t *testing.T) {
 	t.Parallel()
 
 	x := fromProfile(t, blockSteps())
-	r, s := executionRig(t, x)
+	r := executionRig(t, x)
 
 	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1")); err != nil {
 		t.Fatal(err)
@@ -299,8 +282,65 @@ func TestSettingsRetryNeedsTheAction(t *testing.T) {
 		t.Errorf("retry with no action = %v, want ErrDenied alone", err)
 	}
 
-	if x.calls != calls || len(s.probes) != 0 {
-		t.Errorf("the settings were read %d times and the key %d times, want none", x.calls-calls, len(s.probes))
+	if x.calls != calls {
+		t.Errorf("the settings were read %d times, want none", x.calls-calls)
+	}
+}
+
+// TestSettingsRetryOfAnotherUnit retries after the unit was removed and made again with the
+// same name. The new unit has another stable ID, so the key names another request.
+func TestSettingsRetryOfAnotherUnit(t *testing.T) {
+	t.Parallel()
+
+	x := fromProfile(t, blockSteps())
+	r := executionRig(t, x)
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1")); err != nil {
+		t.Fatal(err)
+	}
+
+	other := r.unit.WithUnitID("unt-made-again")
+
+	r.rebuild(t, func(cfg *job.ServiceConfig) {
+		cfg.Execution = x
+		cfg.Units = svcUnits{unit: r.unit, err: nil, other: &other, byID: nil}
+	})
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("key-1"))
+	if !errors.Is(err, job.ErrKeyConflict) || j.ID != "" {
+		t.Errorf("retry on another unit = %q, %v, want ErrKeyConflict and no job", j.ID, err)
+	}
+}
+
+// TestSettingsRetryNeedsTheActionOfTheJob retries as a caller who holds only the start
+// action of another executor. A request that names no executor passes the first check, so
+// the actions of the first job decide.
+func TestSettingsRetryNeedsTheActionOfTheJob(t *testing.T) {
+	t.Parallel()
+
+	x := fromProfile(t, blockSteps())
+	r := executionRig(t, x)
+
+	req := r.plan("key-1")
+	req.Operation = job.OperationApply
+
+	runs := string(job.ActionUnitRunApply) + " " + r.unit.String()
+	writes := string(job.ActionUnitWriteBack) + " " + r.unit.String()
+	r.authz.allow[runs], r.authz.allow[writes] = true, true
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); err != nil {
+		t.Fatal(err)
+	}
+
+	delete(r.authz.allow, runs)
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, identity.ErrDenied) || j.ID != "" {
+		t.Errorf("retry = %q, %v, want ErrDenied and no job", j.ID, err)
+	}
+
+	if x.calls != 1 {
+		t.Errorf("the settings were read %d times, want 1", x.calls)
 	}
 }
 
@@ -308,8 +348,8 @@ func TestSettingsRetryNeedsTheAction(t *testing.T) {
 func TestSettingsRetryFault(t *testing.T) {
 	t.Parallel()
 
-	r, s := executionRig(t, failedExecution(refusedExecution()))
-	s.err = errSettingsDown
+	r := executionRig(t, failedExecution(refusedExecution()))
+	r.store.keyErr = errSettingsDown
 
 	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1")); !errors.Is(err, errSettingsDown) {
 		t.Errorf("Start = %v, want the error of the store", err)
@@ -322,7 +362,7 @@ func TestDriftCheckKeepsItsSteps(t *testing.T) {
 	t.Parallel()
 
 	x := failedExecution(refusedExecution())
-	r, _ := executionRig(t, x)
+	r := executionRig(t, x)
 
 	req := refreshRequest(r)
 	req.Purpose = job.PurposeDriftCheck

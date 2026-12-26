@@ -647,6 +647,9 @@ func TestFireStartDenial(t *testing.T) {
 	ns := identity.NamespaceObject("acme")
 	unit := denied.Object
 	connection := &job.DeniedError{Action: job.ActionNamespaceUseGitHostConnection, Object: ns, Err: nil}
+	refusedSource := &job.ExecutionRefusedError{
+		Reason: job.ExecutionSourceMissing, Source: job.SourceProfile, Version: "", Detail: "the profile is gone",
+	}
 	elsewhere := &job.DeniedError{
 		Action: job.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject("beta"), Err: nil,
 	}
@@ -664,6 +667,11 @@ func TestFireStartDenial(t *testing.T) {
 		},
 		{"unsupported", job.ErrUnsupported, "job.unsupported", trigger.StartAction, unit},
 		{"server failure", errDatabaseDown, "", "", unit},
+		{
+			"execution settings that the service did not record", refusedSource,
+			"execution settings from profile: source-missing", trigger.StartAction, unit,
+		},
+		{"execution settings that the service recorded", &job.DenialRecordedError{Err: refusedSource}, "", "", unit},
 		{"denial takes precedence", denied, refusal.ReasonPolicy, trigger.StartAction, unit},
 		{
 			"the connection of the location", fmt.Errorf("trigger trg-seed: %w", connection), refusal.ReasonPolicy,

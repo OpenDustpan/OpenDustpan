@@ -49,9 +49,20 @@ var _ ClaimObserver = NoopClaimObserver{}
 const claimAttempts = 5
 
 // maxSkippedClaims is how many operations one Claim ends or gives up before
-// it returns durable.ErrNoWork. Each skipped operation leaves its kind, so the
-// bound is only a guard: a poll never spins on one operation.
+// it returns durable.ErrNoWork. An operation that the poll gives back returns to
+// the queue at the end of the poll, so the next poll gets it again.
 const maxSkippedClaims = 64
+
+// holdLimit is the time after which a poll that holds an operation it cannot run
+// claims no other one. A slow store would otherwise keep up to maxSkippedClaims
+// operations from every other server until their leases end. The shortest lease
+// is 30 seconds.
+const holdLimit = 5 * time.Second
+
+// minHeld is the number of operations that a poll holds before holdLimit stops
+// it: with one slow operation at the head of the queue, the poll still tries the
+// next one.
+const minHeld = 2
 
 // pollCountLimit is the most matching candidates that one poll counts. The
 // count runs before each runner poll, so the limit keeps its cost bounded
@@ -276,20 +287,16 @@ func (c *DurableClaimer) Claim(ctx context.Context, req ClaimRequest) (Assignmen
 	// Take one snapshot before the first claim changes the queue. A poll
 	// can return the first assignment without examining the other candidates.
 	if c.pollSkipped == nil {
-		return c.claimNext(ctx, dreq)
+		return c.claimNext(ctx, dreq, 0)
 	}
 
 	n, err := c.operations.CountClaimable(ctx, dreq, pollCountLimit)
 	if err != nil {
 		c.log.WarnContext(ctx, "cannot count job poll candidates", slog.Any("error", err))
-		return c.claimNext(ctx, dreq)
+		return c.claimNext(ctx, dreq, 0)
 	}
 
-	a, err := c.claimNext(ctx, dreq)
-	if n > maxSkippedClaims && (err == nil || errors.Is(err, durable.ErrNoWork)) {
-		c.pollSkipped(n - maxSkippedClaims)
-	}
-	return a, err
+	return c.claimNext(ctx, dreq, n)
 }
 
 // Renew implements Claimer.
@@ -345,10 +352,10 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 		// A canceling job keeps its cancel: the release ends it canceled.
 		if j.State != StateCanceling && j.Phases[pc.Phase].Refusals+1 >= MaxRefusals && pe.event != EventPhaseFailed {
 			pe.event = EventPhaseFailed
-			pe.reason = ReasonRefused
+			pe.reason = RefusedReason(reason)
 			pe.operation = OperationEnd{
 				Claim: pc.Claim, Kind: EndFail, Refusal: true,
-				Failure: durable.Failure{Message: ReasonRefused, Final: true, RetryAfter: 0},
+				Failure: durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
 			}
 		}
 
@@ -376,6 +383,10 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 		}
 	}
 
+	if j.State == StateCanceling && j.pushUnknown() {
+		why = reasonPushUnknown(j.ID)
+	}
+
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil,
 		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
@@ -385,7 +396,13 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 // Finish implements Claimer. It ends the claim with the context of
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
-// write-back executor calls Recorder.Delivered first.
+// write-back executor calls Recorder.Delivered first. It returns
+// ErrUnprovenSuccess for a success that the step records do not support. The
+// refusal is not a failure of the tool: the claim stays as it is, and its loss or
+// its release ends the phase with the rule of AfterLostClaim.
+//
+// Defense in depth: the session layer checks the step records too. The check
+// here stays so that a new caller cannot report a success that did not happen.
 //
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
@@ -409,6 +426,10 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
+		if err := c.checkOutcome(ctx, j, &pc, o); err != nil {
+			return phaseEnd{}, err
+		}
+
 		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
 
 		var delivery *DeliveryResult
@@ -594,11 +615,51 @@ func (c *DurableClaimer) Block(
 	return fmt.Errorf("block job %s: %w", id, lastErr)
 }
 
-// claimNext tries up to maxSkippedClaims operations for one poll.
-func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimRequest) (Assignment, error) {
+// claimNext claims one operation that can run. It gives back the operations that
+// it could not run only at the end: the store orders the queue by age, so an
+// operation that is given back at once is the next one again, and one job that
+// no poll can read would stop every job behind it. The limit is one poll: with
+// maxSkippedClaims such jobs at the head of the queue, no poll gets behind them.
+//
+// queued is the number of operations before the poll, or 0 to count no poll. A
+// poll that finds no other work returns the cause of the first operation that
+// it could not run, so a store that fails is not reported as an empty queue.
+func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimRequest, queued int64) (Assignment, error) {
+	var held []*heldError
+
+	a, err := c.claimRunnable(ctx, dreq, &held)
+	if queued > maxSkippedClaims && (err == nil || errors.Is(err, durable.ErrNoWork)) {
+		c.pollSkipped(queued - maxSkippedClaims)
+	}
+
+	given := c.giveBackAll(ctx, held)
+	if given != nil && errors.Is(err, durable.ErrNoWork) {
+		return Assignment{}, given
+	}
+
+	return a, err
+}
+
+// claimRunnable tries up to maxSkippedClaims operations for one poll. It adds
+// each one that it cannot run now to held.
+func (c *DurableClaimer) claimRunnable(
+	ctx context.Context, dreq durable.ClaimRequest, held *[]*heldError,
+) (Assignment, error) {
 	last := ""
+	start := c.now()
 
 	for range maxSkippedClaims {
+		if held := len(*held); held >= minHeld && c.now().Sub(start) >= holdLimit {
+			c.log.WarnContext(
+				ctx,
+				"the claim stopped: the stores are slow, and the poll holds operations that it cannot run",
+				slog.Int("held", held),
+				slog.Duration("limit", holdLimit),
+			)
+
+			return Assignment{}, claimError(fmt.Errorf("claim: %d operations held: %w", held, durable.ErrNoWork))
+		}
+
 		if err := ctx.Err(); err != nil {
 			return Assignment{}, fmt.Errorf("claim: %w", err)
 		}
@@ -609,7 +670,10 @@ func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimReques
 		}
 
 		a, ok, err := c.assign(ctx, &op)
-		if err != nil {
+
+		if h, unrunnable := errors.AsType[*heldError](err); unrunnable {
+			*held = append(*held, h)
+		} else if err != nil {
 			return Assignment{}, err
 		}
 
@@ -626,6 +690,32 @@ func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimReques
 	c.recordSkipped(ctx, maxSkippedClaims, last)
 
 	return Assignment{}, claimError(fmt.Errorf("claim: %d operations skipped: %w", maxSkippedClaims, durable.ErrNoWork))
+}
+
+// checkOutcome refuses a success that the step records of j do not support. It
+// returns ErrClaimLost when another claim replaced pc: the holder of a replaced
+// claim has no end records under the current claim, and it must learn that it
+// lost the phase.
+func (c *DurableClaimer) checkOutcome(ctx context.Context, j *Job, pc *PhaseClaim, o Outcome) error {
+	if !o.Succeeded {
+		return nil
+	}
+
+	refusal := CheckSuccess(j, pc.Phase, pc.Claim.Token)
+	if refusal == nil {
+		return nil
+	}
+
+	op, err := c.operations.Get(ctx, pc.Claim.Operation)
+	if err != nil {
+		return fmt.Errorf("read the operation of job %s: %w", pc.Job, claimError(err))
+	}
+
+	if op.State != durable.StateRunning || op.Claim.Token != pc.Claim.Token || op.Claim.Owner != pc.Claim.Owner {
+		return fmt.Errorf("%w: %w: job %s", ErrClaimLost, durable.ErrClaimLost, pc.Job)
+	}
+
+	return refusal
 }
 
 // requireApplyClaim denies the end of an apply phase without an accepted
@@ -742,8 +832,8 @@ func (c *DurableClaimer) logSkipped(ctx context.Context, op *durable.Operation) 
 }
 
 // recordSkipped tells the observer and the log that one Claim skipped n
-// operations past the bound. The operation is the last one that the poll gave
-// back, so a reader can find the job that the poll could not start.
+// operations past the bound. The operation is the last one that the poll
+// skipped, so a reader can find the job that the poll could not start.
 func (c *DurableClaimer) recordSkipped(ctx context.Context, n int, operation string) {
 	c.observer.SkippedClaims(n)
 	c.log.WarnContext(ctx, "the claim gave up after the bound of skipped operations",
@@ -757,7 +847,7 @@ func (c *DurableClaimer) recordSkipped(ctx context.Context, n int, operation str
 func (c *DurableClaimer) assign(ctx context.Context, op *durable.Operation) (Assignment, bool, error) {
 	id, phase, ok := parsePhaseKey(op.Key)
 	if !ok {
-		return Assignment{}, false, c.endOperation(ctx, op.Claim, reasonNoPhase)
+		return Assignment{}, false, c.endOperation(ctx, op.Claim, id, reasonNoPhase)
 	}
 
 	var lastErr error
@@ -773,7 +863,7 @@ func (c *DurableClaimer) assign(ctx context.Context, op *durable.Operation) (Ass
 		return a, ok, err
 	}
 
-	return Assignment{}, false, c.giveBack(ctx, op.Claim, lastErr)
+	return Assignment{}, false, hold(op.Claim, id, GiveBackJobUnwritten, lastErr)
 }
 
 // claimOnce reads the job id and applies the event of the claim of op to it.
@@ -785,20 +875,15 @@ func (c *DurableClaimer) claimOnce(
 
 	j, err := c.jobs.Get(ctx, id)
 	if errors.Is(err, ErrNotFound) {
-		return none, false, c.endOperation(ctx, op.Claim, reasonNoPhase)
+		return none, false, c.endOperation(ctx, op.Claim, id, reasonNoPhase)
 	}
 
 	if err != nil {
-		// The give-back comes first, so a slow audit store never holds the
-		// lease of the phase.
-		given := c.giveBack(ctx, op.Claim, err)
-		c.auditGiveBack(ctx, id, GiveBackJobUnread)
-
-		return none, false, given
+		return none, false, hold(op.Claim, id, GiveBackJobUnread, err)
 	}
 
 	if j.Current != phase || phase >= len(j.Phases) || j.Phases[phase].Operation != string(op.ID) {
-		return none, false, c.endOperation(ctx, op.Claim, reasonNoPhase)
+		return none, false, c.endOperation(ctx, op.Claim, id, reasonNoPhase)
 	}
 
 	ev, why, ok := claimEvent(&j)
@@ -813,7 +898,10 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, delivery: nil,
+			// The claim is refused, because its run would repeat a change. The
+			// entry commits with the end of the phase.
+			entries: []audit.Entry{c.claimEntry(op, &j, audit.OutcomeDenied, why)},
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
@@ -825,14 +913,12 @@ func (c *DurableClaimer) claimOnce(
 		return none, false, c.endPhase(ctx, op.Claim, &j, fence, pe)
 	}
 
-	pe, refused, err := c.gateRefusal(ctx, op, &j)
+	pe, refused, err := c.claimRefusal(ctx, op, &j)
 	if err != nil {
-		// The guard could not read the gates. No claim runs without a read, and
-		// the phase stays unclaimed, so that a later poll reads the gates again.
-		given := c.giveBack(ctx, op.Claim, err)
-		c.auditGiveBack(ctx, j.ID, GiveBackGatesUnread)
-
-		return none, false, given
+		// The server could not read the gates or the profile revision. No claim
+		// runs without a read, and the phase stays unclaimed, so that a later
+		// poll reads them again.
+		return none, false, hold(op.Claim, j.ID, unreadCode(err), err)
 	}
 
 	if refused {
@@ -863,6 +949,49 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 // cannot read. The log has the cause.
 var errRevisionUnread = errors.New("the server cannot read the profile revision of the job")
 
+// unreadCode returns the code of the give-back for err, an error of claimRefusal.
+func unreadCode(err error) string {
+	if errors.Is(err, errRevisionUnread) {
+		return GiveBackRevisionUnread
+	}
+
+	return GiveBackGatesUnread
+}
+
+// claimRefusal checks what can refuse the claim op of the current phase of j: the
+// gates of its unit, then the profile revision of its execution settings. It returns
+// true and the end of the phase for a refusal.
+func (c *DurableClaimer) claimRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	pe, refused, err := c.gateRefusal(ctx, op, j)
+	if err != nil || refused {
+		return pe, refused, err
+	}
+
+	return c.revisionRefusal(ctx, op, j)
+}
+
+// noPhaseEnd is the answer of a check that does not refuse the claim op.
+func noPhaseEnd(op *durable.Operation) phaseEnd {
+	return phaseEnd{
+		event: "", reason: "", delivery: nil, entries: nil,
+		operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
+	}
+}
+
+// refusedPhase is the end of the phase of a refused claim op. The entry commits with it.
+func refusedPhase(op *durable.Operation, reason string, e audit.Entry) phaseEnd {
+	return phaseEnd{
+		event: EventPhaseFailed, reason: reason, delivery: nil,
+		operation: OperationEnd{
+			Claim:   op.Claim,
+			Kind:    EndFail,
+			Refusal: false,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{e},
+	}
+}
+
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
 // the refused claim, when an enforced gate at change.propose or state.write covers
@@ -876,27 +1005,11 @@ var errRevisionUnread = errors.New("the server cannot read the profile revision 
 // stored, still stops at the claim, and it does not rely on the start check.
 func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
 	reason, refused, err := c.gateReason(ctx, j)
-	if err != nil {
-		return phaseEnd{}, false, err
+	if err != nil || !refused {
+		return noPhaseEnd(op), false, err
 	}
 
-	if !refused {
-		return phaseEnd{
-			event: "", reason: "", delivery: nil, entries: nil,
-			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
-		}, false, nil
-	}
-
-	return phaseEnd{
-		event: EventPhaseFailed, reason: reason, delivery: nil,
-		operation: OperationEnd{
-			Claim:   op.Claim,
-			Kind:    EndFail,
-			Refusal: false,
-			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
-		},
-		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
-	}, true, nil
+	return refusedPhase(op, reason, c.claimEntry(op, j, audit.OutcomeDenied, reason)), true, nil
 }
 
 // urlUserinfo matches the user information of a URL in a text: the part
@@ -949,29 +1062,35 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true, nil
 	}
 
-	return c.revisionReason(ctx, j)
+	return "", false, nil
 }
 
-// revisionReason returns the reason and true when the profile revision that the
-// execution settings of j fixed cannot be used any more. Each phase passes here
-// before its first step, so a revision that was retracted after the start never
-// runs. The job ends, because another claim would find the same revision. A store
+// revisionRefusal returns the end of the phase and true when the profile revision
+// that the execution settings of j fixed cannot be used any more. Each phase passes
+// here before its first step, so a revision that was retracted after the start never
+// runs. The job ends, because another claim would find the same revision. The audit
+// entry names the server as the subject, the source and the revision: no request of
+// a person asked for this end, and the runner that polled did nothing wrong. A store
 // that does not answer gives an error, and the job stays in the queue.
-func (c *DurableClaimer) revisionReason(ctx context.Context, j *Job) (string, bool, error) {
+func (c *DurableClaimer) revisionRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
 	err := checkRevisions(ctx, c.revisions, j)
+	if err == nil {
+		return noPhaseEnd(op), false, nil
+	}
 
-	switch {
-	case errors.Is(err, ErrExecutionRefused):
-		return ReasonPlanRevision, true, nil
-	case err != nil:
+	refused, ok := errors.AsType[*ExecutionRefusedError](err)
+	if !ok {
 		c.log.ErrorContext(ctx, "the server cannot read the profile revision of the job",
 			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
 			slog.String("error", logText(err.Error())))
 
-		return "", false, errRevisionUnread
+		return noPhaseEnd(op), false, errRevisionUnread
 	}
 
-	return "", false, nil
+	e := c.claimEntry(op, j, audit.OutcomeDenied, refused.AuditReason())
+	e.Subject, e.Version = history.ServerSubject, refused.Version
+
+	return refusedPhase(op, ReasonPlanRevision, e), true, nil
 }
 
 // endUnrunnable ends the claimed operation op of the job j, which cannot take
@@ -985,7 +1104,7 @@ func (c *DurableClaimer) endUnrunnable(ctx context.Context, op *durable.Operatio
 	var none Assignment
 
 	if j.State != StateCanceling {
-		return none, false, c.endOperation(ctx, op.Claim, reasonNotRunnable)
+		return none, false, c.endOperation(ctx, op.Claim, j.ID, reasonNotRunnable)
 	}
 
 	fence, err := c.fence(ctx, j)
@@ -993,7 +1112,14 @@ func (c *DurableClaimer) endUnrunnable(ctx context.Context, op *durable.Operatio
 		return none, false, c.giveBackOrEnd(ctx, j, op.Claim, err)
 	}
 
-	return none, false, c.endPhase(ctx, op.Claim, j, fence, releaseEnd(j, j.Current, op.Claim))
+	pe := releaseEnd(j, j.Current, op.Claim)
+	if pe.event == EventPhaseFailed {
+		// A change began, so the claim is refused as in claimOnce. A release by
+		// the holder uses releaseEnd too, and it refuses no claim.
+		pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, pe.reason)}
+	}
+
+	return none, false, c.endPhase(ctx, op.Claim, j, fence, pe)
 }
 
 // applyClaim applies the event of the claim of op to j, bound to that claim.
@@ -1018,7 +1144,7 @@ func (c *DurableClaimer) applyClaim(
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
 	case err != nil:
-		return none, false, c.giveBack(ctx, op.Claim, err)
+		return none, false, hold(op.Claim, j.ID, GiveBackJobUnwritten, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
 	}
@@ -1078,24 +1204,25 @@ func (c *DurableClaimer) endPhase(
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return fmt.Errorf("%w: %w", errRetryClaim, err)
 	case err != nil:
-		return c.giveBack(ctx, claim, claimError(err))
+		return hold(claim, j.ID, GiveBackJobUnwritten, claimError(err))
 	default:
 		return nil
 	}
 }
 
 // endOperation ends the claimed operation failed, because it has no phase
-// to run, and returns the error of that write.
-func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, reason string) error {
+// to run. When the write fails, it holds the claim for the give-back. id is the
+// job of the operation, or empty for an operation that names none.
+func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, id ID, reason string) error {
 	err := c.operations.Fail(ctx, claim, durable.Failure{Message: reason, Final: true, RetryAfter: 0})
 	if err != nil && !errors.Is(err, durable.ErrClaimLost) {
-		return claimError(err)
+		return hold(claim, id, GiveBackJobUnwritten, claimError(err))
 	}
 
 	return nil
 }
 
-// giveBackOrEnd gives back the claim of an operation whose namespace read
+// giveBackOrEnd holds for the give-back the claim of an operation whose namespace read
 // failed, and ends it failed when the namespace does not exist. A namespace
 // ID is random and is never given again, so the namespace of the job does
 // not come back. Its name can come back, but a namespace that is created
@@ -1109,21 +1236,18 @@ func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, 
 // names it.
 func (c *DurableClaimer) giveBackOrEnd(ctx context.Context, j *Job, claim durable.Claim, cause error) error {
 	if !errors.Is(cause, namespace.ErrNotFound) {
-		given := c.giveBack(ctx, claim, cause)
-		c.auditGiveBack(ctx, j.ID, GiveBackFenceUnread)
-
-		return given
+		return hold(claim, j.ID, GiveBackFenceUnread, cause)
 	}
 
 	c.log.WarnContext(ctx, "the phase ends failed: the namespace of the job does not exist",
 		slog.String("job", string(j.ID)), slog.String("namespace", j.Spec.Unit.Namespace().String()),
 		slog.String("operation", string(claim.Operation)), slog.String("reason", ReasonNamespaceMissing))
 
-	return c.endOperation(ctx, claim, ReasonNamespaceMissing)
+	return c.endOperation(ctx, claim, j.ID, ReasonNamespaceMissing)
 }
 
 // auditGiveBack writes, through the denial limiter, the denied audit entry of
-// a give-back on the read error with code. It does nothing for a claimer that
+// a give-back on the error with code. It does nothing for a claimer that
 // has no give-back auditor, and it never changes the give-back.
 func (c *DurableClaimer) auditGiveBack(ctx context.Context, id ID, code string) {
 	if c.giveBacks == nil {
@@ -1133,26 +1257,94 @@ func (c *DurableClaimer) auditGiveBack(ctx context.Context, id ID, code string) 
 	c.giveBacks.record(ctx, c.now(), id, code)
 }
 
-// giveBack gives back the claim of an operation that the claimer cannot run
-// now, and returns cause. The give-back uses the context of endContext, so a
-// canceled request does not leave the lease on the operation, and a database
-// that hangs does not hold the poll for longer than endTimeout.
+// heldError is an operation that the claimer cannot run now, with the claim that
+// the poll gives back at its end.
+type heldError struct {
+	claim durable.Claim
+	job   ID
+	// code is the code of the audit entry of the give-back.
+	code  string
+	cause error
+}
+
+// Error implements error.
+func (e *heldError) Error() string { return e.cause.Error() }
+
+// Unwrap returns the reason why the operation cannot run now.
+func (e *heldError) Unwrap() error { return e.cause }
+
+func hold(claim durable.Claim, id ID, code string, cause error) error {
+	return &heldError{claim: claim, job: id, code: code, cause: cause}
+}
+
+// giveBackAll gives back the claims of held, and returns the cause of the first
+// one, or nil when held is empty. A canceled request does not stop it, so it
+// leaves no lease on the operations. The leases that it could not give back
+// expire.
+//
+// The poll can hold the new claim of the runner at this time. So all the
+// give-backs share giveBackTimeout, and all the entries giveBackAuditTimeout: a
+// store that hangs must not use up the lease before the runner gets the answer.
 //
 // It does not give back an operation with a requested cancel: a release
 // would end the operation canceled and leave the job canceling with no
 // operation. The store checks the cancel and writes in one transaction, so
 // a cancel that arrives during the give-back cannot do that either. The claim
 // then expires, and the next Claim takes the operation again.
-func (c *DurableClaimer) giveBack(ctx context.Context, claim durable.Claim, cause error) error {
-	ctx, cancel := endContext(ctx)
-	defer cancel()
-
-	err := c.operations.GiveBack(ctx, claim)
-	if err != nil && !errors.Is(err, durable.ErrClaimLost) && !errors.Is(err, durable.ErrCanceled) {
-		return errors.Join(cause, claimError(err))
+func (c *DurableClaimer) giveBackAll(ctx context.Context, held []*heldError) error {
+	if len(held) == 0 {
+		return nil
 	}
 
-	return cause
+	first := held[0].cause
+
+	giveCtx, cancelGive := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
+	defer cancelGive()
+
+	for i, h := range held {
+		err := c.giveBack(giveCtx, h)
+		if i == 0 && err != nil {
+			first = errors.Join(first, err)
+		}
+	}
+
+	auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), giveBackAuditTimeout)
+	defer cancelAudit()
+
+	// The entries come after all give-backs, so a slow audit store never holds
+	// the lease of an operation that is given back.
+	for _, h := range held {
+		// An entry names its job. The log has the give-back of an operation that
+		// names none.
+		if h.job != "" {
+			c.auditGiveBack(auditCtx, h.job, h.code)
+		}
+	}
+
+	return first
+}
+
+// giveBack gives back the claim of h and logs the result. It returns no error
+// for a claim that is lost or has a requested cancel.
+func (c *DurableClaimer) giveBack(ctx context.Context, h *heldError) error {
+	log := c.log.With(slog.String("operation", string(h.claim.Operation)), slog.String("job", logText(string(h.job))),
+		slog.String("cause", logText(h.cause.Error())))
+
+	err := c.operations.GiveBack(ctx, h.claim)
+	if err == nil {
+		log.WarnContext(ctx, "the claim gave back an operation that cannot run now")
+
+		return nil
+	}
+
+	log.WarnContext(ctx, "the claim could not give back an operation: its lease must expire",
+		slog.String("error", logText(err.Error())))
+
+	if errors.Is(err, durable.ErrClaimLost) || errors.Is(err, durable.ErrCanceled) {
+		return nil
+	}
+
+	return claimError(err)
 }
 
 // fence returns the current fence of the namespace of the unit of j. It

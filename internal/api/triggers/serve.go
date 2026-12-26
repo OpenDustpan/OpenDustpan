@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/driftsvc"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/manualtarget"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -312,6 +313,23 @@ func (h *Handler) deleteTrigger(w http.ResponseWriter, r *http.Request, p identi
 func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
+	// Authorize the path unit before looking up a trigger on it.
+	if err := h.readTrigger(r, t, h.store.Get); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// Defense in depth: the store looks a trigger up by its ID, readTrigger
+	// checks the namespace and the unit, and the manager and the dispatcher check
+	// the row that they read. This check does not rely on them.
+	row := &t.trigger
+	if row.ID != trigger.ID(r.PathValue("trigger_id")) || row.Unit.Tool != t.unit.Tool {
+		h.writeError(ctx, w, errNotFound)
+
+		return
+	}
+
 	key, err := idempotencyKey(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -337,7 +355,8 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 	in.IdempotencyKey = key
 	in.Request = requestInfo(r)
 
-	id, err := h.manager.Fire(ctx, p, t.ns.Name, t.trigger.ID, in)
+	ctx = manualtarget.With(ctx, row.Unit, string(row.Kind))
+	id, err := h.manager.Fire(ctx, p, t.ns.Name, row.ID, in)
 	if err != nil {
 		h.recordFireRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
@@ -389,6 +408,11 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 		return
 	}
 
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		h.recordFireExecution(r, p, obj, err, refused.AuditReason())
+		return
+	}
+
 	answer, ok := classify(err)
 	if !ok || (answer.Code != errcode.RunnerPoolRequired && answer.Code != errcode.JobUnsupported) {
 		return
@@ -396,6 +420,21 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: trigger.StartAction, Object: obj, Reason: answer.Code, ReasonWithin: nil, Window: 0,
+	})
+}
+
+// recordFireExecution writes the denied entry of a fire that the execution settings of the
+// unit refused, when the job service could not write it.
+func (h *Handler) recordFireExecution(
+	r *http.Request, p identity.Principal, obj identity.Object, err error, reason string,
+) {
+	if _, recorded := errors.AsType[*job.DenialRecordedError](err); recorded {
+		return
+	}
+
+	action, object := refusal.StartTarget(err, identity.ActionUnitRunPlan, obj)
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
 	})
 }
 
@@ -418,7 +457,7 @@ func (h *Handler) recordFireDenial(r *http.Request, p identity.Principal, obj id
 		return
 	}
 
-	action, object := refusal.StartTarget(err, obj)
+	action, object := refusal.StartTarget(err, identity.ActionUnitRunPlan, obj)
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: action, Object: object, Reason: refusal.ReasonPolicy, ReasonWithin: nil, Window: 0,
 	})
@@ -633,10 +672,11 @@ func (h *Handler) toResponse(
 		out.Frequency = &frequencyAnswer{Preset: got.Frequency.Preset, Cron: got.Frequency.Cron, Expression: expr}
 	}
 
+	if (got.Kind == trigger.KindFollows || got.Kind == trigger.KindSchedule) &&
+		got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
+		out.RunAsID = got.RunAsID
+	}
 	if got.Kind == trigger.KindFollows {
-		if got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
-			out.RunAsID = got.RunAsID
-		}
 		out.Source = h.sourceResponse(r, p, got.Source)
 	}
 

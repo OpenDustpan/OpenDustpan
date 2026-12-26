@@ -27,7 +27,6 @@ pkg/access: ObjectsPage is not reachable
 pkg/access: ObjectsRequest is not reachable
 pkg/access: Page is not reachable
 pkg/access: PageRequest is not reachable
-pkg/access: PrincipalNamespaces is not reachable
 pkg/access: Reach is not reachable
 pkg/access: ReachConfig is not reachable
 pkg/access: RecordingCreator is not reachable
@@ -468,6 +467,7 @@ pkg/job/jobtest: ArtifactSweepFactory is not reachable
 pkg/job/jobtest: ArtifactSweepHarness is not reachable
 pkg/job/jobtest: CancelFault is not reachable
 pkg/job/jobtest: Domain is not reachable
+pkg/job/jobtest: ExecutionFixture is not reachable
 pkg/job/jobtest: Factory is not reachable
 pkg/job/jobtest: Harness is not reachable
 pkg/job/jobtest: LogTimes is not reachable
@@ -546,7 +546,6 @@ pkg/job: RecorderConfig is not reachable
 pkg/job: RedactRequest is not reachable
 pkg/job: RedactionStore is not reachable
 pkg/job: RefProtected is not reachable
-pkg/job: Replayer is not reachable
 pkg/job: Requirement is not reachable
 pkg/job: ResolvedExecution is not reachable
 pkg/job: RevisionCheck is not reachable

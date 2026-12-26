@@ -402,6 +402,15 @@ func (s *Service) Put(
 		return View{}, err
 	}
 
+	// The actions that the write needs come from the record that the caller read.
+	// Defense in depth: the store compares the version again in the transaction of
+	// the write. This check stays so that a write over an older version never
+	// passes the checks of another record, and it does not rely on the store or on
+	// the handler.
+	if cur.Settings.Version != expected {
+		return View{}, unitsettings.ErrConflict
+	}
+
 	if missingErr := CheckExecution(&cur, sent); missingErr != nil {
 		return View{}, missingErr
 	}
@@ -469,6 +478,12 @@ func (s *Service) Reset(ctx context.Context, a *Actor, unit identity.Object, exp
 	cur, err := s.Read(ctx, unit)
 	if err != nil {
 		return err
+	}
+
+	// Defense in depth: as in Put, the actions belong to the version that the caller
+	// read. The store and the handler compare the version too.
+	if cur.Settings.Version != expected {
+		return unitsettings.ErrConflict
 	}
 
 	err = s.authorize(ctx, a, unit, NeedsReset(&cur))

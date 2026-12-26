@@ -262,6 +262,12 @@ func (f *fakeUpdates) SaveUpdateWithEntry(
 	return f.SaveUpdate(ctx, u, fence)
 }
 
+func (f *fakeUpdates) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return f.SaveUpdate(ctx, u, fence)
+}
+
+func (*fakeUpdates) CheckJobClaim(context.Context, stack.Update) error { return nil }
+
 func (f *fakeUpdates) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
 	stored, ok := f.updates[u.ID]
 	if !ok {
@@ -765,6 +771,7 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 	})
 
 	f.updates.updates[id] = stack.Update{
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		TokenID:         "",
 		JournalVersion:  0,
 		CLIVersion:      "",
@@ -1780,11 +1787,6 @@ func TestTwoInstancesKeepForceEnter(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ReleaseUnfenced is not used by this fake: it saves like SaveWorkspace.
 func (f *fakeWorkspaces) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
@@ -1792,8 +1794,8 @@ func (f *fakeWorkspaces) ReleaseUnfenced(
 	return f.SaveWorkspace(ctx, w, fence)
 }
 
-// SaveReleased saves like SaveWorkspace and keeps the audit entry of the release.
-func (f *fakeWorkspaces) SaveReleased(
+// SaveWorkspaceRecording saves like SaveWorkspace and keeps the audit entry of the release.
+func (f *fakeWorkspaces) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	f.released = append(f.released, e)

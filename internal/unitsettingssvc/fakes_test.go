@@ -198,6 +198,14 @@ func (m *memRevisions) save(id, doc string) {
 	})
 }
 
+// remove deletes the profile id.
+func (m *memRevisions) remove(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.documents, id)
+}
+
 // retract retracts the newest revision of id.
 func (m *memRevisions) retract(id string) {
 	m.mu.Lock()

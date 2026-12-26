@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
@@ -71,7 +72,11 @@ func TestSettingsDefault(t *testing.T) {
 				r.store.records[r.unit.UnitID()] = settingsFor(r.unit)
 			}
 
-			got, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+			// A start that names the code location and the pool keeps the default too.
+			spec := startOf(r.unit, job.OperationPlan)
+			spec.Location.Repository, spec.Location.Ref, spec.Pool = "acme/infra", "main", "pool-1"
+
+			got, err := r.execOf(t).Resolve(t.Context(), spec)
 			if err != nil || got.Steps != nil || got.Execution.StepsOrigin() != job.DefaultOrigin() ||
 				got.Execution.TimeoutsOrigin() != job.DefaultOrigin() {
 				t.Errorf("Resolve = %+v, %v, want the default", got, err)
@@ -470,6 +475,63 @@ func TestUnknownProfileOfTheSource(t *testing.T) {
 }
 
 // TestUsable checks the revision of a job: only a live revision passes.
+func TestExecutionPorts(t *testing.T) {
+	t.Parallel()
+
+	jobtest.RunExecutionPorts(t, func(t *testing.T) jobtest.ExecutionFixture {
+		t.Helper()
+
+		const deleted = "prf-0000000000000000000000000000000c"
+
+		r := newRig(t, true)
+		r.selectProfile(profileOne)
+		r.profiles.retract(profileOne)
+		r.profiles.save(profileOne, blockPlan)
+		r.profiles.save(deleted, blockPlan)
+		r.profiles.remove(deleted)
+
+		bare, lost := r.unit.WithUnitID("unt-bare"), r.unit.WithUnitID("unt-lost")
+
+		s := settingsFor(lost)
+		s.Execution = unitsettings.Execution{Source: job.SourceProfile, Profile: profileTwo}
+		r.store.records[lost.UnitID()] = s
+
+		x := r.execOf(t)
+
+		return jobtest.ExecutionFixture{
+			Resolver: x, Check: x, Default: startOf(bare, job.OperationPlan),
+			Selected: startOf(r.unit, job.OperationPlan), Missing: startOf(lost, job.OperationPlan),
+			Namespace: "acme", Profile: profileOne, Live: 2, Retracted: 1, Deleted: deleted, Unknown: profileTwo,
+			Fail: func(*testing.T) { r.profiles.err = errStore },
+		}
+	})
+}
+
+// TestStaleVersionIsAConflict writes and resets over an older version. The service refuses
+// before it checks the actions, so the actions never come from another record.
+func TestStaleVersionIsAConflict(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, true)
+	r.selectProfile(profileOne)
+
+	actor := byAda()
+	in := settingsFor(r.unit)
+	in.Execution = unitsettings.Execution{Source: job.SourceProfile, Profile: profileOne}
+
+	if _, err := r.svc.Put(t.Context(), actor, &in, 0); !errors.Is(err, unitsettings.ErrConflict) {
+		t.Errorf("Put = %v, want ErrConflict", err)
+	}
+
+	if err := r.svc.Reset(t.Context(), actor, r.unit, 0); !errors.Is(err, unitsettings.ErrConflict) {
+		t.Errorf("Reset = %v, want ErrConflict", err)
+	}
+
+	if len(r.authz.checks) != 0 {
+		t.Errorf("actions checked = %v, want none", r.authz.checks)
+	}
+}
+
 func TestUsable(t *testing.T) {
 	t.Parallel()
 

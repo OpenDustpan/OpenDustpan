@@ -7,21 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/expr"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
-
-// newValueEvaluator returns the values-only evaluator of an open.
-func newValueEvaluator(t *testing.T) *expr.Evaluator {
-	t.Helper()
-
-	eval, err := expr.New(expr.NewLimiter())
-	if err != nil {
-		t.Fatalf("expr evaluator: %v", err)
-	}
-
-	return eval
-}
 
 func TestValueEval(t *testing.T) {
 	t.Parallel()
@@ -41,7 +28,7 @@ func TestValueEval(t *testing.T) {
 func testValueWholeString(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	got, err := eval.Eval(t.Context(), `values.n * 2`, values)
@@ -58,7 +45,7 @@ func testValueWholeString(t *testing.T) {
 func testValueQuotedIndex(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	got, err := eval.Eval(t.Context(), `values["db"].password`, values)
@@ -75,7 +62,7 @@ func testValueQuotedIndex(t *testing.T) {
 func testValueQuotedText(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	// "providers" is a quoted string, not a name: the expression reads
@@ -94,7 +81,7 @@ func testValueQuotedText(t *testing.T) {
 func testValueOtherName(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	for _, source := range []string{
@@ -116,7 +103,7 @@ func testValueOtherName(t *testing.T) {
 func testValueQuotedProvider(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	withKey := map[string]any{"providers": "kept"}
 
 	got, err := eval.Eval(t.Context(), `values.providers`, withKey)
@@ -133,7 +120,7 @@ func testValueQuotedProvider(t *testing.T) {
 func testValueFailureNoValue(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	_, err := eval.Eval(t.Context(), `values.n + "x"`, values)
@@ -150,7 +137,7 @@ func testValueFailureNoValue(t *testing.T) {
 func testValueEmptyOversize(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	if _, err := eval.Eval(t.Context(), ``, values); !errors.Is(err, profile.ErrLimit) {
@@ -158,26 +145,26 @@ func testValueEmptyOversize(t *testing.T) {
 	}
 }
 
-// testValueCanceled checks that a canceled context is a reference.
+// testValueCanceled checks that a canceled context is an unfinished run.
 func testValueCanceled(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrReference) {
-		t.Errorf("eval error = %v, want ErrReference", err)
+	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrUnfinished) {
+		t.Errorf("eval error = %v, want ErrUnfinished", err)
 	}
 }
 
-// testValueTimeout checks that a timeout is a reference.
+// testValueTimeout checks that the deadline of the caller is an unfinished run.
 func testValueTimeout(t *testing.T) {
 	t.Parallel()
 
-	eval := newValueEvaluator(t)
+	eval := newEvaluator(t)
 	values := map[string]any{"n": 3, "db": map[string]any{"password": "s3cr3t"}}
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
@@ -185,7 +172,7 @@ func testValueTimeout(t *testing.T) {
 
 	<-ctx.Done()
 
-	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrReference) {
-		t.Errorf("eval error = %v, want ErrReference", err)
+	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrUnfinished) {
+		t.Errorf("eval error = %v, want ErrUnfinished", err)
 	}
 }

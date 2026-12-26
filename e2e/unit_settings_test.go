@@ -279,6 +279,8 @@ func (fx *unitSettingsFixture) writesWithTheVersionThatWasRead(ctx context.Conte
 	)
 	fx.run(ctx, t, fx.admin, readStep("answer the suggestions and set no field", path+"/suggestions",
 		http.StatusOK, inDoc(`"suggestions"`)))
+	fx.run(ctx, t, fx.admin, readStep("read the execution settings of a unit that selects no source",
+		path+"/execution", http.StatusOK, inDoc(`"source":"default"`)))
 	fx.run(ctx, t, fx.admin, readStep("read the settings again after the suggestions", path, http.StatusOK,
 		checkOrigins(1, nil)))
 }

@@ -231,25 +231,43 @@ func (s *Store) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	return out, err
 }
 
-// Replay implements job.Replayer.
-func (s *Store) Replay(ctx context.Context, j *job.Job) (job.Job, bool, error) {
-	k := keyedJob{first: noJob(), found: false, expired: false}
+// JobOfKey implements job.Store.
+func (s *Store) JobOfKey(ctx context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	if key == "" {
+		return noJob(), false, nil
+	}
+
+	var (
+		out   job.Job
+		found bool
+	)
 
 	err := s.run.Read(ctx, func(tx Tx) error {
+		row, ok, err := tx.JobByKey(ctx, ns, key)
+		if err != nil || !ok {
+			return err
+		}
+
+		out, err = jobOf(&row)
+		if err != nil {
+			return err
+		}
+
 		now, err := tx.Now(ctx)
 		if err != nil {
 			return err
 		}
 
-		k, err = s.keyJob(ctx, tx, j, now)
+		expired, err := s.keep.Expired(out.CreatedAt, now)
+		found = !expired
 
 		return err
 	})
-	if err != nil || !k.found || k.expired {
+	if err != nil || !found {
 		return noJob(), false, err
 	}
 
-	return k.first, true, nil
+	return out, true, nil
 }
 
 // List implements job.Store.
@@ -697,7 +715,7 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	// in this transaction, so that no queued job with a closed gate is ever
 	// visible to the code that dispatches queued jobs.
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -816,63 +834,45 @@ func checkEntries(e []audit.Entry, fence namespace.Fence) error {
 func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	e []audit.Entry,
 ) (job.Job, bool, error) {
-	k, err := s.keyJob(ctx, tx, j, now)
-	if err != nil || !k.found {
-		return noJob(), false, err
-	}
-
-	if k.expired {
-		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &k.first, newUnit: j.Spec.Unit}, now, e)
-	}
-
-	return k.first, true, nil
-}
-
-// keyedJob is the job that a key names. first is set when found is true.
-type keyedJob struct {
-	first          job.Job
-	found, expired bool
-}
-
-// keyJob reads the job that the idempotency key of j names. It returns
-// job.ErrKeyConflict when that job is live and has another spec or another
-// request. It writes nothing.
-func (s *Store) keyJob(ctx context.Context, tx Tx, j *job.Job, now time.Time) (keyedJob, error) {
-	none := keyedJob{first: noJob(), found: false, expired: false}
-
 	if j.IdempotencyKey == "" {
-		return none, nil
+		return noJob(), false, nil
 	}
 
 	row, ok, err := tx.JobByKey(ctx, j.Spec.Unit.Namespace(), j.IdempotencyKey)
 	if err != nil || !ok {
-		return none, err
+		return noJob(), false, err
 	}
 
 	first, err := jobOf(&row)
 	if err != nil {
-		return none, err
+		return noJob(), false, err
 	}
 
 	expired, err := s.keep.Expired(first.CreatedAt, now)
 	if err != nil {
-		return none, fmt.Errorf("check the retention of the key of job %s: %w", first.ID, err)
+		return noJob(), false, fmt.Errorf("check the retention of the key of job %s: %w", first.ID, err)
 	}
 
 	if expired {
-		return keyedJob{first: first, found: true, expired: true}, nil
+		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
+	}
+
+	// The server resolves the base commit and the delivery of a job with edits
+	// at each start, so its spec can differ in a retry.
+	if job.SameEditStart(&first, j) {
+		return first, true, nil
 	}
 
 	same, err := sameRequest(&first, j)
 	if err != nil {
-		return none, err
+		return noJob(), false, err
 	}
 
 	if !same {
-		return none, job.ErrKeyConflict
+		return noJob(), false, job.ErrKeyConflict
 	}
 
-	return keyedJob{first: first, found: true, expired: false}, nil
+	return first, true, nil
 }
 
 // sameRequest reports whether a and b come from one request. The request hash
@@ -880,7 +880,7 @@ func (s *Store) keyJob(ctx context.Context, tx Tx, j *job.Job, now time.Time) (k
 // the caller named them. A job that has a hash and a retry with another one are
 // two requests under one key. Two jobs with the same hash can have other steps
 // and another evidence of them, because the source of the execution settings can
-// change between the two calls.
+// change between two starts at the same time.
 func sameRequest(a, b *job.Job) (bool, error) {
 	if a.RequestHash != b.RequestHash {
 		return false, nil
@@ -1162,6 +1162,7 @@ func jobOf(r *Row) (job.Job, error) {
 		Spec:           emptySpec(),
 		State:          r.State,
 		Wait:           r.Wait,
+		WaitsFor:       "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        r.Phase,
@@ -1274,11 +1275,11 @@ func emptySpec() job.Spec {
 // noJob returns the job that a lookup answers when it finds none.
 func noJob() job.Job {
 	return job.Job{
-		ID:             "",
-		NamespaceID:    "",
-		Spec:           emptySpec(),
-		State:          "",
-		Wait:           "",
+		ID:          "",
+		NamespaceID: "",
+		Spec:        emptySpec(),
+		State:       "",
+		Wait:        "", WaitsFor: "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        0,

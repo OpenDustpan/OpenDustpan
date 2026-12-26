@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -85,15 +86,6 @@ type RevisionCheck interface {
 	Usable(ctx context.Context, ns namespace.Name, profileID string, revision int) error
 }
 
-// Replayer finds the job that an earlier start with the same idempotency key made. Each
-// SQL store adapter implements it beside Store.
-type Replayer interface {
-	// Replay returns the job that the key of j names, with the rules of Store.Create: false
-	// for a job with no key, for a key that names no job and for an expired key, and
-	// ErrKeyConflict for a key that names the job of another request. It writes nothing.
-	Replay(ctx context.Context, j *Job) (Job, bool, error)
-}
-
 // resolveExecution sets the steps and the evidence of the execution settings in spec. A
 // write-back job has no steps, and a drift check keeps its fixed steps, so neither has
 // settings.
@@ -131,11 +123,8 @@ type plannedStart struct {
 	spec   *Spec
 }
 
-// refuseExecution answers err, the error of resolveExecution. When the idempotency key of
-// the request names the job of the same request, the answer is that job: the profile can change
-// or go away between a start and its retry, and the retry must not fail for it. The caller
-// passed the actions of spec, and Replay gives a job only when it has the unit and the
-// executor of spec. Otherwise a refusal writes its denied entry.
+// refuseExecution answers err, the error of resolveExecution, and writes the denied entry of
+// a refusal. A retry never gets here: replay answers it before the server reads a source.
 func (s *service) refuseExecution(
 	ctx context.Context, start plannedStart, err error,
 ) (Job, bool, error) {
@@ -144,23 +133,6 @@ func (s *service) refuseExecution(
 	refused, ok := errors.AsType[*ExecutionRefusedError](err)
 	if !ok {
 		return Job{}, false, err
-	}
-
-	if replayer, has := s.store.(Replayer); has && req.IdempotencyKey != "" {
-		var probe Job
-
-		probe.Spec = *spec
-		probe.IdempotencyKey = scopedKey(start.actor.Principal.Subject, req.IdempotencyKey)
-		probe.RequestHash = requestHash(start.source, req)
-
-		first, found, replayErr := replayer.Replay(ctx, &probe)
-		if replayErr != nil {
-			return Job{}, false, fmt.Errorf("retry of a start: %w", replayErr)
-		}
-
-		if found {
-			return first, false, nil
-		}
 	}
 
 	err = startRefusal(spec, err)
@@ -179,11 +151,12 @@ func (s *service) refuseExecution(
 	e := s.refusedEntry(start.actor, req, target.Action, target.Object)
 	e.Version = refused.Version
 
-	return Job{}, false, s.writeDenial(ctx, fence, e, executionAuditReason(refused), err)
+	return Job{}, false, s.writeDenial(ctx, fence, e, refused.AuditReason(), err)
 }
 
-// executionAuditReason returns the audit reason of a refusal: the source and the reason.
-func executionAuditReason(e *ExecutionRefusedError) string {
+// AuditReason returns the reason of the audit entry of the refusal: the source and the
+// reason. It holds no text of a document.
+func (e *ExecutionRefusedError) AuditReason() string {
 	return "execution settings from " + string(e.Source) + ": " + string(e.Reason)
 }
 
@@ -199,7 +172,8 @@ func checkRevisions(ctx context.Context, check RevisionCheck, j *Job) error {
 
 		if check == nil {
 			return &ExecutionRefusedError{
-				Reason: ExecutionPlanRevision, Source: o.Source, Version: "", Detail: ReasonPlanRevision,
+				Reason: ExecutionPlanRevision, Source: o.Source, Version: strconv.Itoa(o.Revision),
+				Detail: ReasonPlanRevision,
 			}
 		}
 

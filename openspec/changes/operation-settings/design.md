@@ -107,7 +107,7 @@ nothing else. No port and no public signature names a type of it, so it is not i
 | Package | Holds | Imports |
 | --- | --- | --- |
 | `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
-| `pkg/job` | `Origin`, `ExecutionSource` and `Execution`, the evidence in the spec, `ExecutionRefusedError`, and the ports `ExecutionResolver`, `RevisionCheck` and `Replayer` | `pkg/forge` |
+| `pkg/job` | `Origin`, `ExecutionSource` and `Execution`, the evidence in the spec, `ExecutionRefusedError`, and the ports `ExecutionResolver` and `RevisionCheck`. `replay` finds the job of a key for each keyed start | `pkg/forge` |
 | `internal/execution` | `Block`, `Parse`, `ParseNode` and the errors of a block | `pkg/job` |
 | `pkg/unitsettings` | The selector and its checks | `pkg/job` |
 | `internal/unitsettingssvc` | The implementation of `ExecutionResolver` and `RevisionCheck` | The packages above, `pkg/profile`, `pkg/forge` |
@@ -347,14 +347,16 @@ stores it. `Steps` holds the resolved steps, as now.
   - At the claim there is no request of a person. The job ends as
     failed with the fixed reason `ReasonPlanRevision`, which asks for a new job with a new
     plan. The job must not stay in the queue, and a second plan phase would not help. The
-    entry names the server as the subject and the job.
+    entry names the server as the subject, the job, the source and the revision.
   - An apply in a job of its own gets 409 at its start.
-  - A store that does not answer is not a refusal. The job stays in the queue.
+  - A store that does not answer is not a refusal. The job stays in the queue, and the
+    entry of the give-back has the code `revision-unread`.
 - A start with an idempotency key first passes `preAuthorize` and `authorizeFields`, as
   now. If the key has a job, the server checks the start actions of the caller for the
   executor of that job, the unit ID, the hash of the request and the retention of the key.
   Only then it answers with that job, before it resolves the source. A difference gives
-  the conflict of the key, as now. The comparison of a retry leaves `Execution` and the resolved steps
+  the conflict of the key, as now. A retry changes nothing, so the server does not ask
+  the policy, the agent mode, the freezes or the gates again. The comparison of a retry leaves `Execution` and the resolved steps
   out, because a push to the branch can change them between the two calls.
 - The version of the phase operation (`job.PhaseVersion`) goes up by one, and
   `runner.AssignmentVersion` is the same number. A runner of an

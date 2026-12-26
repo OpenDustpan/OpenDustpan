@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -23,8 +25,6 @@ func executionSourceCases() []suiteCase {
 	return []suiteCase{
 		{"execution: a retry with a changed source gives the first job", testRetryWithAChangedSource},
 		{"execution: a job with no request hash compares its steps", testRetryWithNoHash},
-		{"execution: Replay follows the rules of a key and writes nothing", testReplay},
-		{"execution: an expired key names no job for Replay", testReplayExpired},
 		{"execution: the revision of the job decides each claim", testClaimRevision},
 		{"execution: a check that cannot read the revision gives the phase back", testClaimRevisionUnreadable},
 		{"execution: a revision retracted after a claim stops the takeover", testClaimRevisionTakeover},
@@ -114,79 +114,6 @@ func testRetryWithNoHash(t *testing.T, h Harness) {
 	)
 	if !errors.Is(err, job.ErrKeyConflict) {
 		t.Fatalf("Create with no hash and other evidence = %v, want ErrKeyConflict", err)
-	}
-}
-
-// replayer returns the job.Replayer of h.
-//
-//nolint:ireturn // The port is what the cases call.
-func replayer(t *testing.T, h Harness) job.Replayer {
-	t.Helper()
-
-	r, ok := h.Jobs.(job.Replayer)
-	if !ok {
-		t.Fatal("the job store does not implement job.Replayer")
-	}
-
-	return r
-}
-
-func testReplay(t *testing.T, h Harness) {
-	t.Helper()
-
-	f := setUp(t, h)
-	r := replayer(t, h)
-
-	keyed := func(op job.Operation, key, hash string) *job.Job {
-		j := newJob(f.unit, op, key)
-		j.RequestHash = hash
-
-		return j
-	}
-
-	stored := create(t, h, f, withRevision(t, keyed(job.OperationPlan, "start-1", hashA), "one", firstRevision), nil)
-	before := len(allEntries(t, h, f))
-
-	for _, tc := range []struct {
-		name  string
-		job   *job.Job
-		found bool
-		want  error
-	}{
-		{"the same request", keyed(job.OperationPlan, "start-1", hashA), true, nil},
-		{"another hash", keyed(job.OperationPlan, "start-1", hashB), false, job.ErrKeyConflict},
-		{"another operation", keyed(job.OperationApply, "start-1", hashA), false, job.ErrKeyConflict},
-		{"another key", keyed(job.OperationPlan, "start-2", hashA), false, nil},
-		{"no key", keyed(job.OperationPlan, "", ""), false, nil},
-	} {
-		got, found, err := r.Replay(t.Context(), tc.job)
-		if !errors.Is(err, tc.want) || found != tc.found || (found && got.ID != stored.ID) || (!found && got.ID != "") {
-			t.Fatalf("Replay of %s = %s, %v, %v; want found %v and %v", tc.name, got.ID, found, err, tc.found, tc.want)
-		}
-	}
-
-	if after := len(allEntries(t, h, f)); after != before {
-		t.Fatalf("Replay wrote %d audit entries", after-before)
-	}
-}
-
-func testReplayExpired(t *testing.T, h Harness) {
-	t.Helper()
-
-	requireAgeJob(t, h)
-
-	f := setUp(t, h)
-	old := create(t, h, f, newJob(f.unit, job.OperationPlan, "start-old"), nil)
-
-	h.AgeJob(t, old.ID, idempotency.MinRetention+time.Millisecond)
-
-	_, found, err := replayer(t, h).Replay(t.Context(), newJob(f.unit, job.OperationPlan, "start-old"))
-	if err != nil || found {
-		t.Fatalf("Replay of an expired key = %v, %v; want no job", found, err)
-	}
-
-	if got := jobOf(t, h, old.ID); got.IdempotencyKey != "start-old" {
-		t.Fatalf("Replay cleared the key of the old job: %q", got.IdempotencyKey)
 	}
 }
 
@@ -296,7 +223,15 @@ func checkRevisionRefusal(t *testing.T, h Harness, f fixture, id job.ID, name st
 		t.Fatalf("%s: operation = %s, %v; want failed", name, op.State, err)
 	}
 
-	checkDeniedEntry(t, h, f, &got, name)
+	entries := claimEntriesOf(t, h, f)
+	entries = slices.DeleteFunc(entries, func(e audit.Entry) bool { return e.JobID != string(id) })
+
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != history.ServerSubject ||
+		entries[0].Version != strconv.Itoa(pinnedRevision) ||
+		entries[0].Reason != "execution settings from profile: plan-revision" {
+		t.Fatalf("%s: runner:claim entries of the job = %+v, want one denied entry of the server with the revision",
+			name, entries)
+	}
 }
 
 func testClaimRevisionUnreadable(t *testing.T, h Harness) {

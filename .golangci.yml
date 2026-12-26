@@ -320,6 +320,7 @@ linters:
             - "**/pkg/blob/*.go"
             - "**/pkg/logsink/*.go"
             - "**/internal/unitimport/*.go"
+            - "**/internal/uploadstage/**"
             - "**/internal/plansummary/**"
             - "**/internal/planread/**"
             - "**/pkg/installation/**"

@@ -264,7 +264,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	doc, err := ParseDocument(in.Document)
+	doc, err := parseForSave(ns, in.Document)
 	if err != nil {
 		return Profile{}, Revision{}, s.refuseDocument(ctx, a, ns, profileRef{id: "", name: in.Name}, err)
 	}
@@ -403,6 +403,21 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	return s.reveal(ctx, a, v, doc)
 }
 
+// parseForSave parses the text of a create or a save of a profile of ns, and
+// checks the rules that need the namespace.
+func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
+	doc, err := ParseDocument(text)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := doc.checkUnitOutputs(ns); err != nil {
+		return nil, err
+	}
+
+	return doc, nil
+}
+
 // Save adds a revision on top of the revision that the caller read. A routing
 // change also needs profile:open, and a refusal for it writes an audit entry
 // with the outcome denied.
@@ -412,7 +427,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	doc, err := ParseDocument(in.Document)
+	doc, err := parseForSave(p.Namespace, in.Document)
 	if err != nil {
 		return Profile{}, Revision{}, s.refuseDocument(ctx, a, p.Namespace, profileRef{id: p.ID, name: p.Name}, err)
 	}
