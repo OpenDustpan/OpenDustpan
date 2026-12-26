@@ -376,42 +376,41 @@ type DueShred struct {
 // redaction records. The adapter that implements RedactionLog implements it
 // too, on the same rows.
 type ShredLog interface {
-	// DueShreds returns at most limit redactions of every namespace whose
-	// target called target is pending with no next try after now. The oldest
-	// next try comes first, then the order of the ID. The shred operation reads
-	// it. It returns ErrInvalidRedaction for a limit that is not valid.
+	// DueShreds returns at most limit redactions of every namespace whose target
+	// called target is pending with no next try after now. The oldest next try
+	// comes first, then the order of the ID. The shred operation reads it. It
+	// returns ErrInvalidRedaction for a limit that is not valid.
 	DueShreds(ctx context.Context, target string, now time.Time, limit int) ([]DueShred, error)
-	// StartShred starts or renews one try, with ShredTarget.Start: it stores the time of the next one, adds the key
-	// blobs to the record and
-	// appends the audit entry e, in one transaction. The caller deletes nothing
-	// before it returned nil. The time of e is the time of s. It returns the
-	// error of ShredStart.Validate, the errors of ShredTarget.Start,
-	// ErrRedactionNotFound, ErrTargetNotFound, audit.ErrInvalidEntry for an
-	// entry of another namespace, and namespace.ErrFenced when the fence is
-	// stale.
+	// StartShred starts or renews one try, with ShredTarget.Start: it stores the
+	// time of the next one, adds the key blobs to the record and appends the audit
+	// entry e, in one transaction. The caller deletes nothing before it returned
+	// nil. The time of e is the time of s. It returns the error of
+	// ShredStart.Validate, the errors of ShredTarget.Start, ErrRedactionNotFound,
+	// ErrTargetNotFound, audit.ErrInvalidEntry for an entry of another namespace,
+	// and namespace.ErrFenced when the fence is stale.
 	StartShred(ctx context.Context, s ShredStart, e audit.Entry, fence namespace.Fence) (ShredTry, error)
-	// FinishShred marks the target done, with ShredTarget.Finish, and appends
-	// the audit entry e with the time of f, in one transaction. For a target
-	// that is done, it keeps the first time, writes no entry and answers nil.
-	// It returns the error of ShredFinish.Validate, ErrShredSuperseded for a
-	// try that is not the current one, ErrRedactionNotFound, ErrTargetNotFound,
+	// FinishShred marks the target done, with ShredTarget.Finish, and appends the
+	// audit entry e with the time of f, in one transaction. For a target that is
+	// done, it keeps the first time, writes no entry and answers nil. It returns
+	// the error of ShredFinish.Validate, ErrShredSuperseded for a try that is not
+	// the current one, ErrRedactionNotFound, ErrTargetNotFound,
 	// audit.ErrInvalidEntry and namespace.ErrFenced.
 	FinishShred(ctx context.Context, f ShredFinish, e audit.Entry, fence namespace.Fence) error
-	// NoteShredFailure stores the result f of a try that did not end the
-	// target, with ShredTarget.Fail, and appends the audit entry e with the time
-	// of f, in one transaction. It writes no entry for a wait that keeps the
-	// stored reason. A call on a done target changes nothing, writes no entry
-	// and answers nil. It returns the errors of ShredFailure.Validate and
-	// ShredTarget.Fail, and the other errors of FinishShred.
+	// NoteShredFailure stores the result f of a try that did not end the target,
+	// with ShredTarget.Fail, and appends the audit entry e with the time of f, in
+	// one transaction. It writes no entry for a wait that keeps the stored reason.
+	// A call on a done target changes nothing, writes no entry and answers nil. It
+	// returns the errors of ShredFailure.Validate and ShredTarget.Fail, and the
+	// other errors of FinishShred.
 	NoteShredFailure(ctx context.Context, f ShredFailure, e audit.Entry, fence namespace.Fence) error
-	// RequeueShreds sets each shred target named in names, of every record
-	// of the namespace of the fence, to pending again, as
-	// ShredTarget.Requeue does: also a target that is pending, because the
-	// blobs that an earlier try erased can be back. A target of another name, and every target of another
-	// namespace, stays as it is. A restore calls it after the swap, one time
-	// for each namespace with a fence of that namespace, with LiveTarget and
-	// the source target only: those are the two places that a restore can
-	// bring a blob back to. It returns ErrInvalidRedaction when a name is
-	// empty, and namespace.ErrFenced when the fence is stale.
+	// RequeueShreds sets each shred target named in names, of every record of the
+	// namespace of the fence, to pending again, as ShredTarget.Requeue does: also
+	// a target that is pending, because the blobs that an earlier try erased can
+	// be back. A target of another name, and every target of another namespace,
+	// stays as it is. A restore calls it after the swap, one time for each
+	// namespace with a fence of that namespace, with LiveTarget and the source
+	// target only: those are the two places that a restore can bring a blob back
+	// to. It returns ErrInvalidRedaction when a name is empty, and
+	// namespace.ErrFenced when the fence is stale.
 	RequeueShreds(ctx context.Context, names []string, fence namespace.Fence) error
 }
