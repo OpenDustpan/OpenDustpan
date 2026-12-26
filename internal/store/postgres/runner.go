@@ -909,26 +909,25 @@ func operationClaim(row *db.DurableOperation, c durable.Claim, nowMs int64) (dur
 	return durable.Kind(row.Kind), live
 }
 
-// liveClaim reports whether c is the live claim of its operation, and returns
-// the durable kind of the operation.
-func liveClaim(ctx context.Context, q *db.Queries, c durable.Claim) (durable.Kind, bool, error) {
+// liveClaim reports whether c is the live claim of its operation.
+func liveClaim(ctx context.Context, q *db.Queries, c durable.Claim) (bool, error) {
 	row, err := q.GetDurableOperation(ctx, string(c.Operation))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return false, nil
 	}
 
 	if err != nil {
-		return "", false, fmt.Errorf("select durable operation: %w", err)
+		return false, fmt.Errorf("select durable operation: %w", err)
 	}
 
 	nowMs, err := storeNow(ctx, q)
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 
-	kind, live := operationClaim(&row, c, nowMs)
+	_, live := operationClaim(&row, c, nowMs)
 
-	return kind, live, nil
+	return live, nil
 }
 
 // lockClaim is liveClaim with a row lock held to the end of the transaction,
@@ -1562,7 +1561,7 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 			ExpiresAt: time.Time{},
 		}
 
-		_, live, err := liveClaim(ctx, q, c)
+		live, err := liveClaim(ctx, q, c)
 		if err != nil {
 			return err
 		}
@@ -1622,7 +1621,7 @@ func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSess
 			Operation: durable.ID(row.OperationID), Owner: row.RunnerID, Token: row.Token, ExpiresAt: time.Time{},
 		}
 
-		_, live, err := liveClaim(ctx, q, c)
+		live, err := liveClaim(ctx, q, c)
 		if err != nil {
 			return err
 		}

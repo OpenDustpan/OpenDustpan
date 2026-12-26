@@ -627,6 +627,44 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodeRestoreMark sets the mark of a restore on b from j. It refuses a mark
+// that no restore writes.
+func encodeRestoreMark(b *jobBody, j *job.Job) error {
+	m := j.Restored
+	if m == nil {
+		return nil
+	}
+
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
+	b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
+
+	return nil
+}
+
+// encodePhases returns the stored phases of j.
+func encodePhases(j *job.Job) ([]phaseBody, error) {
+	var phases []phaseBody
+
+	for i := range j.Phases {
+		phase := encodePhase(&j.Phases[i])
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		for k := range phase.Gates {
+			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
+			if !ok || scope != j.Phases[i].Gates[k].Scope {
+				return nil, fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
+			}
+		}
+
+		phases = append(phases, phase)
+	}
+
+	return phases, nil
+}
+
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
@@ -650,25 +688,13 @@ func encodeBody(j *job.Job) (string, error) {
 		Restored:     nil,
 	}
 
-	if m := j.Restored; m != nil {
-		if err := m.Validate(); err != nil {
-			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
-		}
-
-		b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
+	err := encodeRestoreMark(&b, j)
+	if err != nil {
+		return "", err
 	}
 
-	for i := range j.Phases {
-		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
-		}
-		b.Phases = append(b.Phases, phase)
+	if b.Phases, err = encodePhases(j); err != nil {
+		return "", err
 	}
 
 	if j.BreakGlass != nil {
@@ -699,7 +725,7 @@ func encodeBody(j *job.Job) (string, error) {
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkEnums(&b, job.ErrInvalid); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -795,6 +821,42 @@ func DamageReason(err error) string {
 	}
 }
 
+// decodeTrigger sets the trigger of j from t. A stored row is untrusted: a
+// restore or another version may have written it. The read handler trusts this
+// reference to find a saver.
+func decodeTrigger(t *triggerBody, j *job.Job) error {
+	if t == nil {
+		return nil
+	}
+
+	ref := &job.TriggerRef{ID: t.ID, Saver: t.Saver}
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
+	}
+
+	j.Trigger = ref
+
+	return nil
+}
+
+// decodeRestoreMark sets the mark of a restore on j from m. A stored row is
+// untrusted: a restore or another version may have written it. The error names
+// the field only, never the value.
+func decodeRestoreMark(m *restoreMarkBody, j *job.Job) error {
+	if m == nil {
+		return nil
+	}
+
+	mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
+	if err := mark.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
+	}
+
+	j.Restored = mark
+
+	return nil
+}
+
 // decodeBody fills the fields of j that the body holds.
 func decodeBody(body string, j *job.Job) error {
 	var b jobBody
@@ -840,28 +902,8 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	if b.Trigger != nil {
-		ref := &job.TriggerRef{ID: b.Trigger.ID, Saver: b.Trigger.Saver}
-
-		// A stored row is untrusted: a restore or another version may have
-		// written it. The read handler trusts this reference to find a saver.
-		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
-		}
-
-		j.Trigger = ref
-	}
-
-	if m := b.Restored; m != nil {
-		mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
-
-		// A stored row is untrusted: a restore or another version may have
-		// written it. The error names the field only, never the value.
-		if err := mark.Validate(); err != nil {
-			return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
-		}
-
-		j.Restored = mark
+	if joined := errors.Join(decodeTrigger(b.Trigger, j), decodeRestoreMark(b.Restored, j)); joined != nil {
+		return joined
 	}
 
 	if b.BreakGlass != nil {

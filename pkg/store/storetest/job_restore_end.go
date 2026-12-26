@@ -75,12 +75,24 @@ func restoredJobCases() []restoredJobCase {
 
 	cases := []restoredJobCase{
 		apply("a queued apply", job.StateQueued, false, job.StateCanceled, reasonStartAgain),
-		apply("an apply that waits for approval", job.StateAwaitingApproval, false, job.StateCanceled, reasonStartAgain),
+		apply(
+			"an apply that waits for approval",
+			job.StateAwaitingApproval,
+			false,
+			job.StateCanceled,
+			reasonStartAgain,
+		),
 		apply("a dispatched apply", job.StateDispatched, false, job.StateCanceled, reasonStartAgain),
 		apply("a running apply before its change", job.StateRunning, false, job.StateFailed, reasonStartAgain),
 		apply("a running apply after the start of its change", job.StateRunning, true, job.StateFailed, reasonNotKnown),
 		apply("a canceled apply before its change", job.StateCanceling, false, job.StateCanceled, reasonStartAgain),
-		apply("a canceled apply after the start of its change", job.StateCanceling, true, job.StateFailed, reasonNotKnown),
+		apply(
+			"a canceled apply after the start of its change",
+			job.StateCanceling,
+			true,
+			job.StateFailed,
+			reasonNotKnown,
+		),
 	}
 
 	destroy := cases[0]
@@ -126,48 +138,59 @@ func RunJobRestoreEnd(t *testing.T, open func(t *testing.T) JobBackup) {
 			t.Run(fmt.Sprintf("same installation %t", same), func(t *testing.T) {
 				t.Parallel()
 
-				src := open(t)
-				jobs := seedRestoredJobs(t, src)
-				files, sum, descs := PortableFiles(t, src.Store)
-
-				dst := src
-				if same {
-					reconcileJobs(t, src)
-				} else {
-					dst = open(t)
-				}
-
-				_, err := dst.Store.StagePortable(
-					t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store),
-				)
-				if err != nil {
-					t.Fatalf("stage the portable backup: %v", err)
-				}
-
-				applyWithJobs(t, dst, kind)
-				checkRestoredJobs(t, dst, jobs)
-				locks := checkRestoreLocks(t, dst, jobs)
-
-				// The reconcile dispatches what it finds queued.
-				reconcileJobs(t, dst)
-				checkNoClaimOfEndedJob(t, dst, jobs)
-
-				// A later restore keeps each lock as it is: the same ID and the
-				// same first restore, until a person ends it.
-				if _, err = dst.Store.StagePortable(
-					t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store),
-				); err != nil {
-					t.Fatalf("stage the portable backup again: %v", err)
-				}
-
-				applyWithJobs(t, dst, kind)
-
-				if again := checkRestoreLocks(t, dst, jobs); !maps.Equal(again, locks) {
-					t.Errorf("locks after a later restore = %v, want %v", again, locks)
-				}
+				restoreWithJobs(t, restoreRun{open: open, kind: kind, same: same})
 			})
 		}
 	})
+}
+
+// restoreRun is one case of RunJobRestoreEnd.
+type restoreRun struct {
+	open func(t *testing.T) JobBackup
+	kind RestoreKind
+	// same says that the restore goes into the installation of the backup.
+	same bool
+}
+
+// restoreWithJobs runs one case of RunJobRestoreEnd.
+func restoreWithJobs(t *testing.T, run restoreRun) {
+	t.Helper()
+
+	src := run.open(t)
+	jobs := seedRestoredJobs(t, src)
+	files, sum, descs := PortableFiles(t, src.Store)
+
+	dst := src
+	if run.same {
+		reconcileJobs(t, src)
+	} else {
+		dst = run.open(t)
+	}
+
+	stage := func() {
+		_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+		if err != nil {
+			t.Fatalf("stage the portable backup: %v", err)
+		}
+	}
+
+	stage()
+	applyWithJobs(t, dst, run.kind)
+	checkRestoredJobs(t, dst, jobs)
+	locks := checkRestoreLocks(t, dst, jobs)
+
+	// The reconcile dispatches what it finds queued.
+	reconcileJobs(t, dst)
+	checkNoClaimOfEndedJob(t, dst, jobs)
+
+	// A later restore keeps each lock as it is: the same ID and the same first
+	// restore, until a person ends it.
+	stage()
+	applyWithJobs(t, dst, run.kind)
+
+	if again := checkRestoreLocks(t, dst, jobs); !maps.Equal(again, locks) {
+		t.Errorf("locks after a later restore = %v, want %v", again, locks)
+	}
 }
 
 // applyWithJobs applies the staged backup. For a restore that keeps the access
@@ -193,7 +216,10 @@ func applyWithJobs(t *testing.T, b JobBackup, kind RestoreKind) {
 
 	want := backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}
 
-	for _, c := range restoredJobCases() {
+	cases := restoredJobCases()
+	for i := range cases {
+		c := &cases[i]
+
 		switch {
 		case !c.ended:
 		case c.want == job.StateCanceled:
@@ -257,8 +283,7 @@ func checkRestoreLocks(t *testing.T, b JobBackup, jobs []seededJob) map[string]s
 			continue
 		}
 
-		if w.Lock.ID == "" || w.Lock.ID == oldLock().ID || w.Lock.JobID != "" || w.Lock.TokenID != "" ||
-			!strings.Contains(w.Lock.Reason, string(c.id)) {
+		if !newLockOfJob(w.Lock, c.id) {
 			t.Errorf("%s: lock %+v; want a new ID, no job, and a reason with the job %s", c.name, w.Lock, c.id)
 		}
 
@@ -266,6 +291,13 @@ func checkRestoreLocks(t *testing.T, b JobBackup, jobs []seededJob) map[string]s
 	}
 
 	return out
+}
+
+// newLockOfJob reports whether l has a new ID, stores no job and no token, and
+// names the job id in its reason.
+func newLockOfJob(l workspace.Lock, id job.ID) bool {
+	return l.ID != "" && l.ID != oldLock().ID && l.JobID == "" && l.TokenID == "" &&
+		strings.Contains(l.Reason, string(id))
 }
 
 // seededJob is one case with the ID and the namespace of its job.
@@ -320,7 +352,10 @@ func seedRestoredJobs(t *testing.T, b JobBackup) []seededJob {
 			lockSeeded(t, b, unit.UnitID(), fence)
 		}
 
-		out = append(out, seededJob{restoredJobCase: c, id: j.ID, ns: ns, unit: unit.UnitID(), labels: j.Spec.RequiredLabels()})
+		out = append(
+			out,
+			seededJob{restoredJobCase: c, id: j.ID, ns: ns, unit: unit.UnitID(), labels: j.Spec.RequiredLabels()},
+		)
 	}
 
 	return out
@@ -463,15 +498,11 @@ func checkRestoredJobs(t *testing.T, b JobBackup, jobs []seededJob) {
 	for i := range jobs {
 		c := &jobs[i]
 
-		last, _, err := store.LastEntry(t.Context(), c.ns)
-		if err != nil {
-			t.Fatalf("read the last entry of %s: %v", c.name, err)
-		}
+		checkEndEntry(t, store, c)
 
-		logged := last.Action == restoreEndAction && last.JobID == string(c.id)
-		if logged != c.ended || c.ended && !strings.Contains(last.Reason, c.reason) {
-			t.Errorf("%s: last entry = %s, job %q, reason %q; want the entry of its end: %t",
-				c.name, last.Action, last.JobID, last.Reason, c.ended)
+		// The claim that the job had before the restore lets no apply start.
+		if claims, err := store.ListClaims(t.Context(), workspace.ID(c.unit)); err != nil || len(claims) != 0 {
+			t.Errorf("%s: claims %+v, %v; want none", c.name, claims, err)
 		}
 
 		got, err := b.Jobs.Get(t.Context(), c.id)
@@ -479,27 +510,51 @@ func checkRestoredJobs(t *testing.T, b JobBackup, jobs []seededJob) {
 			t.Fatalf("read %s: %v", c.name, err)
 		}
 
-		if c.state == job.StateCanceling {
-			checkCancelerStays(t, store, c)
-		}
-
-		// The claim that the job had before the restore lets no apply start.
-		if claims, listErr := store.ListClaims(t.Context(), workspace.ID(c.unit)); listErr != nil || len(claims) != 0 {
-			t.Errorf("%s: claims %+v, %v; want none", c.name, claims, listErr)
-		}
-
 		if got.State != c.want || !strings.Contains(got.Reason, c.reason) {
 			t.Errorf("%s: %s, reason %q; want %s, reason %q", c.name, got.State, got.Reason, c.want, c.reason)
 		}
 
-		switch {
-		case c.state.Terminal():
-			if got.Restored != nil {
-				t.Errorf("%s: mark %+v; want none on a job that ended before the backup", c.name, got.Restored)
-			}
-		case got.Restored == nil || got.Restored.State != c.state || got.Restored.At.IsZero():
-			t.Errorf("%s: mark %+v; want the state %s and a time", c.name, got.Restored, c.state)
+		checkRestoreMark(t, c, got.Restored)
+	}
+}
+
+// checkEndEntry checks that the last audit entry of the namespace of c is the
+// entry of the end of its job, or is no such entry when the restore keeps the
+// job.
+func checkEndEntry(t *testing.T, store jobEndStore, c *seededJob) {
+	t.Helper()
+
+	last, _, err := store.LastEntry(t.Context(), c.ns)
+	if err != nil {
+		t.Fatalf("read the last entry of %s: %v", c.name, err)
+	}
+
+	logged := last.Action == restoreEndAction && last.JobID == string(c.id)
+	if logged != c.ended || c.ended && !strings.Contains(last.Reason, c.reason) {
+		t.Errorf("%s: last entry = %s, job %q, reason %q; want the entry of its end: %t",
+			c.name, last.Action, last.JobID, last.Reason, c.ended)
+	}
+
+	if c.state == job.StateCanceling {
+		checkCancelerStays(t, store, c)
+	}
+}
+
+// checkRestoreMark checks the mark of the restore on the job of c. A job that
+// ended before the backup has none.
+func checkRestoreMark(t *testing.T, c *seededJob, mark *job.RestoreMark) {
+	t.Helper()
+
+	if c.state.Terminal() {
+		if mark != nil {
+			t.Errorf("%s: mark %+v; want none on a job that ended before the backup", c.name, mark)
 		}
+
+		return
+	}
+
+	if mark == nil || mark.State != c.state || mark.At.IsZero() {
+		t.Errorf("%s: mark %+v; want the state %s and a time", c.name, mark, c.state)
 	}
 }
 
@@ -553,20 +608,32 @@ func checkNoClaimOfEndedJob(t *testing.T, b JobBackup, jobs []seededJob) {
 			t.Fatalf("claim: %v", err)
 		}
 
-		for i := range jobs {
-			if !strings.HasPrefix(op.Key, string(jobs[i].id)+"/") {
-				continue
-			}
-
-			if jobs[i].ended {
-				t.Errorf("a runner claims the operation %s of %s; want no claim after the restore", op.Key, jobs[i].name)
-			} else {
-				kept++
-			}
+		if keptJobOf(t, op.Key, jobs) {
+			kept++
 		}
 	}
 
 	if kept == 0 {
 		t.Error("no kept job gives an operation; want the queued plan and the queued refresh")
 	}
+}
+
+// keptJobOf reports whether the operation key belongs to a job that the restore
+// keeps. It fails the test for a job that the restore ended.
+func keptJobOf(t *testing.T, key string, jobs []seededJob) bool {
+	t.Helper()
+
+	for i := range jobs {
+		if !strings.HasPrefix(key, string(jobs[i].id)+"/") {
+			continue
+		}
+
+		if jobs[i].ended {
+			t.Errorf("a runner claims the operation %s of %s; want no claim after the restore", key, jobs[i].name)
+		}
+
+		return !jobs[i].ended
+	}
+
+	return false
 }

@@ -67,7 +67,15 @@ func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 			return err
 		},
 		"force-unlock by the old job": func(ctx context.Context, _ *testing.T, f fixture, l workspace.Lock) error {
-			_, _, err := f.svc.ForceUnlockLock(ctx, f.ws.ID, l, "alice", allow, func() error { return nil }, forceEntry())
+			_, _, err := f.svc.ForceUnlockLock(
+				ctx,
+				f.ws.ID,
+				l,
+				"alice",
+				allow,
+				func() error { return nil },
+				forceEntry(),
+			)
 
 			return err
 		},
@@ -100,7 +108,8 @@ func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 			lock := lockAsRestore(t, f)
 			ctx := workspace.WithLockToken(workspace.WithJob(t.Context(), restoreLockJob), "")
 
-			if err := call(ctx, t, f, lock); !errors.Is(err, workspace.ErrLockedByOther) && !errors.Is(err, workspace.ErrLocked) {
+			err := call(ctx, t, f, lock)
+			if !errors.Is(err, workspace.ErrLockedByOther) && !errors.Is(err, workspace.ErrLocked) {
 				t.Fatalf("%s = %v, want a refusal that names the lock", name, err)
 			}
 
@@ -194,7 +203,8 @@ func TestLockOfARestoreIsTakenByNobody(t *testing.T) {
 		t.Fatalf("lock IDs = %q and %q, want two new IDs", a.ID, b.ID)
 	}
 
-	if !strings.Contains(a.Reason, "restore rst-1, job job-1") || !strings.Contains(b.Reason, "restore with no record") {
+	if !strings.Contains(a.Reason, "restore rst-1, job job-1") ||
+		!strings.Contains(b.Reason, "restore with no record") {
 		t.Fatalf("reasons = %q and %q, want the restore and the job", a.Reason, b.Reason)
 	}
 

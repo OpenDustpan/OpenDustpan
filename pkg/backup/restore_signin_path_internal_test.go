@@ -59,7 +59,12 @@ func TestSwapDecisionCarriesTheSignInPath(t *testing.T) {
 		t.Fatalf("decision rule = %+v, want the rule of the configuration", d.Guard)
 	}
 
-	got, err := DecodeRestoreSwapDecision(EncodeRestoreSwap(KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, d))
+	got, err := DecodeRestoreSwapDecision(
+		EncodeRestoreSwap(
+			KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}},
+			d,
+		),
+	)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}

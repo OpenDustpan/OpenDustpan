@@ -29,15 +29,13 @@ const (
 	restoreRemoves = "removes"
 )
 
-func (f *restoredJobs) restore(mode string) { f.mode.Store(&mode) }
-
 // Get implements runnerapi.JobReader.
 func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j, err := f.JobReader.Get(ctx, id)
 
 	mode := f.mode.Load()
 	if err != nil || mode == nil {
-		return j, err //nolint:wrapcheck // The fake returns the error of the reader that it wraps.
+		return j, err
 	}
 
 	if *mode == restoreRemoves {
@@ -46,7 +44,7 @@ func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 
 	unit, err := identity.UnitObject("opentofu", "acme", "network")
 	if err != nil {
-		return job.Job{}, err //nolint:wrapcheck // The fake returns the error of the fixed unit.
+		return job.Job{}, err
 	}
 
 	j.Spec.Unit, j.Spec.Operation, j.Spec.Executor = unit, job.OperationApply, job.ExecutorRunner
@@ -56,6 +54,8 @@ func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 
 	return j, nil
 }
+
+func (f *restoredJobs) restore(mode string) { f.mode.Store(&mode) }
 
 // lateCase is one late report after a restore.
 type lateCase struct {
@@ -161,33 +161,39 @@ func TestLateReportTwiceKeepsOneEntry(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, l, log := restoredSession(t, b, tc)
-
-				for _, step := range []string{"init", "init", "plan"} {
-					status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), protocol.StepEnd{
-						ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-						CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-						HelperDenials: nil,
-					}))
-					checkLateAnswer(t, s, tc, status, body)
-				}
-
-				for range 2 {
-					status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
-					checkLateAnswer(t, s, tc, status, body)
-				}
-
-				ends := log.endRefusals()
-				if len(ends) != 2 || !strings.Contains(ends[0].Reason, "step init;") ||
-					!strings.Contains(ends[1].Reason, "step plan;") {
-					t.Fatalf("entries of the steps = %+v, want one for init and one for plan", ends)
-				}
-
-				if got := log.entriesOf("runner.finish.refused"); len(got) != 1 {
-					t.Fatalf("entries of the finish = %+v, want 1", got)
-				}
+				sendLateReportsTwice(t, b, tc)
 			})
 		}
+	}
+}
+
+func sendLateReportsTwice(t *testing.T, b backend, tc lateCase) {
+	t.Helper()
+
+	s, l, log := restoredSession(t, b, tc)
+
+	for _, step := range []string{"init", "init", "plan"} {
+		status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), protocol.StepEnd{
+			ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+			HelperDenials: nil,
+		}))
+		checkLateAnswer(t, s, tc, status, body)
+	}
+
+	for range 2 {
+		status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+		checkLateAnswer(t, s, tc, status, body)
+	}
+
+	ends := log.endRefusals()
+	if len(ends) != 2 || !strings.Contains(ends[0].Reason, "step init;") ||
+		!strings.Contains(ends[1].Reason, "step plan;") {
+		t.Fatalf("entries of the steps = %+v, want one for init and one for plan", ends)
+	}
+
+	if got := log.entriesOf("runner.finish.refused"); len(got) != 1 {
+		t.Fatalf("entries of the finish = %+v, want 1", got)
 	}
 }
 

@@ -282,7 +282,7 @@ func (h *Handler) startRestore(
 	}
 
 	h.writeJSON(ctx, w, http.StatusAccepted, startRestoreResponse{
-		ID: id.String(), Warnings: warnings, MissingBlobLimit: missingBlobLimit(),
+		ID: id.String(), Warnings: warnings, MissingBlobLimit: missingBlobLimit(), Jobs: nil,
 	})
 }
 

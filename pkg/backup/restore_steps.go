@@ -1511,12 +1511,20 @@ func (s *RestoreService) afterApplyEntries(
 func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, nil
+		return KeepAccessResult{
+			ExpiredUpdateLeases: 0,
+			Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+		}, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)
 	if err != nil {
-		return KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, durable.Permanent(err)
+		return KeepAccessResult{
+			ExpiredUpdateLeases: 0,
+			Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+		}, durable.Permanent(
+			err,
+		)
 	}
 
 	return kept, nil

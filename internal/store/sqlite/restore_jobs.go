@@ -23,7 +23,7 @@ type restoreJobTx struct {
 	tx *sql.Tx
 }
 
-var _ jobstore.RestoreTx = restoreJobTx{stateCloseTx: stateCloseTx{q: nil}, tx: nil}
+var _ jobstore.RestoreTx = restoreJobTx{q: nil, tx: nil}
 
 // OpenJobs implements jobstore.RestoreTx.
 func (t restoreJobTx) OpenJobs(ctx context.Context, after job.ID, limit int) ([]jobstore.Row, error) {
@@ -100,7 +100,7 @@ func (t restoreJobTx) AppendAudit(ctx context.Context, entries []audit.Entry) er
 func endRestoredJobs(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) (backup.JobChanges, error) {
 	q := db.New(tx)
 
-	ended, err := jobstore.EndRestored(ctx, restoreJobTx{stateCloseTx: stateCloseTx{q: q}, tx: tx}, restore.String())
+	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, tx: tx}, restore.String())
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
 	}

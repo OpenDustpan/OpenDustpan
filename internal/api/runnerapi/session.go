@@ -212,22 +212,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
-	if errors.Is(err, runner.ErrNotFound) {
-		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
-
-		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
-	}
-
-	if errors.Is(err, runner.ErrClaimLost) {
-		if late := h.lateReport(r, rt, c.body, proof, sum); late != nil {
-			return late
-		}
-	}
-
 	if err != nil {
-		h.recordSessionRefusal(r, rt, proof.Subject, err)
-
-		return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
+		return h.refuseLookup(r, rt, lateProof{body: c.body, sum: sum, proof: proof}, err)
 	}
 
 	signed := runner.Signed{
@@ -258,6 +244,24 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	c.session, c.proof, c.contentSHA256 = sess, proof, sum
 
 	return nil
+}
+
+// refuseLookup returns the refusal of a request whose session lookup failed
+// with err, and writes its entry.
+func (h *Handler) refuseLookup(r *http.Request, rt Route, in lateProof, err error) error {
+	if errors.Is(err, runner.ErrNotFound) {
+		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, in.proof.Subject)
+
+		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
+	}
+
+	if late := h.lateReport(r, rt, in, err); late != nil {
+		return late
+	}
+
+	h.recordSessionRefusal(r, rt, in.proof.Subject, err)
+
+	return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 }
 
 // recordSessionRefusal records a refusal of the session layer before the proof
@@ -499,8 +503,8 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 	// more time, no secret and no source, and so that the refusal names the
 	// restore. It does not rely on the cancel of the operation, which keeps a
 	// running operation until its holder stops.
-	if err = h.afterRestore(ctx, rec.Job); err != nil {
-		return none, err
+	if lateErr := h.afterRestore(ctx, rec.Job); lateErr != nil {
+		return none, lateErr
 	}
 
 	fence, err := h.fenceOf(r, rn.Namespace)
@@ -1088,6 +1092,24 @@ func (h *Handler) readStepEnd(
 	return req, runAs, ok
 }
 
+// refuseUnphasedEnd answers a step end that err refuses before the server knows
+// its phase. Fail closed: each refusal gets an entry. A report under a claim
+// that is no longer the running claim has the reason claim-lost. Another error
+// is a failure of the server and has the reason unavailable.
+func (h *Handler) refuseUnphasedEnd(w http.ResponseWriter, r *http.Request, c *call, exitCode int, err error) {
+	if h.refuseLateEnd(w, r, c, exitCode, err) {
+		return
+	}
+
+	why := endRefusedUnavailable
+	if errors.Is(err, runner.ErrClaimLost) {
+		why = endRefusedClaimLost
+	}
+
+	h.recordUnphasedEndRefusal(r, c, why)
+	h.writeError(r.Context(), w, err)
+}
+
 // stepEnd records the end of the step in the path, and checks that the log
 // that the server holds is the log that the launcher says it sent.
 func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
@@ -1100,21 +1122,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
-		if h.refuseLateEnd(w, r, c, req.ExitCode, err) {
-			return
-		}
-
-		// Fail closed: each refusal gets an entry. A report under a claim that is
-		// no longer the running claim has the reason claim-lost. Another error
-		// is a failure of the server and has the reason unavailable.
-		why := endRefusedUnavailable
-		if errors.Is(err, runner.ErrClaimLost) {
-			why = endRefusedClaimLost
-		}
-
-		h.recordUnphasedEndRefusal(r, c, why)
-
-		h.writeError(ctx, w, err)
+		h.refuseUnphasedEnd(w, r, c, req.ExitCode, err)
 
 		return
 	}

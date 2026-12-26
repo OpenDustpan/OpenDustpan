@@ -277,7 +277,8 @@ func readInTime(w http.ResponseWriter, r *http.Request, b stateRead) ([]byte, er
 // lock ID that is empty, that names no lock, or that names the lock of
 // another holder meets the gates here all the same.
 func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
-	return lockID != "" && ws.Lock.Locked() && !ws.Lock.SetByRestore() && ws.Lock.ID == lockID && ws.Lock.Holder == holder
+	return lockID != "" && ws.Lock.Locked() && !ws.Lock.SetByRestore() && ws.Lock.ID == lockID &&
+		ws.Lock.Holder == holder
 }
 
 // lockTakenByOtherToken reports whether the subject of p holds the lock of

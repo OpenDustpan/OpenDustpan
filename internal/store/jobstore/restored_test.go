@@ -60,8 +60,8 @@ func (f *restoreFake) CancelOperation(_ context.Context, id durable.ID) error {
 	return f.cancelErr
 }
 
-// restoreRow returns the row of a job in state, with the body body when body
-// is not empty.
+// restoreRow returns the row of a job in state, with the stored text body when
+// it is not empty.
 func restoreRow(t *testing.T, id job.ID, state job.State, body string) jobstore.Row {
 	t.Helper()
 
@@ -159,16 +159,22 @@ func TestEndRestoredWithRowsThatDoNotDecode(t *testing.T) {
 		t.Errorf("locks = %+v, want one for job-4", f.locks)
 	}
 
+	if jobs := endedJobs(f); !slices.Equal(jobs, []string{"job-1", "job-3", "job-4"}) {
+		t.Errorf("audit entries for %v, want job-1, job-3 and job-4", jobs)
+	}
+}
+
+// endedJobs returns the job of each entry that a restore wrote in f.
+func endedJobs(f *restoreFake) []string {
 	var jobs []string
+
 	for i := range f.audits {
 		if f.audits[i].Action == jobstore.ActionRestoreJob {
 			jobs = append(jobs, f.audits[i].JobID)
 		}
 	}
 
-	if !slices.Equal(jobs, []string{"job-1", "job-3", "job-4"}) {
-		t.Errorf("audit entries for %v, want job-1, job-3 and job-4", jobs)
-	}
+	return jobs
 }
 
 // TestEndRestoredCancelsAnOperation proves that an operation that ended or is
@@ -225,45 +231,70 @@ func TestBodyKeepsTheMarkOfARestore(t *testing.T) {
 			j := runningJob("job-1", unit, at)
 			j.Restored = tc.mark
 
-			body, err := jobstore.EncodeJobBody(&j)
-			if tc.ok != (err == nil) {
-				t.Fatalf("encode = %v, want ok %v", err, tc.ok)
-			}
-
-			// The encoder refuses the mark, so the test writes it into the body of
-			// a valid one, as a restored backup can hold it.
-			if !tc.ok {
-				body = bodyWithMark(t, j, *tc.mark)
-			}
-
-			var got job.Job
-
-			err = jobstore.DecodeJobBody(body, &got)
-			if tc.ok != (err == nil) {
-				t.Fatalf("decode = %v, want ok %v", err, tc.ok)
-			}
-
-			if !tc.ok {
-				return
-			}
-
-			if (got.Restored == nil) != (tc.mark == nil) ||
-				(tc.mark != nil && (got.Restored.Restore != tc.mark.Restore || got.Restored.State != tc.mark.State ||
-					!got.Restored.At.Equal(tc.mark.At))) {
-				t.Fatalf("mark = %+v, want %+v", got.Restored, tc.mark)
+			if tc.ok {
+				checkMarkIsKept(t, &j)
+			} else {
+				checkMarkIsRefused(t, &j)
 			}
 		})
 	}
 }
 
-// bodyWithMark returns the body of j with the mark m, without the check of the
-// encoder.
-func bodyWithMark(t *testing.T, j job.Job, m job.RestoreMark) string {
+// checkMarkIsKept checks that the stored body of j keeps its mark.
+func checkMarkIsKept(t *testing.T, j *job.Job) {
 	t.Helper()
 
-	j.Restored = &job.RestoreMark{Restore: "rst-valid", At: m.At, State: job.StateRunning}
+	body, err := jobstore.EncodeJobBody(j)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
 
-	body, err := jobstore.EncodeJobBody(&j)
+	var got job.Job
+
+	if err = jobstore.DecodeJobBody(body, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if !sameMark(got.Restored, j.Restored) {
+		t.Fatalf("mark = %+v, want %+v", got.Restored, j.Restored)
+	}
+}
+
+// checkMarkIsRefused checks that the encoder and the decoder each refuse the
+// mark of j. The encoder writes no such body, so the test writes the mark into
+// a valid one, as a restored backup can hold it.
+func checkMarkIsRefused(t *testing.T, j *job.Job) {
+	t.Helper()
+
+	if _, err := jobstore.EncodeJobBody(j); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("encode = %v, want ErrInvalid", err)
+	}
+
+	var got job.Job
+
+	if err := jobstore.DecodeJobBody(bodyWithMark(t, j, *j.Restored), &got); !errors.Is(err, jobstore.ErrDamaged) {
+		t.Fatalf("decode = %v, want ErrDamaged", err)
+	}
+}
+
+// sameMark reports whether a and b are the same mark, or both nil.
+func sameMark(a, b *job.RestoreMark) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return a.Restore == b.Restore && a.State == b.State && a.At.Equal(b.At)
+}
+
+// bodyWithMark returns the body of j with the mark m, without the check of the
+// encoder.
+func bodyWithMark(t *testing.T, j *job.Job, m job.RestoreMark) string {
+	t.Helper()
+
+	marked := *j
+	marked.Restored = &job.RestoreMark{Restore: "rst-valid", At: m.At, State: job.StateRunning}
+
+	body, err := jobstore.EncodeJobBody(&marked)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}

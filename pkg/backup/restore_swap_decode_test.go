@@ -36,7 +36,7 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 				t.Fatalf("decode %s: error = %v, want ErrCorrupt", tc.result, err)
 			}
 
-			if got != (backup.KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: backup.JobChanges{}}) {
+			if got != (backup.KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}}) {
 				t.Errorf("decode %s: result = %+v, want the zero result", tc.result, got)
 			}
 		})
@@ -48,7 +48,10 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 func TestRestoreSwapResultRoundTrips(t *testing.T) {
 	t.Parallel()
 
-	want := backup.KeepAccessResult{ExpiredUpdateLeases: 2, Jobs: backup.JobChanges{Canceled: 1, Failed: 2, LockedWorkspaces: 3}}
+	want := backup.KeepAccessResult{
+		ExpiredUpdateLeases: 2,
+		Jobs:                backup.JobChanges{Canceled: 1, Failed: 2, LockedWorkspaces: 3},
+	}
 
 	got, err := backup.DecodeRestoreSwap(backup.EncodeRestoreSwap(want, backup.PlainSwap(false)))
 	if err != nil {

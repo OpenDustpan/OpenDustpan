@@ -1188,18 +1188,8 @@ func (s *Service) ForceUnlockLock(
 		return s.repeatedForceUnlock(ctx, w, expect, by)
 	}
 
-	if lockErr := checkLockID(w, expect); lockErr != nil {
+	if lockErr := checkForceUnlock(ctx, w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
-	}
-
-	// Defense in depth: the restore ended the token of the job, and the lock
-	// stores no job. This check stays so that no job ends the lock of a restore,
-	// also with the action for a force-unlock: a person examines the resources
-	// first. It does not rely on the token, the action or the stored job.
-	if w.Lock.SetByRestore() && JobFrom(ctx) != "" {
-		return Workspace{}, false, &LockRefusedError{
-			Lock: w.Lock, Err: fmt.Errorf("%w: a job does not end the lock of a restore", ErrLockedByOther),
-		}
 	}
 
 	cur, err := s.states.CurrentStateVersion(ctx, id)
@@ -1232,6 +1222,26 @@ func (s *Service) ForceUnlockLock(
 	}
 
 	return released, false, err
+}
+
+// checkForceUnlock refuses a force-unlock of w that names another lock than
+// expect, and a force-unlock by a job of the lock of a restore.
+func checkForceUnlock(ctx context.Context, w Workspace, expect Lock) error {
+	if err := checkLockID(w, expect); err != nil {
+		return err
+	}
+
+	// Defense in depth: the restore ended the token of the job, and the lock
+	// stores no job. This check stays so that no job ends the lock of a restore,
+	// also with the action for a force-unlock: a person examines the resources
+	// first. It does not rely on the token, the action or the stored job.
+	if w.Lock.SetByRestore() && JobFrom(ctx) != "" {
+		return &LockRefusedError{
+			Lock: w.Lock, Err: fmt.Errorf("%w: a job does not end the lock of a restore", ErrLockedByOther),
+		}
+	}
+
+	return nil
 }
 
 // forceUnlockEntry returns the audit entry of a force-unlock of w by the

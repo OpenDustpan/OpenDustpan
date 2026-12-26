@@ -591,7 +591,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			},
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "prn-1",
+		StartedByID:    "prn-1", Restored: nil,
 	}
 }
 

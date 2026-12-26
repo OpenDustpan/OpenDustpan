@@ -17,7 +17,8 @@ func checkEndedJobEntries(t *testing.T, appends []audit.Entry, want string) {
 	var got []string
 
 	for i := range appends {
-		if strings.Contains(appends[i].Object, "start a new job") || strings.Contains(appends[i].Object, "starts a new job") {
+		if strings.Contains(appends[i].Object, "start a new job") ||
+			strings.Contains(appends[i].Object, "starts a new job") {
 			got = append(got, appends[i].Object)
 		}
 	}
@@ -45,11 +46,13 @@ func TestRestoreReportsTheJobs(t *testing.T) {
 	}{
 		{"none", backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0}, ""},
 		{
-			"one job", backup.JobChanges{Canceled: 1, Failed: 0, LockedWorkspaces: 0},
+			"one job",
+			backup.JobChanges{Canceled: 1, Failed: 0, LockedWorkspaces: 0},
 			"ended 1 job of backup",
 		},
 		{
-			"jobs and locks", backup.JobChanges{Canceled: 1, Failed: 2, LockedWorkspaces: 2},
+			"jobs and locks",
+			backup.JobChanges{Canceled: 1, Failed: 2, LockedWorkspaces: 2},
 			"ended 3 jobs of backup",
 		},
 		{"an earlier lock only", backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 1}, ""},

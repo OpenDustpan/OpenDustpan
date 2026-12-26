@@ -442,7 +442,10 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 // survives the fence to leak beside the renamed database. It returns the
 // count of the update leases that the fence expired.
 func (s *Store) fenceStagedFile(
-	ctx context.Context, path, live string, keep bookkeeping, after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
+	ctx context.Context,
+	path, live string,
+	keep bookkeeping,
+	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
 ) (backup.KeepAccessResult, error) {
 	if err := ctx.Err(); err != nil {
 		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
@@ -558,23 +561,7 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
-	}
-
-	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
-	}
-
-	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
-	}
-
-	if err := settleStagedAccess(ctx, tx, keep.restore); err != nil {
-		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
-	}
-
-	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
+	if err = settleStagedRows(ctx, tx, logger, keep); err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
@@ -596,6 +583,29 @@ func applyStagedFence(
 	}
 
 	return kept, nil
+}
+
+// settleStagedRows writes the bookkeeping row, resets the runtime rows, copies
+// the control tables, settles the access and derives the rows that a backup
+// leaves out, in tx and in this order.
+func settleStagedRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping) error {
+	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
+		return err
+	}
+
+	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
+		return err
+	}
+
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return err
+	}
+
+	if err := settleStagedAccess(ctx, tx, keep.restore); err != nil {
+		return err
+	}
+
+	return deriveRestoredRows(ctx, tx, logger)
 }
 
 // settleStagedAccess takes away the access that the staged access tables must

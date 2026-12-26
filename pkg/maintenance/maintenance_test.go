@@ -794,11 +794,11 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 	}
 }
 
-// seedLockedWorkspace registers a locked workspace called name.
-func seedLockedWorkspace(t *testing.T, f *fixture, name string) {
+// seedLockedWorkspace registers a locked workspace called network.
+func seedLockedWorkspace(t *testing.T, f *fixture) {
 	t.Helper()
 
-	parsed, err := workspace.ParseName(name)
+	parsed, err := workspace.ParseName("network")
 	if err != nil {
 		t.Fatalf("parse workspace name: %v", err)
 	}
@@ -1085,7 +1085,7 @@ func TestEnterRefusesLockedWorkspace(t *testing.T) {
 
 	f := newFixture(t)
 	ctx := t.Context()
-	seedLockedWorkspace(t, f, "network")
+	seedLockedWorkspace(t, f)
 
 	_, err := f.service.Enter(ctx, false)
 	if !errors.Is(err, maintenance.ErrActiveWork) {
@@ -1175,7 +1175,7 @@ func TestEnterForceLeavesClientEncryptedWorkspaceLocked(t *testing.T) {
 
 	f := newFixtureWith(t, fakeNamespaces{}, states, encryptedBlobs{fakeBlobs: fakeBlobs{}})
 	ctx := t.Context()
-	seedLockedWorkspace(t, f, "network")
+	seedLockedWorkspace(t, f)
 
 	res, err := f.service.Enter(ctx, true)
 	if err != nil {
@@ -1196,7 +1196,7 @@ func TestEnterForceReleasesLockedWorkspace(t *testing.T) {
 
 	f := newFixture(t)
 	ctx := t.Context()
-	seedLockedWorkspace(t, f, "network")
+	seedLockedWorkspace(t, f)
 
 	res, err := f.service.Enter(ctx, true)
 	if err != nil {
@@ -1239,7 +1239,7 @@ func TestEnterPassesUnderTheLockOfARestore(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
-			seedLockedWorkspace(t, f, "network")
+			seedLockedWorkspace(t, f)
 
 			w := f.workspaces.workspaces["ws-1"]
 			w.Lock = workspace.NewRestoreLock(time.Now(), "rst-1", "job-1")

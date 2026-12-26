@@ -24,7 +24,7 @@ type restoreJobTx struct {
 	tx pgx.Tx
 }
 
-var _ jobstore.RestoreTx = restoreJobTx{stateCloseTx: stateCloseTx{q: nil}, tx: nil}
+var _ jobstore.RestoreTx = restoreJobTx{q: nil, tx: nil}
 
 // OpenJobs implements jobstore.RestoreTx.
 func (t restoreJobTx) OpenJobs(ctx context.Context, after job.ID, limit int) ([]jobstore.Row, error) {
@@ -104,11 +104,11 @@ func endRestoredJobs(ctx context.Context, tx pgx.Tx, live string, restore backup
 		return backup.JobChanges{}, fmt.Errorf("read the search path: %w", err)
 	}
 
-	if err = setReplaySearchPath(ctx, q, live); err != nil {
-		return backup.JobChanges{}, err
+	if pathErr := setReplaySearchPath(ctx, q, live); pathErr != nil {
+		return backup.JobChanges{}, pathErr
 	}
 
-	ended, err := jobstore.EndRestored(ctx, restoreJobTx{stateCloseTx: stateCloseTx{q: q}, tx: tx}, restore.String())
+	ended, err := jobstore.EndRestored(ctx, restoreJobTx{q: q, tx: tx}, restore.String())
 	if err != nil {
 		return backup.JobChanges{}, fmt.Errorf("end the restored jobs: %w", err)
 	}

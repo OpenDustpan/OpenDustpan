@@ -423,7 +423,7 @@ func planFixture(in credentialsJob) job.Job {
 		Version:        0,
 		CreatedAt:      time.Time{},
 		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
+		StateChangedAt: time.Time{}, Restored: nil,
 	}
 }
 

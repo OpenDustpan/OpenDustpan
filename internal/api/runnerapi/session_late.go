@@ -125,26 +125,32 @@ func claimOf(sess *runner.Session) durable.Claim {
 	}
 }
 
+// lateProof is the signed request of a late report.
+type lateProof struct {
+	body, sum []byte
+	proof     runner.Proof
+}
+
 // lateReport returns the refusal of a step end or a finish of a session whose
 // claim ended and whose job a restore ended or removed, and nil for each other
-// request. A restore can take longer than the lease of a claim, so the claim
+// request. cause is the refusal of the session lookup. A restore can take longer than the lease of a claim, so the
+// claim
 // can be lost when the runner reports.
 //
 // The audit entry keeps the reported result, so lateReport checks the proof
 // first: only the holder of the session key writes that entry. The answer is
 // the refusal of a lost claim, and the request changes nothing.
-func (h *Handler) lateReport(r *http.Request, rt Route, body []byte, proof runner.Proof, sum []byte) error {
+func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause error) error {
+	if !errors.Is(cause, runner.ErrClaimLost) {
+		return nil
+	}
+
 	if rt.Path != protocol.PathSessionStepEnd && rt.Path != protocol.PathSessionFinish {
 		return nil
 	}
 
-	ended, err := h.handoffs.EndedSession(r.Context(), proof.Subject)
-	if err != nil || ended.Kind != runner.SessionKindLauncher {
-		return nil
-	}
-
-	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
-	if runner.CheckProof(ended.Key, proof, signed, h.now()) != nil {
+	ended, ok := h.provenSession(r, in)
+	if !ok {
 		return nil
 	}
 
@@ -153,7 +159,7 @@ func (h *Handler) lateReport(r *http.Request, rt Route, body []byte, proof runne
 		return nil
 	}
 
-	rep, ok := readLateReport(r, rt, body)
+	rep, ok := readLateReport(r, rt, in.body)
 	if !ok {
 		return nil
 	}
@@ -161,6 +167,19 @@ func (h *Handler) lateReport(r *http.Request, rt Route, body []byte, proof runne
 	h.recordLate(r, lateSession{id: ended.ID, claim: ended.Claim, job: ended.Job}, rep, lost)
 
 	return lost
+}
+
+// provenSession returns the ended launcher session whose key signed the request
+// in, and false for each other request.
+func (h *Handler) provenSession(r *http.Request, in lateProof) (runner.EndedSession, bool) {
+	ended, err := h.handoffs.EndedSession(r.Context(), in.proof.Subject)
+	if err != nil || ended.Kind != runner.SessionKindLauncher {
+		return ended, false
+	}
+
+	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: in.sum}
+
+	return ended, runner.CheckProof(ended.Key, in.proof, signed, h.now()) == nil
 }
 
 // readLateReport reads the report from the body of a step end or a finish, with

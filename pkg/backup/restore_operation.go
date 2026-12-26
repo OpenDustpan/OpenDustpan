@@ -932,8 +932,10 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"keepAccessTables":true,` +
-			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
+		return []byte(
+			`{"expiredUpdateLeases":0,"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"keepAccessTables":true,` +
+				`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`,
+		)
 	}
 
 	return out
@@ -944,7 +946,10 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 	out, err := parseRestoreSwap(result)
 	if err != nil {
-		return KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, err
+		return KeepAccessResult{
+			ExpiredUpdateLeases: 0,
+			Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+		}, err
 	}
 
 	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, Jobs: out.Jobs}, nil

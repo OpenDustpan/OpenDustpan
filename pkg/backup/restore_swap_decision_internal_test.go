@@ -27,7 +27,10 @@ func (a *applyRecorder) ApplyRestoreArea(
 ) (KeepAccessResult, error) {
 	a.applied++
 
-	return KeepAccessResult{ExpiredUpdateLeases: 0, Jobs: JobChanges{}}, a.err
+	return KeepAccessResult{
+		ExpiredUpdateLeases: 0,
+		Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+	}, a.err
 }
 
 // CountRestoreSwap implements RestoreOperations: each swap try is the first,

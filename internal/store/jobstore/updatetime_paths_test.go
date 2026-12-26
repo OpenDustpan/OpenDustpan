@@ -100,7 +100,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 		CreatedAt:      updatedAt.Add(-time.Hour),
 		UpdatedAt:      updatedAt,
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		StartedByID:    "", Restored: nil,
 	}
 }
 

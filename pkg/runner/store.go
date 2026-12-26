@@ -154,6 +154,21 @@ type EndedSession struct {
 	Job string
 }
 
+// SessionReader reads job sessions. SessionStore holds it.
+type SessionReader interface {
+	// Session returns the session id, or ErrNotFound. It returns
+	// ErrClaimLost when the claim of the session is no longer live, so a
+	// launcher of a claim that another claim replaced writes nothing, and
+	// ErrRetired when an administrator retired the runner of the session.
+	Session(ctx context.Context, id string) (Session, error)
+	// EndedSession returns the facts of the session id whose claim is not live
+	// now, so that a caller can check who sent a late report. It returns
+	// ErrNotFound for an unknown session and for a session whose claim is live,
+	// and ErrRetired as Session does. Its result is no Session: nothing may
+	// write or read under it.
+	EndedSession(ctx context.Context, id string) (EndedSession, error)
+}
+
 // SessionStore is the persistence port for handoff tokens and job sessions.
 //
 // The claim time of a claim of a runner is the database time of its
@@ -248,17 +263,7 @@ type SessionStore interface {
 	// finish, so its claim must stay live until then, but only for
 	// SessionCancelBound. It returns ErrInvalid for a d that is not positive.
 	SessionRenew(ctx context.Context, id string, fence namespace.Fence, d time.Duration) (durable.Claim, error)
-	// Session returns the session id, or ErrNotFound. It returns
-	// ErrClaimLost when the claim of the session is no longer live, so a
-	// launcher of a claim that another claim replaced writes nothing, and
-	// ErrRetired when an administrator retired the runner of the session.
-	Session(ctx context.Context, id string) (Session, error)
-	// EndedSession returns the facts of the session id whose claim is not live
-	// now, so that a caller can check who sent a late report. It returns
-	// ErrNotFound for an unknown session and for a session whose claim is live,
-	// and ErrRetired as Session does. Its result is no Session: nothing may
-	// write or read under it.
-	EndedSession(ctx context.Context, id string) (EndedSession, error)
+	SessionReader
 
 	// UseNonce records the nonce of a proof of subject, a runner ID, a
 	// session ID or the hash of a handoff token, and keeps it until
