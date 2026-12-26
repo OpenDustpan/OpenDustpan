@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -610,6 +611,46 @@ func TestJobActionRoutesRedactChecksTheActions(t *testing.T) {
 	}
 }
 
+// TestRedactNamesThePositionsOfTheMatchesThatAreNotThere checks the answer of a
+// redaction with matches that are not in the log: its own code, the counts and
+// the positions as numbers. The longest message is not cut.
+func TestRedactNamesThePositionsOfTheMatchesThatAreNotThere(t *testing.T) {
+	t.Parallel()
+
+	refused := &job.UnmatchedError{
+		Positions: []int{91, 92, 93, 94, 95, 96, 97, 98, 99, 100}, Unmatched: 90, Sent: job.MaxSubstitutions,
+	}
+
+	r := newActionsRig(t, holdsRedact()...)
+	r.svc.err = refused
+
+	rec := r.post(t, redactURL(), goodRedact)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(), errcodetest.Want{
+		Code: errcode.JobLogMatchNotFound, RequestBody: nil,
+		Args: map[string]any{"unmatchedCount": int64(90), "sentCount": int64(job.MaxSubstitutions)},
+	})
+
+	var got struct {
+		Message   string `json:"message"`
+		Positions []int  `json:"positions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+
+	if got.Message != refused.Error() || !slices.Equal(got.Positions, refused.Positions) {
+		t.Errorf("answer = %+v, want %q and the positions %v", got, refused.Error(), refused.Positions)
+	}
+
+	if n := len(r.entries.entries); n != 1 {
+		t.Errorf("audit entries = %d, want 1", n)
+	}
+}
+
 func TestJobActionRoutesRedactMapsTheErrorsOfTheService(t *testing.T) {
 	t.Parallel()
 
@@ -624,7 +665,8 @@ func TestJobActionRoutesRedactMapsTheErrorsOfTheService(t *testing.T) {
 		{fmt.Errorf("%w: shredded", secret.ErrShredded), http.StatusConflict, errcode.JobWrongState},
 		{job.ErrConflict, http.StatusConflict, errcode.JobConflict},
 		{fmt.Errorf("%w: no store", job.ErrUnsupported), http.StatusUnprocessableEntity, errcode.JobUnsupported},
-		{fmt.Errorf("%w: no match", job.ErrInvalid), http.StatusBadRequest, errcode.JobInvalid},
+		{fmt.Errorf("%w: no reason", job.ErrInvalid), http.StatusBadRequest, errcode.JobInvalid},
+		{fmt.Errorf("%w: read the log", job.ErrOtherRedaction), http.StatusConflict, errcode.JobLogOtherRedaction},
 		{fmt.Errorf("%w: unit", identity.ErrDenied), http.StatusForbidden, errcode.AccessDenied},
 		{job.ErrNotFound, http.StatusNotFound, errcode.JobNotFound},
 		{errDriver, http.StatusInternalServerError, errcode.ServerInternal},

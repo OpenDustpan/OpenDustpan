@@ -2,9 +2,13 @@ package job_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +24,20 @@ import (
 // svcArtifacts is a job.ArtifactStore over one log text. It records the calls
 // in order.
 type svcArtifacts struct {
-	text      string
+	text string
+	// split is the position in text where the first read of the log ends.
+	split     int
 	openErr   error
 	replace   error
 	redactErr error
 	// conflictOnRetry makes ReplaceLog answer ErrConflict from the second call,
 	// as the contract says for a version that is no longer the current one.
 	conflictOnRetry bool
-	replaceCalls    int
+	// made is the version that the first ReplaceLog wrote. A later call returns
+	// it and writes nothing, as the contract says for a version that is already
+	// replaced.
+	made         *job.LogRef
+	replaceCalls int
 	// openHook runs when OpenLog is called.
 	openHook func()
 
@@ -40,8 +50,8 @@ type svcArtifacts struct {
 
 func newSvcArtifacts(text string) *svcArtifacts {
 	return &svcArtifacts{
-		text: text, openErr: nil, replace: nil, redactErr: nil, conflictOnRetry: false, replaceCalls: 0,
-		openHook: nil, calls: nil, replaced: nil, redacted: nil, entries: nil, by: "",
+		text: text, split: 0, openErr: nil, replace: nil, redactErr: nil, conflictOnRetry: false, made: nil,
+		replaceCalls: 0, openHook: nil, calls: nil, replaced: nil, redacted: nil, entries: nil, by: "",
 	}
 }
 
@@ -60,7 +70,10 @@ func (a *svcArtifacts) OpenLog(_ context.Context, _ namespace.Name, version stri
 		return nil, a.openErr
 	}
 
-	return io.NopCloser(strings.NewReader(a.text)), nil
+	first := strings.NewReader(a.text[:a.split])
+	rest := strings.NewReader(a.text[a.split:])
+
+	return io.NopCloser(io.MultiReader(first, rest)), nil
 }
 
 func (a *svcArtifacts) ReplaceLog(_ context.Context, r job.LogReplacement) (job.LogRef, error) {
@@ -75,19 +88,26 @@ func (a *svcArtifacts) ReplaceLog(_ context.Context, r job.LogReplacement) (job.
 		return job.LogRef{}, a.replace
 	}
 
+	if a.made != nil {
+		return *a.made, nil
+	}
+
 	text, err := io.ReadAll(r.Body)
 	if err != nil {
 		return job.LogRef{}, fmt.Errorf("read body: %w", err)
 	}
 
 	a.replaced, a.by = text, r.By
+	sum := sha256.Sum256(text)
 
-	return job.LogRef{
-		ID: "jlv-2", ItemKey: "", Version: 2, Chunks: 1, SHA256: "", Size: int64(len(text)),
+	a.made = &job.LogRef{
+		ID: "jlv-2", ItemKey: "", Version: 2, Chunks: 1, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(text)),
 		CreatedAt: time.Time{}, ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 		ReplacedBy: r.By, Matches: 0,
 		Replaces: "",
-	}, nil
+	}
+
+	return *a.made, nil
 }
 
 func (a *svcArtifacts) Redact(
@@ -230,7 +250,7 @@ func checkRedactionEntry(t *testing.T, arts *svcArtifacts) {
 func TestServiceActionsRedactReplacesInOnePass(t *testing.T) {
 	t.Parallel()
 
-	arts := newSvcArtifacts("xx")
+	arts := newSvcArtifacts("x redacted [red")
 	r := redactRig(t, arts)
 	r.seedLog(nil)
 
@@ -239,8 +259,8 @@ func TestServiceActionsRedactReplacesInOnePass(t *testing.T) {
 		t.Fatalf("RedactLog = %v", err)
 	}
 
-	if want := "[redacted][redacted]"; string(arts.replaced) != want || got.Matches != 2 {
-		t.Errorf("new text = %q with %d matches, want %q with 2", arts.replaced, got.Matches, want)
+	if want := "[redacted] [redacted] [redacted]"; string(arts.replaced) != want || got.Matches != 3 {
+		t.Errorf("new text = %q with %d matches, want %q with 3", arts.replaced, got.Matches, want)
 	}
 }
 
@@ -306,33 +326,237 @@ func TestServiceActionsRedactStopsOnACanceledContext(t *testing.T) {
 	}
 }
 
-// TestServiceActionsRedactRetryFailsClosed checks the retry of a redaction
-// whose second step failed: the retry names the problem, writes nothing and
-// never reports success while the old version holds the text.
-func TestServiceActionsRedactRetryFailsClosed(t *testing.T) {
+// TestServiceActionsRedactRefusesAMatchThatIsNotThere checks that a request
+// with a match that the log does not hold writes nothing and names the position
+// of each such match, never its text.
+func TestServiceActionsRedactRefusesAMatchThatIsNotThere(t *testing.T) {
 	t.Parallel()
 
-	arts := newSvcArtifacts("token=hunter2")
-	arts.redactErr = history.ErrLatest
-	arts.conflictOnRetry = true
+	const hit, miss = "hunter2", "s3cr3t"
+
+	many := append([]string{hit}, slices.Repeat([]string{miss}, 13)...)
+	cases := []struct {
+		name    string
+		matches []string
+		want    string
+	}{
+		{name: "one", matches: []string{hit, miss}, want: "substitution 2 of 2 matches nothing"},
+		{name: "two", matches: []string{miss, hit, miss}, want: "substitutions 1, 3 of 3 match nothing"},
+		{
+			name:    "more than the list",
+			matches: many,
+			want:    "substitutions 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 3 more of 14",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			arts := newSvcArtifacts("token=hunter2")
+			r := redactRig(t, arts)
+			r.seedLog(nil)
+
+			_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", tc.matches...))
+			if !errors.Is(err, job.ErrInvalid) || !strings.Contains(err.Error(), tc.want) ||
+				strings.Contains(err.Error(), miss) {
+				t.Errorf("RedactLog = %v, want ErrInvalid with %q and no text of a match", err, tc.want)
+			}
+
+			if arts.replaced != nil || len(arts.redacted) != 0 {
+				t.Errorf("replaced %q and redacted %v, want no write", arts.replaced, arts.redacted)
+			}
+		})
+	}
+}
+
+// TestServiceActionsRedactCountsAMatchInsideALongerOne checks that a match that
+// the log holds only inside a longer match is no refusal.
+func TestServiceActionsRedactCountsAMatchInsideALongerOne(t *testing.T) {
+	t.Parallel()
+
+	r := redactRig(t, newSvcArtifacts("token=hunter2"))
+	r.seedLog(nil)
+
+	got, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2", "nter"))
+	if err != nil || got.Matches != 1 {
+		t.Errorf("RedactLog = %+v, %v, want one match", got, err)
+	}
+}
+
+// TestServiceActionsRedactOverlapAtEachSplit checks that no part of matches that
+// overlap stays, at each position where one read of the log can end.
+func TestServiceActionsRedactOverlapAtEachSplit(t *testing.T) {
+	t.Parallel()
+
+	const text = "k=abcdefgh;"
+
+	for split := range len(text) + 1 {
+		arts := newSvcArtifacts(text)
+		arts.split = split
+		r := redactRig(t, arts)
+		r.seedLog(nil)
+
+		got, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "abc", "cdef", "fgh"))
+		if err != nil || got.Matches != 1 || string(arts.replaced) != "k=[redacted];" {
+			t.Errorf(
+				"split at %d: RedactLog = %+v, %v with the text %q, want one marker",
+				split,
+				got,
+				err,
+				arts.replaced,
+			)
+		}
+	}
+}
+
+// TestServiceActionsRedactRetry checks the request after a redaction whose
+// second step failed. A request that makes the same text finishes the first
+// one. A request that makes another text is refused, because the version that
+// exists does not hold what it asks for. Each of them shreds the old version.
+func TestServiceActionsRedactRetry(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		reason  string
+		subs    []string
+		matches int
+		refused bool
+	}{
+		{name: "the same request", reason: "why", subs: []string{"hunter2", "s3cr3t"}, matches: 3, refused: false},
+		{name: "another reason", reason: "other", subs: []string{"s3cr3t", "hunter2"}, matches: 3, refused: false},
+		{name: "more matches", reason: "why", subs: []string{"hunter2", "s3cr3t", "key9"}, matches: 0, refused: true},
+		{name: "fewer matches", reason: "why", subs: []string{"hunter2"}, matches: 0, refused: true},
+		{name: "other matches", reason: "why", subs: []string{"key9"}, matches: 0, refused: true},
+		{name: "a longer match", reason: "why", subs: []string{"hunter2 key9", "s3cr3t"}, matches: 0, refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			arts := newSvcArtifacts("a=hunter2 b=s3cr3t c=hunter2 key9")
+			r := failedRedaction(t, arts)
+
+			got, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq(tc.reason, tc.subs...))
+
+			if !tc.refused && (err != nil || got.ID != "jlv-2" || got.Matches != tc.matches) {
+				t.Errorf("answer = %+v, %v, want jlv-2 with %d matches", got, err, tc.matches)
+			}
+
+			if tc.refused &&
+				(!errors.Is(err, job.ErrOtherRedaction) || !strings.Contains(err.Error(), "new redaction")) {
+				t.Errorf("answer = %+v, %v, want ErrOtherRedaction that asks for a new redaction", got, err)
+			}
+
+			if len(arts.redacted) != 1 || arts.redacted[0].Item.Item != redactLogID {
+				t.Fatalf("redacted = %+v, want the old version once", arts.redacted)
+			}
+
+			checkRetryEntry(t, &arts.entries[0], tc.reason, tc.matches)
+		})
+	}
+}
+
+// failedRedaction returns a rig with a redaction that wrote the version jlv-2
+// and then failed to redact the version jlv-1.
+func failedRedaction(t *testing.T, arts *svcArtifacts) *rig {
+	t.Helper()
+
+	arts.redactErr = errRedactFault
 
 	r := redactRig(t, arts)
 	r.seedLog(nil)
 
-	_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2"))
-	if !errors.Is(err, history.ErrLatest) || !strings.Contains(err.Error(), "still holds the text") {
-		t.Fatalf("first RedactLog = %v, want ErrLatest and a message that the old version holds the text", err)
+	_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2", "s3cr3t"))
+	if !errors.Is(err, errRedactFault) || !strings.Contains(err.Error(), "still holds the text") {
+		t.Fatalf("first RedactLog = %v, want the fault and that the old version holds the text", err)
+	}
+
+	if !strings.Contains(err.Error(), "send the same request again") {
+		t.Errorf("first RedactLog = %v, want what to do", err)
 	}
 
 	arts.redactErr = nil
 
-	_, err = r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2"))
-	if !errors.Is(err, job.ErrConflict) || !strings.Contains(err.Error(), "cannot redact an older one") {
-		t.Fatalf("retry = %v, want ErrConflict and a clear message", err)
+	return r
+}
+
+var errRedactFault = errors.New("injected redaction fault")
+
+// checkRetryEntry checks the audit entry of the old version. It holds the
+// number of matches only when the new version is the result of the request.
+// matches is 0 for an entry that must not hold a number.
+func checkRetryEntry(t *testing.T, e *audit.Entry, reason string, matches int) {
+	t.Helper()
+
+	want, got := []string{}, []string{}
+	if matches > 0 {
+		want = append(want, strconv.Itoa(matches))
 	}
 
-	if len(arts.redacted) != 0 {
-		t.Errorf("redacted = %v, want no redaction after a failed retry", arts.redacted)
+	for i := range e.Changes {
+		if e.Changes[i].Key == "matches" {
+			got = append(got, e.Changes[i].New)
+		}
+	}
+
+	if e.Reason != reason || !slices.Equal(got, want) {
+		t.Errorf("entry = %+v, want the reason %q and the number of matches %v", e, reason, want)
+	}
+}
+
+// TestServiceActionsRedactAfterALaterVersion checks a redaction whose second
+// step failed and whose new version was replaced after it. The old version
+// must not stay readable, and the answer is not a success.
+func TestServiceActionsRedactAfterALaterVersion(t *testing.T) {
+	t.Parallel()
+
+	arts := newSvcArtifacts("a=hunter2 b=s3cr3t")
+	arts.conflictOnRetry = true
+	r := failedRedaction(t, arts)
+
+	_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2", "s3cr3t"))
+	if !errors.Is(err, job.ErrOtherRedaction) || !strings.Contains(err.Error(), "new redaction") {
+		t.Fatalf("retry = %v, want ErrOtherRedaction that asks for a new redaction", err)
+	}
+
+	if len(arts.redacted) != 1 || arts.redacted[0].Item.Item != redactLogID {
+		t.Errorf("redacted = %+v, want the old version once", arts.redacted)
+	}
+}
+
+// TestServiceActionsRedactRetryFault checks that a retry whose second step
+// fails again never says that the old version is redacted.
+func TestServiceActionsRedactRetryFault(t *testing.T) {
+	t.Parallel()
+
+	arts := newSvcArtifacts("a=hunter2 b=s3cr3t")
+	r := failedRedaction(t, arts)
+	arts.redactErr = errRedactFault
+
+	_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2"))
+	if !errors.Is(err, errRedactFault) || !strings.Contains(err.Error(), "still holds the text") {
+		t.Errorf("retry = %v, want the fault and that the old version holds the text", err)
+	}
+}
+
+// TestServiceActionsRedactRace checks a second step that finds another state
+// than the first step left: another request redacted the version, or no next
+// version exists. The error must not say that the version still holds the text.
+func TestServiceActionsRedactRace(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []error{history.ErrRedacted, history.ErrLatest} {
+		arts := newSvcArtifacts("a=hunter2")
+		arts.redactErr = want
+		r := redactRig(t, arts)
+		r.seedLog(nil)
+
+		_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2"))
+		if !errors.Is(err, want) || strings.Contains(err.Error(), "still holds the text") {
+			t.Errorf("RedactLog = %v, want %v and no word about the old text", err, want)
+		}
 	}
 }
 

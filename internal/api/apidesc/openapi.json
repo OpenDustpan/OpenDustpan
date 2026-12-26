@@ -1167,6 +1167,13 @@
           "message": {
             "type": "string"
           },
+          "positions": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "reauthenticate": {
             "type": "string"
           },
@@ -3345,6 +3352,7 @@
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
             "context.field-from-code": "#/components/schemas/ContextFieldFromCodeError",
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
+            "job.log-match-not-found": "#/components/schemas/JobLogMatchNotFoundError",
             "lock.locked": "#/components/schemas/LockLockedError",
             "maintenance.active-work": "#/components/schemas/MaintenanceActiveWorkError",
             "mfa.passkey-limit": "#/components/schemas/MfaPasskeyLimitError",
@@ -3398,6 +3406,9 @@
           },
           {
             "$ref": "#/components/schemas/GateApproversCountAboveError"
+          },
+          {
+            "$ref": "#/components/schemas/JobLogMatchNotFoundError"
           },
           {
             "$ref": "#/components/schemas/LockLockedError"
@@ -3604,7 +3615,9 @@
           "job.git-host-unavailable",
           "job.invalid",
           "job.limit",
+          "job.log-match-not-found",
           "job.log-not-available",
+          "job.log-other-redaction",
           "job.no-requirement",
           "job.not-awaiting-approval",
           "job.not-found",
@@ -5378,6 +5391,51 @@
           "seq",
           "step",
           "text"
+        ],
+        "type": "object"
+      },
+      "JobLogMatchNotFoundError": {
+        "description": "The error answer with the code job.log-match-not-found.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/JobLogMatchNotFoundErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "job.log-match-not-found"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "JobLogMatchNotFoundErrorArgs": {
+        "description": "The arguments of the text of the error with the code job.log-match-not-found.",
+        "properties": {
+          "sentCount": {
+            "type": "integer"
+          },
+          "unmatchedCount": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sentCount",
+          "unmatchedCount"
         ],
         "type": "object"
       },

@@ -470,6 +470,18 @@ of a chunk that failed its check.
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
 
+## Redact a job log
+
+`POST /namespaces/{namespace}/jobs/{job_id}/log-redactions` replaces text in a
+log version. The caller needs `job:read` and `unit:redact` on the unit. The
+[jobs guide](../guides/jobs.md#redact-a-log) has the body, the answer and the
+steps. These two answers have a code of their own:
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 400 | `job.log-match-not-found` | One or more matches are not in the log. The log did not change. `errorArgs` has `unmatchedCount`, the count of these matches, and `sentCount`, the count of all matches. `positions` has the positions of the first 10 of them as numbers. The first substitution is 1 |
+| 409 | `job.log-other-redaction` | An earlier redaction replaced this log version with another text than this request makes. The old version is redacted now, and the current version did not change. Read the log again and send a new redaction for what it shows |
+
 ## Read what a job will change
 
 `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of

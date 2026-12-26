@@ -3,6 +3,8 @@ package job
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +38,16 @@ const (
 // The service replaces each match in one pass over the old text, so the
 // marker never matches a substitution. It writes the result as the next
 // version, and then redacts the old version through the history model. A
-// failure of the second step leaves the next version in place.
+// failure of the second step leaves the next version in place, and the same
+// request again finishes it.
+//
+// A success means that each match was in the old text and that the next version
+// has a marker in its place, one for matches that overlap: the service refuses a
+// request with a match that is not in the old text, and a retry whose text
+// differs from the text of the version that exists. The next version can hold a
+// match that is part of the marker, or that a marker makes with the text next to
+// it. A redaction of the marker itself keeps the text and writes a new
+// version, so the service does not refuse it.
 func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactRequest) (LogRef, error) {
 	err := ctx.Err()
 	if err != nil {
@@ -84,6 +95,9 @@ func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactReque
 		return LogRef{}, err
 	}
 
+	// Defense in depth: substitute refuses a match that is not in the text, and
+	// checkRedaction refuses a request with no substitution. This check stays so
+	// that a change of either cannot write a version with no change.
 	if matches == 0 {
 		return LogRef{}, fmt.Errorf("%w: no substitution matches log version %s", ErrInvalid, old.ID)
 	}
@@ -107,7 +121,7 @@ func checkRedaction(req *RedactRequest) error {
 
 	for i := range subs {
 		if len(subs[i].Match) == 0 || len(subs[i].Match) > MaxSubstitutionBytes {
-			return fmt.Errorf("%w: the match of substitution %d must hold 1 to %d bytes", ErrInvalid, i,
+			return fmt.Errorf("%w: the match of substitution %d must hold 1 to %d bytes", ErrInvalid, i+1,
 				MaxSubstitutionBytes)
 		}
 	}
@@ -143,16 +157,25 @@ func (s *service) readLog(ctx context.Context, j *Job, old *LogRef) ([]byte, err
 	return text, nil
 }
 
-// substitute replaces each match of subs in text with RedactMarker, in one
-// pass: at each position the longest match wins, so that no tail of a longer
-// secret stays in the text. It returns the new text and the number of matches.
+// substitute replaces each match of subs in text with RedactMarker. It looks for
+// a match at each position, also inside another match, and writes one marker for
+// matches that overlap, so that no part of a match stays in the text. Matches
+// that only touch get one marker each: a redaction of the marker itself must
+// keep the text, also where two markers touch. It returns the new text and the
+// number of markers that it wrote.
+// It refuses a match that is not in text: the caller must not believe that a
+// secret with a wrong spelling is gone. The UnmatchedError holds the positions
+// of these matches, never their text.
 // It stops when ctx ends, and it refuses a new text of more than
 // MaxRedactLogBytes bytes: a short match grows by the length of the marker.
 func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, int, error) {
 	out := make([]byte, 0, len(text))
 	matches := 0
+	found := make([]bool, len(subs))
+	// end is the position after the matches that the last marker replaces.
+	end := 0
 
-	for i := 0; i < len(text); {
+	for i := range text {
 		// Check the context at a fixed interval, not at each byte.
 		if i&0xffff == 0 {
 			err := ctx.Err()
@@ -161,14 +184,19 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 			}
 		}
 
-		n := longestMatchAt(text[i:], subs)
-		if n == 0 {
-			out = append(out, text[i])
-			i++
-		} else {
+		n := longestMatchAt(text[i:], subs, found)
+
+		switch {
+		case i < end:
+			// The marker replaces this byte already. A match that starts here
+			// makes the replaced part longer.
+			end = max(end, i+n)
+		case n > 0:
 			out = append(out, RedactMarker...)
-			i += n
+			end = i + n
 			matches++
+		default:
+			out = append(out, text[i])
 		}
 
 		if len(out) > MaxRedactLogBytes {
@@ -176,17 +204,49 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 		}
 	}
 
+	if err := checkFound(found); err != nil {
+		return nil, 0, err
+	}
+
 	return out, matches, nil
 }
 
+// checkFound returns an UnmatchedError when a match is not in the text. found has
+// one entry for each substitution of the request, true when substitute saw its
+// match at a position of the text.
+func checkFound(found []bool) error {
+	missing := 0
+
+	var positions []int
+
+	for k := range found {
+		if found[k] {
+			continue
+		}
+
+		missing++
+
+		if missing <= maxUnmatchedPositions {
+			positions = append(positions, k+1)
+		}
+	}
+
+	if missing > 0 {
+		return &UnmatchedError{Positions: positions, Unmatched: missing, Sent: len(found)}
+	}
+
+	return nil
+}
+
 // longestMatchAt returns the length of the longest match of subs that is a
-// prefix of text, or 0.
-func longestMatchAt(text []byte, subs []Substitution) int {
+// prefix of text, or 0. It sets found for each match that is a prefix of text.
+func longestMatchAt(text []byte, subs []Substitution, found []bool) int {
 	longest := 0
 
 	for k := range subs {
-		if len(subs[k].Match) > longest && bytes.HasPrefix(text, subs[k].Match) {
-			longest = len(subs[k].Match)
+		if bytes.HasPrefix(text, subs[k].Match) {
+			found[k] = true
+			longest = max(longest, len(subs[k].Match))
 		}
 	}
 
@@ -205,6 +265,12 @@ type logRedaction struct {
 // replaceLog writes the next version of old with the new text, and then
 // redacts old through the history model, with one audit entry that holds the
 // number of matches and never the text.
+//
+// The next version can exist already: an earlier redaction of old failed after
+// it wrote that version. The store then writes nothing. replaceLog redacts old
+// in this case too, because the earlier request asked for it. It reports a
+// success only when the version that exists holds the text of this request, by
+// the hash of its record. Else it returns ErrOtherRedaction.
 func (s *service) replaceLog(ctx context.Context, j *Job, a Actor, lr *logRedaction) (LogRef, error) {
 	ns := j.Spec.Unit.Namespace()
 
@@ -216,21 +282,15 @@ func (s *service) replaceLog(ctx context.Context, j *Job, a Actor, lr *logRedact
 	next, err := s.artifacts.ReplaceLog(ctx, LogReplacement{
 		Namespace: ns, Fence: fence, From: lr.old.ID, Body: bytes.NewReader(lr.text), By: a.Principal.Subject,
 	})
-	if errors.Is(err, ErrConflict) {
-		// Fail closed. A retry of a redaction whose second step failed ends here:
-		// the next version exists, and this service cannot find the older version
-		// (the step record keeps only the current one), so it cannot redact it.
-		return LogRef{}, fmt.Errorf(
-			"replace log %s: %w: a newer version exists, and this version of the service cannot redact an older one; "+
-				"the log version %s still holds the text", lr.old.ID, err, lr.old.ID,
-		)
-	}
 
-	if err != nil {
+	// The next version of old was replaced too, so it is not in the answer.
+	replaced := errors.Is(err, ErrConflict)
+	if err != nil && !replaced {
 		return LogRef{}, fmt.Errorf("replace log %s: %w", lr.old.ID, err)
 	}
 
-	next.Matches = lr.matches
+	sum := sha256.Sum256(lr.text)
+	done := !replaced && next.SHA256 == hex.EncodeToString(sum[:])
 
 	r := history.Redaction{
 		At: s.now().UTC(), Item: LogItem(historyUnit(j), lr.old.ID), ID: history.NewRedactionID(),
@@ -239,13 +299,38 @@ func (s *service) replaceLog(ctx context.Context, j *Job, a Actor, lr *logRedact
 		Targets: nil,
 	}
 
-	_, err = s.artifacts.Redact(ctx, r, nil, s.redactEntry(j, a, lr, &next), fence)
-	if err != nil {
-		return LogRef{}, fmt.Errorf(
-			"redact log %s: %w: the new version %s exists, and the log version %s still holds the text; "+
-				"a retry cannot redact it yet", lr.old.ID, err, next.ID, lr.old.ID,
+	// The entry has the number of matches only when the new version is the result
+	// of this request.
+	entry := s.redactEntry(j, a, lr, next.ID)
+	if done {
+		entry.Changes = append(
+			entry.Changes,
+			audit.Change{Key: "matches", Old: nil, New: strconv.Itoa(lr.matches), Layer: "", TakesEffect: ""},
 		)
 	}
+
+	_, err = s.artifacts.Redact(ctx, r, nil, entry, fence)
+	if errors.Is(err, history.ErrRedacted) || errors.Is(err, history.ErrLatest) {
+		// Another request finished first, or no next version exists. Neither is a
+		// failed second step.
+		return LogRef{}, fmt.Errorf("redact log %s: %w; read the job again", lr.old.ID, err)
+	}
+
+	if err != nil {
+		return LogRef{}, fmt.Errorf(
+			"redact log %s: %w: a new version of the log exists, and the log version %s still holds the text; "+
+				"send the same request again", lr.old.ID, err, lr.old.ID,
+		)
+	}
+
+	if !done {
+		return LogRef{}, fmt.Errorf(
+			"%w: this request changed no text, and the log version %s is redacted now; read the log again, "+
+				"choose the text from what it shows now, and send a new redaction", ErrOtherRedaction, lr.old.ID,
+		)
+	}
+
+	next.Matches = lr.matches
 
 	return next, nil
 }
@@ -256,15 +341,14 @@ func historyUnit(j *Job) history.Unit {
 }
 
 // redactEntry returns the audit entry of a redaction: who, on which unit, the
-// job, the old and the new version, and the number of matches. It never holds
-// the text of a substitution.
-func (s *service) redactEntry(j *Job, a Actor, lr *logRedaction, next *LogRef) audit.Entry {
+// job, and the old and the new version. It never holds the text of a
+// substitution. next is empty when the store did not name the new version.
+func (s *service) redactEntry(j *Job, a Actor, lr *logRedaction, next string) audit.Entry {
 	was := lr.old.ID
 
 	changes := []audit.Change{
 		{Key: changeKeyJob, Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
-		{Key: "log", Old: &was, New: next.ID, Layer: "", TakesEffect: ""},
-		{Key: "matches", Old: nil, New: strconv.Itoa(lr.matches), Layer: "", TakesEffect: ""},
+		{Key: "log", Old: &was, New: next, Layer: "", TakesEffect: ""},
 	}
 
 	if a.Agent != "" {

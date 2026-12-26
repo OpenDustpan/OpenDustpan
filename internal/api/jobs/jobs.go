@@ -376,6 +376,11 @@ func classifyStart(err error) (problem.Problem, bool) {
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
 	default:
+		// Before classifyJobRefusal: an UnmatchedError is a job.ErrInvalid too.
+		if p, ok := classifyRedaction(err); ok {
+			return p, true
+		}
+
 		return classifyJobRefusal(err)
 	}
 }

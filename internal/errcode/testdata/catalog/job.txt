@@ -5,7 +5,9 @@ job.damaged
 job.finished
 job.git-host-refused
 job.git-host-unavailable
+job.log-match-not-found unmatchedCount:quantity sentCount:quantity
 job.log-not-available
+job.log-other-redaction
 job.no-requirement
 job.not-awaiting-approval
 job.not-found

@@ -78,6 +78,9 @@ type Problem struct {
 	// HeldLocks are the locks that the answer names, in order, or nil. The
 	// refusal of a gate save while locks are held sets them.
 	HeldLocks []HeldLock
+	// Positions are the positions of the entries of a list of the request that
+	// the answer refuses, in order and from 1, or nil.
+	Positions []int
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -115,6 +118,7 @@ type Body struct {
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
 	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
+	Positions      []int          `json:"positions,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -297,7 +301,7 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
-		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
+		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks, Positions: p.Positions,
 	})
 }
 
@@ -570,8 +574,19 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 // answer returns a Problem whose code takes no argument.
 func answer(status int, code, message string) Problem {
 	return Problem{
-		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
+		Status:         status,
+		Code:           code,
+		Values:         nil,
+		denialArgs:     nil,
+		Message:        message,
+		RetryAfter:     0,
+		Reauthenticate: "",
+		NoSignIn:       false,
+		Units:          nil,
+		HeldLocks:      nil,
+		Positions:      nil,
+		answer:         errcode.Answer{},
+		cause:          "",
 	}
 }
 
