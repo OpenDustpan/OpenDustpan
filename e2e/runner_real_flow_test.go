@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/client"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -50,17 +52,22 @@ func checkRunnerCredentials(t *testing.T, env *e2e.Env) {
 		})
 	}
 
+	unknown := runner.JoinTokenPrefix + strings.Repeat("0", 64)
+	missing := joinDenial{subject: "unverified-runner", reason: "token-unknown"}
+	resp, _ := sendLoopJoin(t, env, rec, poolID, unknown)
+	checkJoinError(t, resp, http.StatusNotFound, protocol.ErrorNotFound, runner.ErrNotFound)
+	checkLoopMembers(t, env, pool)
+	checkJoinDenials(t, env, missing)
+	checkJoinedRunners(t, env)
+
 	token := makeLoopToken(t, env, poolID)
 	change("revoke the unused join token", pool+"/join-tokens/"+token.ID+"/revoke")
-	resp, _ := sendLoopJoin(t, env, rec, poolID, token.Token)
-
-	var refusal protocol.Error
-	if resp.Status != http.StatusUnauthorized || json.Unmarshal(resp.Body, &refusal) != nil ||
-		refusal.Code != protocol.ErrorTokenUsed {
-		t.Fatalf("revoked join = %d, want 401 token-used", resp.Status)
-	}
-
+	resp, _ = sendLoopJoin(t, env, rec, poolID, token.Token)
+	checkJoinError(t, resp, http.StatusUnauthorized, protocol.ErrorTokenUsed, runner.ErrTokenUsed)
 	checkLoopMembers(t, env, pool)
+	checkJoinDenials(t, env, joinDenial{subject: token.ID, reason: "token-used"}, missing)
+	checkJoinedRunners(t, env)
+
 	rn := joinLoopRunner(t, env, rec, poolID)
 	rec.runnerID = rn.id
 	checkLoopMembers(t, env, pool, loopMember{ID: rn.id, Draining: false})
@@ -80,6 +87,87 @@ func checkRunnerCredentials(t *testing.T, env *e2e.Env) {
 	if len(rec.unsigned) != 0 || len(rec.works) != 0 || len(rec.refused) == 0 {
 		t.Fatal("expected a signed refusal and no work after retirement")
 	}
+}
+
+type joinDenial struct {
+	subject, reason string
+}
+
+type joinSuccess struct {
+	subject, pool, runner string
+}
+
+func checkJoinDenials(t *testing.T, env *e2e.Env, want ...joinDenial) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(t.Context(), env, "@server")
+	if err != nil {
+		t.Fatal("could not read server join audit entries")
+	}
+
+	var got []joinDenial
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Action == "runner:join" {
+			t.Fatal("join audit recorded outside the namespace")
+		}
+
+		if entry.Action == "runner.join.refused" {
+			if entry.Outcome != "denied" {
+				t.Fatal("wrong join refusal outcome")
+			}
+
+			// The server appends the route to the reason.
+			reason, _, _ := strings.Cut(entry.Reason, " ")
+			got = append(got, joinDenial{subject: entry.Subject, reason: reason})
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("join refusal audit count = %d, want %d with matching subjects and reasons", len(got), len(want))
+	}
+}
+
+func checkJoinedRunners(t *testing.T, env *e2e.Env, want ...joinSuccess) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(t.Context(), env, e2e.Namespace)
+	if err != nil {
+		t.Fatal("could not read namespace join audit entries")
+	}
+
+	var got []joinSuccess
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Action == "runner.join.refused" {
+			t.Fatal("join refusal recorded outside the server scope")
+		}
+
+		if entry.Action == "runner:join" {
+			if entry.Outcome != "success" || joinChange(entry, "event") != "runner-joined" {
+				t.Fatal("unexpected join audit event or outcome")
+			}
+
+			got = append(
+				got,
+				joinSuccess{subject: entry.Subject, pool: entry.ObjectID, runner: joinChange(entry, "runner")},
+			)
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("join audit count = %d, want %d with matching identities", len(got), len(want))
+	}
+}
+
+func joinChange(entry *auditListItem, key string) string {
+	for _, change := range entry.Changes {
+		if change.Key == key {
+			return change.New
+		}
+	}
+
+	return ""
 }
 
 type loopMember struct {

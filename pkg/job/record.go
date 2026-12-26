@@ -20,7 +20,7 @@ import (
 const MaxLogChunks = 1 << 16
 
 // MaxExitCode is the largest exit code that EndStep accepts. A process that
-// ended on a signal or did not start has the exit code -1.
+// did not start has the exit code -1.
 const MaxExitCode = 255
 
 // LogClose is what EndStep gives the store to close the log version of a

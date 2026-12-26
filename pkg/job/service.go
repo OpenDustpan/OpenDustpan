@@ -385,70 +385,7 @@ func (s *service) Start(ctx context.Context, a Actor, req StartRequest) (Job, er
 // the agent mode, the executor, the policy and last the store, which holds the
 // freezes, the manual locks and the limits.
 func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job, bool, error) {
-	err := ctx.Err()
-	if err != nil {
-		return Job{}, false, fmt.Errorf("start job: %w", err)
-	}
-
-	source, err := checkRequest(a, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	unit, err := s.unitOf(ctx, a, source, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	// The executor may come from the settings of the unit, which the planner
-	// reads. A caller must not learn those settings without an action, so the
-	// planner runs only for a caller who holds the start action of at least
-	// one executor that can do the operation. The exact actions of the spec
-	// are checked after it.
-	err = s.preAuthorize(ctx, a, unit, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	origin, err := s.startOrigin(ctx, a, source, unit, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	spec, err := s.planner.Plan(ctx, unit, &req)
-	if err != nil {
-		return Job{}, false, fmt.Errorf("plan job: %w", err)
-	}
-
-	err = checkPlanned(unit, &spec, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	err = fixServerFacts(ctx, s.refProtected, unit, &req, &spec)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	err = s.authorize(ctx, a, &spec, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	// Fail closed on the gates that this version cannot evaluate. The caller
-	// holds the start actions, so the answer names the gate. From here on a
-	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
-	}
-
-	j, created, err := s.create(ctx, a, origin, &req, spec)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
-	}
-
-	return j, created, nil
+	return s.startRequest(ctx, a, req, nil)
 }
 
 // fixServerFacts sets the facts of the spec that the server decides, so a
@@ -570,4 +507,90 @@ func (s *service) Get(ctx context.Context, a Actor, id ID) (Job, error) {
 	default:
 		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobRead, err)
 	}
+}
+
+func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f *followsAdmission) (Job, bool, error) {
+	if f != nil {
+		a, req = f.plan()
+	}
+	err := ctx.Err()
+	if err != nil {
+		return Job{}, false, fmt.Errorf("start job: %w", err)
+	}
+
+	source, err := checkRequest(a, &req, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	if f != nil {
+		// Keep every decision uncached through creation and its retry.
+		ctx = f.WithoutRequestCache(ctx)
+	}
+	j, created, err := s.startPlan(ctx, a, &req, source, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if f != nil && !created && !f.matches(&j) {
+		return Job{}, false, ErrKeyConflict
+	}
+	return j, created, nil
+}
+
+func (s *service) startPlan(
+	ctx context.Context,
+	a Actor,
+	req *StartRequest,
+	source SourceKind,
+	f *followsAdmission,
+) (Job, bool, error) {
+	unit, err := s.startUnit(ctx, a, source, req, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+	// The executor may come from the settings of the unit, which the planner
+	// reads. A caller must not learn those settings without an action, so the
+	// planner runs only for a caller who holds the start action of at least
+	// one executor that can do the operation. The exact actions of the spec
+	// are checked after it.
+	err = s.preAuthorize(ctx, a, unit, req)
+	if err != nil {
+		return Job{}, false, s.checkRefusal(ctx, f, err)
+	}
+
+	origin := startOrigin{source: source, starterID: "", bound: directStart(source, req), follows: f}
+	err = s.bindStarter(ctx, a, unit, req, &origin)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	first, replayed, err := s.replay(ctx, a, origin, unit, req)
+	if replayed || err != nil {
+		return first, false, err
+	}
+
+	spec, err := s.planOf(ctx, a, unit, req, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	err = s.authorize(ctx, a, &spec, req)
+	if err != nil {
+		return Job{}, false, s.checkRefusal(ctx, f, err)
+	}
+
+	// Fail closed on the gates that this version cannot evaluate. The caller
+	// holds the start actions, so the answer names the gate. From here on a
+	// refusal names the start action of the planned job.
+	err = s.checkGates(ctx, unit)
+	if err != nil {
+		return Job{}, false, startRefusal(&spec, err)
+	}
+
+	j, created, err := s.create(ctx, a, origin, req, spec)
+	if err != nil {
+		return Job{}, false, startRefusal(&spec, err)
+	}
+
+	return j, created, nil
 }
