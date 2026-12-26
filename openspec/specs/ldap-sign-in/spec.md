@@ -48,8 +48,8 @@ cookie when the directory accepts the user name and the password.
 ### Requirement: One answer for each refusal
 
 The server SHALL answer one identical `401 sign-in.failed` for a wrong password, an
-unknown user, a locked name or person, a disabled person, an unknown provider, an OIDC
-provider ID and a request of another site. Each SHALL spend one unit of the password
+unknown user, a locked name or person, a disabled person, an unknown provider and an
+OIDC provider ID. Each SHALL spend one unit of the password
 budget of the source address. A body that is not valid SHALL answer `400
 request.body-invalid`. A full budget SHALL answer `429` before the body is read. A
 directory that does not answer SHALL give `503 sign-in.unavailable` and spend nothing.
@@ -67,11 +67,12 @@ directory that does not answer SHALL give `503 sign-in.unavailable` and spend no
 The route MUST call `SignInFromBody` before the budget and before any store or
 directory call. The media type SHALL be `application/json`. An `Origin` header, when
 present, SHALL be an allowed console origin. A `Sec-Fetch-Site: cross-site` header SHALL
-refuse the request.
+refuse the request. The answer SHALL be the one of the capability `sign-in-origin`, the
+same for a configured and for an unknown provider.
 
 #### Scenario: Text/plain from another site with the right password
 - **WHEN** a page of another site sends the body as `text/plain`
-- **THEN** the answer is `401 sign-in.failed`, no cookie is set, no budget is spent and no connection to the directory opens
+- **THEN** the answer is `403 sign-in.other-site`, no cookie is set, no budget is spent and no connection to the directory opens
 
 ### Requirement: Plain connections are refused unless an operator opts in
 
@@ -104,6 +105,7 @@ The server SHALL read the groups of a person and SHALL apply them through the on
 #### Scenario: Groups on
 - **WHEN** `--ldap-groups` is `search` and a mapping of the source `ldap` names a group of the person
 - **THEN** the sign-in succeeds and the person joins the mapped group with the source `ldap`
+
 ### Requirement: The binary sign-in has an end-to-end test
 
 The e2e suite SHALL sign a person in through the LDAP provider of the flags of the server binary, with the directory on a private address that `--ldap-allowed-ranges` allows and the password of the service account in the file of `DUSTPAN_LDAP_BIND_PASSWORD_FILE`.

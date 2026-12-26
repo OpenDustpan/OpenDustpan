@@ -39,6 +39,7 @@ func statePlanCases() []recorderCase {
 	return []recorderCase{
 		{"plans: PutPlan stores the plan with the hashes, the state version and the retention", testPlanPut},
 		{"plans: a state write after the claim fails the phase with ErrPlanStale", testPutPlanStale},
+		{"proxy log: a stale plan ends the phase with one entry", testProxyEntryStalePlan},
 		{"plans: a takeover records the state version again, and the plan reads it", testPlanTakeover},
 		{"plans: PutPlan and a state write in parallel agree", testPlanAndStateWrite},
 	}

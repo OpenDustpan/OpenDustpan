@@ -183,7 +183,7 @@ func TestLateWait(t *testing.T) {
 	} {
 		err := &session.Error{
 			Status:     503,
-			Body:       protocol.Error{Code: "", Message: "", Supported: ""},
+			Code:       "",
 			RetryAfter: tc.after,
 		}
 		if got := lateWait(err, 2*time.Second); got != tc.want {

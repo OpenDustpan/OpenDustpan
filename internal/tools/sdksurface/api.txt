@@ -363,6 +363,8 @@ const pkg/backup.TableSessions untyped string = "sessions"
 const pkg/backup.TableSignInFailures untyped string = "sign_in_failures"
 const pkg/backup.TableSignInProviders untyped string = "sign_in_providers"
 const pkg/backup.TableSignInRequests untyped string = "sign_in_requests"
+const pkg/backup.TableSourceSnapshotJobs untyped string = "source_snapshot_jobs"
+const pkg/backup.TableSourceSnapshots untyped string = "source_snapshots"
 const pkg/backup.TableStoreChecks untyped string = "store_checks"
 const pkg/backup.TableTOTPAttempts untyped string = "mfa_totp_attempts"
 const pkg/backup.TableTOTPFactors untyped string = "mfa_totp_factors"
@@ -1181,9 +1183,12 @@ const pkg/job.PhaseDeliver pkg/job.PhaseKind = "deliver"
 const pkg/job.PhasePlan pkg/job.PhaseKind = "plan"
 const pkg/job.PhaseVersion untyped int = 1
 const pkg/job.PlanIDPrefix untyped string = "pln-"
+const pkg/job.ProxyLogStep untyped string = ""
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
 const pkg/job.ReasonApprovalDefault untyped string = "the approval default added a requirement"
+const pkg/job.ReasonCreateNotFinished untyped string = "the server cannot confirm the destroy: the state records a create that did not finish"
+const pkg/job.ReasonDestroyNotConfirmed untyped string = "the server cannot confirm the destroy: it cannot count the resources in the state"
 const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job does not exist, so its phase cannot run"
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
 const pkg/job.ReasonRefused untyped string = "the runner refused this phase 3 times."
@@ -1270,6 +1275,31 @@ const pkg/jobproxy.VarProfilePrefix untyped string = "profile."
 const pkg/jobproxy.VarUnitName untyped string = "unit.name"
 const pkg/jobproxy.VarUnitNamespace untyped string = "unit.namespace"
 const pkg/jobproxy.VarUnitTool untyped string = "unit.tool"
+const pkg/jobproxy/proxyrecord.MaxBatchBytes untyped int = 1048576
+const pkg/jobproxy/proxyrecord.MaxBatchRecords untyped int = 1000
+const pkg/jobproxy/proxyrecord.PartEnd pkg/jobproxy/proxyrecord.RecordPart = "end"
+const pkg/jobproxy/proxyrecord.PartRefused pkg/jobproxy/proxyrecord.RecordPart = "refused"
+const pkg/jobproxy/proxyrecord.PartStart pkg/jobproxy/proxyrecord.RecordPart = "start"
+const pkg/jobproxy/proxyrecord.RecordReasonAuthInResponse pkg/jobproxy/proxyrecord.RecordReason = "credential-in-response"
+const pkg/jobproxy/proxyrecord.RecordReasonAuthOverHTTP pkg/jobproxy/proxyrecord.RecordReason = "credential-over-http"
+const pkg/jobproxy/proxyrecord.RecordReasonAuthUnavailable pkg/jobproxy/proxyrecord.RecordReason = "credential-unavailable"
+const pkg/jobproxy/proxyrecord.RecordReasonBadRequest pkg/jobproxy/proxyrecord.RecordReason = "bad-request"
+const pkg/jobproxy/proxyrecord.RecordReasonBadTarget pkg/jobproxy/proxyrecord.RecordReason = "bad-target"
+const pkg/jobproxy/proxyrecord.RecordReasonBodyTooLarge pkg/jobproxy/proxyrecord.RecordReason = "body-too-large"
+const pkg/jobproxy/proxyrecord.RecordReasonDialFailed pkg/jobproxy/proxyrecord.RecordReason = "dial-failed"
+const pkg/jobproxy/proxyrecord.RecordReasonEncodedResponse pkg/jobproxy/proxyrecord.RecordReason = "encoded-response"
+const pkg/jobproxy/proxyrecord.RecordReasonGuardRefused pkg/jobproxy/proxyrecord.RecordReason = "guard-refused"
+const pkg/jobproxy/proxyrecord.RecordReasonHostMismatch pkg/jobproxy/proxyrecord.RecordReason = "host-mismatch"
+const pkg/jobproxy/proxyrecord.RecordReasonModeNotAllowed pkg/jobproxy/proxyrecord.RecordReason = "mode-not-allowed"
+const pkg/jobproxy/proxyrecord.RecordReasonNoRuleHost pkg/jobproxy/proxyrecord.RecordReason = "no-rule-host"
+const pkg/jobproxy/proxyrecord.RecordReasonNoRuleMatched pkg/jobproxy/proxyrecord.RecordReason = "no-rule-matched"
+const pkg/jobproxy/proxyrecord.RecordReasonNone pkg/jobproxy/proxyrecord.RecordReason = ""
+const pkg/jobproxy/proxyrecord.RecordReasonPathNotCanonical pkg/jobproxy/proxyrecord.RecordReason = "path-not-canonical"
+const pkg/jobproxy/proxyrecord.RecordReasonResolveFailed pkg/jobproxy/proxyrecord.RecordReason = "resolve-failed"
+const pkg/jobproxy/proxyrecord.RecordReasonTLSVersion pkg/jobproxy/proxyrecord.RecordReason = "tls-version-refused --tls12-destinations"
+const pkg/jobproxy/proxyrecord.RecordReasonTimeout pkg/jobproxy/proxyrecord.RecordReason = "timeout"
+const pkg/jobproxy/proxyrecord.RecordReasonTooBusy pkg/jobproxy/proxyrecord.RecordReason = "too-busy"
+const pkg/jobproxy/proxyrecord.RecordReasonUpstreamFailed pkg/jobproxy/proxyrecord.RecordReason = "upstream-failed"
 const pkg/jobtoken.MaxLifetime time.Duration = 5570520000000000
 const pkg/jobtoken.SecretLength int = 47
 const pkg/jobtoken.SecretPrefix untyped string = "odj_"
@@ -1905,6 +1935,9 @@ const pkg/principal.SourceLocal pkg/principal.Source = "local"
 const pkg/principal.SourceOAuth pkg/principal.Source = "oauth"
 const pkg/principal.SourceOIDC pkg/principal.Source = "oidc"
 const pkg/principal.SourceSCIM pkg/principal.Source = "scim"
+const pkg/profile.AccessDefault untyped string = "read+write (default)"
+const pkg/profile.AccessRead untyped string = "read"
+const pkg/profile.AccessWrite untyped string = "write"
 const pkg/profile.ActiveKeyLifetime time.Duration = 7776000000000000
 const pkg/profile.ConsumerJobProxy pkg/profile.Consumer = "job-proxy"
 const pkg/profile.ConsumerLauncher pkg/profile.Consumer = "launcher"
@@ -1938,6 +1971,7 @@ const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenRevisions untyped int = 64
+const pkg/profile.MaxPathBytes untyped int = 512
 const pkg/profile.MaxProfiles untyped int = 1000
 const pkg/profile.MaxProviderBlocks untyped int = 64
 const pkg/profile.MaxProxyExports untyped int = 64
@@ -2281,6 +2315,7 @@ const pkg/secret.ItemKeyBlobGracePeriod time.Duration = 3600000000000
 const pkg/secret.ItemKindJobLog pkg/secret.ItemKind = "job-log"
 const pkg/secret.ItemKindPlan pkg/secret.ItemKind = "plan"
 const pkg/secret.ItemKindState pkg/secret.ItemKind = "state"
+const pkg/secret.MaxBatchValues untyped int = 100000
 const pkg/secret.MaxItemKeyVersion untyped int = 1048576
 const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
@@ -2979,8 +3014,10 @@ func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
+func (*pkg/job.DurableClaimer).UseRemainingResources(r pkg/job.remainingResources) error
 func (*pkg/job.DurableRecorder).AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error
 func (*pkg/job.DurableRecorder).AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error
+func (*pkg/job.DurableRecorder).AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error
 func (*pkg/job.DurableRecorder).BeginCommit(ctx context.Context, c pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error
 func (*pkg/job.DurableRecorder).BeginPlan(ctx context.Context, c pkg/job.PhaseClaim) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).BeginStep(ctx context.Context, c pkg/job.PhaseClaim, name string) error
@@ -2988,6 +3025,7 @@ func (*pkg/job.DurableRecorder).CommitPlan(ctx context.Context, c pkg/job.PhaseC
 func (*pkg/job.DurableRecorder).Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error
 func (*pkg/job.DurableRecorder).EndStep(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord) error
 func (*pkg/job.DurableRecorder).EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error
+func (*pkg/job.DurableRecorder).OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error
 func (*pkg/job.DurableRecorder).PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, sum string) error
 func (*pkg/job.DurableRecorder).Retention() pkg/history.RetentionSettings
@@ -3034,6 +3072,7 @@ func (*pkg/launcher/proxy.Proxy).CloseErrors() int64
 func (*pkg/launcher/proxy.Proxy).Serve(l net.Listener) error
 func (*pkg/launcher/proxy.Proxy).ServeEndpoint(l net.Listener, host string, port int) error
 func (*pkg/launcher/proxy.Proxy).ServeHTTP(w net/http.ResponseWriter, r *net/http.Request)
+func (*pkg/launcher/run.LogMask).Writer(next io.Writer) io.Writer
 func (*pkg/launcher/run.StepStore).Close() error
 func (*pkg/launcher/run.StepStore).Load(name string) (pkg/launcher/run.StepState, error)
 func (*pkg/launcher/run.StepStore).Path(name string) string
@@ -3214,9 +3253,11 @@ func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
 func (*pkg/profile.CopyCheck).Holds(issuerURL string, id pkg/profile.KeyID) bool
 func (*pkg/profile.Discovery).UnmarshalJSON(raw []byte) error
 func (*pkg/profile.Document).Entries() []pkg/profile.Entry
+func (*pkg/profile.Document).LoginBlocks() []pkg/profile.Entry
 func (*pkg/profile.Document).Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error)
 func (*pkg/profile.Document).Secrets() ([]pkg/profile.Secret, error)
 func (*pkg/profile.Document).Text() []byte
+func (*pkg/profile.Entry).EffectiveAccess() string
 func (*pkg/profile.InUseError).Error() string
 func (*pkg/profile.InUseError).Unwrap() error
 func (*pkg/profile.RoutingError).Error() string
@@ -3289,6 +3330,7 @@ func (*pkg/runner.Runner).RotationKeys(now time.Time) []pkg/runner.Key
 func (*pkg/runner.Runner).StatusAt(now time.Time) pkg/runner.Status
 func (*pkg/runner/client.Error).Error() string
 func (*pkg/runner/client.Error).Is(target error) bool
+func (*pkg/runner/client.Loop).Drain()
 func (*pkg/runner/client.Loop).Run(ctx context.Context, handle pkg/runner/client.Handler) error
 func (*pkg/runner/client.Loop).Send(ctx context.Context, path string, body any) (pkg/launcher/session.Response, error)
 func (*pkg/savedview.Service).Create(ctx context.Context, c *pkg/savedview.Caller, ns pkg/namespace.Name, name string, q pkg/savedview.Query) (pkg/savedview.View, error)
@@ -3580,6 +3622,7 @@ func (*pkg/workspace.Service).ReadState(ctx context.Context, id pkg/workspace.St
 func (*pkg/workspace.Service).ReadStateAt(ctx context.Context, id pkg/workspace.ID, req pkg/workspace.StateAtRequest) (pkg/workspace.StateAtRead, error)
 func (*pkg/workspace.Service).ReadStateForClaim(ctx context.Context, id pkg/workspace.ID, jobID string) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).ReadWriteChange(ctx context.Context, id pkg/workspace.ID, next []byte) (pkg/workspace.RollbackChange, error)
+func (*pkg/workspace.Service).RemainingResources(ctx context.Context, id pkg/workspace.ID) (int64, error)
 func (*pkg/workspace.Service).RepeatsRelease(w pkg/workspace.Workspace, q pkg/workspace.ReleaseRepeat) bool
 func (*pkg/workspace.Service).Restore(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, e pkg/audit.Entry) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).RestoreDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, newName pkg/workspace.Name, e pkg/audit.Entry) (pkg/workspace.Ref, error)
@@ -3969,6 +4012,12 @@ func (pkg/jobproxy.Operation).Valid() bool
 func (pkg/jobproxy.Rendered).Digest() string
 func (pkg/jobproxy.Rendered).Rules() []pkg/jobproxy.RenderedRule
 func (pkg/jobproxy.RuleSet).Validate() error
+func (pkg/jobproxy/proxyrecord.Record).Clean() pkg/jobproxy/proxyrecord.Record
+func (pkg/jobproxy/proxyrecord.RecordBatch).Counts() pkg/jobproxy/proxyrecord.RecordCounts
+func (pkg/jobproxy/proxyrecord.RecordBatch).Lines() []byte
+func (pkg/jobproxy/proxyrecord.RecordBatch).Operation() pkg/jobproxy/proxyrecord.Operation
+func (pkg/jobproxy/proxyrecord.RecordBatch).Records() []pkg/jobproxy/proxyrecord.Record
+func (pkg/jobproxy/proxyrecord.RecordReason).Valid() bool
 func (pkg/jobtoken.Digest).Equal(other pkg/jobtoken.Digest) bool
 func (pkg/jobtoken.Digest).IsZero() bool
 func (pkg/jobtoken.Digest).String() string
@@ -4263,8 +4312,12 @@ func (pkg/tlspolicy.Policy).MinVersionFor(hostport string) uint16
 func (pkg/trigger.Applied).Validate() error
 func (pkg/trigger.Binding).Check(ctx context.Context, r pkg/access.ReachReads, t pkg/trigger.Trigger) error
 func (pkg/trigger.Claim).Validate() error
+func (pkg/trigger.ClaimedDelivery).Check(ns pkg/namespace.ID, current pkg/trigger.DeliveryClaimRow, nowMS int64) error
+func (pkg/trigger.ClaimedDelivery).RetryAtMS(ns pkg/namespace.ID, current pkg/trigger.DeliveryClaimRow, nowMS int64) (int64, error)
+func (pkg/trigger.ClaimedDelivery).Row() pkg/trigger.DeliveryClaimRow
 func (pkg/trigger.Frequency).Expression(unit pkg/graph.Unit) (string, error)
 func (pkg/trigger.Frequency).Validate() error
+func (pkg/trigger.ID).ClaimDelivery(ns pkg/namespace.ID, row pkg/trigger.DeliveryClaimRow, claimID string, nowMS int64) (pkg/trigger.ClaimedDelivery, error)
 func (pkg/trigger.ID).Validate() error
 func (pkg/trigger.Kind).Valid() bool
 func (pkg/trigger.Trigger).DeclaredEdge(updated time.Time) (pkg/graph.Edge, bool)
@@ -4924,16 +4977,19 @@ func pkg/job.CheckPlanRedaction(s pkg/job.State) error
 func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
+func pkg/job.CheckStoredProxyLogs(p *pkg/job.Phase) error
 func pkg/job.CheckSuccess(j *pkg/job.Job, phase int, token int64) error
 func pkg/job.ChunkBlobKey(id pkg/job.ID, version string, seq int, stored string) (pkg/blob.Key, error)
 func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
 func pkg/job.ConfirmChunkRecord(j *pkg/job.Job, k pkg/job.StepKey, version string, seq int, row pkg/job.ChunkRow) (bool, error)
 func pkg/job.ConfirmationGate(bindPlan bool) pkg/job.Gate
-func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.LogRef)
+func pkg/job.CountProxyRecords(j *pkg/job.Job, k pkg/job.StepKey, n pkg/jobproxy/proxyrecord.RecordCounts) error
+func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.LogRef) error
 func pkg/job.CursorAfter(f *pkg/job.Freeze) pkg/job.FreezeCursor
 func pkg/job.DefaultPhases(k pkg/job.ExecutorKind, op pkg/job.Operation) ([]pkg/job.PhaseKind, error)
 func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []string
+func pkg/job.EndProxyLogs(j *pkg/job.Job, phase int, now time.Time) *pkg/audit.Entry
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
@@ -4959,6 +5015,7 @@ func pkg/job.NewReconciler(cfg pkg/job.ReconcilerConfig) (*pkg/job.Reconciler, e
 func pkg/job.NewRecorder(cfg pkg/job.RecorderConfig) (*pkg/job.DurableRecorder, error)
 func pkg/job.NewService(cfg pkg/job.ServiceConfig) (pkg/job.Starter, error)
 func pkg/job.Next(from pkg/job.State, ev pkg/job.Event) (pkg/job.State, error)
+func pkg/job.OpenProxyLogRecord(j *pkg/job.Job, pc *pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen, now time.Time) (bool, error)
 func pkg/job.ParseArtifactKey(id pkg/job.ID, rel string) (pkg/job.ArtifactKey, error)
 func pkg/job.ParseCleanupMode(s string) (pkg/job.CleanupMode, error)
 func pkg/job.ParseSourceKind(s string) (pkg/job.SourceKind, error)
@@ -5011,6 +5068,7 @@ func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.Record
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
 func pkg/job/jobtest.SeedArtifacts(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.ArtifactSeed
+func pkg/job/jobtest.SeededProxyLog(version pkg/job.LogRef) pkg/job.ProxyLog
 func pkg/jobproxy.CanonicalPath(p string) (#rv1 string, #rv2 bool)
 func pkg/jobproxy.Join(sets ...pkg/jobproxy.RuleSet) (pkg/jobproxy.RuleSet, error)
 func pkg/jobproxy.Match(r pkg/jobproxy.Rendered, req pkg/jobproxy.Request) pkg/jobproxy.Decision
@@ -5018,6 +5076,8 @@ func pkg/jobproxy.Parse(doc []byte, allowed ...net/netip.Prefix) (pkg/jobproxy.R
 func pkg/jobproxy.Render(set pkg/jobproxy.RuleSet, vars pkg/jobproxy.Vars) (pkg/jobproxy.Rendered, error)
 func pkg/jobproxy/jobproxytest.CaseNames() []string
 func pkg/jobproxy/jobproxytest.RunRuleStore(t *testing.T, newHarness pkg/jobproxy/jobproxytest.Factory)
+func pkg/jobproxy/proxyrecord.NewRecordBatch(records []pkg/jobproxy/proxyrecord.Record) (pkg/jobproxy/proxyrecord.RecordBatch, error)
+func pkg/jobproxy/proxyrecord.ParseRecordLines(data []byte) (#rv1 []pkg/jobproxy/proxyrecord.Record, #rv2 error)
 func pkg/jobproxy/rulestore.CheckJoin(scope pkg/jobproxy/rulestore.Scope, doc []byte, others []pkg/jobproxy/rulestore.Stored) error
 func pkg/jobproxy/rulestore.DocumentDigest(doc []byte) string
 func pkg/jobproxy/rulestore.ValidScope(s pkg/jobproxy/rulestore.Scope) error
@@ -5071,6 +5131,7 @@ func pkg/launcher/proxy.NewWithUpstream(cfg pkg/launcher/proxy.Config, up pkg/la
 func pkg/launcher/proxy.ParseConnectTarget(s string) (string, int, error)
 func pkg/launcher/run.CheckCommand(args []string) (pkg/launcher/run.checkedCommand, error)
 func pkg/launcher/run.CheckStepArgs(args []string) error
+func pkg/launcher/run.NewLogMask() *pkg/launcher/run.LogMask
 func pkg/launcher/run.NewStepState(root *os.Root) *pkg/launcher/run.StepStore
 func pkg/launcher/run.ReadCapabilities() (pkg/runner.CapabilitySets, error)
 func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg/launcher.ExitCode
@@ -5378,6 +5439,7 @@ func pkg/profile.NewSession(p pkg/profile.SessionParams) (pkg/profile.Session, e
 func pkg/profile.NewSessionID() string
 func pkg/profile.NormalizeIssuer(raw string) string
 func pkg/profile.ObjectOf(ns pkg/namespace.Name, id pkg/profile.ID) (pkg/identity.Object, error)
+func pkg/profile.OpenAccessCount(entries []pkg/profile.Entry) int
 func pkg/profile.ParseDocument(text []byte) (*pkg/profile.Document, error)
 func pkg/profile.ParseID(s string) (pkg/profile.ID, error)
 func pkg/profile.ParseKeyID(s string) (pkg/profile.KeyID, error)
@@ -5665,6 +5727,7 @@ func pkg/stack.ParseUpdateKind(s string) (pkg/stack.UpdateKind, error)
 func pkg/stack.PlainValue(plaintext []byte) any
 func pkg/stack.ReadStateOutputs(ctx context.Context, deployment []byte) (pkg/stack.StateOutputs, error)
 func pkg/stack.ReadStateResource(ctx context.Context, deployment []byte, urn string) (pkg/stack.StateDetail, error)
+func pkg/stack.RemainingResources(deployment []byte) (int64, error)
 func pkg/stack.ReplayBoundMessage(err error) (string, bool)
 func pkg/stack.RunningUpdateConflict(id string) error
 func pkg/stack.SecretCiphertextOf(ctx context.Context, deployment []byte, path string) ([]byte, []string, error)
@@ -5806,6 +5869,7 @@ func pkg/tempadmin.ValidateReason(reason string) error
 func pkg/tempadmin.WithSignInScope(ctx context.Context) context.Context
 func pkg/tempadmin/tempadmintest.Run(t *testing.T, newStore pkg/tempadmin/tempadmintest.Factory)
 func pkg/tlspolicy.New(allowAll bool, destinations []string) (pkg/tlspolicy.Policy, error)
+func pkg/tlspolicy.RefusalText(err error) (string, bool)
 func pkg/tlspolicy.WrapHandshake(err error, dest string, setting string) error
 func pkg/trigger.CheckClaim(c pkg/trigger.Claim, t pkg/trigger.Trigger, next time.Time, now time.Time) (time.Time, error)
 func pkg/trigger.CheckCycle(existing []pkg/trigger.Trigger, t pkg/trigger.Trigger) error
@@ -5828,6 +5892,7 @@ func pkg/trigger/triggertest.ActorOf(subject string) pkg/job.Actor
 func pkg/trigger/triggertest.NewDoubles() *pkg/trigger/triggertest.Doubles
 func pkg/trigger/triggertest.NewRecorder() *pkg/trigger/triggertest.Recorder
 func pkg/trigger/triggertest.Run(t *testing.T, newHarness pkg/trigger/triggertest.Factory)
+func pkg/trigger/triggertest.RunDeliveryClaims(t *testing.T, claim func(pkg/trigger.ID, pkg/namespace.ID, pkg/trigger.DeliveryClaimRow, string, int64) (pkg/trigger.ClaimedDelivery, error))
 func pkg/trigger/triggertest.SaverIDOf(subject string) string
 func pkg/trustrule.Algorithms() []string
 func pkg/trustrule.BundleRef(id pkg/trustrule.BundleID) string
@@ -6574,7 +6639,7 @@ type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLim
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
-type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
+type pkg/gate.UnitInfo struct{Current pkg/identity.Object; Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
@@ -6764,8 +6829,8 @@ type pkg/job.BreakGlass struct{Reason string; Freeze string}
 type pkg/job.BusyError struct{Holder pkg/job.ID; Unit pkg/identity.Object}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
 type pkg/job.Change struct{Job pkg/job.ID; Version int64; Event pkg/job.Event; Wait pkg/job.WaitReason; Reason string; Dispatch *pkg/durable.StartRequest; PlanNotBefore time.Time; Executor string; Claim *pkg/durable.Claim; Delivery *pkg/job.DeliveryResult; MergedAt time.Time; Approval *pkg/job.Approval; End *pkg/job.OperationEnd}
-type pkg/job.CheckedRecorder interface{AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error; EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error; pkg/job.Recorder}
-type pkg/job.ChunkConfirm struct{Step string; Version string; Seq int; Stored pkg/blob.Digest; BlobKey string; AttemptStartedAt time.Time}
+type pkg/job.CheckedRecorder interface{AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error; EndStepChecked(ctx context.Context, c pkg/job.PhaseClaim, rec pkg/job.StepRecord, want pkg/job.LogExpectation) error; pkg/job.Recorder; pkg/job.ProxyRecorder}
+type pkg/job.ChunkConfirm struct{Step string; Version string; Seq int; Stored pkg/blob.Digest; BlobKey string; AttemptStartedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts}
 type pkg/job.ChunkError struct{Rule pkg/job.ChunkRule; Next int}
 type pkg/job.ChunkPlan struct{Version string; CreateLog bool; Insert bool; Duplicate bool}
 type pkg/job.ChunkReserve struct{Seq int; SHA256 string; Size int64; Caps *pkg/job.LogCaps}
@@ -6842,7 +6907,7 @@ type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string
@@ -6856,11 +6921,15 @@ type pkg/job.PlanRef struct{ID string; ItemKey pkg/secret.ItemKeyID; StateVersio
 type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
+type pkg/job.ProxyAppend struct{Session string; Seq int; Batch pkg/jobproxy/proxyrecord.RecordBatch; MaxChunks int; MaxBytes int64}
+type pkg/job.ProxyLog struct{Token int64; Owner string; Session string; RulesDigest string; OpenedAt time.Time; EndedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts; Log *pkg/job.LogRef}
+type pkg/job.ProxyLogOpen struct{Session string; RulesDigest string}
+type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error; OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error}
 type pkg/job.Purpose string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
 type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Batch int; Now func() time.Time; Log *log/slog.Logger}
-type pkg/job.RecordStore interface{BeginCommit(ctx context.Context, pc pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
+type pkg/job.RecordStore interface{BeginCommit(ctx context.Context, pc pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); OpenProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error; Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
 type pkg/job.Recorder interface{AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error; BeginCommit(ctx context.Context, c pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, c pkg/job.PhaseClaim, name string) error; Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error; EndStep(ctx context.Context, c pkg/job.PhaseClaim, r pkg/job.StepRecord) error; PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)}
 type pkg/job.RecorderConfig struct{Store pkg/job.RecordStore; Jobs pkg/job.Store; Blobs *pkg/job.ArtifactBlobs; Sealer pkg/secret.ItemSealer; Namespaces pkg/job.NamespaceReader; Retention pkg/history.RetentionSettings; ApplyGate pkg/job.ApplyClaimGate; DenialAudit pkg/job.DenialAuditor; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RedactRequest struct{Version string; Substitutions []pkg/job.Substitution; Reason string}
@@ -6909,10 +6978,10 @@ type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Stor
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/job/jobtest.NoGates struct{}
 type pkg/job/jobtest.RecorderFactory func(t *testing.T) pkg/job/jobtest.RecorderHarness
-type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/secret.ItemKeyIndex; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
+type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Proxy pkg/job.ProxyRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/secret.ItemKeyIndex; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
 type pkg/job/jobtest.RecorderParts struct{Harness pkg/job/jobtest.Harness; Records pkg/job.RecordStore; ItemKeys pkg/secret.ItemKeyIndex; Blobs pkg/blob.Store; Wrapper pkg/secret.Wrapper}
 type pkg/job/jobtest.RedactionStoreFactory func(t *testing.T) pkg/job/jobtest.RedactionStoreFixture
-type pkg/job/jobtest.RedactionStoreFixture interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); Job(t *testing.T, id pkg/job.ID) pkg/job.Job; PlanRecord(t *testing.T, ns pkg/namespace.Name, id string) pkg/job.PlanRef; SeedJob(t *testing.T, ns pkg/namespace.Name, id pkg/job.ID, versions []pkg/job.LogRef); SeedPlan(t *testing.T, ns pkg/namespace.Name, id pkg/job.ID, state pkg/job.State, plan pkg/job.PlanRef); pkg/job.RedactionStore; pkg/namespace.Store; pkg/secret.ItemKeyIndex}
+type pkg/job/jobtest.RedactionStoreFixture interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); Job(t *testing.T, id pkg/job.ID) pkg/job.Job; PlanRecord(t *testing.T, ns pkg/namespace.Name, id string) pkg/job.PlanRef; pkg/job.RedactionStore; pkg/namespace.Store; pkg/secret.ItemKeyIndex; pkg/job/jobtest.redactionStoreSeeder}
 type pkg/job/jobtest.StateWriter func(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, final bool) (string, error)
 type pkg/job/jobtest.UnitReadFailure struct{Harness pkg/job/jobtest.Harness; Denials pkg/job.DenialAuditor; FailUnitRead func(t *testing.T) string; IsDriverError func(err error) bool}
 type pkg/jobproxy.Decision struct{Allowed bool; RuleID string; Reason pkg/jobproxy.Reason}
@@ -6928,6 +6997,13 @@ type pkg/jobproxy.Value struct{Text string; Secret bool}
 type pkg/jobproxy.Vars struct{Tool string; Namespace string; Name string; Labels map[string]string; Operation pkg/jobproxy.Operation; Inputs map[string]string; Profiles map[string]map[string]pkg/jobproxy.Value}
 type pkg/jobproxy/jobproxytest.Factory func(t *testing.T) pkg/jobproxy/jobproxytest.Harness
 type pkg/jobproxy/jobproxytest.Harness struct{Store pkg/jobproxy/rulestore.RuleStore; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, ns string) []pkg/audit.Entry}
+type pkg/jobproxy/proxyrecord.Mode string
+type pkg/jobproxy/proxyrecord.Operation string
+type pkg/jobproxy/proxyrecord.Record struct{ID int64 "json:\"id\""; Part pkg/jobproxy/proxyrecord.RecordPart "json:\"part\""; Time time.Time "json:\"time\""; Operation pkg/jobproxy/proxyrecord.Operation "json:\"operation\""; Mode pkg/jobproxy/proxyrecord.Mode "json:\"mode\""; Method string "json:\"method\""; Host string "json:\"host\""; Path string "json:\"path\""; Rule string "json:\"rule\""; Reason pkg/jobproxy/proxyrecord.RecordReason "json:\"reason\""; Status int "json:\"status\""; Bytes int64 "json:\"bytes\""}
+type pkg/jobproxy/proxyrecord.RecordBatch struct{}
+type pkg/jobproxy/proxyrecord.RecordCounts struct{Allowed int64; Refused int64}
+type pkg/jobproxy/proxyrecord.RecordPart string
+type pkg/jobproxy/proxyrecord.RecordReason string
 type pkg/jobproxy/rulestore.Change struct{Scope pkg/jobproxy/rulestore.Scope; Document []byte; Expected int64}
 type pkg/jobproxy/rulestore.Handle struct{pkg/jobproxy/rulestore.RuleStore}
 type pkg/jobproxy/rulestore.RuleStore interface{Delete(ctx context.Context, scope pkg/jobproxy/rulestore.Scope, expected int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, scope pkg/jobproxy/rulestore.Scope) (pkg/jobproxy/rulestore.Stored, error); ListUnits(ctx context.Context, ns pkg/namespace.Name) ([]pkg/jobproxy/rulestore.Stored, error); Put(ctx context.Context, c pkg/jobproxy/rulestore.Change, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/jobproxy/rulestore.Stored, error)}
@@ -6996,15 +7072,17 @@ type pkg/launcher/proxy.Records interface{Write(rec pkg/launcher/proxy.Record) e
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
-type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}
+type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; LogMask *pkg/launcher/run.LogMask; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}
+type pkg/launcher/run.LogMask struct{}
 type pkg/launcher/run.StepAudit interface{RecordStepRefusal(ctx context.Context, claim string, step string, reason string) error; RecordSweepFailure(ctx context.Context, claim string, step string, reason string) error; RecordSweepKill(ctx context.Context, claim string, step string, kill pkg/launcher/run.SweepKill) error}
 type pkg/launcher/run.StepState struct{Name string "json:\"name\""; State string "json:\"state\""; ExitCode int "json:\"exitCode\""; Reason string "json:\"reason,omitempty\""; StartedAt string "json:\"startedAt,omitempty\""; FinishedAt string "json:\"finishedAt,omitempty\""; NextLogSeq int "json:\"nextLogSeq\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256,omitempty\""; LogNotStore bool "json:\"logNotStored,omitempty\""; Pid int "json:\"pid,omitempty\""; PidStart string "json:\"pidStart,omitempty\""; BootID string "json:\"bootID,omitempty\""; Sid int "json:\"sid,omitempty\""; Reported bool "json:\"reported,omitempty\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode,omitempty\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""}
 type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
-type pkg/launcher/session.Error struct{Status int; Body pkg/runner/protocol.Error; RetryAfter time.Duration}
+type pkg/launcher/session.Error struct{Status int; Code string; RetryAfter time.Duration}
 type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
+type pkg/launcher/session.SafeError interface{SafeText() string; error}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
 type pkg/launcher/session.StreamRequest struct{Request pkg/launcher/session.Request; Body io.Reader; Size int64; Sink io.Writer; SinkMax int64}
 type pkg/launcher/session.StreamTransport interface{Stream(ctx context.Context, req *pkg/launcher/session.StreamRequest) (*pkg/launcher/session.Response, error); pkg/launcher/session.Transport}
@@ -7395,7 +7473,7 @@ type pkg/profile.DeletedPage struct{Next *pkg/profile.DeletedCursor; Profiles []
 type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
-type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
+type pkg/profile.Entry struct{Path string; ID string; Access string; AllowUntrustedPreviews bool; AllowReviewUnitApplies bool; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
 type pkg/profile.Evaluation struct{Value any; Kind string}
 type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error); Reads(source string) ([][]string, error)}
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
@@ -7446,7 +7524,7 @@ type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/n
 type pkg/profile.RotationKind string
 type pkg/profile.RotationOptions struct{Kind pkg/profile.RotationKind; Promote bool}
 type pkg/profile.RotationPlan struct{Moves []pkg/profile.KeyMove; NewActive bool; NewNext bool}
-type pkg/profile.RoutingError struct{Changes []string}
+type pkg/profile.RoutingError struct{Changes []string; MissingIDs []string}
 type pkg/profile.Sealer interface{Decrypt(ctx context.Context, scope pkg/secret.Scope, ciphertexts [][]byte) ([][]byte, error); Encrypt(ctx context.Context, scope pkg/secret.Scope, plaintexts [][]byte) ([][]byte, error)}
 type pkg/profile.Secret struct{Path string; Plain string; Sealed []byte}
 type pkg/profile.Service struct{}
@@ -7465,7 +7543,7 @@ type pkg/profile.TagName string
 type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.TagMove, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Tags(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Tag, error)}
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
-type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
+type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Blocks []pkg/profile.Entry; Secrets map[string]string}
 type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
@@ -7625,7 +7703,7 @@ type pkg/runner.SweepScopeReader interface{Fence(ctx context.Context, name pkg/n
 type pkg/runner.SweepStateStore interface{MarkClaimed(ctx context.Context, sweep string, c pkg/durable.Claim, fence pkg/namespace.Fence) error; MarkReleased(ctx context.Context, sweep string, c pkg/durable.Claim, fence pkg/namespace.Fence) error}
 type pkg/runner.Work struct{Operation string; Token int64; ExpiresAt time.Time; Lease time.Duration; Job pkg/job.ID; Phase int; Sweep string; Image string; ServiceAccount string; UntrustedPreview bool; Deadline time.Duration; Grace time.Duration}
 type pkg/runner/client.Answer struct{Status int; RetryAfter time.Duration; Body io.ReadCloser}
-type pkg/runner/client.Config struct{Server string; Transport pkg/runner/client.Transport; RunnerID string; Key crypto/ed25519.PrivateKey; NextKey crypto/ed25519.PrivateKey; Keys pkg/runner/client.KeyStore; Release string; Lease time.Duration; Wait time.Duration; Ticker func(d time.Duration) (<-chan time.Time, func()); Now func() time.Time; Random func(n int64) int64; Logger *log/slog.Logger}
+type pkg/runner/client.Config struct{Server string; Transport pkg/runner/client.Transport; RunnerID string; Key crypto/ed25519.PrivateKey; NextKey crypto/ed25519.PrivateKey; Keys pkg/runner/client.KeyStore; Release string; Lease time.Duration; Concurrency int; Wait time.Duration; BeforePoll func(ctx context.Context) error; Ticker func(d time.Duration) (<-chan time.Time, func()); Now func() time.Time; Random func(n int64) int64; Logger *log/slog.Logger}
 type pkg/runner/client.Error struct{Status int; Code string; Message string; RetryAfter time.Duration}
 type pkg/runner/client.Handler func(ctx context.Context, work pkg/runner/protocol.Work) error
 type pkg/runner/client.KeyStore interface{Promote(ctx context.Context, key crypto/ed25519.PrivateKey) error; SaveNext(ctx context.Context, next crypto/ed25519.PrivateKey) error}
@@ -8133,7 +8211,9 @@ type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
 type pkg/trigger.Binding struct{}
 type pkg/trigger.Claim struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Slot time.Time}
+type pkg/trigger.ClaimedDelivery struct{}
 type pkg/trigger.CycleError struct{Path []pkg/graph.Unit; Names map[pkg/graph.Unit]string; Readable map[pkg/graph.Unit]bool}
+type pkg/trigger.DeliveryClaimRow struct{NamespaceID pkg/namespace.ID; TriggerID pkg/trigger.ID; VersionID string; SourceUnitID string; TargetUnitID string; RunAsID string; Outcome string; PublishedAtMS int64; NextAttemptMS int64; AttemptCount int64; ClaimID string}
 type pkg/trigger.DeniedError struct{Action pkg/identity.Action; Object pkg/identity.Object; Cause error}
 type pkg/trigger.Dispatcher interface{Manual(ctx context.Context, actor pkg/job.Actor, req pkg/trigger.ManualRequest) (pkg/job.ID, error); Scheduled(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, slot time.Time) (pkg/job.ID, error); Upstream(ctx context.Context, applied pkg/trigger.Applied) ([]pkg/trigger.Outcome, error)}
 type pkg/trigger.DispatcherConfig struct{Follows pkg/trigger.runAsRecords; Store pkg/trigger.Store; Starter pkg/trigger.Starter; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Audit pkg/trigger.AuditAppender; Fences pkg/trigger.Fences; Versions pkg/trigger.Versions; Now func() time.Time}
@@ -8652,6 +8732,7 @@ var pkg/job.ErrCanceled error
 var pkg/job.ErrCheckUnavailable error
 var pkg/job.ErrClaimLost error
 var pkg/job.ErrConflict error
+var pkg/job.ErrCreateNotFinished error
 var pkg/job.ErrDamaged error
 var pkg/job.ErrDelivered error
 var pkg/job.ErrFinished error
@@ -8676,6 +8757,7 @@ var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
+var pkg/job.ErrStateNotCountable error
 var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error
 var pkg/job.ErrUnitBusy error
@@ -8686,6 +8768,7 @@ var pkg/job.ErrUnsupported error
 var pkg/jobproxy.ErrCredential error
 var pkg/jobproxy.ErrInvalid error
 var pkg/jobproxy.ErrRender error
+var pkg/jobproxy/proxyrecord.ErrRecord error
 var pkg/jobproxy/rulestore.ErrConflict error
 var pkg/jobproxy/rulestore.ErrNotFound error
 var pkg/jobproxy/rulestore.ErrScopeConflict error
@@ -8737,6 +8820,7 @@ var pkg/launcher/proxy.ErrServe error
 var pkg/launcher/run.ErrHandoffSandbox error
 var pkg/launcher/run.ErrHelperSocket error
 var pkg/launcher/run.ErrPlanFile error
+var pkg/launcher/run.ErrShortToken error
 var pkg/launcher/run.ErrStepChild error
 var pkg/launcher/run.ErrStepCredential error
 var pkg/launcher/run.ErrStepDirRemove error
@@ -8939,6 +9023,7 @@ var pkg/profile.ErrConflict error
 var pkg/profile.ErrDeletionProtected error
 var pkg/profile.ErrFileVariable error
 var pkg/profile.ErrFinal error
+var pkg/profile.ErrFlagChange error
 var pkg/profile.ErrFreshRequired error
 var pkg/profile.ErrImportCycle error
 var pkg/profile.ErrInUse error
@@ -9129,6 +9214,7 @@ var pkg/stack.ErrCheckpointNoKey error
 var pkg/stack.ErrCheckpointUnavailable error
 var pkg/stack.ErrConcurrentModification error
 var pkg/stack.ErrDeleteOverride error
+var pkg/stack.ErrDeploymentNotReadable error
 var pkg/stack.ErrHasResources error
 var pkg/stack.ErrInvalidCLIVersion error
 var pkg/stack.ErrInvalidDelta error
@@ -9155,6 +9241,7 @@ var pkg/stack.ErrNotAnOutput error
 var pkg/stack.ErrNotFound error
 var pkg/stack.ErrNotJournaled error
 var pkg/stack.ErrOtherSecretsProvider error
+var pkg/stack.ErrPendingCreate error
 var pkg/stack.ErrPlacementUnsupported error
 var pkg/stack.ErrReadDeadline error
 var pkg/stack.ErrResourceNotFound error
@@ -9181,6 +9268,8 @@ var pkg/tempadmin.ErrSweepIncomplete error
 var pkg/tlspolicy.ErrBadKey error
 var pkg/tlspolicy.ErrVersionRefused error
 var pkg/trigger.ErrCycle error
+var pkg/trigger.ErrDeliveryExpired error
+var pkg/trigger.ErrDeliveryLost error
 var pkg/trigger.ErrDisabled error
 var pkg/trigger.ErrInvalid error
 var pkg/trigger.ErrNotDue error

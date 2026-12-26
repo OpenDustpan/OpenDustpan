@@ -348,6 +348,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	return &phaseRun{
 		clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
 		cfg:             cfg,
+		mask:            nil,
 		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 		stepRoot:        "",
 		stepDirPath:     "",

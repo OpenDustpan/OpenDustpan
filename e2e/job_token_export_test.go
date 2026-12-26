@@ -41,9 +41,9 @@ func TestJobTokenStackExport(t *testing.T) {
 	}
 }
 
-// jobTokenStackExport starts a job on a Pulumi stack, gets the job token of
-// its first step and calls the export route on two stacks.
-func jobTokenStackExport(t *testing.T, env *e2e.Env) {
+// openStackSession makes two stacks, starts a job on the first one and opens the
+// session of its phase.
+func openStackSession(t *testing.T, env *e2e.Env) *launched {
 	t.Helper()
 
 	ctx := t.Context()
@@ -77,6 +77,16 @@ func jobTokenStackExport(t *testing.T, env *e2e.Env) {
 	launcher := env.OpenSession(ctx, t, handoff)
 	env.LogJobStepsOnFailure(t, e2e.Namespace, jobID, handoff)
 
+	return &launched{env: env, job: jobID, handoff: handoff, launcher: launcher}
+}
+
+// jobTokenStackExport starts a job on a Pulumi stack, gets the job token of
+// its first step and calls the export route on two stacks.
+func jobTokenStackExport(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	ctx := t.Context()
+	launcher := openStackSession(t, env).launcher
 	issued := launcher.JobToken(ctx, t, launcher.Assignment.Steps[0].Name)
 	prefix := "/api/stacks/" + e2e.Namespace + "/" + exportProject + "/"
 

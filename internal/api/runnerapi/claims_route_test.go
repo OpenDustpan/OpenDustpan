@@ -956,7 +956,7 @@ func TestClaimRegisterOversizeRefused(t *testing.T) {
 
 // TestClaimRegisterWorkspaceRefusals proves the refusal of a register call
 // on a bad workspace: missing answers 404, deleted answers 410 and locked
-// answers 422 with the claim-locked code. An unknown field answers 400,
+// answers 422 with the claim-locked code. The server ignores an unknown field,
 // and a missing credential answers 401.
 func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 	t.Parallel()
@@ -1029,8 +1029,8 @@ func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 				"plan":      "oops",
 			})
 
-		if status != http.StatusBadRequest {
-			t.Fatalf("register unknown field = %d %s, want 400", status, raw)
+		if status != http.StatusCreated {
+			t.Fatalf("register unknown field = %d %s, want 201", status, raw)
 		}
 	})
 

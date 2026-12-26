@@ -79,19 +79,20 @@ func scriptLoop(t *testing.T, next ed25519.PrivateKey, keys KeyStore, statuses .
 	tr := &scriptTransport{statuses: statuses, calls: nil}
 
 	l, err := New(Config{
-		Server:    "https://dustpan.example",
-		Transport: tr,
-		RunnerID:  "rn-1",
-		Key:       testKey(t),
-		NextKey:   next,
-		Keys:      keys,
-		Release:   "0.0.1",
-		Lease:     runner.DefaultLease,
-		Wait:      time.Second,
-		Ticker:    nil,
-		Now:       func() time.Time { return time.Unix(1_800_000_000, 0) },
-		Random:    nil,
-		Logger:    slog.New(slog.DiscardHandler),
+		Server:      "https://dustpan.example",
+		Transport:   tr,
+		RunnerID:    "rn-1",
+		Key:         testKey(t),
+		NextKey:     next,
+		Keys:        keys,
+		Release:     "0.0.1",
+		Lease:       runner.DefaultLease,
+		Concurrency: 0,
+		Wait:        time.Second,
+		BeforePoll:  nil, Ticker: nil,
+		Now:    func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Random: nil,
+		Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

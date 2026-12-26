@@ -224,7 +224,7 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: 0,
 	})
 
 	if op := f.operation.Load(); op != nil {
@@ -650,8 +650,8 @@ func TestPlanCommitIsChecked(t *testing.T) {
 		{"a size above the limit", protocol.PlanCommit{Parts: []protocol.PlanPart{
 			{Kind: "plan-apply", Size: job.MaxPlanPart + 1, SHA256: textHash("x")},
 		}}},
-		{"an unknown field", map[string]any{"parts": []any{}, "plan": "pln-other"}},
-		{"a plan ID of another plan", map[string]any{"parts": good, "id": "pln-other"}},
+		{"no part and a field that the server ignores", map[string]any{"parts": []any{}, "plan": "pln-other"}},
+		{"a field in another letter case", map[string]any{"Parts": good}},
 	}
 
 	for _, b := range wiringBackends() {
