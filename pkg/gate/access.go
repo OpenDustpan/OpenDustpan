@@ -460,14 +460,23 @@ func memoKey(unit identity.Object) string {
 }
 
 // answersFor reports whether current, the current reference that a source gave,
-// can be the unit that the caller named: the same namespace and tool, and the same
-// stable ID when the caller has one. The name can differ.
+// is the unit that the caller named: the same namespace and tool, and the same
+// stable ID. The name can then differ, because the unit can have a new name. A
+// caller with no stable ID named the unit by its name, so the name must be the
+// same. A current reference with no stable ID is no unit.
 //
 // Defense in depth: the source finds the unit by the same values. This check stays
 // so that a source that gives no reference or another unit refuses the call.
 func answersFor(current, unit identity.Object) bool {
-	return current.Namespace() == unit.Namespace() && current.Tool() == unit.Tool() &&
-		(unit.UnitID() == "" || current.UnitID() == unit.UnitID())
+	if current.UnitID() == "" || current.Namespace() != unit.Namespace() || current.Tool() != unit.Tool() {
+		return false
+	}
+
+	if unit.UnitID() == "" {
+		return current.UnitName() == unit.UnitName()
+	}
+
+	return current.UnitID() == unit.UnitID()
 }
 
 // currentUnit returns unit with its current name. An access limit can name a unit,
