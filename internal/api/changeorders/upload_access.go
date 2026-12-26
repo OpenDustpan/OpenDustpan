@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/changeordersvc"
@@ -20,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -61,8 +63,9 @@ type UploadTarget struct {
 	Unit      identity.Object
 }
 
-// Check writes only refusals. The caller must stop when Check returns false.
-func (a UploadAccess) Check(w http.ResponseWriter, r *http.Request) (UploadTarget, bool) {
+// Check verifies access before it validates the required key. It neither
+// reserves the key nor reads the body. The caller must stop on false.
+func (a UploadAccess) Check(w http.ResponseWriter, r *http.Request) (UploadTarget, idempotency.Key, bool) {
 	var empty UploadTarget
 	ctx := r.Context()
 	wr := problem.Writer{Logger: a.Logger, KeepDenied: nil, Classify: classify}
@@ -71,7 +74,7 @@ func (a UploadAccess) Check(w http.ResponseWriter, r *http.Request) (UploadTarge
 	if len(apidesc.HeaderValues(r, "Authorization")) != 1 ||
 		!strings.HasPrefix(apidesc.Header(r, "Authorization"), "Bearer ") {
 		wr.Write(ctx, w, identity.ErrUnauthenticated)
-		return empty, false
+		return empty, "", false
 	}
 	p, _, err := guard.Authenticate(r)
 	if err != nil {
@@ -80,22 +83,40 @@ func (a UploadAccess) Check(w http.ResponseWriter, r *http.Request) (UploadTarge
 		} else {
 			wr.WriteProblem(ctx, w, a.failure(ctx, "upload.authenticate", err))
 		}
-		return empty, false
+		return empty, "", false
 	}
 	if p.Subject == "" {
 		wr.Write(ctx, w, identity.ErrUnauthenticated)
-		return empty, false
+		return empty, "", false
 	}
 	var target UploadTarget
 	refusal := a.checkTarget(ctx, p, r, &target)
 	if refusal.Status == 0 {
-		return target, true
+		var key idempotency.Key
+		key, refusal = uploadKey(r)
+		if refusal.Status == 0 {
+			return target, key, true
+		}
 	}
 	if err := a.recordRefusal(r, p, target, refusal); err != nil {
 		refusal = a.failure(ctx, "upload.audit", err)
 	}
 	wr.WriteProblem(ctx, w, refusal)
-	return empty, false
+	return empty, "", false
+}
+
+func uploadKey(r *http.Request) (idempotency.Key, problem.Problem) {
+	values := apidesc.HeaderValues(r, idempotent.Header)
+	if len(values) == 0 {
+		return "", problem.New(http.StatusBadRequest, idempotent.CodeRequired, "Send Idempotency-Key.")
+	}
+	if len(values) == 1 {
+		if key, err := idempotency.ParseKey(values[0]); err == nil {
+			var allowed problem.Problem
+			return key, allowed
+		}
+	}
+	return "", problem.New(http.StatusBadRequest, idempotent.CodeInvalidKey, "Send one valid Idempotency-Key.")
 }
 
 func (a UploadAccess) checkTarget(
