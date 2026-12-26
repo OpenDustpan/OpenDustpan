@@ -26,6 +26,10 @@ identity OpenDustpan checked. The next list says how:
 - The Pulumi `decrypt` and `batch-decrypt` routes write one entry each with
   the action `unit:decrypt`, the count of values in `valueCount` and an empty
   `version` and value path.
+- The Pulumi `encrypt` and `batch-encrypt` routes answer no secret value, so a
+  request that the server allows writes no entry. A request that the server
+  refuses for a missing permission writes an entry of the kind `change` with the
+  action `unit:encrypt`.
 - The OpenTofu state download writes one entry with the action
   `unit:read-secrets`, the state version in `version` and an empty value
   path. The TFE-compatible API (`GET /api/v2/state-versions/{id}/download`)
