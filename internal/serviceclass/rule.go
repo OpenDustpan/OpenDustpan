@@ -331,9 +331,9 @@ func ClassifySignIn(rules []Rule, p Principal, try Attempt) (Decision, error) {
 		return d, err
 	}
 
-	for _, r := range rules {
-		if r.f.Glob.Matches(try.Username) {
-			d.passed = r.f.ID
+	for i := range rules {
+		if rules[i].f.Glob.Matches(try.Username) {
+			d.passed = rules[i].f.ID
 
 			break
 		}
