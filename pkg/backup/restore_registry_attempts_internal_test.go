@@ -164,6 +164,36 @@ func TestRegistryRestoreStopKeepsFiles(t *testing.T) {
 	}
 }
 
+// TestRegistryRestoreDoneStepKeepsFiles finds during the last attempt that the
+// step is done. The restore goes on, so the complete file stays, and the log does
+// not name a failed restore.
+func TestRegistryRestoreDoneStepKeepsFiles(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	u, manifest, keys := registryRollbackSetup(t)
+	u.svc.logger = slog.New(slog.NewTextHandler(&log, nil))
+
+	checks := 0
+	u.live.onFence = func() {
+		// Only the second check fails, so that a wrong delete could go on.
+		u.live.fenceErr = nil
+		if checks++; checks == 2 {
+			u.live.fenceErr = durable.ErrStepDone
+		}
+	}
+
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(durable.DefaultMaxAttempts), keyInput(), manifest)
+	if !errors.Is(err, durable.ErrStepDone) || string(u.blobs.objects[keys.first]) != "first" {
+		t.Fatalf("done step = %v with the files %v, want the complete file kept", err, u.blobs.objects)
+	}
+
+	if log.Len() != 0 {
+		t.Fatalf("log = %q, want no line", log.String())
+	}
+}
+
 // swallowBlobs is a live store that breaks its contract: it stores what it read
 // before an error and reports success.
 type swallowBlobs struct {

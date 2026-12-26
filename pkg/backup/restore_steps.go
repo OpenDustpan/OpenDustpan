@@ -203,12 +203,12 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 
 // restoreEnds reports whether err, the error of a step of op, ends the restore
 // failed: no retry can fix it, or this is the last attempt. A stop of the claim
-// or of the context and a deferred error do not end it. The guard of the steps
-// and a step that cleans up at the end of the restore both ask it, so that they
-// agree.
+// or of the context, a step that is done and a deferred error do not end it. The
+// guard of the steps and a step that cleans up at the end of the restore both
+// ask it, so that they agree.
 func restoreEnds(ctx context.Context, op durable.Operation, err error) bool {
 	if ctx.Err() != nil || errors.Is(err, durable.ErrClaimLost) || errors.Is(err, durable.ErrCanceled) ||
-		deferredRestoreError(err) {
+		errors.Is(err, durable.ErrStepDone) || deferredRestoreError(err) {
 		return false
 	}
 
