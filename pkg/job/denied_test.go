@@ -39,6 +39,13 @@ func TestStartDenialNamesTheRefusedAction(t *testing.T) {
 			func(req *job.StartRequest) { req.Location = repo }, nil, false, false,
 		},
 		{
+			"the action of a connection", job.ActionNamespaceUseGitHostConnection,
+			func(req *job.StartRequest) {
+				req.Location = repo
+				req.Location.Connection = "gitconn-1"
+			}, nil, true, false,
+		},
+		{
 			"the action of a break-glass in a freeze", job.ActionNamespaceBreakFreeze,
 			breakGlass,
 			[]job.Freeze{activeFreeze()},

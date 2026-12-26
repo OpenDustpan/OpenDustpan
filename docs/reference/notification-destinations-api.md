@@ -200,8 +200,90 @@ the workspace or the stack (`unit:read`), or the collection
 collection answers of the same API (`id`).
 | `state` | `active` or `suspended`. A suspended subscription sends nothing. |
 | `reason` | Why the subscription sends nothing. Absent for an active subscription. |
-| `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
+| `createdBy` | The subject of the last create or change. The server checks the access of this subject when a notification arrives and before each attempt. |
 | `version` | Starts at 1 and grows by 1 with each change |
+
+The server suspends a subscription, and `reason` says why, in these cases:
+
+- Its creator lost `namespace:read` or `namespace:manage-notifications` on the
+  namespace. The server sees this when the next notification of the namespace
+  arrives, or before an attempt of a pending delivery.
+- Its deliveries failed for 24 hours with no success.
+- Somebody changed the kind, the target or the secrets of its destination.
+- The namespace has an IP allowlist, and a delivery was pending. See
+  [IP allowlists](../guides/ip-allowlists.md).
+
+### Job notifications
+
+The server appends the notification of a job in the transaction that changes the
+state of the job. So each change of state in this table has its notification,
+and a change that the server rolls back has none.
+
+| Type | Severity | When |
+| --- | --- | --- |
+| `job.started` | `info` | A runner starts the first phase of the job. A later phase, or another runner that takes over, sends no second one. |
+| `job.awaiting-approval` | `warning` | The job waits for an approval. A job that waits again, for example after a new plan, sends a new one. |
+| `job.succeeded` | `info` | The job ended with success. |
+| `job.failed` | `warning` | The job failed. |
+| `job.canceled` | `info` | A person or the server canceled the job. |
+| `job.rejected` | `warning` | An approver rejected the job, or a person closed its review request without a merge. |
+| `job.expired` | `warning` | The job waited longer than its limit for an approval, a dispatch or the state version. |
+| `job.blocked` | `warning` | The server refused the claim of the job because it overlaps an accepted claim. |
+
+The creator of the subscription needs `namespace:read` on the namespace, and
+`unit:read` and `job:read` on the workspace or stack. The server checks them
+when it selects the subscriptions and before each attempt. If one is missing,
+the server does not send the notification and records the refusal in the audit
+log. A refusal before an attempt gives the delivery the state `skipped`, and the
+subscription stays active.
+
+`object` is the reference of the workspace or stack, and `objectId` is its
+stable ID. `subject` is the subject that caused the change, for example the
+person who canceled the job, or `@server` when the server did. The attributes
+are:
+
+| Attribute | Content |
+| --- | --- |
+| `job.id` | The ID of the job |
+| `job.operation` | The operation of the job, for example `plan` |
+| `job.state` | The state that the job entered |
+| `job.started-by` | The subject that started the job |
+| `job.purpose` | The purpose of the job. Absent when the job has none. |
+| `job.agent` | The AI agent that started the job. Absent when a person or a service did. |
+
+A notification of a job never holds the reason of its state, a log, a plan or
+the text of a tool. Read the job for the reason.
+
+The jobs API starts plans of OpenTofu workspaces only, and a plan gets no
+approval gate. So no job that a person starts through the API sends
+`job.awaiting-approval` or `job.rejected` today.
+
+A cancel of a job whose stored record is damaged sends no notification,
+because the server cannot read which workspace or stack the job is for. The
+audit log holds the cancel.
+
+### Service token warnings
+
+`service-token.expiry-warning` says that an access token of a service principal
+of the namespace expires soon. The hourly check writes one for each token,
+level and expiry time. `object` is the namespace, `objectId` is its ID and
+`subject` is `@server`. The attributes are:
+
+| Attribute | Content |
+| --- | --- |
+| `token.id` | The ID of the token |
+| `token.name` | The name of the token. Empty when the name contains the prefix of a token secret |
+| `token.expires-at` | The expiry time in RFC 3339 |
+| `level` | `soon` at 14 days or less, with the severity `warning`. `imminent` at 3 days or less, with the severity `critical` |
+| `principal.id` | The ID of the service principal |
+| `principal.subject` | The subject of the service principal. Empty when it contains the prefix of a token secret |
+
+The creator of a subscription needs `namespace:read` and
+`namespace:manage-principal-tokens` on the namespace to receive it. The check
+skips a token that is revoked, disabled or replaced by a rotation, and the
+tokens of a disabled service principal. It skips a level that the token already
+had when a person or a pipeline made it. It skips the tokens that a client gets
+by an exchange. The primary installation of the namespace sends the warning.
 
 ### Personal token warnings
 
@@ -210,6 +292,15 @@ token. No subscription receives this type, even with an empty filter.
 The server outbox records the token ID, name, expiry time and level.
 The level `soon` has severity `warning`. The level `imminent` has severity
 `critical`. Personal email delivery is unavailable.
+
+### Warning about the last site administrator
+
+The server records `site-administrator.last-expiring` in its outbox before a
+temporary administrator expires, when no other site administrator exists. It has
+the severity `critical` and belongs to the installation. The attributes are
+`principal.id` and `expires-at`. The server records one for each expiry. The
+server does not send it, because an installation has no destinations. The server
+log and the audit log hold the same warning.
 
 ### Create a subscription
 

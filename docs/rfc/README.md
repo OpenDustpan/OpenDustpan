@@ -78,7 +78,7 @@ both together.
 | [27](0027-pull-request-automation.md) | Pull request automation | draft |
 | [28](0028-stored-plans.md) | Stored plans and plan-bound approvals | accepted |
 | [29](0029-existing-ci.md) | Using an existing CI as the executor | accepted |
-| [30](0030-opentofu-remote-execution.md) | CLI-driven remote execution for OpenTofu | draft; speculative plans first (ADR 254) |
+| [30](0030-opentofu-remote-execution.md) | CLI-driven remote execution for OpenTofu | accepted (ADRs 254, 452) |
 | [31](0031-kubernetes.md) | Kubernetes: runner, operator, and blueprints as resources | draft |
 | [32](0032-object-storage.md) | Object storage adapters | accepted; no bucket of the customer (ADR 221) |
 | [33](0033-customer-managed-keys.md) | Customer-managed keys | accepted |
@@ -192,3 +192,4 @@ both together.
 | [145](0145-one-environment-per-operation.md) | One disposable environment per operation | accepted |
 | [146](0146-the-stored-form-of-a-notification-filter.md) | The stored form of a notification filter, and where name patterns fit | accepted (ADR 424) |
 | [147](0147-profile-entries-api.md) | An entries API to edit one value of a profile | draft |
+| [148](0148-the-job-id-of-a-profile-open.md) | How the server knows the job when a job session opens a profile | accepted (ADR 451) |

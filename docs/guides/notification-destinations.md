@@ -120,8 +120,8 @@ Answer with a 2xx status within 10 seconds. The server stops a request after
 ID, up to 15 attempts in all.
 
 The body is JSON with the fields `schemaVersion`, `id`, `type`, `scope`,
-`object`, `objectId`, `severity`, `summary`, `links`, `attributes`,
-`dedupeKey`, `at` and `sequence`.
+`object`, `objectId`, `subject`, `agent`, `severity`, `summary`, `links`,
+`attributes`, `dedupeKey`, `at` and `sequence`.
 
 ## Send a test message
 
@@ -160,6 +160,66 @@ The server also refuses to send a test when the namespace has another primary
 installation, or when a failover moves the namespace during the request. It writes
 the first audit entry of the test before it sends the message. If that write
 fails, the server sends nothing.
+
+## Get told about jobs
+
+A subscription sends the notifications that match its filter to one
+destination. This one selects each notification of a job:
+
+```sh
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"sink":"snk-...","filter":{"types":["job.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
+```
+
+The receiver gets only the jobs of the workspaces and stacks on which you have
+`unit:read` and `job:read`.
+
+The receiver then gets one signed request when a job starts, when it waits for
+approval, and when it ends. To get only the notifications that ask a person to
+look, for example a wait for approval or a failed job, add
+`"minSeverity":"warning"` to the filter.
+
+The body names the job and the workspace or stack. It never holds the reason
+of a failure, because that text can come from a tool and can hold a secret.
+To read the reason, read the job with the ID in `job.id`:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/job-...
+```
+
+A retry can deliver an older notification after a newer one. Your receiver can
+put them in order with `sequence`, which grows in each namespace. See
+[Job notifications](../reference/notification-destinations-api.md#job-notifications)
+for each type and attribute. To find a delivery that did not arrive, read the
+deliveries of the subscription as `docs/guides/chat-notifications.md` shows.
+
+## Get told before a service token expires
+
+The server checks the access tokens of the service principals of a namespace
+each hour. A token that expires in 14 days or less gives one
+`service-token.expiry-warning`, and a second one when 3 days or less are left.
+A token that was already that close to its expiry when you made it gives no
+warning for that level, so a token for one pipeline run gives none.
+Subscribe a destination to the warnings:
+
+```sh
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"sink":"snk-...","filter":{"types":["service-token.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
+```
+
+The body names the token in `token.id` and `token.name`, and its service
+principal in `principal.subject`. To stop the warnings, rotate the token: see
+[Access tokens](access-tokens.md).
+
+A subscription receives the warnings only while its creator has
+`namespace:manage-principal-tokens` on the namespace. If the creator loses this
+permission while a warning waits for delivery, the server skips that delivery.
+The subscription stays active and sends its other notifications. A warning about a personal
+access token never goes to a destination of a namespace. A service principal of
+the installation belongs to no namespace, so its tokens give no warning.
 
 ## Connect a chat webhook
 

@@ -1,9 +1,11 @@
 package gate_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -107,6 +109,7 @@ func newPlannedEnvWith(
 	t.Helper()
 
 	return plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:        slog.New(slog.DiscardHandler),
 		units:      units,
 		engineErr:  engineErr,
 		checkErr:   checkErr,
@@ -515,8 +518,8 @@ func TestChangePlannedNeedsTheChangeFacts(t *testing.T) {
 				t.Fatalf("Evaluate() = %v, want ErrUnavailable that hides the cause", err)
 			}
 
-			if rs := e.plannedRecords(t); len(rs) != 0 {
-				t.Fatalf("got %d records, want none", len(rs))
+			if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
+				t.Fatalf("result = %s, want %s", rec.Result, gate.ResultError)
 			}
 		})
 	}
@@ -617,8 +620,9 @@ func TestChangePlannedDocumentAboveTheLimit(t *testing.T) {
 	}}
 	e := newPlannedEnv(t, nil, changeProducer("region"), checks)
 
-	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrLimit) {
-		t.Fatalf("Evaluate() = %v, want ErrLimit", err)
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrLimit) ||
+		errors.Is(err, gate.ErrUnavailable) || !strings.Contains(err.Error(), string(gate.CauseDocumentLimit)) {
+		t.Fatalf("Evaluate() = %v, want ErrLimit and not ErrUnavailable, with the cause", err)
 	}
 }
 
@@ -799,7 +803,36 @@ func TestChangePlannedEndsWithTheContext(t *testing.T) {
 	}
 }
 
-// TestChangePlannedTwoObjectsWithOneID gives a unit the rule and the path set of
+// TestChangePlannedTwoPathSetsWithOneID gives a unit two path sets with one ID.
+// The refusal shows the cause, and the log names the path set and both scopes.
+func TestChangePlannedTwoPathSetsWithOneID(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.NewTextHandler(&logs, nil)),
+		units: plannedUnits(t), engineErr: nil, checkErr: nil, wrap: nil, kinds: fixedKind("production"),
+		producers: []gate.Producer{changeProducer(), pathProducer()}, breakGlass: nil, now: plannedNow,
+	})}
+	e.putPathSet(t, atUnit, "network")
+	e.putPathSet(t, atCollection, "network")
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), string(gate.CausePathSets)) {
+		t.Fatalf("Evaluate() = %v, want ErrRuleFailed with the cause", err)
+	}
+
+	for _, want := range []string{
+		"network", plannedScope(t, atCollection).String(), plannedScope(t, atUnit).String(),
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %s, want it to name %s", logs.String(), want)
+		}
+	}
+}
+
+// TestChangePlannedTwoObjectsWithOneID gives a unit the rule of
 // its own scope and of its collection. A choice between two rules could ask for
 // the weaker approval.
 func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
@@ -822,21 +855,6 @@ func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
 		}
 	})
 
-	t.Run("path set", func(t *testing.T) {
-		t.Parallel()
-
-		e := newPlannedEnv(t, nil, changeProducer(), pathProducer())
-		e.putPathSet(t, atUnit, "network")
-		e.putPathSet(t, atCollection, "network")
-
-		err := e.evaluateNoRecord(t.Context(), t, e.change(t, "web"))
-		if !errors.Is(err, gate.ErrRuleFailed) || !strings.Contains(err.Error(), "network") ||
-			!strings.Contains(err.Error(), plannedScope(t, atCollection).String()) ||
-			!strings.Contains(err.Error(), plannedScope(t, atUnit).String()) {
-			t.Fatalf("Evaluate() = %v, want ErrRuleFailed that names the path set and both scopes", err)
-		}
-	})
-
 	t.Run("approval rule at state.write", func(t *testing.T) {
 		t.Parallel()
 
@@ -853,26 +871,46 @@ func TestChangePlannedTwoObjectsWithOneID(t *testing.T) {
 	})
 }
 
+// engineFailure is a way in which the engine fails, with the OnError of the
+// gate in enforce mode and the refusal.
+type engineFailure struct {
+	engineErr error
+	onError   gate.OnError
+	wantErr   error
+}
+
+// engineFailures returns each engine failure with each OnError. Only an engine
+// that does not answer counts as no match, and only for a gate that skips.
+func engineFailures() map[string]engineFailure {
+	return map[string]engineFailure{
+		"broken, fail":     {engineErr: errEngineDown, onError: gate.OnErrorFail, wantErr: gate.ErrUnavailable},
+		"broken, skip":     {engineErr: errEngineDown, onError: gate.OnErrorSkip, wantErr: gate.ErrUnavailable},
+		"bad answer, skip": {engineErr: badAnswer(), onError: gate.OnErrorSkip, wantErr: gate.ErrUnavailable},
+		"no answer, fail":  {engineErr: noAnswer(), onError: gate.OnErrorFail, wantErr: gate.ErrUnavailable},
+		"no answer, skip":  {engineErr: noAnswer(), onError: gate.OnErrorSkip, wantErr: nil},
+	}
+}
+
 // TestStateWriteCheckOfAGateFails has an engine that cannot check a gate in
 // evaluate mode, which comes before one in enforce mode. The engine is the
 // fault, so the refusal is not the fault of the second gate.
 func TestStateWriteCheckOfAGateFails(t *testing.T) {
 	t.Parallel()
 
-	for _, onError := range []gate.OnError{gate.OnErrorFail, gate.OnErrorSkip} {
-		t.Run(string(onError), func(t *testing.T) {
+	for name, tc := range engineFailures() {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newPlannedEnvWith(t, plannedUnits(t), nil, errEngineDown)
+			e := newPlannedEnvWith(t, plannedUnits(t), nil, tc.engineErr)
 			e.putGate(t, newSWGate(atUnit, "a", "true", gate.OutcomeWarn, "").inEvaluate())
 
 			b := newSWGate(atUnit, "b", "true", gate.OutcomeDeny, "")
-			b.onError = onError
+			b.onError = tc.onError
 			e.putGate(t, b)
 
 			_, err := e.svc.Evaluate(t.Context(), swChange(t, e.fence))
-			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrRuleFailed) {
-				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			if !errors.Is(err, tc.wantErr) || errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want %v", err, tc.wantErr)
 			}
 		})
 	}
@@ -884,6 +922,7 @@ func TestChangePlannedApproverPolicy(t *testing.T) {
 	t.Parallel()
 
 	e := plannedEnv{newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: plannedUnits(t), engineErr: nil, checkErr: nil, kinds: fixedKind("production"),
 		wrap: func(st *sqlite.Store) gate.Store {
 			return approverStore{Store: st, approvers: users("dev:admin")}
@@ -902,38 +941,95 @@ func TestChangePlannedApproverPolicy(t *testing.T) {
 	}
 }
 
-func TestChangePlannedUnknownUnit(t *testing.T) {
-	t.Parallel()
-
-	e := newPlannedEnvWith(t, swUnknownUnits{plannedUnits(t)}, nil, nil, changeProducer())
-
-	if err := e.evaluateNoRecord(t.Context(), t, e.change(t, "other")); !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
-	}
-}
-
 // TestChangePlannedCheckOfAGateFails has a gate in evaluate mode before one in
-// enforce mode. The engine is the fault, so the order of the gates and OnError
-// do not change the refusal.
+// enforce mode. The engine is the fault, so the order of the gates does not
+// change the refusal.
 func TestChangePlannedCheckOfAGateFails(t *testing.T) {
 	t.Parallel()
 
-	for _, onError := range []gate.OnError{gate.OnErrorFail, gate.OnErrorSkip} {
-		t.Run(string(onError), func(t *testing.T) {
+	for name, tc := range engineFailures() {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newPlannedEnvWith(t, plannedUnits(t), nil, errEngineDown, changeProducer(), planProducer(1))
+			e := newPlannedEnvWith(t, plannedUnits(t), nil, tc.engineErr, changeProducer(), planProducer(1))
 			e.putPlannedGate(t, newSWGate(atUnit, "a", destroys, gate.OutcomeDeny, "").inEvaluate())
 
 			enforced := newSWGate(atUnit, "b", destroys, gate.OutcomeDeny, "")
-			enforced.onError = onError
+			enforced.onError = tc.onError
 			e.putPlannedGate(t, enforced)
 
 			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
-			if !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, gate.ErrRuleFailed) {
-				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			if !errors.Is(err, tc.wantErr) || errors.Is(err, gate.ErrRuleFailed) {
+				t.Fatalf("Evaluate() = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestChangePlannedEngineDownPerUnit has two units, and a gate in error on one
+// of them only. The other unit shows no error.
+func TestChangePlannedEngineDownPerUnit(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, noAnswer(), changeProducer(), planProducer(1))
+	e.putPlannedGate(t, newSWGate(atUnit, "g", destroys, gate.OutcomeDeny, ""))
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web", "other")); !errors.Is(err, gate.ErrUnavailable) {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	}
+
+	rec := e.onlyRecord(t)
+	if rec.Result != gate.ResultError || rec.Units[0].Result != gate.ResultError ||
+		rec.Units[1].Result != gate.ResultAllow {
+		t.Fatalf("record = %+v, want an error of the change and of the first unit only", rec)
+	}
+}
+
+// TestChangePlannedInvalidGateKeepsItsDiagnostic has a gate that is not valid
+// beside a gate that skips an engine with no answer. The refusal is the fault of
+// the first gate, and its record keeps the message of the engine.
+func TestChangePlannedInvalidGateKeepsItsDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ evaluate, check error }{
+		"no answer to the evaluation":      {evaluate: noAnswer(), check: nil},
+		"no answer to the check of gate b": {evaluate: nil, check: lateCheckError{gate: "b", err: noAnswer()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnvWith(t, plannedUnits(t), tc.evaluate, tc.check, changeProducer(), planProducer(1))
+			e.putPlannedGate(t, newSWGate(atUnit, "a", "context.nothing > 0", gate.OutcomeDeny, ""))
+			e.putPlannedGate(t, newSWGate(atUnit, "b", destroys, gate.OutcomeDeny, "").skippingErrors())
+
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			if !errors.Is(err, gate.ErrRuleFailed) || errors.Is(err, gate.ErrUnavailable) {
+				t.Fatalf("Evaluate() = %v, want ErrRuleFailed", err)
+			}
+
+			if d := e.onlyRecord(t).Units[0].Gates[0].Diagnostic; !strings.Contains(d, "nothing") {
+				t.Fatalf("diagnostic = %q, want the message of the engine", d)
+			}
+		})
+	}
+}
+
+// TestChangePlannedBrokenEngineKeepsTheSkipOfAnInvalidGate has a gate that is
+// not valid and skips its own error. The broken engine does not take that away:
+// the only valid gate is in evaluate mode.
+func TestChangePlannedBrokenEngineKeepsTheSkipOfAnInvalidGate(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, errEngineDown, changeProducer(), planProducer(1))
+	e.putPlannedGate(t, newSWGate(atUnit, "a", "context.nothing > 0", gate.OutcomeDeny, "").skippingErrors())
+	e.putPlannedGate(t, newSWGate(atUnit, "b", destroys, gate.OutcomeDeny, "").inEvaluate())
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatalf("Evaluate() = %v, want nil", err)
+	}
+
+	if gates := e.onlyRecord(t).Units[0].Gates; !gates[0].Skipped || gates[1].Skipped || !gates[1].Error {
+		t.Fatalf("gates = %+v, want the gate a skipped and the gate b in error", gates)
 	}
 }
 

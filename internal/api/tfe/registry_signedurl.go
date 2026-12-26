@@ -16,7 +16,6 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -230,7 +229,7 @@ func (s *registryState) verifySigned(ctx context.Context, r *http.Request, kind 
 // An invalid URL writes a denied audit entry, within the bound of the denial
 // limiter, and answers 403. The entry and the answer hold no part of the
 // query. A ring that cannot give a key answers 503 with Retry-After.
-func (h *Handler) refuseSigned(w http.ResponseWriter, r *http.Request, ns namespace.Name, err error) {
+func (h *Handler) refuseSigned(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 
 	if !errors.Is(err, errSignedURLInvalid) {
@@ -245,8 +244,8 @@ func (h *Handler) refuseSigned(w http.ResponseWriter, r *http.Request, ns namesp
 
 	gate.Subject = signedURLGateSubject
 
-	h.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
-		Action: identity.ActionRegistryRead, Object: identity.NamespaceObject(ns), Reason: err.Error(),
+	h.registry.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
+		Action: identity.ActionRegistryRead, Object: unverifiedObject(r), Reason: err.Error(),
 		ReasonWithin: nil, Window: 0,
 	}, refusal.KeyHint{Code: errcode.RegistrySignatureInvalid, ByClient: true})
 

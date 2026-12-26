@@ -11,6 +11,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge/connectiontest"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -34,7 +36,8 @@ func newGitHostHarness(t *testing.T, s *postgres.Store, schemaURL string) connec
 	installBase := len(allAuditEntries(t, s, audit.ServerScope))
 
 	return connectiontest.Harness{
-		Store: s.GitHost(),
+		Store:      s.GitHost(),
+		Operations: s.DurableOperations(),
 		Namespace: func(t *testing.T, name string) namespace.Fence {
 			t.Helper()
 
@@ -49,6 +52,18 @@ func newGitHostHarness(t *testing.T, s *postgres.Store, schemaURL string) connec
 			}
 
 			return entries
+		},
+		Settings: s.UnitSettings(),
+		Jobs:     s.Jobs(),
+		Unit: func(t *testing.T, ns, name string) identity.Object {
+			t.Helper()
+
+			return makeUnit(t, s, ns, "opentofu", name)
+		},
+		SetJobState: func(t *testing.T, id job.ID, state job.State) {
+			t.Helper()
+
+			setJobState(t, schemaURL, id, state)
 		},
 		SeedReceipts: func(t *testing.T, n int, receivedAt time.Time) {
 			t.Helper()
@@ -107,5 +122,28 @@ ON CONFLICT (id) DO UPDATE SET receipts = git_host_event_receipt_count.receipts 
 
 	if _, execErr := conn.Exec(t.Context(), count, n, githoststore.MaxEventReceipts); execErr != nil {
 		t.Fatalf("seed receipt count: %v", execErr)
+	}
+}
+
+// setJobState writes the state of the job on a second connection, with no check
+// of the transitions.
+func setJobState(t *testing.T, schemaURL string, id job.ID, state job.State) {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(t.Context()); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	}()
+
+	const update = `UPDATE jobs SET state = $1 WHERE id = $2`
+
+	if _, execErr := conn.Exec(t.Context(), update, string(state), string(id)); execErr != nil {
+		t.Fatalf("set the state of the job: %v", execErr)
 	}
 }

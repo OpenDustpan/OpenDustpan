@@ -1,6 +1,7 @@
 package runnerpools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,11 +10,13 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
-	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -144,6 +147,11 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
+		if rt.takesKey() && idempotent.Present(r) {
+			h.keyedControl(w, r, rt, c)
+			return
+		}
+
 		rt.Serve(w, r, c)
 	}
 }
@@ -154,14 +162,12 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 func (h *Handler) checkAuthorized(r *http.Request, rt Route, c *call) (*http.Request, error) {
 	ctx := r.Context()
 
-	p, session, err := h.authenticate(r)
+	p, caller, err := h.authenticate(r)
 	if err != nil {
 		return r, err
 	}
 
-	if session {
-		r = r.WithContext(sessionauth.WithSession(ctx))
-	}
+	r = r.WithContext(route.WithCaller(ctx, caller))
 
 	if addrErr := h.checkAddress(ctx, r, p); addrErr != nil {
 		return r, addrErr
@@ -178,7 +184,7 @@ func (h *Handler) checkAuthorized(r *http.Request, rt Route, c *call) (*http.Req
 
 	obj := identity.NamespaceObject(ns.Name)
 
-	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: nil}
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 	checks := route.Checks{Namespace: obj, Reads: nil, Actions: rt.Actions, NotFound: errNotFound, RequireAction: true}
 	if authErr := g.AuthorizeObject(ctx, r, p, obj, checks); authErr != nil {
 		return r, authErr
@@ -195,55 +201,32 @@ func (h *Handler) checkAuthorized(r *http.Request, rt Route, c *call) (*http.Req
 }
 
 // checkAddress refuses a client address that is outside the IP allowlist of
-// the namespace in the path, before the lookup of the namespace. The answer is
-// the same 403 for a namespace that exists and for one that does not exist.
-// Every other result, also an invalid name, continues. An authorizer error
-// stops the request here and writes one entry, also for a namespace that does
-// not exist. A policy refusal continues, so that the later check records it
-// once. It asks through Decide, which writes no entry.
+// the namespace in the path of r, with the check that the other APIs share. It
+// runs before the lookup, so the answer to a refused address does not tell
+// whether the object exists.
 //
-// Defense in depth: checkAuthorized checks the allowlist again on the found
+// Defense in depth: AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
 // the answer.
 func (h *Handler) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
-	action := identity.ActionNamespaceRead
+	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
 
-	// An invalid name names no namespace and has no allowlist: the lookup that
-	// follows answers 404 for it.
-	if name, parseErr := namespace.ParseName(r.PathValue("namespace")); parseErr == nil {
-		obj := identity.NamespaceObject(name)
-
-		err := h.guard.Decide(ctx, p, action, obj)
-		if errors.Is(err, ipallow.ErrAddressNotAllowed) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
-
-		if err != nil && !errors.Is(err, identity.ErrDenied) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
-	}
-
-	return nil
+	return g.CheckAddress(ctx, r, p)
 }
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool
-// reports that the cookie signed it in.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token.
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -252,12 +235,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // readBody reads the body of r up to limit bytes. A longer body is an
@@ -273,4 +256,49 @@ func readBody(r *http.Request, limit int64) ([]byte, error) {
 	}
 
 	return body, nil
+}
+
+func (rt Route) takesKey() bool {
+	return rt.Method == http.MethodPost && (rt.Path == drainPath || rt.Path == retirePath)
+}
+
+// keyedControl runs after authorization.
+//
+// Defense in depth: it checks the membership of the runner and that the
+// namespace is writable here, before a replay, which reaches no store write.
+// The first request does not rely on these checks: the handler of the route
+// finds the runner again, and the store checks the fence and the namespace of
+// the runner in the transaction of the write.
+func (h *Handler) keyedControl(w http.ResponseWriter, r *http.Request, rt Route, c *call) {
+	ctx := r.Context()
+	if h.idem == nil {
+		h.writeError(ctx, w, rt.Scope, problem.BadRequest(errcode.RequestIdempotencyKeyUnsupported,
+			"this route does not take the Idempotency-Key header: send the request without it"))
+		return
+	}
+	if _, err := h.resolveRunner(r, c); err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+		return
+	}
+	if _, err := h.writable(r, c); err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+		return
+	}
+
+	handle := h.idem.Handle
+	if rt.Path == retirePath {
+		handle = h.idem.HandleReducing
+	}
+	// checkAuthorized already read the bounded body. Hash those same bytes.
+	r.Body = io.NopCloser(bytes.NewReader(c.body))
+	err := handle(w, r, idempotent.Call{
+		Principal: c.principal.Subject, Required: false, SecretAnswer: nil,
+		Build: func(any) (idempotency.Answer, error) {
+			return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}, nil
+		},
+		Serve: func(w http.ResponseWriter, r *http.Request) { rt.Serve(w, r, c) },
+	})
+	if err != nil {
+		h.writeError(ctx, w, rt.Scope, err)
+	}
 }

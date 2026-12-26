@@ -25,11 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -167,6 +170,7 @@ type runnerStores interface {
 
 // stores are the ports of one SQL store that the tests use.
 type stores struct {
+	records    idempotency.Store
 	namespaces namespace.Store
 	operations durable.Store
 	jobs       job.Store
@@ -231,6 +235,7 @@ func openSQLite(t *testing.T) stores {
 	})
 
 	return stores{
+		records:    s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 		namespaces: s, operations: s.DurableOperations(), jobs: s.Jobs(), jobtokens: s.JobTokens(), units: s,
 		runners: s.Runners(), audit: s, ageCancel: ageCancelSQLite(path),
 		expireClaim: func(c durable.Claim) { expireLease(t, "sqlite3", "file:"+path, c) },
@@ -436,8 +441,17 @@ func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *http
 	// The management API of the pools lives in its own adapter. The server
 	// mounts both, so a test that makes a pool or a join token uses the same
 	// mux.
+	idem, idemErr := idempotent.New(
+		idempotent.Config{Store: s.records, Logger: loggerOf(opts), Now: opts.now, MaxBodyBytes: 1 << 20},
+	)
+	if idemErr != nil {
+		t.Fatal(idemErr)
+	}
+
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
-		Namespaces: cfg.Namespaces, Pools: cfg.Pools, Members: cfg.Members,
+		Idempotency: idem,
+		AddressGate: nil,
+		Namespaces:  cfg.Namespaces, Pools: cfg.Pools, Members: cfg.Members,
 		Authenticator: cfg.Authenticator, Authorizer: cfg.Authorizer,
 		Audit: cfg.Audit, OnAuditFailure: cfg.OnAuditFailure, DenialLimiter: cfg.DenialLimiter,
 		Sessions: cfg.Sessions, Logger: cfg.Logger, ServerURL: cfg.ServerURL, Now: cfg.Now, Proxies: cfg.Proxies,
@@ -508,6 +522,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		ServerURL:                  serverURL,
 		Now:                        opts.now,
 		PollInterval:               20 * time.Millisecond,
+		Stopping:                   nil,
 		DenialLimiter:              nil,
 		Plans:                      nil,
 		Artifacts:                  nil,

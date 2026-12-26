@@ -1,6 +1,7 @@
 package tokenwarnsvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -40,6 +42,16 @@ type source struct {
 	allow   int
 	authErr error
 	entries []audit.Entry
+	// home is the namespace of the service principal, and homeErr the error of
+	// its read. asked is the name of the last read.
+	home    namespace.Namespace
+	homeErr error
+	asked   namespace.Name
+	// twice lists the token two times.
+	twice bool
+	// once makes fail and homeErr end after the first token.
+	once bool
+	logs *bytes.Buffer
 }
 
 const subject = "housekeeping:token-sweep"
@@ -68,6 +80,10 @@ func (f *source) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, er
 		return audit.Entry{}, errRead
 	}
 
+	if f.fail == "maintenance" {
+		return audit.Entry{}, maintenance.ErrInMaintenance
+	}
+
 	f.entries = append(f.entries, e)
 
 	return e, nil
@@ -81,6 +97,7 @@ func fixture() *source {
 	f.current.CreatedAt, f.current.ExpiresAt = f.now.Add(-day), f.now.Add(13*day)
 	f.current.Kind, f.current.CreatedBy = accesstoken.KindPersonal, "maker-canary"
 	f.listed = f.current
+	f.logs = new(bytes.Buffer)
 	f.allow, f.authErr = -1, identity.ErrDenied
 
 	return &f
@@ -92,14 +109,31 @@ func (f *source) List(_ context.Context, req accesstoken.PageRequest) (accesstok
 		return accesstoken.Page{}, errRead
 	}
 
+	if f.fail == "cursor" {
+		if f.lists > 5 {
+			return accesstoken.Page{}, errRead
+		}
+
+		return accesstoken.Page{Items: nil, Total: 1, NextCursor: "next"}, nil
+	}
+
 	if req.Cursor == "" {
 		return accesstoken.Page{Items: nil, Total: 1, NextCursor: "next"}, nil
 	}
 
-	return accesstoken.Page{Items: []accesstoken.Token{f.listed}, Total: 1, NextCursor: ""}, nil
+	items := []accesstoken.Token{f.listed}
+	if f.twice {
+		items = append(items, f.listed)
+	}
+
+	return accesstoken.Page{Items: items, Total: int64(len(items)), NextCursor: ""}, nil
 }
 
 func (f *source) Get(_ context.Context, id string) (accesstoken.Token, error) {
+	if f.once && f.gets == 1 {
+		f.fail, f.homeErr = "", nil
+	}
+
 	f.gets++
 	if f.fail == "removed" {
 		return f.current, accesstoken.ErrNotFound
@@ -129,9 +163,23 @@ func (f *source) GetPrincipal(_ context.Context, id string) (principal.Principal
 	return f.owner, nil
 }
 
+func (f *source) WritableHere(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
+	f.asked = name
+
+	return f.home, f.homeErr
+}
+
 func (f *source) Append(_ context.Context, fence namespace.Fence, ns []notify.Notification) error {
-	var zero namespace.Fence
-	if f.fail == "append" || fence != zero || len(ns) != 1 {
+	var want namespace.Fence
+	if len(ns) == 1 && !ns[0].Scope.IsServer() {
+		want = f.home.Fence()
+	}
+
+	if f.fail == "maintenance" {
+		return maintenance.ErrInMaintenance
+	}
+
+	if f.fail == "append" || fence != want || len(ns) != 1 {
 		return errRead
 	}
 
@@ -187,7 +235,7 @@ func (f *source) config() tokenwarnsvc.Config {
 	purpose, _ := principal.HousekeepingPurposeNamed("token-sweep")
 
 	return tokenwarnsvc.Config{
-		Tokens: f, Owners: f, Outbox: f, Logger: slog.New(slog.DiscardHandler),
+		Tokens: f, Owners: f, Namespaces: f, Outbox: f, Logger: slog.New(slog.NewTextHandler(f.logs, nil)),
 		Principal: principal.Housekeeping(purpose), Authorizer: f, Audit: f,
 		Now: func() time.Time { return f.now },
 	}
@@ -197,6 +245,7 @@ func TestTokenWarningNeedsDependencies(t *testing.T) {
 	t.Parallel()
 
 	for _, change := range []func(*tokenwarnsvc.Config){
+		func(c *tokenwarnsvc.Config) { c.Namespaces = nil },
 		func(c *tokenwarnsvc.Config) { c.Authorizer = nil },
 		func(c *tokenwarnsvc.Config) { c.Audit = nil },
 		func(c *tokenwarnsvc.Config) {
@@ -204,6 +253,11 @@ func TestTokenWarningNeedsDependencies(t *testing.T) {
 			c.Principal = none
 		},
 		func(c *tokenwarnsvc.Config) { c.Owners = nil },
+		func(c *tokenwarnsvc.Config) { c.Tokens = nil },
+		func(c *tokenwarnsvc.Config) { c.Now = nil },
+		func(c *tokenwarnsvc.Config) { c.Logger = nil },
+		// An outbox that cannot read a row back is not enough.
+		func(c *tokenwarnsvc.Config) { c.Outbox = struct{ notify.Outbox }{Outbox: c.Outbox} },
 	} {
 		cfg := fixture().config()
 		change(&cfg)
@@ -259,7 +313,8 @@ func checkDenied(t *testing.T, f *source, err error, reason string) {
 
 	e := f.entries[0]
 	if e.Outcome != audit.OutcomeDenied || e.Subject != subject || e.Namespace != audit.ServerScope ||
-		e.Action != tokenwarnsvc.AuditAction || e.PrincipalKind != audit.PrincipalKindService ||
+		e.Action != tokenwarnsvc.AuditAction || e.Object != tokenwarnsvc.AuditObject ||
+		e.PrincipalKind != audit.PrincipalKindService ||
 		!strings.HasPrefix(e.Reason, reason) {
 		t.Fatalf("audit entry = %+v", e)
 	}
@@ -271,8 +326,79 @@ func TestTokenWarningsDeniedAuditFails(t *testing.T) {
 	f := fixture()
 	f.allow, f.fail = 0, "audit"
 	_, err := f.service(t).Run(t.Context())
-	if !errors.Is(err, identity.ErrDenied) || f.lists != 0 || len(f.rows) != 0 {
+	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, tokenwarnsvc.ErrAudit) || f.lists != 0 ||
+		len(f.rows) != 0 {
 		t.Fatal("a denied run with a failed audit did not fail closed")
+	}
+}
+
+// TestTokenWarningsMaintenance proves that a write that the maintenance mode
+// refuses keeps its cause, so that the runner waits and counts no failure.
+func TestTokenWarningsMaintenance(t *testing.T) {
+	t.Parallel()
+
+	for name, allow := range map[string]int{"warning": -1, "entry of a denied run": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fixture()
+			f.allow, f.authErr, f.fail = allow, identity.ErrDenied, "maintenance"
+
+			_, err := f.service(t).Run(t.Context())
+			if !errors.Is(err, maintenance.ErrInMaintenance) || errors.Is(err, tokenwarnsvc.ErrAudit) != (allow == 0) {
+				t.Fatalf("Run error = %v, want ErrInMaintenance, and ErrAudit for the entry of a denied run", err)
+			}
+		})
+	}
+}
+
+// TestTokenWarningsStopAtARepeatedCursor proves that a store that answers its
+// own cursor again cannot keep the run in a loop.
+func TestTokenWarningsStopAtARepeatedCursor(t *testing.T) {
+	t.Parallel()
+
+	f := fixture()
+	f.fail = "cursor"
+
+	if _, err := f.service(t).Run(t.Context()); err == nil || f.lists != 2 {
+		t.Fatalf("Run error = %v after %d pages, want an error after 2", err, f.lists)
+	}
+}
+
+// TestTokenWarningNameIsHostile sends names that a restored row can hold. The
+// stored name must show no hidden character, and never a secret prefix.
+func TestTokenWarningNameIsHostile(t *testing.T) {
+	t.Parallel()
+
+	split := accesstoken.SecretPrefix[:2] + "\u200b" + accesstoken.SecretPrefix[2:]
+
+	for name, tc := range map[string]struct{ in, want string }{
+		"line breaks":         {"a\r\nb", "ab"},
+		"NUL, ESC and DEL":    {"a\x00\x1b\x7fb", "ab"},
+		"C1 control":          {"a\u0085b", "ab"},
+		"direction override":  {"a\u202eb", "ab"},
+		"isolate":             {"a\u2066b", "ab"},
+		"zero width":          {"a\u200b\u200d\ufeffb", "ab"},
+		"line separator":      {"a\u2028\u2029b", "ab"},
+		"invalid UTF-8":       {"a\xffb", ""},
+		"secret prefix":       {"x " + accesstoken.SecretPrefix + "canary", ""},
+		"split secret prefix": {"x " + split + "canary", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := fixture()
+			f.current.Name = tc.in
+			f.listed = f.current
+
+			if count, err := f.service(t).Run(t.Context()); count != 1 || err != nil {
+				t.Fatalf("Run = %d, %v, want one warning", count, err)
+			}
+
+			if got := f.rows[0].Attributes["token.name"]; got != tc.want {
+				t.Fatalf("stored name = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -347,7 +473,7 @@ func TestTokenWarningsRefused(t *testing.T) {
 		change func(*source)
 		reads  int
 	}{
-		{"service", func(f *source) { f.current.Kind = accesstoken.KindService }, 0},
+		{"kind changed", func(f *source) { f.current.Kind = accesstoken.KindService }, 0},
 		{"jwt", func(f *source) { f.current.Kind = accesstoken.KindJWTExchange }, 0},
 		{"mtls", func(f *source) { f.current.Kind = accesstoken.KindMTLSExchange }, 0},
 		{"removed", func(f *source) { f.fail = "removed" }, 0},
@@ -512,7 +638,7 @@ func TestTokenWarningBeforeLookup(t *testing.T) {
 		func(tok *accesstoken.Token) { tok.PrincipalID = "bad" },
 		func(tok *accesstoken.Token) { tok.ID = "tok-" + accesstoken.SecretPrefix + "canary" },
 		func(tok *accesstoken.Token) { tok.PrincipalID = "prn-" + accesstoken.SecretPrefix + "canary" },
-		func(tok *accesstoken.Token) { tok.Kind = accesstoken.KindService },
+		func(tok *accesstoken.Token) { tok.Kind = accesstoken.KindJWTExchange },
 		func(tok *accesstoken.Token) { tok.ReplacedBy = "tok-other" },
 		func(tok *accesstoken.Token) { tok.RevokedAt = tok.CreatedAt },
 		func(tok *accesstoken.Token) { tok.DisabledAt = tok.CreatedAt },

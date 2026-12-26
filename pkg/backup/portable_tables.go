@@ -19,7 +19,11 @@ const (
 	portColReason        = "reason"
 	portTableNamespaces  = "namespaces"
 	portTableManualLocks = "manual_locks"
+	portTableStacks      = "stacks"
+	portTableUpdates     = "updates"
 	portColVersion       = "version"
+	portColRuleID        = "rule_id"
+	portColSecret        = "secret"
 	portColUpdatedBy     = "updated_by"
 	portColBundleID      = "bundle_id"
 	portColStackID       = "stack_id"
@@ -96,7 +100,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "stacks",
+			Table:   portTableStacks,
 			OrderBy: []string{portColNamespace, portColProject, portColName},
 			Columns: []Column{
 				{Name: portColNamespace, Kind: KindText},
@@ -120,7 +124,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "updates",
+			Table:   portTableUpdates,
 			OrderBy: []string{portColStackID, "id"},
 			Columns: []Column{
 				{Name: portColStackID, Kind: KindText},
@@ -144,6 +148,9 @@ func portableSpec() []PortableTable {
 				{Name: "journal_records_changed", Kind: KindBool},
 				{Name: portColJobID, Kind: KindText},
 				{Name: "git_head", Kind: KindText},
+				{Name: "job_operation", Kind: KindText},
+				{Name: "job_claim", Kind: KindInteger},
+				{Name: "job_fence", Kind: KindInteger},
 			},
 		},
 		{
@@ -355,6 +362,18 @@ func portableSpec() []PortableTable {
 				{Name: portColConsumerID, Kind: KindText},
 				{Name: portColCreatedBy, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: "shares_each_plain", Kind: KindBool},
+				{Name: portColVersion, Kind: KindInteger},
+			},
+		},
+		{
+			Table:   TableOutputSharingRuleOutputs,
+			OrderBy: []string{portColNamespace, portColRuleID, portColName},
+			Columns: []Column{
+				{Name: portColNamespace, Kind: KindText},
+				{Name: portColRuleID, Kind: KindText},
+				{Name: portColName, Kind: KindText},
+				{Name: portColSecret, Kind: KindBool},
 			},
 		},
 		{
@@ -470,6 +489,7 @@ func portableSpec() []PortableTable {
 				{Name: "lock_job_id", Kind: KindText},
 				{Name: "locked_at_ms", Kind: KindTime},
 				{Name: "current_state_version_id", Kind: KindText},
+				{Name: "state_generation", Kind: KindInteger},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: "allow_forced_writes", Kind: KindBool},
@@ -484,7 +504,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "state_versions",
+			Table:   portTableStateVersions,
 			OrderBy: []string{"id"},
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
@@ -587,6 +607,8 @@ func portableSpec() []PortableTable {
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: portColDeletedAtMs, Kind: KindTime},
 				{Name: "closed_to_identity_provider", Kind: KindBool},
+				{Name: "trusted_by", Kind: KindText},
+				{Name: "trusted_at_ms", Kind: KindTime},
 			},
 		},
 		{
@@ -737,7 +759,7 @@ func portableSpec() []PortableTable {
 				{Name: "enabled", Kind: KindBool},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
-				{Name: "version", Kind: KindInteger},
+				{Name: portColVersion, Kind: KindInteger},
 				{Name: "mode", Kind: KindText},
 				{Name: "authorization_url", Kind: KindText},
 				{Name: "token_url", Kind: KindText},

@@ -32,10 +32,19 @@ type Store interface {
 	manuallock.Store
 	collection.Store
 	namespace.Store
-	workspace.Store
+	workspaceStore
 	stack.Store
+	stack.UpdateStore
 	inventory.Reader
 	audit.Store
+}
+
+// workspaceStore keeps the workspaces and the state versions of the suite, and
+// the override switches of its namespace.
+type workspaceStore interface {
+	audit.NamespaceRecorder
+	workspace.Store
+	workspace.StateStore
 }
 
 // testReason is a lock reason that a case does not care about.
@@ -107,6 +116,14 @@ func Run(t *testing.T, newStore Factory) {
 			test: testToolLockPhasePass,
 		},
 		{name: "a tool lock held before the manual lock keeps working", test: testToolLockHeldBeforeManualLock},
+		{name: "an unlocked state write under a manual lock is refused in the declare", test: testUnlockedDeclare},
+		{name: "a manual lock after an unlocked declare stops the finalize", test: testUnlockedFinalize},
+		{name: "an update start under a manual lock is refused in the start", test: testStartUnderManualLock},
+		{
+			name: "an update start under a manual lock passes for a phase that started before it",
+			test: testStartPhasePass,
+		},
+		{name: "a preview and a running update ignore a manual lock", test: testStartNotStopped},
 		{name: "lock a namespace and read the lock", test: testLockNamespace},
 		{name: "a namespace lock covers each unit, also a unit made later", test: testNamespaceLockCovers},
 		{name: "a namespace lock does not cover another namespace", test: testNamespaceLockIsolated},

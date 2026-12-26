@@ -71,7 +71,7 @@ func NewMethod(cfg MethodConfig) (*Method, error) {
 		return nil, fmt.Errorf("%w: the client is missing", ErrConfig)
 	case cfg.Enabled == nil:
 		return nil, fmt.Errorf("%w: the switch of the provider is missing", ErrConfig)
-	case !session.ValidProviderID(cfg.ProviderID):
+	case !session.ValidProviderID(cfg.ProviderID) || session.ReservedProviderID(cfg.ProviderID):
 		return nil, fmt.Errorf("%w: the provider ID is not valid", ErrConfig)
 	case cfg.Kind != session.MethodOIDC && cfg.Kind != session.MethodOAuth:
 		return nil, fmt.Errorf("%w: the kind %q is not %q or %q", ErrConfig, cfg.Kind, session.MethodOIDC,

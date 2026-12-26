@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -180,6 +182,42 @@ func TestRegistryFlaggedDownloadDocuments(t *testing.T) {
 				e.Subject != "tester" ||
 				!strings.Contains(e.Reason, "version 1.0.0 has a file that failed its integrity check") {
 				t.Fatalf("audit entry = %+v", e)
+			}
+		})
+	}
+}
+
+// TestRegistryRefusalScopeFollowsTheGrant checks the log of a denied read of a
+// registry route: the log of the namespace for a caller that holds a grant
+// there, and the installation scope for a caller with none.
+func TestRegistryRefusalScopeFollowsTheGrant(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		noGrants bool
+		want     namespace.Name
+	}{
+		"a holder of a grant":    {false, "acme"},
+		"a caller with no grant": {true, audit.ServerScope},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := buildRegistryFixtureKeys(t, registryParts{
+				host: registryHost, authn: tokenAuthenticator{}, svc: nil, keys: nil, namespaces: nil,
+				noGrants: tc.noGrants,
+				authz:    selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionRegistryRead: true}},
+			})
+
+			if rec := f.get(t, downloadPath); rec.Code == http.StatusOK {
+				t.Fatalf("refused read = %d", rec.Code)
+			}
+
+			f.audits.mu.Lock()
+			defer f.audits.mu.Unlock()
+
+			if len(f.audits.entries) != 1 || f.audits.entries[0].Namespace != tc.want {
+				t.Fatalf("entries = %+v, want one in %q", f.audits.entries, tc.want)
 			}
 		})
 	}

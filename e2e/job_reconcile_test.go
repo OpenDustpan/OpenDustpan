@@ -109,6 +109,25 @@ func reconcileScenario(t *testing.T, env *e2e.Env) {
 func waitsForDispatch(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
+	waitsForJob(ctx, t, env, id, func(doc *jobDoc) bool {
+		return doc.State == "dispatched"
+	})
+}
+
+// waitsForLock reads the queued job id until it shows the lock of its unit.
+func waitsForLock(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	waitsForJob(ctx, t, env, id, func(doc *jobDoc) bool {
+		return doc.State == "queued" && doc.Wait == "locked" && doc.WaitsFor == "unit"
+	})
+}
+
+// waitsForJob reads the job id until done accepts its document, and fails t when
+// the schedule job.reconcile did not bring it there within reconcileWait.
+func waitsForJob(ctx context.Context, t *testing.T, env *e2e.Env, id string, done func(*jobDoc) bool) {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(ctx, reconcileWait)
 	defer cancel()
 
@@ -126,14 +145,14 @@ func waitsForDispatch(ctx context.Context, t *testing.T, env *e2e.Env, id string
 			t.Fatalf("decode job %s: %v", id, err)
 		}
 
-		if doc.State == "dispatched" {
+		if done(&doc) {
 			return
 		}
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("job %s is %s after %s, want dispatched by the schedule job.reconcile", id, doc.State,
-				reconcileWait)
+			t.Fatalf("job %s is still %s with the wait %q for %q after %s of the schedule job.reconcile", id, doc.State,
+				doc.Wait, doc.WaitsFor, reconcileWait)
 		case <-tick.C:
 		}
 	}

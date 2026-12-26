@@ -3,6 +3,7 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,7 +129,8 @@ func TestTriggerReadAuthority(t *testing.T) {
 	// trigger and the grants of its caller.
 	f, s := newTriggerRead(t)
 	d, err := f.checker.CheckRead(t.Context(), f.request)
-	if err != nil || d.Kind != outputshare.ReadByJob || d.Rule != "rule-1" || d.Secrets {
+	if err != nil || d.Kind != outputshare.ReadByJob || !slices.Equal(d.Rules, []outputshare.ID{"rule-1"}) ||
+		d.Secrets {
 		t.Fatalf("read of a manual trigger job = %+v, %v", d, err)
 	}
 	f.request.Attachment.Attachment = "att-1"
@@ -216,6 +218,7 @@ const (
 	classStart       = "the job has no valid trigger start"
 	classTriggerGone = "the trigger of the job is gone"
 	classSaverGone   = "the last saver of the trigger is gone"
+	classRunAs       = "the run-as principal of the trigger does not allow the read"
 	classGrant       = "a grant for the read is missing"
 	classStore       = "the trigger check could not complete"
 )
@@ -225,7 +228,7 @@ var errStoreDown = errors.New("store down")
 // checkClass checks that reason names the class want and no other class.
 func checkClass(t *testing.T, reason, want string) {
 	t.Helper()
-	for _, c := range []string{classStart, classTriggerGone, classSaverGone, classGrant, classStore} {
+	for _, c := range []string{classStart, classTriggerGone, classSaverGone, classRunAs, classGrant, classStore} {
 		if strings.Contains(reason, c) != (c == want) {
 			t.Fatalf("audit reason %q, want class %q", reason, want)
 		}

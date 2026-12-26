@@ -49,7 +49,9 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 ```
 
 An empty filter selects every type and object. The subscription starts
-`active`.
+`active`. To get only the notifications of jobs, send
+`"filter":{"types":["job.*"]}`. See
+[Job notifications](../reference/notification-destinations-api.md#job-notifications).
 
 The subscription keeps the stable ID of the principal that made it, and the
 server sends each message with the access of that principal. A caller with no
@@ -74,7 +76,7 @@ Each delivery has one of four states:
 | `delivered` | The receiver accepted the message. |
 | `pending` | The message waits for its next attempt. It shows `attempts`, `nextAt` and `lastError`. |
 | `abandoned` | The server stopped the delivery. It shows `lastError`. |
-| `skipped` | The server did not try the delivery. |
+| `skipped` | The server did not send the message, for example because the creator of the subscription cannot read this notification. |
 
 The `lastError` is one class: `refused`, `permanent` or `temporary`. It never
 holds an address, a secret, or the text of an error.

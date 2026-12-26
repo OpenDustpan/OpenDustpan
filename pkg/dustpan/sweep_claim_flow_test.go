@@ -38,6 +38,7 @@ func flowNow() time.Time {
 // sweepFlowServer is a built-in server over SQLite with the runner stores and
 // the sweep store, with the namespace acme.
 type sweepFlowServer struct {
+	server  *dustpan.Server
 	handler http.Handler
 	store   *sqlite.Store
 }
@@ -135,7 +136,7 @@ func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.O
 		t.Fatalf("new server: %v", err)
 	}
 
-	return &sweepFlowServer{handler: startedHandler(t, srv), store: st}
+	return &sweepFlowServer{server: srv, handler: startedHandler(t, srv), store: st}
 }
 
 // flowRunner is a runner that drives the protocol with its own key pair.
@@ -200,7 +201,7 @@ func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
 	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: runner.AssignmentVersion}
 	raw := encodeFlow(f.tb, req)
 	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, protocol.PathPoll, sum[:], st)
+	proof := f.proof(protocol.PathPoll, sum[:], st)
 
 	status, body := f.send(http.MethodPost, protocol.PathPoll, raw, proof, "0.0.1")
 	if status == http.StatusNoContent {
@@ -237,7 +238,7 @@ func (f *flowRunner) handoff(operation string) string {
 	path := opPathFlow(operation, "/handoff")
 	raw := encodeFlow(f.tb, struct{}{})
 	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, path, sum[:], st)
+	proof := f.proof(path, sum[:], st)
 
 	status, body := f.send(http.MethodPost, path, raw, proof, "0.0.1")
 	if status != http.StatusOK {
@@ -356,11 +357,11 @@ func (f *flowRunner) stamp() flowStamp {
 	return flowStamp{nonce: hex.EncodeToString(b), at: flowNow()}
 }
 
-// proof returns the proof header for the runner key.
-func (f *flowRunner) proof(method, path string, bodySum []byte, st flowStamp) string {
+// proof returns the proof header of a POST for the runner key.
+func (f *flowRunner) proof(path string, bodySum []byte, st flowStamp) string {
 	f.tb.Helper()
 
-	return f.proofWith(method, path, flowSigner{subject: f.id, key: f.priv}, bodySum, st)
+	return f.proofWith(http.MethodPost, path, flowSigner{subject: f.id, key: f.priv}, bodySum, st)
 }
 
 // flowSigner is the subject of a proof and the key that signs it.
@@ -579,7 +580,7 @@ func (f *flowRunner) releaseWith(operation string, req protocol.ReleaseRequest) 
 	st := f.stamp()
 	raw := encodeFlow(f.tb, req)
 	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, opPathFlow(operation, "/release"), sum[:], st)
+	proof := f.proof(opPathFlow(operation, "/release"), sum[:], st)
 
 	return f.send(http.MethodPost, opPathFlow(operation, "/release"), raw, proof, "0.0.1")
 }
@@ -606,6 +607,9 @@ func TestSweepClaimRefusesARefusalReason(t *testing.T) {
 	for _, req := range []protocol.ReleaseRequest{
 		{Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil, Refusal: ""},
 		{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit, Refusal: ""},
+		{Reason: protocol.ReleaseReasonImagePullFailed, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonSandboxStartFailed, ExitCode: nil, Refusal: ""},
+		{Reason: protocol.ReleaseReasonWorkRefused, ExitCode: nil, Refusal: ""},
 	} {
 		if status, body := runnerClient.releaseWith(work.Operation, req); status != http.StatusBadRequest {
 			t.Fatalf("release with %s = %d %s, want 400", req.Reason, status, body)

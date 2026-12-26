@@ -19,6 +19,8 @@ const (
 	backupColPrincipalID = "principal_id"
 	backupColEndedAtMs   = "ended_at_ms"
 	backupColError       = "error"
+	colAttempt           = "attempt"
+	backupColProbeID     = "probe_id"
 	backupColName        = "name"
 	backupColDescription = "description"
 	backupColIssuer      = "issuer"
@@ -67,6 +69,9 @@ const (
 	backupColJobID       = "job_id"
 	backupColPoolID      = "pool_id"
 	backupColEnabled     = "enabled"
+
+	backupColPublishedAtMs = "published_at_ms"
+	backupColVersionID     = "version_id"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -144,6 +149,9 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"token_id",
 				"journal_records_changed",
 				backupColJobID,
+				"job_operation",
+				"job_claim",
+				"job_fence",
 				"git_head",
 				"cli_version",
 			},
@@ -414,6 +422,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				backupColCreatedAtMs,
 				backupColUpdatedAtMs,
 				"allow_forced_writes",
@@ -582,8 +591,12 @@ func sqliteOutputSharingBackupTables() []sqliteBackupTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				backupColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", backupColCreatedAtMs,
+				"consumer_id", "created_by", backupColCreatedAtMs, "shares_each_plain", backupColVersion,
 			},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{backupColNamespace, "rule_id", backupColName, "secret"},
 		},
 	}
 }
@@ -597,7 +610,7 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableDurableOperations,
 			columns: []string{
-				"id", "start_key", backupColKind, "input", backupColVersion, "state", "attempt", "expiries",
+				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
@@ -626,7 +639,7 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableBackups,
 			columns: []string{
-				"id", backupColState, backupColStartedAtMs, backupColEndedAtMs, backupColTarget, "error", "attempt",
+				"id", backupColState, backupColStartedAtMs, backupColEndedAtMs, backupColTarget, "error", colAttempt,
 			},
 		},
 		{
@@ -750,7 +763,33 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
+		[]sqliteBackupTable{{
+			table: backup.TableFollowsDeliveries,
+			columns: []string{
+				backupColNamespaceID,
+				"trigger_id",
+				"source_unit_id",
+				backupColVersionID,
+				"target_unit_id",
+				"run_as_id",
+				"outcome",
+				backupColReason,
+				"limit_name",
+				"limit_value",
+				backupColJobID,
+				"started_by",
+				"newer_version_id",
+				backupColPublishedAtMs,
+				backupColEndedAtMs,
+				"attempt_count",
+				"next_attempt_ms",
+				"claim_id",
+				"outage_since_ms",
+				"notified_at_ms",
+			},
+		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 
@@ -862,11 +901,11 @@ func sqliteAgentEmptiedTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   "agent_connection_pending",
-			columns: []string{"probe_id", sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs},
+			columns: []string{backupColProbeID, sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs},
 		},
 		{
 			table:   "agent_probes",
-			columns: []string{"probe_id", "started_at_ms", "document_hash", backupColState},
+			columns: []string{backupColProbeID, "started_at_ms", "document_hash", backupColState},
 		},
 	}
 }
@@ -1004,6 +1043,8 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColUpdatedAtMs,
 				backupColDeletedAtMs,
 				"closed_to_identity_provider",
+				"trusted_by",
+				"trusted_at_ms",
 			},
 		},
 		{
@@ -1149,6 +1190,13 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 		{
 			table:   "session_policy",
 			columns: []string{"id", "idle_ms", "max_length_ms", backupColUpdatedAtMs, "token_freshness_ms"},
+		},
+		{
+			table: "agent_probe_usage",
+			columns: []string{
+				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
+				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
+			},
 		},
 		{
 			table: "agent_secret_items",

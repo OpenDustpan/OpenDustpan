@@ -1,11 +1,11 @@
 ## Context
 
-The OpenTofu cloud block drives runs through the TFE-compatible API. ADR 254 ships speculative plans on runners. The apply stays open in ADR 254 decision 10, so the roadmap step stays partly open until the partial scope is accepted.
+The OpenTofu cloud block drives runs through the TFE-compatible API. ADR 254 ships speculative plans on runners. ADR 452 decides the apply, and the change `opentofu-remote-apply` builds it after this one.
 
 ## Decisions
 
 1. **Keep slice 1 unchanged.** Upload a configuration version as a file set with archive checks. Start a plan job with source kind cli and only the fixed arguments refresh, refresh-only, target-addrs, replace-addrs and is-destroy. Seal run variables. Read the log through a signed URL. Answer poll routes without 404. Refuse every apply route. The adapter check runs before a run exists. The gate check runs after, so the run ends as errored.
-2. **Leave the apply for its own ADR.** The apply mapping, the stored plan, auto-approve, the saved plan of -out and the remote backend stay open. Cancel of a plan cancels its job. Masking covers the exact value across chunk bounds. Derived values stay a documented limit. A rotation of the log URL signing key ends live URLs, and the CLI asks the runs API for a new one.
+2. **The apply is in another change.** ADR 452 decides the apply, the stored plan, `-auto-approve`, the saved plan of `-out` and the `remote` backend. The change `opentofu-remote-apply` builds them. Cancel of a plan cancels its job. Masking covers the exact value across chunk bounds. Derived values stay a documented limit. The CLI keeps one log URL for a phase and never asks for a new one. So a rotation of the signing key keeps the old key for checks until the last URL of that key ends. The token has a format prefix and the ID of the key version, as the signed plugin URL has, so the server knows the key. The route answers with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 ## Structure
 
@@ -46,11 +46,12 @@ Modules that the change touches, and their imports on main:
 
 ```mermaid
 flowchart LR
-P1[internal/api/runnerapi]
-P2[pkg/runner]
-P3[pkg/runner/runnertest]
-P1 --> P2
-P3 --> P2
+T[internal/api/tfe] --> W[pkg/workspace]
+T --> J[pkg/job]
+R[internal/api/runnerapi] --> J
+R --> F[pkg/source/fileset]
+T --> F
+L[pkg/launcher/run] --> F
 ```
 
 States on main in the touched packages:
@@ -118,50 +119,155 @@ C --> L
 | --- | --- | --- | --- |
 | Configuration version upload | Upload or archive check fails | The CLI stops with the JSON:API error; no job starts | no run, no job |
 | Gate and authorization check | Gate refusal or missing grant after the run exists | No retry | run errored, job not claimed |
-| Signed log read | Log URL expired or key rotated | The CLI asks the runs API for a fresh log-read-url and resumes | job keeps running, log read resumes |
+| Signed log read | The log URL ends at its limit, or the principal lost `job:read-logs` | None. The CLI stops with an error | the job continues, and the console and the API show its log |
 
-## ADR check
+## The parts that main does not have
 
-Agent proposal for #917. The mapping below still needs the short decision requested in the issue. This change neither records acceptance nor enables remote execution.
+### The file set of an upload
 
-- In `docs/adr/INDEX.md`, ADR 254 replaces ADR 25 decisions 1 and 3 in part. Decisions 2 and 9 (untagged) still say “Opt in for each workspace” and “Each route has its e2e step first.” Decision 4 says “The job runs on the pool that the workspace names.” Follow 300 (signed log), 310 (options and per-run values) and 350 (agent boundary). None replaces 2 or 9.
-- ADR 350.4 (tagged, current) says “the server does not serve the TFE agent pool API.” Its consequences explicitly preserve the workspace field. Keep the token refusal in `internal/api/tfe/routes.go`. Add no pool lookup route, management, token issuance or agent protocol. RFC 30 option 6(a) proposes read-only projection. #917 requests writable workspace settings. Draft #5682 proposes a last-pool guard and #5678 concerns apply. Neither supplies authority to activate this mapping.
-- Tagged constraints from the same index apply. ADR 362.1 “Stable IDs” (363, 424, 435), 343.4 “A pool may have more than one purpose” (396), 407.5 “Without a runner, the feature is unavailable” (409, 412, 413) and 417.4 “come only from the trusted source” (current) retain stable references, jobs eligibility and trusted routing. No proposed revision, upload or run argument chooses the pool.
+`pkg/source/fileset` holds the format of ADR 199 decision 3 with the exact form of RFC 74 section 3. It uses the standard library only, and the launcher imports it.
 
-## Workspace contract proposed for #917
+- `Convert` reads the tar.gz of the CLI one time and writes the canonical tar file. It accepts regular files, directories and symbolic links. It drops the directory entries, because a file set has none. Every other entry refuses the archive. It never repairs a path, a target or a duplicate name.
+- The mode of a file becomes `executable` when the owner may execute it, else `file`. A file set has no other mode.
+- `Read` checks a manifest against its digest. `Unpack` checks each header, the order, the size and the hash of each entry against the manifest, and writes through an `os.Root` into an empty directory.
+- An empty directory of the configuration is not in the checkout. The docs page says so.
+- The limits are those of RFC 74 section 6: 10,000 entries, 64 MiB of content, 16 MiB for one file and 4 MiB for the manifest. The gzip stream has a limit of its own, so a small archive cannot become a large one.
 
-On main at `e15d1c410e64`, `internal/api/tfe/routes.go` lacks workspace PATCH. In that package, `workspaces.go` builds local documents in `workspaceDocument` and derives queue permission from `unit:write`. In `tfe.go`, `entitlementSet` answers false. Preserve these paths in every preparatory build.
+### The run and its configuration version
 
-### Write and read
+Two tables in the baseline of both dialects, in the domain package `workspace`, because no other tool has them. Each row names the workspace by its stable ID.
 
-Start with `PATCH /api/v2/workspaces/{id}`. Resolve the immutable workspace and its current unit in the same namespace. Require JSON:API type `workspaces`. Allow absent body ID as sent by the SDK, reject a different ID with 409. Malformed JSON or duplicate keys give 400. Reject unsupported combinations with 422. Return JSON:API errors with safe field pointers, never raw values.
+- `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, the SHA-256 of the uploaded body, and the digest of the file set. The manifest and the keys are only in the record of the file set, so one redaction reaches each copy.
+- `remote_runs`: the ID `run-` and the ID of the job without its prefix, the workspace, the configuration version, the principal, the message, and the reason of a run that has no job. The run and its configuration version name the same workspace, and the store checks this in the insert.
 
-| Requested attributes or relationship | Result |
+The server makes the ID of the job before the start and stores the run first. `StartRequest` gets the field `ID`, which no API sets. So a crash between the two writes leaves a run with no job. A read of such a run answers `errored` after 1 minute, and never `pending` with no end. The read that finds it stores the end of the run, and the start of a job checks that the run did not end. So a slow start never shows `errored` and then `pending`.
+
+### The upload
+
+The `upload-url` has the capability token of `ScopeUpload`, as the state upload has. The token is random and ends after 15 minutes. The server stores only its hash. The first upload that ends its checks takes the version. After that, the same token with the same bytes answers 200 and changes nothing, because go-tfe can send a request again after a lost answer. The same token with other bytes gets 403. Of two uploads at the same time, the fenced update from `pending` lets one win, and the other is compared with it. The version keeps the SHA-256 of the body for that compare. The handler takes a slot of the body gate, converts the body to a spool file, seals the tar file with its own item key, writes the record of the file set, and sets the version to `uploaded` in one fenced transaction. A failure sets `errored`, only from `pending`, with a reason that names the entry by its number and not by its text.
+
+### The record of a file set
+
+ADR 199 decisions 5, 8 and 9 give the rules. The table `file_sets` is tool-neutral. Its port is in `pkg/source`, and OpenTofu is its first user.
+
+- The key is the namespace, the unit (its stable ID) and the digest. The record holds the sealed manifest, the blob key, the item key and the sizes of the tar file. `configuration_versions` holds the digest only.
+- The producer in the manifest is `tfe.upload`, with the ID of the configuration version as its version. So each upload is a file set of its own (lead, 2026-12-22). This differs from RFC 74 section 8, where equal content has an equal digest and the server refuses it after a redaction. The reason: an unchanged configuration must still get a plan after the retention period. The first cost: two uploads of equal content are stored two times. The second cost: a redaction does not stop a later upload of the same files.
+- The record holds the SHA-256 of the tar file, which is equal for equal content. A redaction of one file set answers with the list of the other file sets of the unit that have the same SHA-256 and are not redacted. With `sameContent` `true`, it redacts all of them, with one history redaction and one audit entry for each. So a person who removes a leaked secret sees each copy. The comparison is of the whole tar file. The docs page says that a copy in an upload with other changes is not in the list.
+- The stored tar files and manifests of one workspace have a limit of 1 GiB in total, an installation setting with its effective value in the API. Main has a limit for pending state versions only. The API also shows the bytes in use. When an upload would pass the limit, the server makes room in the transaction of the insert: it redacts the oldest uploads that a run used, when each run of the upload ended and none had an apply phase. Each of these redactions is by `@server` with the cause `storage-limit` and has one audit entry. It never redacts an upload with a run that is open, that waits or that applied, or an upload that no run used yet. It redacts nothing when all of these uploads together do not make enough room. Only then the upload gets 422 `source.storage-full`, with the limit, the size in use and the way out: redact old uploads. At most 10 configuration versions of a workspace are `pending`, as for state versions.
+- Each pool has the five limits of RFC 74 section 6, with the defaults of that section. The upload uses the limits of the pool in the unit settings. With no choice there, it uses the lowest value of each limit over the pools for jobs of the namespace. The launcher uses the limits in its assignment. The API shows the effective values.
+- A file set is a history item of the kind `file-set`. Its expiry, its redaction and its purge are those of RFC 74 section 8. An upload that no run uses expires 24 hours after the upload, as a redaction by `@server` with the cause `retention` and an audit entry.
+
+### The source and the variables of a job
+
+- `job.Spec` gets `FileSet`, the digest, and `Variables`, the names of the run variables. A spec has a `Location` or a `FileSet`, never both. The unexported constructor of the pair checks this.
+- The values are in one sealed blob with its own item key. The server deletes the blob and the key in the transaction that ends the job (ADR 310 decision 3: "sealed for the run only"). The spec, the job document, the audit entries and the start hash hold the names only.
+- The session gets `GET /runner/v1/session/files/manifest`, `GET /runner/v1/session/files/tar` and `GET /runner/v1/session/variables`. No request names a file set or a job: the server reads both from the claim. The `Assignment` gets `fileSet` (the digest, the sizes) and `variables` (true or false), with a new assignment version. A runner with an older launcher does not get the claim.
+- The launcher checks the manifest against the digest, and then the SHA-256 of the whole tar file. It unpacks into a staging directory as the step user, and moves the tree to the work directory in one step (ADR 199 decision 7). It writes the variables to a file in the directory of the step, on the memory volume, with mode 0600, and adds `-var-file=` with its path to the plan step. The file goes away after the step.
+- Each step of the job gets `TF_FORCE_LOCAL_BACKEND=1`. With it, the `cloud` block uses the server for the state only. Without it, the plan step starts a second remote run.
+
+### Masking
+
+The CLI sends each value as an HCL expression, so the text `"s3cr3t"` arrives with its quotes. The launcher adds the expression, and each string in it, to the masker of each step. The masker does not hide a value shorter than 4 bytes (`launcher.MinMaskLen`), because it would hide common text. So the requirement "Variables stay secret" holds for a string of 4 bytes or more. The docs page gives this limit, and names the environment and the profile of the runner as the place for a short secret. Numbers and booleans are not masked.
+
+A masker holds at most 256 values of at most 64 KiB (`launcher.MaxMaskValues`, `launcher.MaxMaskLen`), and a step fails above that. So `POST /runs` counts each value that the launcher adds to the masker, the expression and each string in it, and answers 422 with the limit and the count, and never with a value. The credentials of the step need places too, so the limit for the variables is 192 values.
+
+### The log of a phase that did not run
+
+The CLI prints the reason of a run only when it is in a log. It shows an error of its own when the log URL is empty. So the server makes the log of a phase that ended before a runner had it: a refusal by a gate, a pool that went away, a cancel in the queue.
+
+- The run has the ID of its job before the start, so the log URL has the same form. The handler finds the run by that ID. The object of `job:read-logs` is the workspace of the run, also when the job does not exist.
+- The log is the reason of the run, from a fixed list of texts with their args. It has the STX and ETX marks that go-tfe looks for. It holds no value of a variable.
+- The status of the plan is `errored`, `canceled` or `unreachable`. go-tfe stops the read of a log only at such a status.
+
+## Contract
+
+```go
+package fileset
+
+type Limits struct {
+	Manifest, Content, File int64
+	Entries                 int
+}
+
+func DefaultLimits() Limits
+
+// Convert writes the canonical tar file of the gzip tar archive r to w.
+func Convert(r io.Reader, w io.Writer, p Producer, l Limits) (*Set, error)
+
+// Read returns the file set whose manifest has the digest digest.
+func Read(manifest []byte, digest string, l Limits) (*Set, error)
+
+// Unpack writes the entries of s, read from the canonical tar file r, to root.
+func (s *Set) Unpack(r io.Reader, root *os.Root) error
+```
+
+`Convert` returns `ErrArchive` for an archive that it refuses and `ErrLimit` for a limit. `Read` and `Unpack` return `ErrCorrupt` for a file set that does not match its digest or its manifest. An error of `r`, `w` or `root` keeps its own cause and matches none of the three.
+
+| Route | Action or credential | Success |
+| --- | --- | --- |
+| `POST /api/v2/workspaces/{workspace_id}/configuration-versions` | `unit:run-plan` | 201 |
+| `PUT /api/v2/configuration-versions/{cv_id}/upload/{token}` | the token | 200 |
+| `GET /api/v2/configuration-versions/{cv_id}` | `unit:run-plan` | 200 |
+| `POST /api/v2/runs` | `unit:run-plan`, on the workspace of the run and of its configuration version | 201 |
+| `GET /api/v2/runs/{run_id}` | `job:read` | 200 |
+| `GET /api/v2/runs/{run_id}/run-events` | `job:read` | 200, an empty list |
+| `POST /api/v2/runs/{run_id}/actions/cancel` | `job:cancel` | 202 |
+| `POST /api/v2/runs/{run_id}/actions/apply` and `/discard` | `job:read` | none, the refusal of ADR 254 decision 7 |
+| `GET /api/v2/plans/{plan_id}` | `job:read`, and `job:read-logs` for `log-read-url` | 200 |
+| `GET /api/v2/logs/{job_id}/{phase}/{token}` | the token, then `job:read-logs` of the principal in it | 200 |
+| `GET /api/v2/organizations/{organization}/runs/queue` and `/capacity` | `namespace:read`, jobs filtered by `job:read` | 200 |
+| `GET /api/v2/workspaces/{workspace_id}/runs` | `unit:read`, runs filtered by `job:read` | 200 |
+| `PATCH /api/v2/workspaces/{workspace_id}` and the route by name, with `execution-mode` and `agent-pool-id` | `unit:manage` | 200 |
+
+A job token gets 403 on each route that writes: a configuration version, a run, a cancel, an apply, a discard, `execution-mode` and `agent-pool-id`. The adapter and the service each check this.
+
+`agent-pool-id` is the ID of the runner pool of the unit settings (ADR 452 decision 7). The unit settings are its one home: a write goes through the service of the tool-neutral settings route, with its authorization, its version check and its audit entry, and a read answers the ID from there. That is the effective pool: the pool that the unit names, or the default of the namespace. So a person sees where the jobs go. The unit settings are also where "the workspace names" its pool, as ADR 254 decision 4 says: each other job of the unit uses the same pool. A pool of another namespace, a pool that takes no jobs and an unknown pool get the same 422, `unit-settings.pool-unknown`.
+
+The fields that the CLI reads before it starts a run:
+
+| Field | Value |
 | --- | --- |
-| New or legacy unit, no explicit mode | Local, even with a unit pool, namespace default or one available runner |
-| `execution-mode: agent` | Require an explicit eligible pool ID in this request or already on the unit. Never select by name, list order, sole pool or inherited default. |
-| Pool only | Replace the explicit pool on an agent workspace. Refuse on local to avoid changing other jobs through an implicit opt-in. |
-| `execution-mode: local` | Allow omission, empty pool string or null relationship. Detach the TFE relationship and retain native pool settings for other jobs. Refuse a nonempty pool with local. Allow recovery even after pool loss. |
-| Hosted `remote`, inherited/default mode, unknown or null mode, deprecated `operations`, empty patch or clearing the pool while agent | Refuse with 422. OpenDustpan has no hosted executor. |
+| `operations` in `entitlement-set` | true when the namespace has a pool with the purpose `jobs` (ADR 254 decision 2) |
+| `can-queue-run` of an `agent` workspace | `unit:run-plan`. A `local` workspace keeps `unit:write` |
+| `can-queue-apply` of an `agent` workspace | `unit:run-apply` or `unit:run-destroy`. The start of the run checks the action of its operation. Without both the CLI refuses `tofu apply` with its own text |
+| `has-changes` of a run | true after a plan that ended, until a plan reports that it has no change |
 
-Accept `data.attributes.agent-pool-id` or `data.relationships.agent-pool.data` with type `agent-pools` and the same stable `rp-` ID. Require agreement if both occur. Reject malformed linkage and null scalar IDs. Return 200 with the same projection as reads by ID, name and authorized list. Agent exposes the ID in the attribute and relationship, without pool details or links. Local omits the ID and has null linkage. A native settings read returns the actual unit pool in either mode.
+### The write of `execution-mode` and `agent-pool-id`
 
-Wire evidence comes from `hashicorp/terraform-provider-tfe` v0.84.0, `internal/provider/resource_tfe_workspace.go` (resourceTFEWorkspaceUpdate and AgentPool.ID read) and `resource_tfe_workspace_settings.go` (updateSettings), and its `hashicorp/go-tfe` v1.112.0, `workspace.go` (WorkspaceUpdateOptions, UpdateByID, Workspace) and `agent_pool.go` (AgentPool). UpdateByID sends PATCH directly. Changes can arrive separately. Settings can send an empty pool for local or synthesize remote. Fixture both resources including companion fields. Accept explicit true `setting-overwrites` for mode or pool and echo effective overrides. Reject inheritance and unrelated changes atomically. Allow only proven unchanged companion values such as the current name or working directory and supported fixed defaults. An unrepresentable sharing or apply setting must fail, even in a mixed request. This is a bounded provider subset.
+The `tfe` provider for Terraform and OpenTofu sets both fields with `PATCH /api/v2/workspaces/{workspace_id}`. These facts come from `terraform-provider-tfe` v0.84.0 (`resource_tfe_workspace.go`, `resource_tfe_workspace_settings.go`) and `go-tfe` v1.112.0 (`workspace.go`):
 
-### Authority and routing
+- It writes the pool as the attribute `agent-pool-id`. It reads the pool from the relationship `agent-pool`, with the type `agent-pools`. So a read answers the ID in both places, with no name and no link of the pool.
+- The resource `tfe_workspace` sends only the field that changed. So a pool can arrive with no mode, and a mode with no pool.
+- The resource `tfe_workspace_settings` sends an empty text as `agent-pool-id` when its mode is not `agent`. It also always sends `global-remote-state`, `project-remote-state`, `assessments-enabled` and `auto-apply`, with `false` when the configuration has no value.
+- With no mode in its configuration, `tfe_workspace_settings` can send `execution-mode` `remote`, or `setting-overwrites` with `false`. Both ask for a default of an organization, which OpenDustpan does not have.
 
-Use the native settings policy (`internal/api/settings/{routes,serve}.go`, `pkg/identity/identity.go`). Check `unit:read` for visibility then `unit:manage` for PATCH before protected pool reads. Preserve concealed 404 and visible denial 403. Neither state write nor `namespace:manage-runners` substitutes for manage. Refuse job-token mutation. Use `unit:run-plan` for agent queue permission and plan admission, then the existing change.propose gates. Poll requires `job:read`, logs additionally `job:read-logs`, cancel additionally `job:cancel` (`internal/api/jobs/{start,routes}.go`). Keep local permissions unchanged.
+The server answers each request with this table:
 
-Store an opt-in bit alongside trusted unit settings. Use `pkg/unitsettings.Settings.Pool` as the sole routing reference. Share the version, fence and audit transaction of the settings write. Merge only requested fields, preserve unrelated values, reject stale versions with 409 and roll back both fields on failure. Native edits preserve mode and validate any replacement. Require explicit local before clearing or resetting an active binding. Serialize deletion against **each selected ID**, even if another jobs pool remains. Block deletion while referenced. A rename keeps routing, a recreated name cannot inherit it.
+| Request | Answer |
+| --- | --- |
+| `agent`, with or without a pool | The mode is `agent`, and a pool in the request goes to the unit settings. With no pool for jobs in the namespace, 409 `runner.pool-required` |
+| `local`, with no pool or an empty pool | The mode is `local`. The pool of the unit settings stays, because the other jobs of the unit use it. This write is also possible with no pool in the namespace, so it is the way out |
+| A pool with no mode | The pool goes to the unit settings, and the mode stays |
+| `local` with the ID of a pool | 422. The two fields contradict each other |
+| An empty pool with no mode or with `agent` | 422. The tool-neutral settings route removes the choice of a pool |
+| `remote`, another mode, `null`, the old field `operations`, or `setting-overwrites` with `false` | 422 with the name of the field |
+| Another field that has the value that a read answers | The field changes nothing |
+| Another field with another value | 422 with the name of the field. The server never ignores a setting that it does not have |
 
-Use one eligibility check for entitlement, binding, projection and dispatch. Verify the returned ID, namespace and jobs capability (`pkg/unitsettings/validate.go`, `internal/unitsettingssvc.Service.checkPool`, `pkg/runner/runner.go`, Pool and CheckJobPool). Main has a single Purpose and no pool enabled bit. Treat disabled runner support as unavailable. If a pool disable flag lands, filter it at every check and serialize disable like deletion. A sweeps-only pool never qualifies. Count a configured jobs pool even between runner connections so transient disconnects do not switch execution sites. Queue availability does not guarantee a live worker.
+- **All or nothing.** The server checks the whole request first. The mode and the pool change in one transaction, with the version check of the unit settings and one audit entry. A refusal of one field changes no field. A change of the settings by another request at the same time gives 409.
+- **The order of the checks.** `unit:read`, then `unit:manage`, then the pool. So a caller without `unit:manage` gets the same answer for each pool ID.
+- **The body.** The ID in the body can be absent. An ID of another workspace, a duplicate key and an unknown type are refused. An error names the field, and never the value.
+- **Queued jobs.** A write does not move a job that is in the queue. The start and the claim check the pool again.
 
-After authorization, no eligible jobs pool on agent opt-in or run gives 409 `runner.pool-required` with meta arguments `purpose=jobs`, `feature=remote-plans` (existing runner.ErrPoolRequired and `internal/errcode/catalog_runner.go`). With eligible alternatives, a missing or invalid selection gives 422 `unit-settings.pool-unknown` on PATCH (`internal/api/settings/settings.go`) and a stale binding gives 409 on use. Never substitute another pool. Failed dependency reads give 5xx, never false or local.
+## Runner pool required (owner decision Q43-3, 2026-12-05)
 
-### CLI bootstrap and activation
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
 
-Keep `enforceDiscovery` (namespace read or a scoped grant, concealed 404 otherwise). After activation only, advertise namespace `operations` when the entire speculative path is available and an eligible pool exists. Do not require a first agent workspace to discover capability. Return agent only for an opted-in unit with a valid binding and that capability. Keep other units local even in the same namespace.
-
-OpenTofu `073d2cd`, `internal/cloud/backend.go` and `backend_{plan,apply}.go` (trace in `docs/research/m5-precedents.md` §1.2–1.3) runs locally on forced local, false entitlement **or** exact local mode. It ignores pool linkage. A false entitlement alone cannot produce the spec's run refusal. For restored or unavailable agent bindings fail direct workspace reads with 409 before dispatch and suppress broken entries in discovery lists. Preserve direct run refusal independently. Keep local recovery PATCH independent of the agent read projection. Do not downgrade stored agent intent. Clients can cache discovery across a configuration change or force local themselves. The server cannot fence workstation execution. Revalidate identity, grants, unit version and selected pool at enqueue and claim, including retries. Reject changed bindings instead of rerouting queued work.
-
-Build the real cloud-block test first. Compose candidate routes only in the isolated e2e server with production handlers, stores, authentication and runner protocol. This breaks the bootstrap cycle without a shipped switch or fabricated CLI responses. Bootstrap with a manager PATCH, then plan as a separately authorized developer. Main omits both apply precheck fields. For agent only, set `can-update` from actual PATCH authority and keep `can-queue-apply` false. Test apply on a non-VCS workspace as a manager with plan access. Trace the server refusal under ADR 254.7 separately from a plan-only user's client-side refusal. Keep activation separate until that trace passes. The remote backend waits for its own evidence.
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns `runner.ErrPoolRequired`, which main has. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The adapter maps `runner.ErrPoolRequired` to 409 and a JSON:API error with the code `runner.pool-required`, which main has in `internal/errcode/catalog_runner.go`. The meta args are `purpose` (`jobs`) and `feature` (`remote-plans`). With several pools and no choice in the unit settings, a start answers 422 `job.unsupported`, as for the jobs API.
+- **The last pool.** `runner.PoolStore.DeletePool` returns the NEW sentinel `runner.ErrPoolNeeded` when the pool is the last one with the purpose `jobs` and a unit of the namespace needs a pool. The error holds the number of these units, and nothing about the tool: the store counts them. The adapter maps it to 409 with the NEW code `runner.pool-needed`, the number, and the way out: set the workspaces to `local` first. The same rule holds for each other write that takes the last pool from the namespace, for example an installation pool that loses its access to the namespace. Main has no such pool today.
+- **A pool that an `agent` workspace names.** `DeletePool` returns the present `runner.ErrPoolInUse` (409 `runner.pool-in-use`) also for such a pool, when it is not the last one. Main returns it only for a job that did not end and for a sweep target. A workspace that uses the default of the namespace needs only the rule of the last pool. When both rules match, the answer is `runner.pool-needed`, because it names the way out.
+- **No order leaves an `agent` workspace with no pool.** The count runs in the transaction of the removal. The set to `agent` reads the pools in its own transaction. Both transactions take the same lock of the namespace, so one of them sees the other.
+- **An emergency is not blocked.** A person can always revoke each runner of the pool. The pool still exists, so `operations` stays `true`, and a run waits or says why.
+- **A restore or a deleted namespace.** When a restore gives an `agent` workspace with no pool, a start answers 409 `runner.pool-required`, and `opendustpan doctor` names the workspace. A deleted namespace has no live workspace and serves no run.
+- **Structure.** One sentinel and one code serve every feature. The check reads the pool store of the namespace only.
