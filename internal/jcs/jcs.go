@@ -1,4 +1,7 @@
-package selfservice
+// Package jcs writes JSON in the canonical form of RFC 8785, the JSON
+// Canonicalization Scheme. One value has one form, so a hash of it names the
+// value.
+package jcs
 
 import (
 	"bytes"
@@ -13,7 +16,10 @@ import (
 	"unicode/utf16"
 )
 
-// CanonicalJSON returns the canonical form of the JSON value data, in the
+// ErrInvalid reports data that has no canonical form.
+var ErrInvalid = errors.New("invalid JSON value")
+
+// Canonical returns the canonical form of the JSON value data, in the
 // manner of RFC 8785, the JSON Canonicalization Scheme: no white space,
 // the members of each object sorted by the UTF-16 code units of their
 // names, each number in the shortest form that reads back as the same
@@ -21,7 +27,7 @@ import (
 // gives. So 1, 1.0 and 1e0 give 1, and "é" and "é" give "é". It
 // returns ErrInvalid for data that is not one JSON value, and for a
 // number that is not a finite double.
-func CanonicalJSON(data []byte) ([]byte, error) {
+func Canonical(data []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 
