@@ -43,6 +43,14 @@ type ruleConsumer struct {
 	ID        string `json:"id"`
 }
 
+// ruleStateText is the description of the state of an output, for a person who reads
+// the API description.
+const ruleStateText = "What the present state of the producer has: plain, secret, not-found or unknown. " +
+	"It is unknown when the producer is a collection or a namespace, when the caller does not hold " +
+	"unit:read-outputs, and when the server cannot read the state. The answer to a change with an " +
+	"Idempotency-Key always has unknown: the server keeps this answer for a repeat, and the caller of a " +
+	"repeat may not hold unit:read-outputs. Read the rule to see the state."
+
 // ruleOutput is a plain output that a rule names. State is plain, secret,
 // not-found or unknown.
 type ruleOutput struct {

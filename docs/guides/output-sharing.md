@@ -422,7 +422,7 @@ The `state` of a name says what the present state of the producer has:
 | `plain` | The state has this output, and it is not secret. |
 | `secret` | The state has this output, and it is secret. |
 | `not-found` | The state has no output with this name. When a later update adds it, the rule shares it if it fits the list: a plain output in `outputs`, a secret one in `secretOutputs`. |
-| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. |
+| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, the server could not read the state, or the request changed the rule with an `Idempotency-Key`. |
 
 When an output in `outputs` turns secret, the rule stops sharing it. The answer then
 has a warning with the `kind` `secret-output-not-shared`. A warning with the `kind`
@@ -444,8 +444,9 @@ To send a change again safely, for example after a timeout, add an
 `Idempotency-Key` header with a random value. A repeat with the same key, body and
 `If-Match` gets the first answer, with the header `Idempotent-Replayed: true`, and
 changes nothing. So it does not answer 412, although the rule has a new version. An
-answer to a request with a key shows the state `unknown` for each output. Read the
-rule to see the states. After an answer 413 or 428, use a
+answer to a request with a key shows the state `unknown` for each output, and has no
+warning `secret-output-not-shared`. The server keeps this answer for a repeat, and the
+caller of a repeat may not hold `unit:read-outputs`. Read the rule to see the states. After an answer 413 or 428, use a
 new key for the next request.
 
 A running job gets the change at its next read. When two rules
