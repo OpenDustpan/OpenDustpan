@@ -1,17 +1,256 @@
 ## Context
 
-Self-service request path for milestone 6 step 1. Main has the domain of requests in `internal/selfservice`, the quota port in `internal/quota`, and the blueprint routes. Main has no SQL store for requests, no request service, no unit adapters and no request routes. This change adds them.
+Self-service request path for milestone 6 step 1. Main has the domain of requests in `internal/selfservice`, the quota port in `internal/quota`, and the blueprint routes. Task 2.1 of this change adds the SQL store for requests. The later tasks add the request service, the unit adapters and the request routes.
 
 ## Decisions
 
-1. **Use the domain on main.** The change adds no package under `pkg/`. The request service is `internal/selfservicesvc/requests.go`. It uses the types and ports of `internal/selfservice` (`ports.go:19`, `:170`, `:181`, `:299`) and the quota port of `internal/quota` (`counter.go:86`, `:120`).
-2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:20-46` states. It runs `selfservicetest.Run`.
-3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:90`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
-4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:149`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
-5. **The unit before the job.** The durable operation `self-service.start` (`request.go:199`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:235`). Its start key is the revision key, so a retry gives one unit and one job.
-6. **Settle or release.** The durable operation `self-service.quota` (`request.go:208`) settles the reservation of an applied create and releases the reservation of another terminal create.
+1. **Use the domain on main.** The change adds no package under `pkg/`. The request service is `internal/selfservicesvc/requests.go`. It uses the types and ports of `internal/selfservice` (`ports.go:28`, `:190`, `:201`, `:319`) and the quota port of `internal/quota` (`counter.go:86`, `:120`).
+2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:29-63` states. It runs `selfservicetest.Run`. The section "Contract" gives the tables.
+3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:96`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
+4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:167`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
+5. **The unit before the job.** The durable operation `self-service.start` (`request.go:256`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:305`). Its start key is `Revision.Key`, which has a random part (see "Restore"), so a retry gives one unit and one job. It does nothing for a revision that is terminal.
+6. **Settle or release.** The durable operation `self-service.quota` (`request.go:270`) settles the reservation of an applied create, and of another terminal create whose unit has state. It releases the reservation of each other terminal create.
 7. **Idempotent submit.** The submit route requires Idempotency-Key. The same key and body return the same revision. The same key and another body answer 409 with `request.idempotency-key-reused`.
 8. **Error codes.** NEW codes in `internal/errcode/catalog_selfservice.go`: `self-service.check-failed` (422), `self-service.request-in-flight` (409) and `self-service.request-not-found` (404). A missing blueprint keeps `self-service.blueprint-not-found` (`catalog_selfservice.go:8`).
+
+## Contract
+
+The tables of each dialect. A time is Unix milliseconds. `text` is TEXT in both dialects. `integer` is INTEGER in SQLite and `bigint` in PostgreSQL. Each column is NOT NULL.
+
+`self_service_requests`:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | text | Primary key: `req-` and 1 to 64 lowercase letters and digits |
+| `namespace_id` | text | Foreign key to `namespaces (id)` |
+| `blueprint`, `name` | text | The reference of the request in the namespace |
+| `home_json` | text | The home, as JSON |
+| `ensure` | text | Empty before the first applied revision, else `present` or `absent` |
+| `unit_name` | text | The unit name of the first submit. It never changes. |
+| `unit_tool`, `unit_id` | text | The unit by its stable ID. Both are empty before the unit exists. |
+| `quota_scopes_json` | text | The scopes of the quota keys, as a JSON list. The namespace, the blueprint and the kind `units` come from the request. |
+| `last_revision` | integer | The number of the last revision, from 1 |
+| `applied_revision` | integer | The number of the last applied revision, or 0. At most `last_revision`. |
+| `version` | integer | Grows on each write, from 1 |
+| `created_at_ms`, `updated_at_ms` | integer | Times |
+
+Keys and indexes: UNIQUE (`namespace_id`, `blueprint`, `name`). Index `self_service_requests_namespace_id` on (`namespace_id`, `id`). Unique index `self_service_requests_unit` on (`unit_id`) where `unit_id` is not empty, so one request owns a unit.
+
+CHECK constraints: `ensure` is empty, `present` or `absent`. `last_revision` and `version` are at least 1. `applied_revision` is 0 to `last_revision`. `unit_tool` and `unit_id` are both empty or both set.
+
+`self_service_revisions`:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `request_id`, `number` | text, integer | Primary key. `request_id` is a foreign key to `self_service_requests (id)`. The namespace comes from the request. |
+| `origin` | text | `api` or `git` |
+| `state` | text | One of the 12 states of `selfservice.RevisionState` |
+| `operation` | text | `create`, `update`, `destroy` or `none` |
+| `blueprint_version` | integer | The pinned version, equal to the pin of the document |
+| `git_commit` | text | The commit of a revision from git, else empty |
+| `job_id`, `job_version` | text, integer | The job, or empty and 0 |
+| `submitted_by`, `agent`, `reason` | text | History text |
+| `reservation_id` | text | The quota reservation, or empty |
+| `key_id` | text | The random part of the start keys of the revision: 1 to 64 lowercase letters and digits |
+| `deadline_at_ms` | integer | The deadline |
+| `document_json` | text | The document, at most 64 KiB |
+| `record_json` | text | The break glass, the combined decision, the engine decisions, how the revision was applied, the failures and the quota usage, as JSON, at most 1 MiB |
+| `created_at_ms`, `updated_at_ms` | integer | Times |
+
+Indexes: unique index `self_service_revisions_in_flight` on (`request_id`) for the states that are not terminal, so a request has one revision in flight. Index `self_service_revisions_reservation` on (`reservation_id`) where it is not empty.
+
+CHECK constraints: `origin`, `state` and `operation` have one of their values. `number` and `blueprint_version` are at least 1. `job_version` is at least 0. `key_id` is not empty.
+
+Byte limits, which the store checks on each write and each read:
+
+| Value | Limit |
+| --- | --- |
+| Unit ID, commit, job ID, submitter, agent, reservation ID, and each quota scope | 64 KiB |
+| `reason` | 64 KiB. The store keeps the start of a longer reason, with the mark ` [cut]` (`selfservice.ClipReason`). A refusal would keep the revision in flight. For the same reason, U+FFFD replaces each NUL and each part that is not UTF-8. |
+| Failures of the end of a revision | 64 KiB of JSON (`selfservice.ClipFailures`): a message has at most 4 KiB, an input and a code 1 KiB each. The store cleans and cuts them as it does a reason. When the list is too long, its last failure has the code `cut` and counts the failures that are not in the list. |
+| `home_json` | 16 KiB |
+| `quota_scopes_json` | 64 KiB |
+| `document_json` | 64 KiB (`MaxDocumentBytes`) |
+| `record_json` | 1 MiB. A submit has at most 948 KiB. The rest is room for the failures of the end (64 KiB) and for how the revision was applied (12 KiB). |
+
+The store. `S` is `*sql.Tx` in SQLite and `pgx.Tx` in PostgreSQL:
+
+```go
+type SelfServiceUnits func(tx S) selfservice.UnitTx
+
+func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.RequestStore
+```
+
+Both dialects use one set of rules in `internal/store/selfservicestore`. Each dialect gives it the transactions and the SQL:
+
+```go
+// RequestRunner opens the transactions. Write checks the installation state and
+// the fence first, and the writes of one namespace run one at a time.
+type RequestRunner interface {
+	Write(ctx context.Context, fence namespace.Fence, fn func(RequestTx) error) error
+	Read(ctx context.Context, fn func(RequestTx) error) error
+}
+
+// RequestTx is one transaction on both tables.
+type RequestTx interface {
+	RequestReader   // Now, Request, RequestOfUnit, Requests, Revision, CountRequests, CountInFlight
+	ReferenceReader // ReservationUsed, VersionExists, UnitExists
+	RequestWriter   // InsertRequest, UpdateRequest, InsertRevision, UpdateRevision, Quota, Provision, Start, Append
+}
+
+// ListQuery is a checked ListFilter. An empty field selects each request.
+type ListQuery struct {
+	Namespace, Blueprint, UnitID, After string
+	States                              []string
+	Limit                               int64
+}
+```
+
+Two writes run in a transaction of another store. Each one gets a narrow view:
+
+```go
+// RestoreTx is the transaction that puts restored data live.
+type RestoreTx interface {
+	RequestTx
+	InFlight(ctx context.Context) ([]InFlightRow, error)
+}
+
+func EndRestored(ctx context.Context, tx RestoreTx, restore string) error
+
+func NewStateMarker(tx RequestTx, fence namespace.Fence) StateMarker
+```
+
+`Extend` of the port takes audit entries, as `Submit` and `Change` do:
+
+```go
+Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
+```
+
+`RequestStore` implements `selfservice.Store` (`internal/selfservice/ports.go:28`) with the errors that the port documents. It also returns:
+
+- `namespace.ErrFenced` for a stale fence, and for a request or a unit in another namespace than the fence.
+- `audit.ErrInvalidEntry` for a `Submit`, a `Change` or an `Extend` with no audit entry, with an entry that fails `Entry.Validate`, or with an entry of another namespace than the fence.
+- `selfservicestore.ErrNoUnitWriter`, which wraps `selfservice.ErrInvalid`, for a submit with a `Provision` on a store with a nil `SelfServiceUnits`.
+- `selfservice.ErrInvalid` for a decision to deny, a blueprint version that does not exist, a home or a unit name that differs from the stored request, a unit that the inventory does not have, and a unit that replaces a unit that exists.
+- `selfservice.ErrInvalid` for a reservation of a revision that is not a create, and for a create whose reservation does not have exactly the keys of `Request.QuotaKeys`.
+- `selfservice.ErrInvalid` for a submit with no new reservation whose quota keys differ from the keys of the stored request. This includes an update and a create that takes over a reservation. A stored request with no keys takes the keys of the submit.
+- `selfservice.ErrInvalid` for an `Extend` of a revision that is not `ExtendDue` at the time of the database.
+- `durable.ErrFinished` for a write whose durable operation already ended (see "Restore").
+- `selfservice.ErrLimit` for a submit above `MaxRequests` or `MaxInFlight` of a namespace (`internal/selfservice/selfservice.go:103`), and for a text or a JSON value above its limit.
+- `selfservice.ErrInvalid` for a `ListFilter` with a limit outside 0 to 1000 or an unknown state. The limit 0 gives 100 requests. `ListFilter.Checked` has this rule for each store.
+- `quota.ErrConflict` for a new reservation that a revision holds, that ended, or that ends at another time.
+- `selfservice.ErrTransition` for a `Change` to `superseded`. Only a submit from git supersedes a revision.
+- `selfservicestore.ErrCorruptRequest` for a stored row that fails its checks.
+
+A create that a revision with another operation supersedes starts its `self-service.quota` operation. The unit and the reservation of a create that a create supersedes go to the new revision.
+
+Both tables are in the backup, after `self_service_blueprint_versions`. The check of a staged backup also refuses:
+
+- a request whose last revision does not exist, or whose applied revision does not exist or is not `applied`.
+- a revision whose reservation, blueprint version or request does not exist.
+
+### Restore
+
+This part records a decision: **lead decision, 2026-12-23**. It follows ADR 198 decision 5 and ADR 100 decision 13. The lead of the project decided it, not the owner.
+
+A restore brings back the requests, the revisions, the reservations and the jobs of the backup. It keeps the durable operations (ADR 72 decision 5). So a revision that was in flight in the backup can have ended after the backup, and its operations can have ended too.
+
+- **The end.** The transaction that puts the restored data live ends each revision in flight as `failed`, with the reason `restored`. No reader sees a restored revision in flight. A failure of this step fails the restore, and the live data stays as before.
+- **What a person reads.** The result is unknown. The revision has one failure with the code `restored` and this message: "The result is unknown. The apply may have changed the infrastructure after the backup. A person must compare the infrastructure with the state before a new submit." The audit entry has the action `restore:end-self-service-revision`, the server as its subject, the request, the revision, the old state, the restore ID and the same message. No text says that nothing happened.
+- **The restore starts no operation of `self-service.start`.** The next revision starts only when a person submits it. A job that was queued in the backup comes back as queued, and `job.reconcile` can still dispatch it (ADR 100 decision 14). So a restored queued job could still run until task 2.3 is done. No route makes a request before task 2.6, so no installation has such a job now.
+- **A new start key.** Each revision has a random key ID (`key_id`), which the store makes at the submit. The start key of a revision is `<request ID>/<number>/<key ID>`. The next submit after a restore can get a number that an earlier revision had, and it gets another key ID. A counter such as the fence version is not enough: two restores of the same backup can give the same value.
+- **The quota.** The end of a restored create uses the path of each other failed create: an operation of `self-service.quota`. Its start key is `<start key>/quota/<random ID>`, because the operation with the key `<start key>/quota` can exist and be ended. The request keeps its unit and its quota keys, and the reservation stays open and counts. The handler of task 2.3 then settles the reservation when the unit has state, and releases it when it has none (ADR 115 decision 6).
+
+Reason: the server cannot see what an apply did after the backup. ADR 198 decision 5 gives the reason `restored` and the rule that no apply starts again because of a restore. Its mechanism is different: it fails a unit plan or an apply only when its job does not exist, and the schedule `changeorder.reconcile` does it after the restore. Here the swap of the restore ends each revision in flight, also one whose job came back.
+
+The store still refuses an operation that ended for the start of a write, with `durable.ErrFinished`. This is a layer that does not rely on the random keys.
+
+A submit leaves 76 KiB of the limit of the record free. So the failures of each end fit, also the failure of the restore, and so do the facts of an apply. One large record cannot keep its revision in flight or fail the restore of the installation.
+
+A limit that stays: a revision that ended before the backup, with a quota operation that ran only after it, ends its reservation at the end time of the reservation.
+
+ADR 115 decision 6 and ADR 116 write the start keys with no random part. This decision adds the random part and changes no other rule of them.
+
+### State write
+
+This part records a decision: **lead decision, 2026-12-23**. It follows ADR 116 decisions 9 and 12, and the narrow view of `jobstore.CloseTx`. The lead of the project decided it, not the owner.
+
+The store of a tool gives its open transaction to `selfservicestore.StateMarker`. The marker has one operation:
+
+```go
+func (m StateMarker) MarkApplied(ctx context.Context, w *selfservice.StateWrite) (bool, error)
+```
+
+- **What it applies.** The last revision of the request that owns the unit, when it is in flight and its job is the job claim of the credential of the write. Only a job token has a job claim: a write that names a job with another credential counts as a write of no job. A write of a person, of another job or of no job applies nothing. A failed apply writes a final state too, so the caller also says that the tool reported success. If not, the end of the job decides the state.
+- **The entry.** One audit entry with the action `self-service:apply-revision`. It names the principal of the write (subject, kind and token ID), the job, the state version, the request and the revision. It also has each fact of "How a request was applied".
+- **Facts that the server cannot record.** Lead decision, 2026-12-23: they never fail the state write. The mark applies the revision, and the record says `not-recorded` with a cause (see "How a request was applied"). The entry then has the server as its subject. It names the cause, and the state version and the job when each one is valid, but nothing of the writer. This rule changes only what the record says. It does not change which write marks a revision.
+- **One transaction, and its limit.** The state write, the mark and the entry are one transaction. So a failure of the database, or of the append of the audit entry, still fails the state write, and no state commits without the mark and its entry. The rule for facts does not cover such a failure. Lead decision, 2026-12-23.
+- **Why a narrow view.** A state write can do nothing else to a request. `ObserveStateVersion` opened its own transaction and took no entry. No code called it, so this change removes it from the port.
+- **No commit rule.** `identity.StateOrigin.Commit` is a value that a tool reports, and not an authenticated claim. So a commit never applies a revision here. Lead decision, 2026-12-23: no state write marks a revision that has no job. An RFC settles revisions from Git before a change builds Render, and the documentation promises none before that. See the ADR check of ADR 116 in the proposal.
+
+Round trips of `MarkApplied`. `TestStateMarkerMakesNoRoundTrip` proves each zero with a transaction that has no methods:
+
+| State write | Added round trips |
+| --- | --- |
+| A unit with no request | 0 |
+| A credential with no job claim, for example a person, or a credential that is no job token | 0 |
+| An apply that did not succeed | 0 |
+
+The zero for a unit with no request needs the answer `Owned`. The statement that writes the state can return it with `RETURNING EXISTS (...)` on `self_service_requests`, with no second statement. PostgreSQL 18 and SQLite 3.55 accept this form on an upsert.
+
+This layer builds the marker and its conformance cases only. No state write calls it yet. Task 2.6 has that wiring.
+
+**A state write of a workstation.** Confirmed lead decision, 2026-12-23: the state write marks a request directly only when the job of the revision made it. With write-back, a final state write of any origin closes the job, and the request follows its job. No second rule refuses a workstation. ADR 100 says it in two places:
+
+- The rule of the owner, in the context of ADR 100: "With write-back, the state write from the team's CI closes the loop. OpenDustpan sees the new state version and marks the job done."
+- Decision 15 of ADR 100: "A preview or a plan is not a state version. A final state write of any origin closes the job, also a state write from a workstation."
+
+The first text names the usual writer, and the second one the rule. So a request can be "applied" by a writer that is no runner. The next part makes this visible.
+
+### How a request was applied
+
+This part records a requirement: **lead decision, 2026-12-23**. A request shows how it was applied, so that nobody reads "applied" as "our runner did it".
+
+`selfservice.Applied` holds the facts: the state version, the subject, the kind of the principal, the credential, the token ID, the job, and whether the principal is the bootstrap administrator. `NewApplied` refuses facts that are not complete or that do not agree, for example a job with no job token. `RecordApplied` never fails: for such facts it makes a record with a cause. That record keeps the state version and the job when each one is valid by itself, and nothing of the writer. The facts and the cause are in `record_json`, because no query needs them. The origin is not stored: `Applied.Origin` gets it from the credential or from the cause, so the two cannot disagree. Lead decision, 2026-12-23: these are the origins.
+
+| Origin | Credential | What the server knows |
+| --- | --- | --- |
+| `job` | `job-token` | A job of the server wrote the state, and the server knows its ID (`pkg/jobtoken/service.go:185`). |
+| `workload` | `trust-token` | A workload proved its identity to a trust rule (`pkg/accesstoken/service.go:759`). The rule has an issuer and conditions (`pkg/trustrule/trustrule.go:210`). No field says that the workload is a CI. |
+| `unknown` | `access-token`, `session` | A person or a service with this token or session (`pkg/accesstoken/service.go:761`, `internal/sessionauth/sessionauth.go:168`). |
+| `not-recorded` | none | The server could not record the writer. The record has a cause, and the state version and the job when they are valid. |
+
+**The server cannot tell the CI of a team from a workstation.** A CI can use a personal or a service token, and a person can use a service token. So the origin is `unknown` for them, and no value claims `ci` or `workstation`. The API shows the kind of the principal, the credential and the token next to it, so a person can decide. The commit that a tool reports is no claim (`pkg/identity/identity.go:152`), so the facts do not have it.
+
+**A new kind of credential.** `TestEachCredentialHasAnOrigin` reads each kind of credential from the source of `pkg/identity`. A new kind fails the test until someone decides its origin. In a build without that decision, the kind gives `not-recorded` with the cause `credential-unknown`.
+
+**The bootstrap administrator.** It has no kind of principal and no stored token. `principal.IsBootstrapIdentity` (`pkg/principal/breakglass_notice.go:214`) is the one definition, and it does not use the name of the subject. The caller gives its answer in `Bootstrap`, and the record shows the kind `bootstrap-administrator`. A principal with no kind that is not the bootstrap administrator gives the cause `principal-kind-unknown`.
+
+**Causes.** Lead decision, 2026-12-23. The list is fixed, and no cause has a raw error or a text of the caller:
+
+| Cause | Meaning |
+| --- | --- |
+| `facts-missing` | The write gave no fact. |
+| `state-version-missing` | The write gave no state version. |
+| `principal-missing` | The write gave no subject. |
+| `principal-kind-unknown` | The code does not know the kind of the principal. |
+| `credential-unknown` | The code does not know the credential. |
+| `id-not-valid` | An ID is too long, is not UTF-8 or has a hidden character. |
+| `facts-conflict` | Two facts do not agree, for example a bootstrap administrator with a stored token. |
+
+A record with a cause keeps a job only from a job token or from `noWrite`, because no other credential proves a job. `NewUnrecorded` is the check of the reader. It refuses each record that `RecordApplied` cannot make, for example `state-version-missing` with a state version.
+
+A failure of the database or of the audit append has no cause, because it fails the state write ("State write", "One transaction, and its limit").
+
+- **Both paths.** `StateMarker.MarkApplied` makes the record from its state write. `Store.Change` takes it in `RevisionChange.Applied` when the request follows its job. The handler makes it with `RecordApplied`.
+- **No record, no apply.** The store refuses an applied revision with neither facts nor a cause, a cause with facts that it does not keep, and a record on each other state. It checks the change, each row that it reads and each row of a staged backup.
+- **The entry says the same.** `CheckAppliedEntry` refuses an entry that does not have each fact of the record. It also refuses each other `apply-` key, for example a forged `apply-job`. A submit, a new deadline and an end that is not `applied` take no such key.
+- **The end of the job after its state write.** This is the usual order: the state write applies the revision, and then the handler reports the end of the job. The first `Change` of the handler gives `ErrConflict`, because the version of the request is newer. The handler reads the revision again. When it is applied, the handler sends the state `applied` with `Revision.Applied` as it read it, and an entry with its `Changes`. It does not make a new record. `Change` compares the two records. For the same one, it appends the entry and changes nothing else. For another one, it gives `ErrConflict`, so the audit log cannot contradict the revision.
+- **A job that wrote no state.** A plan with no change ends its job as `succeeded` with no apply (ADR 213 decision 3). Then no state version exists. The facts name the job and say `noWrite`. The store takes this only for the job of the revision, and never for a request in Git, because only a state write closes a write-back job. In the same transaction, it also refuses `noWrite` when `unit_state.final_job` is that job, because the job did write a final state, for example one of a failed apply. The error is `ErrStateWritten`. The handler then applies the revision with the cause `facts-conflict` and the job, so the revision does not stay in flight. That column has only the last final writer. After a later writer, or for a request with no unit, this check sees nothing. So the caller must also take "no change" from the result of the job, and `pkg/job` has no field for it today (task 2.3).
+- **No text keeps a revision in flight.** An identity provider can give a subject of any length and with any character. The record, the subject of the entry and its `apply-subject` all have one safe form of at most 1 KiB. An ordinary subject stays byte for byte the same, so a search finds it. A subject with a hidden character, with bytes that are not UTF-8 or with a quote at its start becomes a quoted ASCII text with escapes. A long one becomes its quoted start and the SHA-256 of all of it. Only a changed subject starts with a quote, so a reader sees the change, and two subjects do not get the same form. A row with a subject that is not in its safe form is corrupt: a subject with a quote at its start must unquote and give the same form again. For a long one, the store checks the start and the form of the hash, because it does not keep the whole subject. The other texts are IDs that the server made: at most 256 bytes, or 128 bytes for a job ID.
+- **Restore.** An applied revision comes back with its facts. A revision that the restore ends gets none.
+
+Open for task 2.6: the final state version of a unit does not keep its principal today. `unit_state` and `job.StateVersion` (`pkg/job/job.go:745`) have only the version, the commit, the job and the time. So the wiring must store the principal before a request can follow a write-back job.
 
 ## Structure
 
@@ -29,7 +268,11 @@ The service is an unexported type `requests` that only `NewRequests` builds. The
 | --- | --- | --- |
 | HTTP handler | Body limit, strict decode, and the actions `self-service:request` and `self-service:read` on the namespace | A document above 64 KiB gives 413. A token without the action gets 403 and an audit entry. |
 | service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
-| port adapter | The store refuses a revision with no deadline and a unit that another request owns, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
+| port adapter | The store refuses a revision with no deadline, a unit that another request owns and a start key whose operation ended, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
+| port adapter, restore | The swap ends each revision in flight, with new random start keys. The store also refuses an operation that ended. | A restore with a revision in each state in flight, whose operations all ended after the backup, starts no operation of `self-service.start`, and each request takes a new submit. |
+| port adapter, state write | The marker checks the job claim, the namespace, the unit ID, the state of the revision and the audit entry | A write of a person, of another job, of no job, or with a job and no job token applies nothing, also when its facts cannot be recorded. A subject with a NUL, a line break or a direction override does not fail the write. A failed append leaves no state. |
+| port adapter, apply | `NewApplied` refuses facts that are missing or that do not agree. The change, the read and the check of a staged backup each refuse an applied revision with no record. A second report must repeat the record. `noWrite` needs a unit whose last final state is not from that job. | An applied change with no record, with a job of another revision, or with a silent or forged audit entry writes nothing. A second report with other facts appends no entry. A row with changed facts, with a raw subject or with a cause and a fact of the writer is corrupt. |
+| port adapter, read | The store decodes each row strictly and applies the rules of the document, the decision and the names again. The check of a staged backup calls the same functions. | A changed row gives `selfservicestore.ErrCorruptRequest`, and a restore of it gives `backup.ErrCorrupt`. |
 
 ## Diagrams
 
@@ -97,15 +340,15 @@ S --> R
 
 - `pkg/dustpan/selfservice.go` and `pkg/dustpan/builtin_stores.go` wire the new store and routes.
 - `internal/store/sqlite/migrations/0168_baseline.sql` and `internal/store/postgres/migrations/0168_baseline.sql` get the new tables. No tag shipped, so no new migration file.
-- `internal/servertest/servertest.go:856` adds the request store next to the blueprint store.
+- `internal/servertest/servertest.go:859` adds the request store next to the blueprint store.
 - `docs/reference/self-service-api.md` lists the new routes.
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
-Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners. The API says why.
 
-- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
-- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`self-service`). The first change that lands adds the sentinel and the code. Each later change reuses them.
-- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the sentinel `runner.ErrPoolRequired`, which is on main. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the code `runner.pool-required`, which is on main in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`self-service`). This change reuses the sentinel and the code.
+- **Why this code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
 - **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
 - **When.** The check runs at the request, before any write. If the last pool goes away after the check, the existing failure path of the job start applies. When no pool exists, that failure path writes an audit entry with the code `runner.pool-required` and leaves no queued job.

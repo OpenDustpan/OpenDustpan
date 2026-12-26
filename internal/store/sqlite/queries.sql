@@ -7375,6 +7375,151 @@ SET expr_version = sqlc.arg(expr_version)
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
   AND self_service_blueprint_versions.name = sqlc.arg(name) AND number = sqlc.arg(number);
 
+-- name: GetSelfServiceRequest :one
+-- unit_current_name is the name of the unit in the inventory now, or empty when
+-- the inventory has no such unit. The unit ID is the reference.
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.blueprint = sqlc.arg(blueprint) AND r.name = sqlc.arg(name);
+
+-- name: GetSelfServiceRequestOfUnit :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.unit_tool = sqlc.arg(unit_tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND r.unit_id <> '';
+
+-- name: ListSelfServiceRequests :many
+-- An empty argument selects every request. The states are the states of the
+-- last revision.
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE (CAST(sqlc.arg(namespace) AS TEXT) = '' OR n.name = CAST(sqlc.arg(namespace) AS TEXT))
+  AND (CAST(sqlc.arg(blueprint) AS TEXT) = '' OR r.blueprint = CAST(sqlc.arg(blueprint) AS TEXT))
+  AND (CAST(sqlc.arg(unit_id) AS TEXT) = '' OR r.unit_id = CAST(sqlc.arg(unit_id) AS TEXT))
+  AND r.id > CAST(sqlc.arg(after_id) AS TEXT)
+  AND (json_array_length(CAST(sqlc.arg(states) AS TEXT)) = 0 OR EXISTS (
+      SELECT 1 FROM self_service_revisions AS v
+      WHERE v.request_id = r.id AND v.number = r.last_revision
+        AND v.state IN (SELECT value FROM json_each(CAST(sqlc.arg(states) AS TEXT)))
+  ))
+ORDER BY r.id
+LIMIT sqlc.arg(max_rows);
+
+-- name: CountSelfServiceRequests :one
+SELECT COUNT(*) FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace);
+
+-- name: CountSelfServiceRevisionsInFlight :one
+-- The list of states is the predicate of the index self_service_revisions_in_flight.
+SELECT COUNT(*) FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace)
+  AND v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state');
+
+-- name: ListSelfServiceRevisionsInFlight :many
+-- The revisions in flight of every namespace. The swap of a restore ends them.
+-- The list of states is the predicate of the index self_service_revisions_in_flight.
+SELECT n.name AS namespace, r.blueprint, r.name, v.number, r.version FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+ORDER BY v.request_id, v.number;
+
+-- name: InsertSelfServiceRequest :exec
+-- The caller checks the fence in the same transaction.
+INSERT INTO self_service_requests (
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    last_revision, applied_revision, version, created_at_ms, updated_at_ms
+)
+VALUES (
+    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(blueprint),
+    sqlc.arg(name), sqlc.arg(home_json), sqlc.arg(ensure), sqlc.arg(unit_name), sqlc.arg(unit_tool),
+    sqlc.arg(unit_id), sqlc.arg(quota_scopes_json), sqlc.arg(last_revision), sqlc.arg(applied_revision),
+    sqlc.arg(version), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms)
+);
+
+-- name: SelfServiceReservationUsed :one
+-- A reservation ID is unique in its namespace.
+SELECT EXISTS (
+    SELECT 1 FROM self_service_revisions AS v
+    JOIN self_service_requests AS r ON r.id = v.request_id
+    JOIN namespaces AS n ON n.id = r.namespace_id
+    WHERE n.name = sqlc.arg(namespace) AND v.reservation_id = sqlc.arg(reservation_id) AND v.reservation_id <> ''
+);
+
+-- name: SelfServiceUnitExists :one
+SELECT EXISTS (
+    SELECT 1 FROM inventory
+    WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id)
+);
+
+-- name: SelfServiceVersionExists :one
+SELECT EXISTS (
+    SELECT 1 FROM self_service_blueprint_versions AS v
+    JOIN namespaces AS n ON n.id = v.namespace_id
+    WHERE n.name = sqlc.arg(namespace) AND v.name = sqlc.arg(name) AND v.number = sqlc.arg(number)
+);
+
+-- name: UpdateSelfServiceRequest :execrows
+-- The request changes only in its namespace and at the version that the caller
+-- read. The names and the home never change.
+UPDATE self_service_requests
+SET ensure = sqlc.arg(ensure), unit_tool = sqlc.arg(unit_tool), unit_id = sqlc.arg(unit_id),
+    quota_scopes_json = sqlc.arg(quota_scopes_json), last_revision = sqlc.arg(last_revision),
+    applied_revision = sqlc.arg(applied_revision), version = version + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+WHERE self_service_requests.id = sqlc.arg(id) AND version = sqlc.arg(read_version)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: GetSelfServiceRevision :one
+SELECT n.name AS namespace, r.blueprint, r.name, v.request_id, v.number, v.origin, v.state, v.operation,
+       v.blueprint_version, v.git_commit, v.job_id, v.job_version, v.submitted_by, v.agent, v.reason,
+       v.reservation_id, v.key_id, v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms
+FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.request_id = sqlc.arg(request_id) AND v.number = sqlc.arg(number);
+
+-- name: InsertSelfServiceRevision :exec
+INSERT INTO self_service_revisions (
+    request_id, number, origin, state, operation, blueprint_version, git_commit, job_id, job_version, submitted_by,
+    agent, reason, reservation_id, key_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
+)
+VALUES (
+    sqlc.arg(request_id), sqlc.arg(number), sqlc.arg(origin), sqlc.arg(state), sqlc.arg(operation),
+    sqlc.arg(blueprint_version), sqlc.arg(git_commit), sqlc.arg(job_id), sqlc.arg(job_version),
+    sqlc.arg(submitted_by), sqlc.arg(agent), sqlc.arg(reason), sqlc.arg(reservation_id), sqlc.arg(key_id),
+    sqlc.arg(deadline_at_ms), sqlc.arg(document_json), sqlc.arg(record_json), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms)
+);
+
+-- name: UpdateSelfServiceRevision :execrows
+-- Only a revision in flight changes. A terminal revision is a record.
+UPDATE self_service_revisions
+SET state = sqlc.arg(state), job_id = sqlc.arg(job_id), job_version = sqlc.arg(job_version), reason = sqlc.arg(reason),
+    deadline_at_ms = sqlc.arg(deadline_at_ms), record_json = sqlc.arg(record_json),
+    updated_at_ms = sqlc.arg(updated_at_ms)
+WHERE request_id = sqlc.arg(request_id) AND number = sqlc.arg(number)
+  AND self_service_revisions.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state');
+
 -- name: AddQuotaSettled :exec
 -- Moves one unit of the key from reserved to settled, in the transaction of
 -- the settle of its reservation.

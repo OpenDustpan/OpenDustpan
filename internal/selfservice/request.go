@@ -87,6 +87,8 @@ type Revision struct {
 	// git that supersedes a create takes over its reservation, so the ID can
 	// be the key of the superseded revision.
 	Reservation quota.ReservationID
+	// KeyID is the random part of Key. The store makes it at the submit.
+	KeyID string
 	// Deadline is the time at which the expire schedule ends a revision with
 	// no job or with a job that ended (ExpiryOf, RevisionDeadline). It moves
 	// the deadline of a revision whose job has not ended from ExtendLead
@@ -99,6 +101,9 @@ type Revision struct {
 	// gates of the job.
 	Decision  policy.Combined
 	Decisions []EngineDecision
+	// Applied is how the revision was applied. It is set exactly for
+	// StateApplied.
+	Applied *Applied
 	// Failures are the failures of the recheck that rejected the revision.
 	Failures []Failure
 	// Usage is the quota usage that each recheck point saw.
@@ -107,10 +112,23 @@ type Revision struct {
 	BlueprintVersion int
 }
 
-// Key returns the revision key of r: <request ID>/<number>.
+// Key returns the start key of r: <request ID>/<number>/<key ID>. It is the
+// start key of the operation of KindStart and the idempotency key of the job.
+// A restore brings back an older request and keeps the durable operations, so
+// the next revision can get a number that an earlier revision had. The key ID
+// makes sure that no earlier operation has the key.
 func (r *Revision) Key() string {
-	return RevisionKey(r.Request, r.Number)
+	return RevisionKey(r.Request, r.Number) + "/" + r.KeyID
 }
+
+// ReasonRestored is the reason of a revision that a restore ended.
+const ReasonRestored = "restored"
+
+// RestoredMessage is the message of the FailureRestored of a revision that a
+// restore ended, and a part of its audit entry. The apply runs outside the
+// server, so the restored data cannot say what it did.
+const RestoredMessage = "The result is unknown. The apply may have changed the infrastructure after the backup. " +
+	"A person must compare the infrastructure with the state before a new submit."
 
 // Submission is the first write of a revision: the request, created or
 // updated with the new Last, the revision in StateAccepted, and the audit
@@ -163,9 +181,17 @@ type RevisionChange struct {
 	// Job is set when the change records the job of the revision.
 	Job        job.ID
 	JobVersion int64
-	Reason     string
-	Failures   []Failure
+	// Reason is why the revision ended. The store keeps ClipReason of it.
+	Reason string
+	// Failures are the failures of the revision. The store keeps
+	// ClipFailures of them. So no text of a job or of an executor keeps a
+	// revision in flight.
+	Failures []Failure
+	// Applied is how the revision was applied. A change to StateApplied needs
+	// it, and each other change refuses it.
+	Applied *Applied
 	// Unit is set when the change records the unit that the Self-service made.
+	// It must exist. A request keeps its unit while that unit exists.
 	Unit    identity.Object
 	Number  int
 	Version int64
@@ -181,8 +207,16 @@ type DeadlineChange struct {
 	Version  int64
 }
 
+// The page sizes of ListRequests.
+const (
+	// DefaultListLimit is the page size of a filter with the limit 0.
+	DefaultListLimit = 100
+	// MaxListLimit is the largest page that a filter can ask for.
+	MaxListLimit = 1000
+)
+
 // ListFilter selects requests for ListRequests. A zero field matches every request.
-// Limit 0 takes the default page size of the adapter.
+// Limit is 1 to MaxListLimit. Limit 0 takes DefaultListLimit.
 type ListFilter struct {
 	Namespace namespace.Name
 	Blueprint string
@@ -194,17 +228,45 @@ type ListFilter struct {
 	Limit int
 }
 
+// Checked returns f with the page size that it takes. It returns ErrInvalid
+// for a limit outside 0 to MaxListLimit and for an unknown state. Each store
+// adapter calls it, so each one has the same pages.
+func (f ListFilter) Checked() (ListFilter, error) {
+	if f.Limit < 0 || f.Limit > MaxListLimit {
+		return f, fmt.Errorf("%w: limit %d, give 0 to %d", ErrInvalid, f.Limit, MaxListLimit)
+	}
+
+	if f.Limit == 0 {
+		f.Limit = DefaultListLimit
+	}
+
+	for _, s := range f.States {
+		if !s.Valid() {
+			return f, fmt.Errorf("%w: revision state %q", ErrInvalid, s)
+		}
+	}
+
+	return f, nil
+}
+
 // KindStart is the durable operation that makes the unit of a revision and
-// starts its job, with the start key of Revision.Key.
+// starts its job, with the start key of Revision.Key. A restore ends the
+// revision and keeps this operation, so the operation does nothing for a
+// revision that is terminal.
 const KindStart durable.Kind = "self-service.start"
 
 // KindQuota is the durable operation that settles or releases the
 // reservation of a revision, and deletes the empty unit of a create that
 // did not apply, with the start key of QuotaKey. It starts only when the
 // revision is terminal, and a revision with a job is terminal only after
-// its job (ExpiryOf), so it never runs under a job that has not ended. A create that a revision
+// its job (ExpiryOf), so it never runs under a job that has not ended. A create that a create
 // from git superseded starts none: its unit and its reservation belong to
-// the new revision.
+// the new revision. A create that another revision from git superseded starts
+// one. The Self-service cancels the job of a superseded revision after the
+// store write, so the operation waits until that job ended. A create that a
+// restore ended starts one with the key of RestoredQuotaKey, and its job can
+// be one that has not ended. A create whose unit has state settles its
+// reservation in each case, so that the unit counts.
 const KindQuota durable.Kind = "self-service.quota"
 
 // KindExpire is the schedule that applies ExpiryOf to each revision in
@@ -219,9 +281,17 @@ const KindQuota durable.Kind = "self-service.quota"
 const KindExpire durable.Kind = "self-service.expire"
 
 // QuotaKey returns the start key of the operation of KindQuota of the
-// revision key revision: <request ID>/<revision>/quota.
+// start key revision of a revision: <Revision.Key>/quota.
 func QuotaKey(revision string) string {
 	return revision + "/quota"
+}
+
+// RestoredQuotaKey returns the start key of the operation of KindQuota of a
+// revision that a restore ends: <QuotaKey>/<id>. The operation with the key of
+// QuotaKey can exist and be ended, because the revision ended after the backup.
+// The caller gives a new random id to each end.
+func RestoredQuotaKey(revision, id string) string {
+	return QuotaKey(revision) + "/" + id
 }
 
 // StartRequestFor returns the job start of revision rev of request req,
@@ -368,4 +438,37 @@ func requestFileEdit(d *Document) (job.FileEdit, error) {
 	}
 
 	return job.FileEdit{Path: RequestFile, Keys: keys}, nil
+}
+
+// ActionStateApply is the action of the audit entry of a revision that the
+// state write of its job applied.
+const ActionStateApply = "self-service:apply-revision"
+
+// StateWrite is one final state write of a unit, as the store of the tool knows
+// it.
+type StateWrite struct {
+	Unit identity.Object
+	// Version is the ID of the state version.
+	Version string
+	// Job is the job claim of the job token of the write. It counts only with the
+	// credential identity.CredentialJobToken. It is empty for each other
+	// credential, for example the one of a person. The commit that a tool
+	// reports is no claim, so it is not here.
+	Job job.ID
+	// Subject, PrincipalKind and TokenID name the principal of the write, and
+	// Credential is the kind of the credential that the server checked.
+	Subject       string
+	PrincipalKind string
+	Credential    identity.Credential
+	TokenID       string
+	// Bootstrap is the answer of principal.IsBootstrapIdentity for the
+	// principal of the write.
+	Bootstrap bool
+	// Succeeded is true only when the tool reported that its apply or its
+	// destroy ended with success. A failed apply writes a final state too. With
+	// false, the end of the job decides the state of the revision.
+	Succeeded bool
+	// Owned is true when a request owns the unit. The statement that writes the
+	// state returns it, so a unit with no request costs no round trip.
+	Owned bool
 }

@@ -1736,6 +1736,58 @@ CREATE TABLE self_service_blueprints (
     CONSTRAINT self_service_blueprints_draft_version_check CHECK ((draft_version >= 1))
 );
 
+CREATE TABLE self_service_requests (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    blueprint text NOT NULL,
+    name text NOT NULL,
+    home_json text NOT NULL,
+    ensure text NOT NULL,
+    unit_name text NOT NULL,
+    unit_tool text NOT NULL,
+    unit_id text NOT NULL,
+    quota_scopes_json text NOT NULL,
+    last_revision bigint NOT NULL,
+    applied_revision bigint NOT NULL,
+    version bigint NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT self_service_requests_applied_revision_check CHECK (((applied_revision >= 0) AND (applied_revision <= last_revision))),
+    CONSTRAINT self_service_requests_ensure_check CHECK ((ensure = ANY (ARRAY[''::text, 'present'::text, 'absent'::text]))),
+    CONSTRAINT self_service_requests_last_revision_check CHECK ((last_revision >= 1)),
+    CONSTRAINT self_service_requests_unit_check CHECK (((unit_tool = ''::text) = (unit_id = ''::text))),
+    CONSTRAINT self_service_requests_version_check CHECK ((version >= 1))
+);
+
+CREATE TABLE self_service_revisions (
+    request_id text NOT NULL,
+    number bigint NOT NULL,
+    origin text NOT NULL,
+    state text NOT NULL,
+    operation text NOT NULL,
+    blueprint_version bigint NOT NULL,
+    git_commit text NOT NULL,
+    job_id text NOT NULL,
+    job_version bigint NOT NULL,
+    submitted_by text NOT NULL,
+    agent text NOT NULL,
+    reason text NOT NULL,
+    reservation_id text NOT NULL,
+    key_id text NOT NULL,
+    deadline_at_ms bigint NOT NULL,
+    document_json text NOT NULL,
+    record_json text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT self_service_revisions_blueprint_version_check CHECK ((blueprint_version >= 1)),
+    CONSTRAINT self_service_revisions_job_version_check CHECK ((job_version >= 0)),
+    CONSTRAINT self_service_revisions_key_id_check CHECK ((key_id <> ''::text)),
+    CONSTRAINT self_service_revisions_number_check CHECK ((number >= 1)),
+    CONSTRAINT self_service_revisions_operation_check CHECK ((operation = ANY (ARRAY['create'::text, 'update'::text, 'destroy'::text, 'none'::text]))),
+    CONSTRAINT self_service_revisions_origin_check CHECK ((origin = ANY (ARRAY['api'::text, 'git'::text]))),
+    CONSTRAINT self_service_revisions_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'queued'::text, 'awaiting-approval'::text, 'running'::text, 'awaiting-merge'::text, 'awaiting-state'::text, 'applied'::text, 'failed'::text, 'rejected'::text, 'canceled'::text, 'expired'::text, 'superseded'::text])))
+);
+
 CREATE TABLE session_keys (
     id text NOT NULL,
     wrapper_id text NOT NULL,
@@ -2673,6 +2725,15 @@ ALTER TABLE ONLY self_service_blueprint_versions
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_pkey PRIMARY KEY (namespace_id, name);
 
+ALTER TABLE ONLY self_service_requests
+    ADD CONSTRAINT self_service_requests_namespace_id_blueprint_name_key UNIQUE (namespace_id, blueprint, name);
+
+ALTER TABLE ONLY self_service_requests
+    ADD CONSTRAINT self_service_requests_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY self_service_revisions
+    ADD CONSTRAINT self_service_revisions_pkey PRIMARY KEY (request_id, number);
+
 ALTER TABLE ONLY session_keys
     ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
 
@@ -3008,6 +3069,14 @@ CREATE UNIQUE INDEX saved_views_owner_name ON saved_views USING btree (namespace
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions USING btree (namespace_id, name, draft_version);
 
+CREATE INDEX self_service_requests_namespace_id ON self_service_requests USING btree (namespace_id, id COLLATE "C");
+
+CREATE UNIQUE INDEX self_service_requests_unit ON self_service_requests USING btree (unit_id) WHERE (unit_id <> '');
+
+CREATE UNIQUE INDEX self_service_revisions_in_flight ON self_service_revisions USING btree (request_id) WHERE (state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state'));
+
+CREATE INDEX self_service_revisions_reservation ON self_service_revisions USING btree (reservation_id) WHERE (reservation_id <> '');
+
 CREATE INDEX session_keys_open ON session_keys USING btree (created_at_ms DESC, id COLLATE "C" DESC) WHERE (retired_at_ms IS NULL);
 
 CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
@@ -3312,6 +3381,12 @@ ALTER TABLE ONLY self_service_blueprint_versions
 
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY self_service_requests
+    ADD CONSTRAINT self_service_requests_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY self_service_revisions
+    ADD CONSTRAINT self_service_revisions_request_id_fkey FOREIGN KEY (request_id) REFERENCES self_service_requests(id);
 
 ALTER TABLE ONLY sessions
     ADD CONSTRAINT sessions_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);

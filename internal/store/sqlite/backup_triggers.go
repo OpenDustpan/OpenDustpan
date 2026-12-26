@@ -20,7 +20,7 @@ func sqliteTriggerBackupTables() []sqliteBackupTable {
 			columns: []string{
 				backupColNamespaceID,
 				"id",
-				"unit_tool",
+				backupColUnitTool,
 				backupColUnitID,
 				backupColKind,
 				"preset",

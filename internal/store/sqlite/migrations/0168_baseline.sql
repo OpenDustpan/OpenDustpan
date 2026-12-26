@@ -1634,6 +1634,52 @@ CREATE TABLE self_service_blueprint_versions (
     FOREIGN KEY (namespace_id, name) REFERENCES self_service_blueprints (namespace_id, name)
 ) STRICT;
 
+CREATE TABLE self_service_requests (
+    id                TEXT    NOT NULL PRIMARY KEY,
+    namespace_id      TEXT    NOT NULL REFERENCES namespaces (id),
+    blueprint         TEXT    NOT NULL,
+    name              TEXT    NOT NULL,
+    home_json         TEXT    NOT NULL,
+    ensure            TEXT    NOT NULL CHECK (ensure IN ('', 'present', 'absent')),
+    unit_name         TEXT    NOT NULL,
+    unit_tool         TEXT    NOT NULL,
+    unit_id           TEXT    NOT NULL,
+    quota_scopes_json TEXT    NOT NULL,
+    last_revision     INTEGER NOT NULL CHECK (last_revision >= 1),
+    applied_revision  INTEGER NOT NULL CHECK (applied_revision >= 0 AND applied_revision <= last_revision),
+    version           INTEGER NOT NULL CHECK (version >= 1),
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    UNIQUE (namespace_id, blueprint, name),
+    CHECK ((unit_tool = '') = (unit_id = ''))
+) STRICT;
+
+CREATE TABLE self_service_revisions (
+    request_id        TEXT    NOT NULL REFERENCES self_service_requests (id),
+    number            INTEGER NOT NULL CHECK (number >= 1),
+    origin            TEXT    NOT NULL CHECK (origin IN ('api', 'git')),
+    state             TEXT    NOT NULL CHECK (state IN (
+        'accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state',
+        'applied', 'failed', 'rejected', 'canceled', 'expired', 'superseded'
+    )),
+    operation         TEXT    NOT NULL CHECK (operation IN ('create', 'update', 'destroy', 'none')),
+    blueprint_version INTEGER NOT NULL CHECK (blueprint_version >= 1),
+    git_commit        TEXT    NOT NULL,
+    job_id            TEXT    NOT NULL,
+    job_version       INTEGER NOT NULL CHECK (job_version >= 0),
+    submitted_by      TEXT    NOT NULL,
+    agent             TEXT    NOT NULL,
+    reason            TEXT    NOT NULL,
+    reservation_id    TEXT    NOT NULL,
+    key_id            TEXT    NOT NULL CHECK (key_id <> ''),
+    deadline_at_ms    INTEGER NOT NULL,
+    document_json     TEXT    NOT NULL,
+    record_json       TEXT    NOT NULL,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (request_id, number)
+) STRICT;
+
 CREATE TABLE quota_keys (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     blueprint     TEXT    NOT NULL,
@@ -2450,6 +2496,14 @@ CREATE INDEX trust_rules_principal ON trust_rules (principal_id);
 CREATE INDEX trust_rules_spiffe ON trust_rules (namespace, bundle_id, spiffe_id_pattern);
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions (namespace_id, name, draft_version);
+
+CREATE INDEX self_service_requests_namespace_id ON self_service_requests (namespace_id, id);
+
+CREATE UNIQUE INDEX self_service_requests_unit ON self_service_requests (unit_id) WHERE (unit_id <> '');
+
+CREATE UNIQUE INDEX self_service_revisions_in_flight ON self_service_revisions (request_id) WHERE (state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state'));
+
+CREATE INDEX self_service_revisions_reservation ON self_service_revisions (reservation_id) WHERE (reservation_id <> '');
 
 CREATE UNIQUE INDEX store_checks_one_running ON store_checks ((state = 'running')) WHERE state = 'running';
 

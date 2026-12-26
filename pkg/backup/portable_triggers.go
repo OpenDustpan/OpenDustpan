@@ -11,7 +11,7 @@ func portableTriggerTables() []PortableTable {
 			Columns: []Column{
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "id", Kind: KindText},
-				{Name: "unit_tool", Kind: KindText},
+				{Name: portColUnitTool, Kind: KindText},
 				{Name: portColUnitID, Kind: KindText},
 				{Name: portColKind, Kind: KindText},
 				{Name: "preset", Kind: KindText},

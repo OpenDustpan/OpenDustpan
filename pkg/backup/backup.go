@@ -307,6 +307,8 @@ var Tables = []string{
 	"settings_state",
 	"self_service_blueprints",
 	"self_service_blueprint_versions",
+	"self_service_requests",
+	"self_service_revisions",
 	"quota_keys",
 	"quota_reservations",
 	"quota_reservation_keys",

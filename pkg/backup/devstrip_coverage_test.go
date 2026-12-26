@@ -142,6 +142,10 @@ var devColumnDecisions = map[string]devDecision{
 		strip:  false,
 		reason: "history text of who published the version; a published version never changes",
 	},
+	"self_service_revisions.submitted_by": {
+		strip:  false,
+		reason: "history text of who submitted the revision; the revision gives no permission",
+	},
 	"registry_releases.published_by": {
 		strip:  false,
 		reason: "ID of a principal, not a subject: history text of who published the release",

@@ -1492,7 +1492,7 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
 // of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
-// the notification sinks, the triggers, the self-service blueprints, the trust rules, the
+// the notification sinks, the triggers, the self-service blueprints and requests, the trust rules, the
 // agent records and sponsors, the break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedDriftAndChangeOrders(ctx, conn); err != nil {
@@ -1527,7 +1527,7 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 		return err
 	}
 
-	if err := checkStagedSelfServiceBlueprints(ctx, conn); err != nil {
+	if err := checkStagedSelfService(ctx, conn); err != nil {
 		return err
 	}
 

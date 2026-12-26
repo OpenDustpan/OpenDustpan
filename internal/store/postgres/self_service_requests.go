@@ -1,0 +1,488 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/internal/quota"
+	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/selfservicestore"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// SelfServiceUnits makes the writer of units of one submit on the transaction
+// tx of the store. The writer is valid only inside that submit, and it never
+// commits tx or rolls it back.
+type SelfServiceUnits func(tx pgx.Tx) selfservice.UnitTx
+
+// SelfServiceRequests returns the store of self-service requests. Each write checks
+// the installation state and the fence of its namespace, and appends its audit
+// entries in its own transaction. The store calls units one time in each submit
+// that makes a unit. With a nil units, such a submit fails.
+func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.RequestStore {
+	return selfservicestore.NewRequestStore(selfServiceRunner{s: s, units: units})
+}
+
+// selfServiceRunner opens the transactions of the store of requests.
+type selfServiceRunner struct {
+	s     *Store
+	units SelfServiceUnits
+}
+
+var _ selfservicestore.RequestRunner = selfServiceRunner{s: nil, units: nil}
+
+// Write implements selfservicestore.RequestRunner. It holds the namespace row FOR
+// UPDATE from the check of the fence to the commit, so the submits of one
+// namespace run one at a time and never both pass a limit.
+func (r selfServiceRunner) Write(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	var write selfServiceTx
+
+	err := pgx.BeginTxFunc(ctx, r.s.txs, writeTxOptions(), func(tx pgx.Tx) error {
+		if _, err := readWritable(ctx, tx, readStateSQL, nil, r.s.binaryVersion); err != nil {
+			return err
+		}
+
+		q := r.s.queries.WithTx(tx)
+		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+			return err
+		}
+
+		write = selfServiceTx{tx: tx, q: q, units: r.units, fence: fence, starts: nil}
+
+		return fn(&write)
+	})
+	if err != nil {
+		return fmt.Errorf("transaction: %w", err)
+	}
+
+	r.s.starts.Publish(write.starts...)
+
+	return nil
+}
+
+// Read implements selfservicestore.RequestRunner.
+func (r selfServiceRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
+	return r.s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		return fn(&selfServiceTx{
+			tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+		})
+	})
+}
+
+// selfServiceTx is the selfservicestore.RequestTx over one transaction. A read has
+// no fence and no writer of units.
+type selfServiceTx struct {
+	tx     pgx.Tx
+	q      *db.Queries
+	units  SelfServiceUnits
+	fence  namespace.Fence
+	starts []durable.Kind
+}
+
+var _ selfservicestore.RestoreTx = (*selfServiceTx)(nil)
+
+// Now implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Now(ctx context.Context) (time.Time, error) {
+	return databaseNow(ctx, t.q)
+}
+
+// Request implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Request(
+	ctx context.Context, ref selfservice.RequestRef,
+) (selfservicestore.RequestRow, bool, error) {
+	var none selfservicestore.RequestRow
+
+	row, err := t.q.GetSelfServiceRequest(ctx, db.GetSelfServiceRequestParams{
+		Namespace: ref.Namespace.String(), Blueprint: ref.Blueprint, Name: ref.Name,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select self-service request: %w", err)
+	}
+
+	return selfServiceRequestRow(&row), true, nil
+}
+
+// FinalJob implements selfservicestore.RequestTx.
+func (t *selfServiceTx) FinalJob(ctx context.Context, ns namespace.Name, unitID string) (job.ID, error) {
+	row, _, err := unitState(ctx, t.q, ns.String(), unitID)
+
+	return job.ID(row.FinalJob), err
+}
+
+// RequestOfUnit implements selfservicestore.RequestTx.
+func (t *selfServiceTx) RequestOfUnit(
+	ctx context.Context, u identity.Object,
+) (selfservicestore.RequestRow, bool, error) {
+	var none selfservicestore.RequestRow
+
+	row, err := t.q.GetSelfServiceRequestOfUnit(ctx, db.GetSelfServiceRequestOfUnitParams{
+		Namespace: u.Namespace().String(), UnitTool: u.Tool(), UnitID: u.UnitID(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select self-service request of a unit: %w", err)
+	}
+
+	one := db.GetSelfServiceRequestRow(row)
+
+	return selfServiceRequestRow(&one), true, nil
+}
+
+// Requests implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Requests(
+	ctx context.Context, q *selfservicestore.ListQuery,
+) ([]selfservicestore.RequestRow, error) {
+	states := q.States
+
+	rows, err := t.q.ListSelfServiceRequests(ctx, db.ListSelfServiceRequestsParams{
+		Namespace: q.Namespace, Blueprint: q.Blueprint, UnitID: q.UnitID, AfterID: q.After, States: states,
+		MaxRows: q.Limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list self-service requests: %w", err)
+	}
+
+	out := make([]selfservicestore.RequestRow, 0, len(rows))
+
+	for i := range rows {
+		one := db.GetSelfServiceRequestRow(rows[i])
+		out = append(out, selfServiceRequestRow(&one))
+	}
+
+	return out, nil
+}
+
+func selfServiceRequestRow(r *db.GetSelfServiceRequestRow) selfservicestore.RequestRow {
+	return selfservicestore.RequestRow{
+		Namespace:       r.Namespace,
+		UnitCurrentName: r.UnitCurrentName,
+		ID:              r.ID,
+		Blueprint:       r.Blueprint,
+		Name:            r.Name,
+		HomeJSON:        r.HomeJson,
+		Ensure:          r.Ensure,
+		UnitName:        r.UnitName,
+		UnitTool:        r.UnitTool,
+		UnitID:          r.UnitID,
+		QuotaScopesJSON: r.QuotaScopesJson,
+		LastRevision:    r.LastRevision,
+		AppliedRevision: r.AppliedRevision,
+		Version:         r.Version,
+		CreatedAtMs:     r.CreatedAtMs,
+		UpdatedAtMs:     r.UpdatedAtMs,
+	}
+}
+
+// Revision implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Revision(
+	ctx context.Context, id string, n int64,
+) (selfservicestore.RevisionRow, bool, error) {
+	var none selfservicestore.RevisionRow
+
+	r, err := t.q.GetSelfServiceRevision(ctx, db.GetSelfServiceRevisionParams{RequestID: id, Number: n})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select self-service revision: %w", err)
+	}
+
+	return selfservicestore.RevisionRow{
+		Namespace:        r.Namespace,
+		Blueprint:        r.Blueprint,
+		Name:             r.Name,
+		RequestID:        r.RequestID,
+		Number:           r.Number,
+		Origin:           r.Origin,
+		State:            r.State,
+		Operation:        r.Operation,
+		BlueprintVersion: r.BlueprintVersion,
+		GitCommit:        r.GitCommit,
+		JobID:            r.JobID,
+		JobVersion:       r.JobVersion,
+		SubmittedBy:      r.SubmittedBy,
+		Agent:            r.Agent,
+		Reason:           r.Reason,
+		ReservationID:    r.ReservationID,
+		KeyID:            r.KeyID,
+		DeadlineAtMs:     r.DeadlineAtMs,
+		DocumentJSON:     r.DocumentJson,
+		RecordJSON:       r.RecordJson,
+		CreatedAtMs:      r.CreatedAtMs,
+		UpdatedAtMs:      r.UpdatedAtMs,
+	}, true, nil
+}
+
+// CountRequests implements selfservicestore.RequestTx.
+func (t *selfServiceTx) CountRequests(ctx context.Context, ns namespace.Name) (int64, error) {
+	n, err := t.q.CountSelfServiceRequests(ctx, ns.String())
+	if err != nil {
+		return 0, fmt.Errorf("count self-service requests: %w", err)
+	}
+
+	return n, nil
+}
+
+// CountInFlight implements selfservicestore.RequestTx.
+func (t *selfServiceTx) CountInFlight(ctx context.Context, ns namespace.Name) (int64, error) {
+	n, err := t.q.CountSelfServiceRevisionsInFlight(ctx, ns.String())
+	if err != nil {
+		return 0, fmt.Errorf("count self-service revisions in flight: %w", err)
+	}
+
+	return n, nil
+}
+
+// ReservationUsed implements selfservicestore.RequestTx.
+func (t *selfServiceTx) ReservationUsed(
+	ctx context.Context, ns namespace.Name, id quota.ReservationID,
+) (bool, error) {
+	used, err := t.q.SelfServiceReservationUsed(ctx, db.SelfServiceReservationUsedParams{
+		Namespace: ns.String(), ReservationID: string(id),
+	})
+	if err != nil {
+		return false, fmt.Errorf("select revision of a reservation: %w", err)
+	}
+
+	return used, nil
+}
+
+// VersionExists implements selfservicestore.RequestTx.
+func (t *selfServiceTx) VersionExists(
+	ctx context.Context, ref selfservice.BlueprintRef, n int64,
+) (bool, error) {
+	found, err := t.q.SelfServiceVersionExists(ctx, db.SelfServiceVersionExistsParams{
+		Namespace: ref.Namespace.String(), Name: ref.Name, Number: n,
+	})
+	if err != nil {
+		return false, fmt.Errorf("select blueprint version of a revision: %w", err)
+	}
+
+	return found, nil
+}
+
+// UnitExists implements selfservicestore.RequestTx.
+func (t *selfServiceTx) UnitExists(ctx context.Context, u identity.Object) (bool, error) {
+	found, err := t.q.SelfServiceUnitExists(ctx, db.SelfServiceUnitExistsParams{
+		Namespace: u.Namespace().String(), Tool: u.Tool(), UnitID: u.UnitID(),
+	})
+	if err != nil {
+		return false, fmt.Errorf("select unit of a request: %w", err)
+	}
+
+	return found, nil
+}
+
+// InsertRequest implements selfservicestore.RequestTx.
+func (t *selfServiceTx) InsertRequest(ctx context.Context, r *selfservicestore.RequestRow) error {
+	err := t.q.InsertSelfServiceRequest(ctx, db.InsertSelfServiceRequestParams{
+		Namespace:       r.Namespace,
+		ID:              r.ID,
+		Blueprint:       r.Blueprint,
+		Name:            r.Name,
+		HomeJson:        r.HomeJSON,
+		Ensure:          r.Ensure,
+		UnitName:        r.UnitName,
+		UnitTool:        r.UnitTool,
+		UnitID:          r.UnitID,
+		QuotaScopesJson: r.QuotaScopesJSON,
+		LastRevision:    r.LastRevision,
+		AppliedRevision: r.AppliedRevision,
+		Version:         r.Version,
+		CreatedAtMs:     r.CreatedAtMs,
+		UpdatedAtMs:     r.UpdatedAtMs,
+	})
+	if err != nil {
+		return selfServiceWriteError("insert self-service request", err)
+	}
+
+	return nil
+}
+
+// UpdateRequest implements selfservicestore.RequestTx.
+func (t *selfServiceTx) UpdateRequest(ctx context.Context, r *selfservicestore.RequestRow) (bool, error) {
+	n, err := t.q.UpdateSelfServiceRequest(ctx, db.UpdateSelfServiceRequestParams{
+		Namespace:       r.Namespace,
+		ReadVersion:     r.Version - 1,
+		ID:              r.ID,
+		Ensure:          r.Ensure,
+		UnitTool:        r.UnitTool,
+		UnitID:          r.UnitID,
+		QuotaScopesJson: r.QuotaScopesJSON,
+		LastRevision:    r.LastRevision,
+		AppliedRevision: r.AppliedRevision,
+		UpdatedAtMs:     r.UpdatedAtMs,
+	})
+	if err != nil {
+		return false, selfServiceWriteError("update self-service request", err)
+	}
+
+	return n == 1, nil
+}
+
+// InsertRevision implements selfservicestore.RequestTx.
+func (t *selfServiceTx) InsertRevision(ctx context.Context, r *selfservicestore.RevisionRow) error {
+	err := t.q.InsertSelfServiceRevision(ctx, db.InsertSelfServiceRevisionParams{
+		RequestID:        r.RequestID,
+		Number:           r.Number,
+		Origin:           r.Origin,
+		State:            r.State,
+		Operation:        r.Operation,
+		BlueprintVersion: r.BlueprintVersion,
+		GitCommit:        r.GitCommit,
+		JobID:            r.JobID,
+		JobVersion:       r.JobVersion,
+		SubmittedBy:      r.SubmittedBy,
+		Agent:            r.Agent,
+		Reason:           r.Reason,
+		ReservationID:    r.ReservationID,
+		KeyID:            r.KeyID,
+		DeadlineAtMs:     r.DeadlineAtMs,
+		DocumentJson:     r.DocumentJSON,
+		RecordJson:       r.RecordJSON,
+		CreatedAtMs:      r.CreatedAtMs,
+		UpdatedAtMs:      r.UpdatedAtMs,
+	})
+	if err != nil {
+		return selfServiceWriteError("insert self-service revision", err)
+	}
+
+	return nil
+}
+
+// UpdateRevision implements selfservicestore.RequestTx.
+func (t *selfServiceTx) UpdateRevision(ctx context.Context, r *selfservicestore.RevisionRow) (bool, error) {
+	n, err := t.q.UpdateSelfServiceRevision(ctx, db.UpdateSelfServiceRevisionParams{
+		RequestID:    r.RequestID,
+		Number:       r.Number,
+		State:        r.State,
+		JobID:        r.JobID,
+		JobVersion:   r.JobVersion,
+		Reason:       r.Reason,
+		DeadlineAtMs: r.DeadlineAtMs,
+		RecordJson:   r.RecordJSON,
+		UpdatedAtMs:  r.UpdatedAtMs,
+	})
+	if err != nil {
+		return false, selfServiceWriteError("update self-service revision", err)
+	}
+
+	return n == 1, nil
+}
+
+// selfServiceWriteError returns the error of a write of a request or a revision.
+// A row that a unique key refuses is a conflict of the domain: a request with
+// the same name, a unit of another request or a second revision in flight.
+func selfServiceWriteError(what string, err error) error {
+	if isUniqueViolation(err) {
+		return fmt.Errorf("%s: %w", what, selfservice.ErrConflict)
+	}
+
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// Quota implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Quota(fn func(q quota.Tx) error) error {
+	return fn(&quotaTx{q: t.q, fence: t.fence})
+}
+
+// Provision implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
+	if t.units == nil {
+		return identity.Object{}, selfservicestore.ErrNoUnitWriter
+	}
+
+	u, err := t.units(t.tx).Provision(ctx, p)
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("write the unit: %w", err)
+	}
+
+	return u, nil
+}
+
+// Start implements selfservicestore.RequestTx. The runner publishes the kind
+// after the commit.
+func (t *selfServiceTx) Start(ctx context.Context, req durable.StartRequest) (durable.Operation, error) {
+	op, _, err := startOperation(ctx, t.q, req)
+	if err != nil {
+		return durable.Operation{}, fmt.Errorf("start operation %s: %w", req.Kind, err)
+	}
+
+	t.starts = append(t.starts, req.Kind)
+
+	return op, nil
+}
+
+// Append implements selfservicestore.RequestTx.
+func (t *selfServiceTx) Append(ctx context.Context, e []audit.Entry) error {
+	for i := range e {
+		if _, err := appendAuditEntry(ctx, t.q, e[i]); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// InFlight implements selfservicestore.RestoreTx.
+func (t *selfServiceTx) InFlight(ctx context.Context) ([]selfservicestore.InFlightRow, error) {
+	rows, err := t.q.ListSelfServiceRevisionsInFlight(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the self-service revisions in flight: %w", err)
+	}
+
+	out := make([]selfservicestore.InFlightRow, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, selfservicestore.InFlightRow{
+			Ref: selfservice.RequestRef{
+				Namespace: namespace.Name(r.Namespace), Blueprint: r.Blueprint, Name: r.Name,
+			},
+			Number: r.Number, Version: r.Version,
+		})
+	}
+
+	return out, nil
+}
+
+// endRestoredSelfService ends the self-service revisions in flight of the
+// restored data, in the transaction of the swap. q reads and writes the
+// restored tables. The workers find the started operations with their poll.
+func endRestoredSelfService(ctx context.Context, q *db.Queries, restore backup.RestoreID) error {
+	err := selfservicestore.EndRestored(ctx, &selfServiceTx{
+		tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+	}, restore.String())
+	if err != nil {
+		return fmt.Errorf("self-service: %w", err)
+	}
+
+	return nil
+}
+
+// selfServiceMarker returns the narrow view of the transaction of q that a state
+// write gets. The transaction checked fence, and holds the lock of the audit
+// appends of the namespace.
+func selfServiceMarker(q *db.Queries, fence namespace.Fence) selfservicestore.StateMarker {
+	return selfservicestore.NewStateMarker(
+		&selfServiceTx{tx: nil, q: q, units: nil, fence: fence, starts: nil}, fence,
+	)
+}

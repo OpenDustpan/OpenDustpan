@@ -61,6 +61,8 @@ const (
 	backupColObject      = "object"
 	backupColScopeKey    = "scope_key"
 	backupColUnitID      = "unit_id"
+	backupColUnitTool    = "unit_tool"
+	backupColRequestID   = "request_id"
 	backupColExpiresAtMs = "expires_at_ms"
 	backupColOwnerID     = "owner_id"
 	backupColOwnerKind   = "owner_kind"
@@ -387,7 +389,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"tool",
 				backupColKind,
 				"outcome",
-				"request_id",
+				backupColRequestID,
 				"prev_hash",
 				"hash",
 				"value_count",
@@ -865,7 +867,7 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 		{
 			table: backup.TableJobTokens,
 			columns: []string{
-				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, "unit_tool",
+				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, backupColUnitTool,
 				backupColUnitID, "claim_operation", "claim_token", backupColExpiresAtMs,
 				backupColCreatedAtMs,
 			},

@@ -42,11 +42,103 @@ When a client retries a submit with the same Idempotency-Key and body, the serve
 
 ### Requirement: Settle or release the reservation
 
-When a revision of a create ends, the server SHALL settle its reservation if a runner applied the unit. Otherwise the server SHALL release it.
+When a revision of a create ends, the server SHALL settle its reservation if a runner applied the unit or if the unit has state. Otherwise the server SHALL release it.
 
 #### Scenario: Failed create
-- **WHEN** the job of a create fails
+- **WHEN** the job of a create fails, and its unit has no state
 - **THEN** the server releases the reservation, and the quota usage goes down by one
+
+#### Scenario: Failed create with state
+- **WHEN** a create fails or a restore ends it, and its unit has state
+- **THEN** the server settles the reservation, and the unit still counts
+
+### Requirement: End a restored revision
+
+When a restore brings back a revision in flight, the server SHALL end it as failed with the reason `restored` and an audit entry. The failure and the audit entry SHALL say that the result is unknown and that a person must compare the infrastructure with the state before a new submit. The server SHALL NOT start its job again.
+
+#### Scenario: Restore during an apply
+- **WHEN** an operator restores a backup that holds a revision in flight
+- **THEN** the revision is failed with the reason `restored`, one audit entry names it, and no job starts
+
+#### Scenario: Submit after a restore
+- **WHEN** a developer submits the next revision of that request
+- **THEN** the server accepts it, and its start key is not the key of an earlier operation
+
+### Requirement: Apply by the state write of the job
+
+When the job of a revision writes the final state of the unit after a successful apply, the server SHALL mark the revision as applied in the transaction of the state write, with an audit entry that names the principal, the state version, the request and the revision. A state write of a person, of another job or with no job token SHALL NOT mark a revision. If the server cannot record who made the write, then the server SHALL still mark the revision and accept the state write. If the database or the append of the audit entry fails, then the state write SHALL fail.
+
+#### Scenario: State write of a person
+- **WHEN** a person writes the state of the unit while a revision is in flight
+- **THEN** the state write succeeds, and the revision stays in flight
+
+#### Scenario: State write of the job
+- **WHEN** the job of the revision writes the final state after a successful apply
+- **THEN** the revision is applied, and one audit entry names the write
+
+#### Scenario: State write of another job
+- **WHEN** another job writes the state of the unit, or a credential that is no job token names the job of the revision
+- **THEN** the state write succeeds, and the revision stays in flight, also when the server cannot record the facts of the write
+
+#### Scenario: Audit entry that fails
+- **WHEN** the job of the revision writes the final state, and the append of the audit entry fails
+- **THEN** the state write fails, and the revision stays in flight
+
+#### Scenario: End of the job after its state write
+- **WHEN** the state write applied the revision, and then the server handles the end of the job
+- **THEN** the revision does not change, and the new audit entry has the same facts as the revision
+
+#### Scenario: Second report with other facts
+- **WHEN** a second report of the apply names another principal or another state version
+- **THEN** the store refuses it, and the audit log gets no entry
+
+### Requirement: Show how a request was applied
+
+The server SHALL show how each applied revision was applied, in the API and in the audit entry of the apply: the state version, the principal and the access token that wrote it, the credential, the job, and the origin. The origin SHALL be `job`, `workload`, `unknown` or `not-recorded`. For `not-recorded`, the server SHALL show a cause from a fixed list, with no raw error and no text of the client. The server SHALL take the origin only from the credential that it checked, and never from a text of the client. The server SHALL NOT apply a revision with neither these facts nor a cause. The server SHALL show an ordinary subject with no change, and each other subject in an escaped form that shows the change.
+
+#### Scenario: Applied by the runner job
+- **WHEN** the job of the revision writes the final state with its job token
+- **THEN** the revision and its audit entry show the state version, the principal, the job ID and the origin `job`
+
+#### Scenario: Applied by a workload with a proven identity
+- **WHEN** a token from a trust rule, for example the one of a CI pipeline, writes the state version that closes the write-back job
+- **THEN** the revision and its audit entry show the state version, the principal, the token and the origin `workload`
+
+#### Scenario: Applied with an access token
+- **WHEN** an access token writes the state version that closes the write-back job, from a CI or from a workstation
+- **THEN** the revision and its audit entry show the principal, the token and the origin `unknown`
+
+#### Scenario: Applied by the bootstrap administrator
+- **WHEN** the bootstrap administrator writes the state version that closes the write-back job
+- **THEN** the revision and its audit entry show the kind `bootstrap-administrator` and the origin `unknown`
+
+#### Scenario: Facts that the server cannot record
+- **WHEN** the job of the revision writes the final state, and a fact of the write is missing, is in conflict with another fact or has a kind that the server does not know
+- **THEN** the state write succeeds and the revision is applied. The revision and its audit entry show the origin `not-recorded`, the cause, and the state version and the job when each one is valid. They show nothing of the writer
+
+#### Scenario: Subject with a line break
+- **WHEN** the subject of the write has a line break, a direction override, a NUL or bytes that are not UTF-8
+- **THEN** the state write succeeds, and the revision and its audit entry show the same escaped subject
+
+#### Scenario: Commit in the state write
+- **WHEN** a client reports a commit or the name of a CI with its state write
+- **THEN** the origin does not change
+
+#### Scenario: Job with no change
+- **WHEN** the runner job of a revision succeeds and writes no state version, because its plan had no change
+- **THEN** the revision shows the job ID, the origin `job` and that the job wrote no state version
+
+#### Scenario: Job that wrote a state and says that it did not
+- **WHEN** a change applies a revision with no state version, and the last final state of the unit is from the job of the revision
+- **THEN** the store refuses it. The server then applies the revision with the origin `not-recorded`, the cause `facts-conflict` and the job
+
+#### Scenario: Apply with no facts
+- **WHEN** a change applies a revision and does not say how
+- **THEN** the store refuses it, and the revision stays in flight
+
+#### Scenario: Restore of an applied revision
+- **WHEN** an operator restores a backup with an applied revision
+- **THEN** the revision shows the same facts as before. The server refuses a backup whose applied revision has no facts
 
 ### Requirement: Read and list requests
 
