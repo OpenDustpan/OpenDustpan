@@ -239,13 +239,8 @@ func TestEndedCallsKeepAndRemoveNoFile(t *testing.T) {
 
 	// The list of the restores needs a live context, so the test gives the
 	// loop its own.
-	if _, err = s.removeAreasOf(
-		ctx,
-		map[backup.RestoreID]bool{staged.Area.Restore: true},
-	); !errors.Is(
-		err,
-		context.Canceled,
-	) {
+	_, err = s.removeAreasOf(ctx, map[backup.RestoreID]bool{staged.Area.Restore: true})
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("remove = %v, want %v", err, context.Canceled)
 	}
 

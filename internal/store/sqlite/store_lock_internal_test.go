@@ -102,16 +102,19 @@ func auditCalls() map[string]storeCall {
 
 			return err
 		},
-		"SaveChainRecord": func(ctx context.Context, s *Store) error {
+		"SwapChainRecord": func(ctx context.Context, s *Store) error {
 			var rec audit.ChainRecord
 
-			return s.SaveChainRecord(ctx, rec)
+			return s.SwapChainRecord(ctx, rec, rec)
 		},
 		"ApproveChainChange": func(ctx context.Context, s *Store) error {
-			var start durable.StartRequest
+			var (
+				start   durable.StartRequest
+				started audit.ChainChange
+			)
 
 			start.Key, start.Kind, start.Version, start.Input = "one", "audit.chain", 1, []byte("{}")
-			_, err := s.ApproveChainChange(ctx, e, start, "two")
+			_, err := s.ApproveChainChange(ctx, e, started, start, "two")
 
 			return err
 		},
