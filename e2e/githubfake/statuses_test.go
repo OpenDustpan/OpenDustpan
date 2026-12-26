@@ -182,3 +182,34 @@ func TestCompareFilesAndPages(t *testing.T) {
 		t.Fatalf("the pages have %d and %d files, want 3 and 0", len(first), len(second))
 	}
 }
+
+// TestCompareCutsTheFiles checks that the answer has 300 files at most with no
+// notice, as on GitHub, and that the next page has no list of files.
+func TestCompareCutsTheFiles(t *testing.T) {
+	t.Parallel()
+
+	f, base := newFake(t)
+	c := newClient(t, f)
+
+	files := make(map[string][]byte, 301)
+	for i := range 301 {
+		files[fmt.Sprintf("many/%03d.txt", i)] = []byte("x\n")
+	}
+
+	head := mustPush(t, f, "main", files)
+
+	for page, want := range map[int]int{1: 300, 2: -1} {
+		a := c.do(http.MethodGet,
+			fmt.Sprintf("/repos/acme/infra/compare/%s...%s?page=%d", base.ID, head.ID, page), userValue, "")
+		wantStatus(t, a, http.StatusOK)
+
+		got := -1
+		if list, ok := decode[map[string]any](t, a.body)["files"].([]any); ok {
+			got = len(list)
+		}
+
+		if got != want {
+			t.Errorf("page %d has %d files, want %d (-1 is no list)", page, got, want)
+		}
+	}
+}

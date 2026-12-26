@@ -49,7 +49,7 @@ type comparedFile struct {
 	patch    string
 }
 
-// Compare returns the files that changed from base to head, the patch up to
+// Compare returns the files that changed from the merge base to head, the patch up to
 // limit bytes, and whether base is an ancestor of head. Base and head are full
 // commit IDs. GitHub compares head with the merge base of the two commits.
 //

@@ -3,7 +3,6 @@ package githubfake
 import (
 	"bytes"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,15 +171,10 @@ func signed(lines []string, sign string) string {
 	return b.String()
 }
 
-// firstFiles returns the files that the answer lists. As on GitHub, the pages of
-// the call are pages of commits: the first page has the files, 300 at most, and
-// nothing says that the list is cut.
-func firstFiles(files []changedFile, r *http.Request) []map[string]string {
+// firstFiles returns the files that the answer lists: 300 at most, as on GitHub,
+// and nothing says that the list is cut.
+func firstFiles(files []changedFile) []map[string]string {
 	const mostFiles = 300
-
-	if pageOf(r.URL.Query().Get("page"), 1) != 1 {
-		return []map[string]string{}
-	}
 
 	window := files[:min(mostFiles, len(files))]
 	listed := make([]map[string]string, 0, len(window))
