@@ -439,6 +439,10 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 			refused(&protocol.Error{Code: handoff, Message: "", Supported: ""}),
 			session.ErrRefused, "open the job session: the server answered 400 unknown",
 		},
+		"code of a late record": {
+			refused(&protocol.Error{Code: protocol.ErrorRequestAfterEnd, Message: handoff, Supported: ""}),
+			session.ErrRefused, "open the job session: the server answered 400 request-after-end",
+		},
 		"supported": {
 			refused(&protocol.Error{Code: "version-unsupported", Message: "", Supported: handoff}),
 			session.ErrVersionUnsupported, "open the job session: the server answered 400 version-unsupported",
