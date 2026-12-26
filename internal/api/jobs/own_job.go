@@ -8,7 +8,8 @@ import "opendustpan.org/opendustpan/internal/api/holdername"
 //
 // The function names each field that it keeps, and the zero value of each field
 // that it does not keep. So a new field of the document is not in the answer until
-// a change decides about it here.
+// a change decides about it here. It copies some parts as a whole, for example the
+// unit, the steps and the plan. A new field of these parts is in the answer.
 func withoutPersons(in *jobResponse) jobResponse {
 	return jobResponse{
 		ID:             in.ID,
