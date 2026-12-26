@@ -139,6 +139,23 @@ func (u Rules) RecordOverrideRefusal(
 	})
 }
 
+// RecordJobUnlockRefusal writes the denied entry of a force-unlock that the
+// workspace service refused because of the job of the caller. The rule of job
+// tokens and the guard refuse such a call first, so this entry records a refusal
+// of the service alone. It does nothing for any other error.
+func (u Rules) RecordJobUnlockRefusal(
+	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
+) {
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		return
+	}
+
+	u.Guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the job may not force-unlock the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
 // Detail is what one audit entry records beyond the request and the caller.
 type Detail struct {
 	// At is the time of the entry. The zero time leaves it to the workspace

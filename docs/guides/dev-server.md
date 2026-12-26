@@ -310,6 +310,9 @@ Use `--tls` for any address that other hosts can reach.
 It runs the server code of `serve` with its own defaults.
 To use any of these settings, run `serve`.
 
+`dev` makes no agent HMAC key.
+See [The agent HMAC key](agent-connection.md#the-agent-hmac-key).
+
 ## Installation kind
 
 Each installation has a kind: `dev` or `production`.
