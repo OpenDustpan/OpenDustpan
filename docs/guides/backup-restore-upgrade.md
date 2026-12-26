@@ -282,24 +282,42 @@ code in git: an apply, a destroy and a write-back. The backup cannot show if a
 person canceled such a job later, so the server never starts it again. Start a
 new job to make a new plan. A plan, a refresh and a drift check stay open.
 
-- A job with the state `canceled` changed nothing.
-- A job that a runner had has the state `failed`. If its change did not start, it
-  changed nothing.
-- A job whose change started has the state `failed`, and its reason says that the
+The state and the reason of an ended job describe the job when the backup was
+made. A job that waited in the backup can have run after the backup, and the
+restored data does not show it.
+
+- A job with the state `canceled` had changed nothing when the backup was made.
+- A job that was running in the backup has the state `failed`. If its change had
+  not started, it had changed nothing when the backup was made.
+- A job whose change had started has the state `failed`, and its reason says that the
   result is not known. The state of the backup does not hold what that job did.
   When the job worked on an OpenTofu workspace, the restore locks the workspace.
   The reason of the lock names the restore and the job.
 
+After each restore, examine each stack and workspace whose job ran after the
+backup. For a write-back, examine the branch in git too: a direct push stays, and
+a review request that the job opened after the backup can still be open.
+
+A write-back that was running in the backup, with a review request as its
+delivery, gets the usual cleanup after the restore. The server closes the review
+request and deletes the branch. It changes nothing when a person merged the
+review request, and it keeps a branch to which a person pushed. The field
+`cleanup` of the job shows the result. If you restore the backup into another
+installation with the same Git host connection, that installation does this
+cleanup, also for a job that still runs in the first installation.
+
 To continue on a workspace that a restore locked, compare its resources with its
 state. Then run `tofu force-unlock` with the lock ID that the refused command
-prints. This needs the action `unit:write-forced`. No other unlock ends the
+prints. This needs the action `unit:write-forced`. If the client encrypted the state, the
+workspace must also permit forced writes (`allowForcedWrites`). No other unlock ends the
 lock, and a later restore keeps it. The same rules apply when you restore the
 backup into another installation.
 
 The answer of `GET /api/dustpan/v1/restores/{id}` gives the counts in `jobs`,
 and the command prints them. The audit log has one entry for each job. A runner
 that still works on such a job gets a refusal. The audit log keeps the exit code
-or the outcome that it reports.
+or the outcome that it reports. If the restore retired the runner, or does not
+hold it, the refusal does not keep them.
 
 A restore does not stop a pipeline outside the server that runs `pulumi up
 --yes` or `tofu apply -auto-approve`, and such a pipeline can then change real
