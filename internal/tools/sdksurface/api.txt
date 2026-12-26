@@ -2593,6 +2593,7 @@ const pkg/workspace/workspacetest.BlobSweepPurpose untyped string = "blob-sweep"
 func (*pkg/access.Authorizer).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (*pkg/access.Authorizer).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func (*pkg/access.Authorizer).Explain(ctx context.Context, p pkg/identity.Principal, obj pkg/identity.Object) (pkg/access.Access, error)
+func (*pkg/access.Authorizer).GrantIDsFor(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) ([]string, error)
 func (*pkg/access.Authorizer).GrantsReachNamespaces(ctx context.Context) (bool, error)
 func (*pkg/access.Authorizer).HoldsGrantIn(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (#rv1 bool, #rv2 error)
 func (*pkg/access.Authorizer).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/access.Scope, error)

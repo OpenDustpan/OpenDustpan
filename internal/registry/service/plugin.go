@@ -218,6 +218,19 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, authErr
 	}
 
+	// The grants go into the facts of the URL directly after the authorization,
+	// so that each later entry of the download names them.
+	if c.urlFacts != nil {
+		grants, err := s.readGrants(ctx, c, rec)
+		if err != nil {
+			s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeFailure, reasonGrantsRead)
+
+			return none, err
+		}
+
+		c.urlFacts = append(c.urlFacts, grants)
+	}
+
 	return s.resolvePlugin(ctx, c, rec, req, addr)
 }
 
@@ -857,6 +870,8 @@ func (s *Service) recordPlugin(
 		e.Changes = append(e.Changes,
 			audit.Change{Key: "registry.archiveSha256", Old: nil, New: arch.SHA256, Layer: "", TakesEffect: ""})
 	}
+
+	e.Changes = append(e.Changes, c.urlFacts...)
 
 	if _, err := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); err != nil {
 		// The cause is a fixed text: the error of the audit store can hold a host,
