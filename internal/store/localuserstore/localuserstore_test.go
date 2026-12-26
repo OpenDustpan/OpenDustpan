@@ -297,6 +297,24 @@ func TestCreateRefusesDemo(t *testing.T) {
 	wantNoWrites(t, f)
 }
 
+// TestCreateRefusesAnotherKind sends a principal that is not a person directly
+// to the create of the record.
+func TestCreateRefusesAnotherKind(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []principal.Kind{principal.KindService, principal.KindAgent} {
+		f := newFake()
+		f.principal.Kind = string(kind)
+
+		err := localuserstore.CreateUser(t.Context(), f, localuserstore.UserOf(f.user))
+		if !errors.Is(err, principal.ErrNotFound) {
+			t.Errorf("create a user of a %s: err = %v, want principal.ErrNotFound", kind, err)
+		}
+
+		wantNoWrites(t, f)
+	}
+}
+
 // TestByNameRefusesBadName checks that a name that no row can hold sends no
 // query.
 func TestByNameRefusesBadName(t *testing.T) {

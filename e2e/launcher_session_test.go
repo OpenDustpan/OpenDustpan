@@ -108,6 +108,14 @@ type claimed struct {
 func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	t.Helper()
 
+	return claimAPhaseOf(t, env, func(string) {})
+}
+
+// claimAPhaseOf is claimAPhase with a change of the stored job before the
+// runner claims it. The change gets the ID of the job.
+func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
+	t.Helper()
+
 	ctx := t.Context()
 
 	// A tool step of the launcher asks for the job token of its step, and the
@@ -152,6 +160,8 @@ func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	})
 
 	started := startsAJob(ctx, t, env)
+	change(started.ID)
+
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")
 
 	work := fake.Poll(ctx, t, pollWait)
@@ -193,6 +203,9 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 
 	wantInvalid(t, "end a step that never began", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), badEnd)
+	})
+	wantInvalid(t, "report a success with no step record", func() (int, []byte) {
+		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
 	})
 	wantInvalid(t, "store a chunk for a step that never began", func() (int, []byte) {
 		return r.launcher.PutLog(ctx, t, pathOf(protocol.PathSessionLog, step, 0), chunk)
@@ -239,10 +252,41 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 	})
 }
 
+// endsTheOtherSteps begins and ends each step of the assignment after the first
+// one, with no log. The server refuses the success of a phase that has a step
+// with no end record.
+func (r *launched) endsTheOtherSteps(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	r.endsTheSteps(ctx, t, r.launcher.Assignment.Steps[1:])
+}
+
+// endsTheSteps begins and ends each of the steps, with no log.
+func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []protocol.Step) {
+	t.Helper()
+
+	now := time.Now().UTC()
+
+	for _, step := range steps {
+		wantNoContent(t, "begin the step "+step.Name, func() (int, []byte) {
+			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepBegin, step.Name, 0), nil)
+		})
+		wantNoContent(t, "end the step "+step.Name, func() (int, []byte) {
+			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step.Name, 0), protocol.StepEnd{
+				ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
+			})
+		})
+	}
+}
+
 // finishesTwice finishes the phase, and then finishes it again: the second
 // finish gets claim-lost.
 func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason string) {
 	t.Helper()
+
+	r.endsTheOtherSteps(ctx, t)
 
 	finish := protocol.Finish{Succeeded: true, Message: reason}
 

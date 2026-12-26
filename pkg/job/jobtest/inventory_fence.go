@@ -48,6 +48,8 @@ func testInventoryFence(t *testing.T, h Harness, s inventory.Reader) {
 
 	// Change only the fence to isolate the cause of the refusal.
 	a.Claim.Fence = current
+	endSteps(t, h, &a)
+
 	if err := h.Claimer.Finish(t.Context(), a.Claim, success); err != nil {
 		t.Fatalf("Finish with the current fence = %v", err)
 	}
