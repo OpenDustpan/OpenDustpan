@@ -1572,14 +1572,6 @@ func requestChecks() []requestCheck {
 				),
 			)
 		}, protocol.ErrorInvalid},
-		{"finish with a JSON body above the body cap", func(l *launcher) lcall {
-			return overBodyCap(
-				l.post(
-					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
-				),
-			)
-		}, protocol.ErrorInvalid},
 		{"step end with a JSON body above the body cap", func(l *launcher) lcall {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",

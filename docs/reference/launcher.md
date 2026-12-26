@@ -287,8 +287,8 @@ the phase`. The exit code is 69 in both cases.
 The result is a success only when each step ended with success. A step that the
 launcher killed makes the result a failure, also with `allowFailure`.
 
-After a destroy, a success also has the count of the resources when the count ended before the
-claim was lost. No count starts after that.
+After a destroy, a success also has the count of the resources when the launcher has one. No count
+starts after the claim is lost.
 
 While the claim is live, the launcher sends the normal finish of such a phase again until the server
 answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.

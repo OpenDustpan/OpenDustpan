@@ -86,7 +86,7 @@ func (r *phaseRun) changeBegan() bool {
 // succeeded only when each step of it ended with success before the loss. A log
 // that is not complete does not change the result of its step: the server was
 // not there to take the log. A success has the count of the resources when the
-// count ended before the loss. No count starts after it.
+// launcher has one. No count starts after the loss.
 func (r *phaseRun) lateFinish() protocol.Finish {
 	f := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true}
 

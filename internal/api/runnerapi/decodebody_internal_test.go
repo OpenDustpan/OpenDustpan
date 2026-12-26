@@ -119,6 +119,17 @@ func TestDecodeBodyIgnoresNewMembers(t *testing.T) {
 	}
 }
 
+// TestDecodeFinishCountsNewMembers proves that the finish handler gets the number of the
+// members that the server ignored, for its log line.
+func TestDecodeFinishCountsNewMembers(t *testing.T) {
+	t.Parallel()
+
+	req, n, err := decodeFinish([]byte(`{"succeeded":true,"new":1,"other":2}`))
+	if err != nil || n != 2 || !req.Succeeded {
+		t.Fatalf("decodeFinish = %+v, %d, %v; want a success with 2 ignored members", req, n, err)
+	}
+}
+
 // TestDecodeBodyBoundsNewMembers proves that a body with more unknown members than
 // the bound is refused, also when they are in many elements.
 func TestDecodeBodyBoundsNewMembers(t *testing.T) {
