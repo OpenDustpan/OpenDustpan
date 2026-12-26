@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -332,7 +333,8 @@ func (h *Handler) appendLate(ctx context.Context, r *http.Request, e lateEntry) 
 	entry.Outcome, entry.JobID, entry.Reason = audit.OutcomeDenied, e.job, e.reason
 
 	if _, err = h.audit.Append(ctx, fence, entry); err != nil {
-		h.logger.ErrorContext(ctx, "append the entry of a late report failed", slog.String("error", err.Error()))
+		faultlog.LogFault(ctx, h.logger, "audit append failed for a late report", faultlog.Cause(err),
+			"runnerapi.late-report")
 
 		return false
 	}
