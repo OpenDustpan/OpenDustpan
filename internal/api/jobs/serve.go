@@ -522,16 +522,9 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 			ExitCode:    exitCodeOf(s),
 			StartedAt:   timeOrNil(s.StartedAt),
 			FinishedAt:  timeOrNil(s.FinishedAt),
-			Log:         nil,
+			Log:         logOf(s.Log),
 			CleanupMode: cleanupModeOf(s.CleanupMode),
 			RunAs:       runAsOf(s.RunAs),
-		}
-
-		if l := s.Log; l != nil {
-			rec.Log = &logRef{
-				ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(),
-				Redacted: !l.RedactedAt.IsZero(),
-			}
 		}
 
 		out.Steps = append(out.Steps, rec)
@@ -579,6 +572,17 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	}
 
 	return out
+}
+
+// logOf returns the metadata of the log l of a step, or nil for none.
+func logOf(l *job.LogRef) *logRef {
+	if l == nil {
+		return nil
+	}
+
+	return &logRef{
+		ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(), Redacted: !l.RedactedAt.IsZero(),
+	}
 }
 
 // windowOf returns the seconds of the window f, or nil for none.

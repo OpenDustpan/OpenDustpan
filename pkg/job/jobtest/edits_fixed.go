@@ -57,6 +57,7 @@ func testApprovedEditsNeverChange(t *testing.T, h Harness, f fixture) {
 		j.Phases[0].Gates = []job.Gate{{
 			Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 			BindPlan: false, Users: nil, UserIDs: nil, UnitOwners: false, Scope: gate.Scope{},
+			FreshAuth: gate.NoFreshAuth(),
 		}}
 		want := j.Spec
 		stored := create(t, h, f, j, nil)
