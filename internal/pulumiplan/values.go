@@ -88,9 +88,8 @@ func (c classifier) object(value map[string]any) *planread.Node {
 		fields[key] = c.node(item)
 	}
 
-	// The signature is a constant of Pulumi and no part of the value.
-	if text, ok := signature.(string); ok && text != secretText && !isComputed(text) {
-		fields[signatureKey] = planread.Constant(text)
+	if special {
+		fields[signatureKey] = c.signatureNode(signature)
 	}
 
 	// The CLI writes a reference to a resource whose ID is not known with an
@@ -100,6 +99,17 @@ func (c classifier) object(value map[string]any) *planread.Node {
 	}
 
 	return planread.Object(fields)
+}
+
+// signatureNode classifies the signature of an object. A signature is a constant
+// of Pulumi and no part of the value. The texts that stand for a secret or for an
+// unknown value are no constant.
+func (c classifier) signatureNode(signature any) *planread.Node {
+	if text, ok := signature.(string); ok && text != secretText && !isComputed(text) {
+		return planread.Constant(text)
+	}
+
+	return c.node(signature)
 }
 
 // textNode classifies one text.
