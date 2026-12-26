@@ -23,7 +23,14 @@ func (*IPAllowlistError) Unwrap() error { return ipallow.ErrInvalidList }
 
 // WithIPAllowlist returns a copy with the parsed list from the store.
 func (t Token) WithIPAllowlist(list ipallow.List) Token {
-	t.ipAllowlist = list
+	t.ipAllowlist, t.unreadableIPAllowlist = list, false
+	return t
+}
+
+// WithUnreadableIPAllowlist returns a copy whose stored list does not decode.
+// The copy has no list, and the check of the address refuses each address.
+func (t Token) WithUnreadableIPAllowlist() Token {
+	t.ipAllowlist, t.unreadableIPAllowlist = ipallow.List{}, true
 	return t
 }
 
@@ -65,8 +72,11 @@ type TokenStore interface {
 	// its owner, the stored digest and the token policy of the
 	// installation, read in one lookup, so a policy change applies to the
 	// next lookup on every instance. It returns ErrNotFound when no token
-	// has the digest, or when the owner was deleted. A disabled owner comes
-	// back with its disable time.
+	// has the digest. A disabled owner comes back with its disable time.
+	// Two errors come with the Match, so that the caller can name the token
+	// that it refuses: ErrOwnerDeleted when the owner was deleted, and
+	// IPAllowlistError when the stored list does not decode. The list of the
+	// Token then contains no address. The caller must never admit either Token.
 	GetTokenByDigest(ctx context.Context, d Digest) (Match, error)
 	// ListTokens returns the tokens that match q, newest first: the rows of
 	// q and the count of every row that matches the filters of q, with no

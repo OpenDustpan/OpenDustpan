@@ -65,6 +65,9 @@ func TestRoutePortError(t *testing.T) {
 	if cur := r.cursor(); cur != 0 {
 		t.Fatalf("Cursor = %d, want 0 after port error", cur)
 	}
+	if subs := r.subscriptions(); len(subs) != 1 || subs[0].State != notify.SubscriptionStateActive {
+		t.Fatalf("Subscriptions = %+v, want active after port error", subs)
+	}
 }
 
 func TestRouteTwoInstances(t *testing.T) {
