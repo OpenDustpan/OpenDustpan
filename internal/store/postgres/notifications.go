@@ -1033,7 +1033,7 @@ func (k NotificationStore) Enqueue(
 	return k.s.inScopedTx(
 		ctx,
 		fence,
-		scopedWrite{scope: lockedScope(scope, fence), mismatch: notify.ErrInvalid, label: "", entry: nil},
+		scopedWrite{scope: known(scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
 		func(q *db.Queries, _ notify.Scope) error {
 			if err := checkRouted(ctx, q, scope, notifystore.NewRouted(ds, routed)); err != nil {
 				return err
@@ -1058,27 +1058,6 @@ func enqueueDeliveries(ctx context.Context, q *db.Queries, ds []notify.Delivery)
 	}
 
 	return nil
-}
-
-// lockedScope returns scope after it locks the namespace row of fence FOR UPDATE.
-// A write of a sink or of a subscription takes that lock too, for its audit
-// entry, but only at its end. Without the lock here, such a write would hold a
-// subscription and wait for the namespace, while Enqueue holds the namespace and
-// waits for the subscription. The scope @server has no namespace row.
-func lockedScope(scope notify.Scope, fence namespace.Fence) func(context.Context, *db.Queries) (notify.Scope, error) {
-	return func(ctx context.Context, q *db.Queries) (notify.Scope, error) {
-		if fence.Namespace == "" {
-			return scope, nil
-		}
-
-		// A missing row is the answer of the fence check that follows.
-		_, err := q.GetFailoverVersionForUpdate(ctx, fence.Namespace.String())
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return notify.Scope{}, fmt.Errorf("lock namespace: %w", err)
-		}
-
-		return scope, nil
-	}
 }
 
 // checkRouted returns notify.ErrConflict when a stored subscription of the

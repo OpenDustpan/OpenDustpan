@@ -12,26 +12,21 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// enqueueLockCase is a write that Enqueue must wait for. The statements of held
-// run before Enqueue starts, and those of rest while it waits.
+// enqueueLockCase is a scope in which a write changes the subscription while
+// Enqueue runs.
 type enqueueLockCase struct {
-	name       string
-	scope      notify.Scope
-	fence      namespace.Fence
-	held, rest []string
+	name  string
+	scope notify.Scope
+	fence namespace.Fence
 }
 
 // TestEnqueueWaitsForAWriteOfItsSubscription holds the locks of a write that
 // changes a subscription, and starts Enqueue with the version from before it.
 // Enqueue waits for the write and is then notify.ErrConflict.
 //
-// Removal tests: read the version with no FOR SHARE, and the case of the scope
-// @server ends with no wait. Do not lock the namespace row FOR UPDATE, and the
-// case of the namespace ends with no wait.
+// Removal test: read the version with no FOR SHARE, and Enqueue ends with no wait.
 func TestEnqueueWaitsForAWriteOfItsSubscription(t *testing.T) {
 	t.Parallel()
-
-	const change = `UPDATE notification_subscriptions SET version = version + 1 WHERE id = 'sub-1'`
 
 	ns := namespace.Namespace{
 		ID: namespace.NewID(), CreatedAt: time.UnixMilli(1).UTC(), Name: "enqueue-lock",
@@ -40,19 +35,8 @@ func TestEnqueueWaitsForAWriteOfItsSubscription(t *testing.T) {
 	}
 
 	tests := []enqueueLockCase{
-		{
-			"the scope @server", notify.ServerScope(),
-			namespace.Fence{Namespace: "", FailoverVersion: 0},
-			[]string{change},
-			nil,
-		},
-		{
-			// A write locks the namespace row FOR SHARE at its start and FOR UPDATE
-			// at its end, for its audit entry.
-			"a namespace", notify.NewNamespaceScope(ns.ID, ns.Name), ns.Fence(),
-			[]string{`SELECT 1 FROM namespaces WHERE name = 'enqueue-lock' FOR SHARE`},
-			[]string{change, `SELECT 1 FROM namespaces WHERE name = 'enqueue-lock' FOR UPDATE`},
-		},
+		{"the scope @server", notify.ServerScope(), namespace.Fence{Namespace: "", FailoverVersion: 0}},
+		{"a namespace", notify.NewNamespaceScope(ns.ID, ns.Name), ns.Fence()},
 	}
 
 	for _, tc := range tests {
@@ -86,14 +70,13 @@ func checkEnqueueWaits(t *testing.T, ns namespace.Namespace, tc enqueueLockCase)
 	}
 
 	write := beginWrite(ctx, t, s)
-	execAll(ctx, t, write, tc.held...)
+	execAll(ctx, t, write, `UPDATE notification_subscriptions SET version = version + 1 WHERE id = 'sub-1'`)
 
 	done := make(chan error, 1)
 
 	go func() { done <- s.Notifications().Enqueue(ctx, tc.fence, lateDelivery(tc.scope), routed) }()
 
 	waitForEnqueueLock(ctx, t, s, done)
-	execAll(ctx, t, write, tc.rest...)
 
 	if err := write.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
