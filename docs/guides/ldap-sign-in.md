@@ -429,7 +429,7 @@ protected group only when the group is
 [trusted from the identity provider](group-trust-identity-provider.md). A closed
 group is a group with `closedToIdentityProvider` on. A protected group
 is a group that holds a sensitive action on the installation, or a data role
-there other than `viewer` and `auditor`, for example `writer`
+there with an action that `viewer` and `auditor` do not hold, for example `writer`
 ([Groups](principals-and-groups.md#groups) has the exact rule). If the server cannot check whether a group is protected, it treats the group as protected.
 For each refused group, the server writes one audit entry with the action
 `group-claim:refuse-member`, and the sign-in goes on. The memberships that a
