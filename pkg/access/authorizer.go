@@ -288,14 +288,25 @@ func (a *Authorizer) Explain(ctx context.Context, p identity.Principal, obj iden
 	return out, nil
 }
 
-// held is the union of the actions of a set of grants.
+// held is the union of the actions of a set of grants. set names, for each
+// action, the ID of one grant that gives it.
 type held struct {
-	set    map[identity.Action]bool
+	set    map[identity.Action]string
 	grants []Grant
 }
 
 func (h held) has(action identity.Action) bool {
-	return h.set[action]
+	_, ok := h.set[action]
+
+	return ok
+}
+
+// add records that the grant with grantID gives action. When several grants give
+// it, the first one that the store returns stays. Each of them is a true reason.
+func (h held) add(action identity.Action, grantID string) {
+	if !h.has(action) {
+		h.set[action] = grantID
+	}
 }
 
 func (h held) actions() []identity.Action {
@@ -688,7 +699,7 @@ func sortActions(actions []identity.Action) {
 // obj and every object that holds it. An unknown or deleted principal holds
 // none. The self actions are not part of it.
 func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj identity.Object) (held, error) {
-	none := held{set: map[identity.Action]bool{}, grants: nil}
+	none := held{set: map[identity.Action]string{}, grants: nil}
 
 	subjects, err := a.subjectsOf(ctx, p)
 	if err != nil || len(subjects) == 0 {
@@ -817,7 +828,7 @@ type subjectScope struct {
 // targetNS is the namespace of the principal of a namespace, and empty for
 // any other target.
 func heldFromGrants(grants []Grant, roles map[string]Role, targetNS namespace.Name) held {
-	out := held{set: map[identity.Action]bool{}, grants: nil}
+	out := held{set: map[identity.Action]string{}, grants: nil}
 
 	for i := range grants {
 		role, ok := roles[grants[i].Role]
@@ -846,14 +857,14 @@ func addHeldGrant(role Role, g Grant, targetNS namespace.Name, out *held) bool {
 	if targetNS == "" || !isNamespaceGrant(g.Object) {
 		for _, action := range role.Actions {
 			if givenOn(action, g.Object) {
-				out.set[action] = true
+				out.add(action, g.ID)
 				gives = true
 			}
 		}
 	}
 
 	if namespaced && givesNamespaceToken(role, g.Object, targetNS) {
-		out.set[identity.ActionPrincipalManageTokens] = true
+		out.add(identity.ActionPrincipalManageTokens, g.ID)
 		gives = true
 	}
 

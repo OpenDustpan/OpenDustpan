@@ -35,7 +35,8 @@ func newStartState() *startState {
 // the check of the key-encryption key against every wrapped key in the
 // database, the failure of every backup and restore that was running when the
 // server stopped (with the fence of the namespaces after a restore that
-// stopped), the check of the audit chain, the record of the effective value of
+// stopped), the check of the audit chain, the check of the agent HMAC key (which
+// production makes when it is absent), the record of the effective value of
 // the state.write gates, the check that a sign-in path remains, the binding of
 // the sign-in providers and, last, the same comparison again, which records a
 // new key and a new token. It opens no listener. Run calls Start. A program that serves Handler by itself
@@ -76,6 +77,7 @@ func (s *Server) startSteps(ctx context.Context) error {
 		s.startUp,
 		s.loadSessionKeys,
 		s.startUpAuditChain,
+		s.ensureAgentKey,
 		s.recordStateWriteGates,
 		s.recordIPAllowlistLock,
 		s.refuseSignInLockout,

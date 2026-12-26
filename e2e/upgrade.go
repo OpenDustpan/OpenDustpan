@@ -498,7 +498,7 @@ func newBinaryEnvWithBin(ctx context.Context, in envInput, binPath string) *Env 
 	handle, backendURL := startBinaryBackend(ctx, tb, cfg)
 	createFirstNamespaceViaBinary(ctx, tb, cfg, backendURL)
 
-	proxy := startRecordingProxy(tb, in.rec, backendURL, nil)
+	proxy := startRecordingProxy(tb, in.rec, backendURL)
 
 	client := proxy.Client()
 	client.Timeout = commandTimeout
@@ -786,7 +786,7 @@ func (e *Env) StartPeer(ctx context.Context, tb testing.TB, binPath string) *Env
 
 	handle, backendURL := startBinaryBackend(ctx, tb, cfg)
 	rec := newRecorder()
-	proxy := startRecordingProxy(tb, rec, backendURL, nil)
+	proxy := startRecordingProxy(tb, rec, backendURL)
 
 	client := proxy.Client()
 	client.Timeout = commandTimeout

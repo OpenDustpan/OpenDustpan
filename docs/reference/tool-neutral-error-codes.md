@@ -29,8 +29,14 @@ Each error answer has the header `Cache-Control: no-store`.
 
 ## Shared codes
 
+The server refuses each API request with a query that it cannot read, also when
+the token is not valid. Examples are a raw semicolon and a bad percent escape.
+Send a semicolon as `%3B` and a percent sign as `%25`, with `&` between the
+pairs.
+
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
+| 400 | `request.invalid-query` | The server cannot read a part of the query |
 | 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
 | 400 | `agreement.invalid-id` | The ID of a `DELETE /api/dustpan/v1/audit-signing-keys/{id}` or `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` request does not have the form of such an ID |
