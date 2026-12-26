@@ -23,9 +23,9 @@ A column for the mark was considered. It would add a value to the schema of both
 
 The control tables stay live through a restore, so the session of a runner exists after it. The restore can take longer than the lease of the claim. The session lookup then says that the claim is lost.
 
-`runner.SessionStore.EndedSession` returns the facts of such a session in their own type, `runner.EndedSession`. It is no `runner.Session`, so no code can read or write under it. The server checks the proof with the key of that session, and then records the result.
+`runner.SessionReader.EndedSession` returns the facts of such a session in their own type, `runner.EndedSession`. It is no `runner.Session`, so no code can read or write under it. The server checks the proof with the key of that session, and then records the result.
 
-The entry has no text of the runner. A second send of the same report writes no second entry. A step that the job does not have, and a report of a job that does not exist, go through the limiter of the denials, because their number has no bound.
+The entry has no text of the runner. A second send of the same report writes no second entry. A step that the job does not have, and a report of a job that does not exist, go through the limiter of the denials, because their number has no bound. The store keeps no mark for them. The rate limit of the session applies to each late report.
 
 ## Contract
 

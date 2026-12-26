@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -82,10 +83,47 @@ func lateCases() []lateCase {
 func restoredSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launcher, *testAudit) {
 	t.Helper()
 
+	s, l, log, _ := markedSession(t, b, tc)
+
+	return s, l, log
+}
+
+// lateMarks counts the marks of late reports that the session store keeps.
+type lateMarks struct {
+	runner.SessionStore
+
+	kept atomic.Int64
+}
+
+func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+	if strings.HasPrefix(nonce, "late:") {
+		m.kept.Add(1)
+	}
+
+	return m.SessionStore.UseNonce(ctx, subject, nonce, expires, now)
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (m *lateMarks) CheckHandoffToken(
+	ctx context.Context,
+	sum string,
+	kind runner.SessionKind,
+	now time.Time,
+) error {
+	return forwardHandoffCheck(ctx, m.SessionStore, sum, kind, now)
+}
+
+// markedSession is restoredSession with the counter of the marks.
+func markedSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launcher, *testAudit, *lateMarks) {
+	t.Helper()
+
+	marks := &lateMarks{SessionStore: nil, kept: atomic.Int64{}}
 	jobs := &restoredJobs{JobReader: nil, mode: atomic.Pointer[string]{}}
 	s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
 		jobs.JobReader = cfg.Jobs
 		cfg.Jobs = jobs
+		marks.SessionStore = cfg.Handoffs
+		cfg.Handoffs = marks
 	})
 	l := s.launch()
 
@@ -95,7 +133,88 @@ func restoredSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launch
 		s.lapse(s.work.Operation)
 	}
 
-	return s, l, log
+	return s, l, log, marks
+}
+
+// TestLateReportOfAnUnknownStepKeepsNoMark proves that a runner cannot add rows
+// to the store with step names that it makes up. The step that the job has
+// keeps one mark.
+func TestLateReportOfAnUnknownStepKeepsNoMark(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range lateCases() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, l, _, marks := markedSession(t, b, tc)
+
+				for _, step := range []string{"made-up-1", "made-up-2"} {
+					status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), lateStepEnd()))
+					checkLateAnswer(t, s, tc, status, body)
+				}
+
+				if got := marks.kept.Load(); got != 0 {
+					t.Fatalf("marks of unknown steps = %d, want 0", got)
+				}
+
+				l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), lateStepEnd()))
+
+				want := int64(0)
+				if tc.mode == restoreEnds {
+					want = 1
+				}
+
+				if got := marks.kept.Load(); got != want {
+					t.Fatalf("marks of the step init = %d, want %d", got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestLateReportsHaveTheRateOfTheSession proves that the rate of a session also
+// limits its reports after the lease of its claim passed.
+func TestLateReportsHaveTheRateOfTheSession(t *testing.T) {
+	t.Parallel()
+
+	const tries = 60
+
+	for _, b := range wiringBackends() {
+		for _, tc := range lateCases() {
+			if !tc.lapsed {
+				continue
+			}
+
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, l, _ := restoredSession(t, b, tc)
+
+				status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+				checkLateAnswer(t, s, tc, status, body)
+
+				for range tries {
+					status, body = l.do(
+						l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}),
+					)
+				}
+
+				if status != http.StatusTooManyRequests {
+					t.Fatalf("report %d = %d %s, want 429", tries+1, status, body)
+				}
+			})
+		}
+	}
+}
+
+// lateStepEnd is the report of a step that ended with the exit code 7.
+func lateStepEnd() protocol.StepEnd {
+	return protocol.StepEnd{
+		ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+		HelperDenials: nil,
+	}
 }
 
 // secretMessage is the message of a finish. No audit entry may hold it.
@@ -115,11 +234,7 @@ func TestLateReportAfterARestore(t *testing.T) {
 
 				s, l, log := restoredSession(t, b, tc)
 
-				status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
-					ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
-				}))
+				status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), lateStepEnd()))
 				checkLateAnswer(t, s, tc, status, body)
 				checkEndRefusal(t, s, log, tc.reason)
 				checkLateEntry(t, log.endRefusals(), "exit code 7;")
@@ -173,11 +288,7 @@ func sendLateReportsTwice(t *testing.T, b backend, tc lateCase) {
 	s, l, log := restoredSession(t, b, tc)
 
 	for _, step := range []string{"init", "init", "plan"} {
-		status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), protocol.StepEnd{
-			ExitCode: 7, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
-		}))
+		status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), lateStepEnd()))
 		checkLateAnswer(t, s, tc, status, body)
 	}
 

@@ -133,13 +133,14 @@ type lateProof struct {
 
 // lateReport returns the refusal of a step end or a finish of a session whose
 // claim ended and whose job a restore ended or removed, and nil for each other
-// request. cause is the refusal of the session lookup. A restore can take longer than the lease of a claim, so the
-// claim
-// can be lost when the runner reports.
+// request. cause is the refusal of the session lookup. A restore can take
+// longer than the lease of a claim, so the claim can be lost when the runner
+// reports.
 //
 // The audit entry keeps the reported result, so lateReport checks the proof
 // first: only the holder of the session key writes that entry. The answer is
-// the refusal of a lost claim, and the request changes nothing.
+// the refusal of a lost claim, and the request changes nothing. The rate of the
+// session applies, as for a session with a live claim.
 func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause error) error {
 	if !errors.Is(cause, runner.ErrClaimLost) {
 		return nil
@@ -152,6 +153,10 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 	ended, ok := h.provenSession(r, in)
 	if !ok {
 		return nil
+	}
+
+	if !h.sessionRate.allow(ended.ID, h.now()) {
+		return h.refuseRate(r, ended.Claim.Owner, actionSessionRefused)
 	}
 
 	lost := h.afterRestore(r.Context(), ended.Job)
@@ -235,22 +240,14 @@ func (h *Handler) recordLate(r *http.Request, s lateSession, rep lateReport, los
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), endRefusalReadTimeout)
 	defer cancel()
 
-	now := h.now()
+	ns, jobID := h.unphasedEndRefusalFacts(ctx, s)
+	known := h.reportsOnJob(ctx, rep, jobID)
 
-	// The nonces of the proofs are in the same table. A proof signs its nonce,
-	// so only the session itself could use this text for one.
-	err := h.handoffs.UseNonce(ctx, s.id, "late:"+path.Join(string(rep.action), rep.step), now.Add(lateReportOnce), now)
-	if errors.Is(err, runner.ErrReplay) {
+	// Only a report that the job can have gets a mark. So a runner cannot add a
+	// row for each step name that it makes up.
+	if known && !h.firstLate(ctx, s.id, rep) {
 		return
 	}
-
-	if err != nil {
-		// Without the mark, a second send writes a second entry. This is better
-		// than no entry.
-		h.logger.WarnContext(ctx, "mark a late report failed", slog.String("error", err.Error()))
-	}
-
-	ns, jobID := h.unphasedEndRefusalFacts(ctx, s)
 
 	// The restore ended each lease and each job token of the job, so the server
 	// stored no state of the job after the restore.
@@ -262,7 +259,7 @@ func (h *Handler) recordLate(r *http.Request, s lateSession, rep lateReport, los
 
 	reason += rep.result + "; after the restore the server stored no state of this job"
 
-	if h.appendLate(ctx, r, lateEntry{ns: ns, runner: s.claim.Owner, job: jobID, reason: reason, rep: rep}) {
+	if known && h.appendLate(ctx, r, lateEntry{ns: ns, runner: s.claim.Owner, job: jobID, reason: reason, rep: rep}) {
 		return
 	}
 
@@ -276,6 +273,39 @@ func (h *Handler) recordLate(r *http.Request, s lateSession, rep lateReport, los
 	})
 }
 
+// firstLate marks the report rep of the session id, and reports whether it is
+// the first send. When the mark fails, a second send writes a second entry.
+// This is better than no entry.
+func (h *Handler) firstLate(ctx context.Context, id string, rep lateReport) bool {
+	now := h.now()
+
+	// The nonces of the proofs are in the same table. A proof signs its nonce,
+	// so only the session itself could use this text for one.
+	err := h.handoffs.UseNonce(ctx, id, "late:"+path.Join(string(rep.action), rep.step), now.Add(lateReportOnce), now)
+	if errors.Is(err, runner.ErrReplay) {
+		return false
+	}
+
+	if err != nil {
+		h.logger.WarnContext(ctx, "mark a late report failed", slog.String("error", err.Error()))
+	}
+
+	return true
+}
+
+// reportsOnJob reports whether the job id can have the report rep: a finish, or
+// the end of a step that the job has. Nobody knows the steps of a job that does
+// not exist.
+func (h *Handler) reportsOnJob(ctx context.Context, rep lateReport, id string) bool {
+	if rep.step == "" {
+		return true
+	}
+
+	j, err := h.jobs.Get(ctx, job.ID(id))
+
+	return err == nil && slices.ContainsFunc(j.Spec.Steps, func(s job.Step) bool { return s.Name == rep.step })
+}
+
 // lateEntry holds the parts of the audit entry of a late report.
 type lateEntry struct {
 	ns     namespace.Name
@@ -287,18 +317,10 @@ type lateEntry struct {
 
 // appendLate appends the entry e with no limit on the rate, so that the ends of
 // two steps in one minute both keep their exit code. It reports whether it
-// did. The number of the entries is bounded: one for each finish and one for
-// each step of the job. So it refuses a step that the job does not have, and
-// each report for a job that does not exist, whose steps nobody knows. The
-// caller then uses the limiter of the denials.
+// did. The caller appends only a report that reportsOnJob allows, so the number of
+// the entries is bounded: one for each finish and one for each step of the job.
+// Each other report uses the limiter of the denials.
 func (h *Handler) appendLate(ctx context.Context, r *http.Request, e lateEntry) bool {
-	if e.rep.step != "" {
-		j, err := h.jobs.Get(ctx, job.ID(e.job))
-		if err != nil || !slices.ContainsFunc(j.Spec.Steps, func(s job.Step) bool { return s.Name == e.rep.step }) {
-			return false
-		}
-	}
-
 	fence, err := h.fenceOf(r, e.ns)
 	if err != nil {
 		return false

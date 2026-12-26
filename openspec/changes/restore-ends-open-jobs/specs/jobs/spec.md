@@ -57,7 +57,7 @@ A restore SHALL end each open apply, each open destroy and each open write-back 
 
 ### Requirement: A late report after a restore changes nothing and keeps its result
 
-The server SHALL refuse each request of a runner for a job that a restore ended or removed, and the refusal SHALL say so. For a step end and a finish with a valid proof, the server SHALL write one audit entry with the exit code or the outcome, also when the lease of the claim passed. The entry SHALL hold no message of the runner.
+The server SHALL refuse each request of a runner for a job that a restore ended or removed, and the refusal SHALL say so. For a step end and a finish with a valid proof, the server SHALL write one audit entry with the exit code or the outcome, also when the lease of the claim passed. The entry SHALL hold no message of the runner. The rate limit of the session SHALL apply. The server SHALL keep no row for a step that the job does not have.
 
 #### Scenario: Step end after the restore
 
