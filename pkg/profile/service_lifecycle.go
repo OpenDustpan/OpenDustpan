@@ -126,7 +126,7 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 
 	latest, err := s.checkRestoredBlock(ctx, a, ns, id)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
 			return Profile{}, s.refuseLifecycle(ctx, fence, e, fmt.Errorf("restore profile %s: %w", id, err))
 		}
 
@@ -162,7 +162,9 @@ func (s *Service) checkRestoredBlock(ctx context.Context, a *Actor, ns namespace
 
 	doc, err := ParseDocument(r.Document)
 	if err != nil {
-		return 0, fmt.Errorf("stored revision %d of %s: %w", r.Number, p.Name, err)
+		// The caller may not have profile:read, so the answer names no part of the
+		// document.
+		return 0, fmt.Errorf("%w: the document of its newest revision %d is not valid", ErrInvalid, r.Number)
 	}
 
 	if mapGet(doc.root, topExecution) == nil {
