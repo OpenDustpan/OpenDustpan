@@ -161,6 +161,7 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, conte
 
 	c := claimAPhaseOf(t, env, func(id string) {
 		env.AddDestroyPhase(t.Context(), t, id)
+		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		ws = env.WorkspaceIDByName(t.Context(), t, jobsUnit)
 		mergeLock(t, env, ws, "lock", env.TokenA())
