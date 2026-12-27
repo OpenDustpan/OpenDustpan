@@ -25,6 +25,7 @@ The user path:
 - The short name moves to a new column. It is unique in its namespace among the principals that exist.
 - `principal.ValidateSubject`, the sign-in methods and the stores refuse the prefix for each other principal, in any letter case. A table constraint is the last layer.
 - The principal answers get the field `name`. An audit entry gets the fields `subjectName` and `subjectNamespace`, and the hash covers them.
+- When the object of a successful change names a service principal of a namespace, a token of it or a grant that it holds, the entry gets the changes `principalName` and `principalNamespace`. The object holds only the ID. The store adds the names, so no writer of such an entry can forget them. The entry of a grant that ends with its collection now names the whole grant, and not only its ID.
 - A lookup of the grants of a caller fails when two principals have the subject.
 - The guides describe the name, the subject and the audit fields.
 

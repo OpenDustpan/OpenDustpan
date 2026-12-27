@@ -15,3 +15,8 @@
 - [x] 2.2 The columns, the hash, the append, the backup and the log sinks. Check: the suites pass on SQLite and PostgreSQL.
 - [x] 2.3 `subjectName` and `subjectNamespace` in the audit routes and the export. Check: `go test ./internal/api/audit`.
 - [x] 2.4 `docs/guides/audit-log.md`. Check: `make docs-lint` passes.
+
+## 3. The entries about a principal
+
+- [x] 3.1 The store adds `principalName` and `principalNamespace` to the entry of each successful change. Check: the case of `audittest` "an entry about a service principal of a namespace names it" fails on SQLite and PostgreSQL without the step. `TestTokenEntriesNameTheNamespacePrincipal`, `TestGrantEntryNamesTheNamespacePrincipal` and `TestEntryAboutNamespacePrincipalNamesIt` fail too.
+- [x] 3.2 `docs/guides/audit-log.md`. Check: `make docs-lint` passes.

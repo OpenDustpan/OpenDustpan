@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -22,6 +23,18 @@ func TestAuditSubjectNameFailsClosed(t *testing.T) {
 
 	if got, err := nameAuditSubject(t.Context(), f.queries(), e); err == nil {
 		t.Errorf("entry with an unreadable name = %+v, want an error", got)
+	}
+
+	// The insert must refuse an entry about a principal with an unreadable name
+	// too, before it writes a row.
+	var about audit.Entry
+
+	about.Namespace, about.Subject, about.Object = "acme", "corp:alice", "principal:prn-1"
+	about.Kind, about.Outcome = audit.KindChange, audit.OutcomeSuccess
+
+	if got, err := insertPlacedEntry(t.Context(), f.queries(), about, "", hashNone); err == nil ||
+		!strings.Contains(err.Error(), `read the name of principal "prn-1"`) {
+		t.Errorf("entry about a principal with an unreadable name = %+v, %v; want the error of the read", got, err)
 	}
 
 	e.Subject = "corp:alice"

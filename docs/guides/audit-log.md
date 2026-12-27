@@ -133,7 +133,14 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here. A `startup` entry of a changed schedule holds the interval (see
-  "Schedule interval entries").
+  "Schedule interval entries"). When the `object` of a
+  successful change names a service principal of a namespace, a token of it, or a
+  grant that it holds, the entry has its name in `principalName` and its
+  namespace in `principalNamespace`. The `object` holds only the ID, and the name
+  stays in the entry after a delete. The entry of a refused request has no such
+  name, and the log of a namespace never shows the name of a principal of another
+  namespace there. When a trust rule gives a token, the principal is the
+  `subject` of the entry, so its name is in `subjectName`.
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds

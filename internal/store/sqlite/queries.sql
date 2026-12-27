@@ -3477,10 +3477,10 @@ WHERE unit_id = ? AND NOT EXISTS (
     WHERE c.namespace = collection_members.namespace AND c.name_key = collection_members.collection_key
 );
 
--- name: GrantIDsOnTarget :many
--- The IDs of the current grants on one target, in order. A deleted collection
--- revokes each of them, so that none outlives it.
-SELECT id FROM grants
+-- name: GrantRefsOnTarget :many
+-- The parts of the audit object of each current grant on one target, in order.
+-- A deleted collection revokes each of them, so that none outlives it.
+SELECT id, subject, role, object FROM grants
 WHERE target = ? AND revoked_at_ms IS NULL
 ORDER BY id;
 
