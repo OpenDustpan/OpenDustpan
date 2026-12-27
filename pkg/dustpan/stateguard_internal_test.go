@@ -387,6 +387,29 @@ func TestSubjectRefusesARecordlessSubjectWithAPrincipalID(t *testing.T) {
 	}
 }
 
+// TestSubjectRefusesARecordWithNoID proves that a damaged record is refused, and that it
+// never counts as a principal with no record.
+func TestSubjectRefusesARecordWithNoID(t *testing.T) {
+	t.Parallel()
+
+	reads := &fakePrincipalReads{
+		record: principal.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: "",
+			Subject: "alice", DisplayName: "Alice", Kind: principal.KindPerson, Source: principal.SourceLocal,
+			Namespace: "", GroupCount: 0, BreakGlass: false,
+		},
+		recordErr: nil, groups: nil, groupsErr: nil, calls: 0,
+	}
+
+	s, err := principalSubjects{principals: reads}.Subject(
+		t.Context(), gatePrincipal("alice", identity.KindPerson, identity.CredentialSession),
+	)
+	if !errors.Is(err, identity.ErrDenied) || reads.calls != 0 {
+		t.Fatalf("Subject() = %+v, %v, after %d group reads, want %v and no read",
+			s, err, reads.calls, identity.ErrDenied)
+	}
+}
+
 // TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication proves the
 // reads of the principal record, its groups and the authentication time.
 func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) {

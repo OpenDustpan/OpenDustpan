@@ -458,8 +458,9 @@ type principalSubjects struct {
 }
 
 // eligibleSubject is a principal that the policies can name and that may act. The
-// record is empty for a principal with no record.
+// record is empty, and stored is false, for a principal with no record.
 type eligibleSubject struct {
+	stored     bool
 	record     principal.Principal
 	kind       gate.PrincipalKind
 	credential gate.CredentialKind
@@ -473,7 +474,7 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	}
 
 	// A principal with no record has no group and is no break-glass account.
-	if e.record.ID == "" {
+	if !e.stored {
 		return gate.Subject{
 			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: e.kind, Credential: e.credential,
 			AuthAt: authAt(ctx, e.credential), BreakGlassAccount: false, Job: nil,
@@ -540,7 +541,7 @@ func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (
 			)
 		}
 
-		return eligibleSubject{record: record, kind: kind, credential: credential}, nil
+		return eligibleSubject{stored: false, record: none.record, kind: kind, credential: credential}, nil
 	}
 
 	if err != nil {
@@ -553,7 +554,7 @@ func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (
 		return none, refused
 	}
 
-	return eligibleSubject{record: record, kind: kind, credential: credential}, nil
+	return eligibleSubject{stored: true, record: record, kind: kind, credential: credential}, nil
 }
 
 // eligibleRecord refuses a stored principal that the gates must not treat
@@ -561,6 +562,12 @@ func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (
 // principal. Each refusal names its condition, so that the audit entry of
 // the denial says which rule refused.
 func eligibleRecord(subject string, record principal.Principal) error {
+	// Defense in depth: the store gives each record an ID. This check stays so that a
+	// damaged row never counts as a principal with no record.
+	if record.ID == "" {
+		return fmt.Errorf("%w: the record of the principal %q has no ID", identity.ErrDenied, subject)
+	}
+
 	stored, err := principal.ParseKind(string(record.Kind))
 	if err != nil {
 		return fmt.Errorf(
