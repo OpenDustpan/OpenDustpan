@@ -153,7 +153,7 @@ func takesWrites(ctx context.Context, store maintenance.Store) error {
 func (s *Server) writeBackKinds() []durable.KindSpec {
 	kinds := []durable.KindSpec{s.writeBackCleaner.Kind()}
 	if s.writeBackReviews != nil {
-		kinds = append(kinds, s.writeBackReviews.Kind())
+		kinds = append(kinds, s.writeBackReviews.Kind(), s.writeBackReviews.VerifyKind())
 	}
 
 	if s.reviewEnded != nil {

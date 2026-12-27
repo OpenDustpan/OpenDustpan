@@ -397,11 +397,13 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"hash",
 				"value_count",
 				"changes",
-				"object_id",
+				backupColObjectID,
 				"fence_version",
 				"principal_kind",
 				backupColJobID,
 				backupColReason,
+				"subject_name",
+				"subject_namespace",
 			},
 		},
 	}
@@ -991,7 +993,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
 				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address",
+				"blocker_id", "overlap_address", "strict_case", "refusal_case", "plan_id",
 			},
 		},
 	}
@@ -1040,30 +1042,44 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 			table:   "installation_secret_keys",
 			columns: []string{backupColScopeID, backupColWrapperID, "ciphertext", backupColCreatedAtMs},
 		},
-		{
-			table: "sign_in_providers",
-			columns: []string{
-				backupColProviderID,
-				"issuer",
-				backupColDisplayName,
-				"client_id",
-				"client_secret",
-				"scopes",
-				"auto_create",
-				backupColEnabled,
-				backupColCreatedAtMs,
-				"updated_at_ms",
-				"version",
-				"mode",
-				"authorization_url",
-				"token_url",
-				"userinfo_url",
-				"name_claim",
-				"username_claim",
-				"email_claim",
-				"cas_server_url",
-				"cas_subject_attribute",
-			},
+		sqliteProviderBackupTable(),
+	}
+}
+
+// sqliteProviderBackupTable returns the column list of the stored sign-in
+// providers.
+func sqliteProviderBackupTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "sign_in_providers",
+		columns: []string{
+			backupColProviderID,
+			"issuer",
+			backupColDisplayName,
+			"client_id",
+			"client_secret",
+			"scopes",
+			"auto_create",
+			backupColEnabled,
+			backupColCreatedAtMs,
+			"updated_at_ms",
+			"version",
+			"mode",
+			"authorization_url",
+			"token_url",
+			"userinfo_url",
+			"name_claim",
+			"username_claim",
+			"email_claim",
+			"cas_server_url",
+			"cas_subject_attribute",
+			"header_preset",
+			"header_name",
+			"header_issuer",
+			"header_audience",
+			"header_key_url",
+			"header_signer_arn",
+			"header_client_id",
+			"header_trusted_proxies",
 		},
 	}
 }
@@ -1092,6 +1108,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				backupColName,
 			},
 		},
 		{

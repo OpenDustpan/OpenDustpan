@@ -129,6 +129,8 @@ func newLockoutEnvWith(
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
 			}, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 			AutoCreate: true, Enabled: true,
 		})
 		if err != nil {
@@ -361,11 +363,29 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 				disabled := false
 
 				_, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
-					Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
+					Mode:         nil,
+					Issuer:       nil,
+					DisplayName:  nil,
+					ClientID:     nil,
+					ClientSecret: nil,
+					Scopes:       nil,
 					OAuth: session.OAuthChange{
 						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 						UsernameClaim: nil, EmailClaim: nil,
-					}, CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: &disabled, Version: 1,
+					},
+					CASServerURL:         nil,
+					CASSubjectAttribute:  nil,
+					HeaderPreset:         nil,
+					HeaderName:           nil,
+					HeaderIssuer:         nil,
+					HeaderAudience:       nil,
+					HeaderKeyURL:         nil,
+					HeaderSignerARN:      nil,
+					HeaderClientID:       nil,
+					HeaderTrustedProxies: nil,
+					AutoCreate:           nil,
+					Enabled:              &disabled,
+					Version:              1,
 				})
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)

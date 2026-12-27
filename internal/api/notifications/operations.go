@@ -88,7 +88,7 @@ var operationLabels = map[string]apidesc.Label{
 		)),
 	apidesc.Pattern(http.MethodPost, redeliverPath): apidesc.Name("redeliverNotification", tagSinks).
 		On(apidesc.KindNamespace).
-		WithBodies(apidesc.NoBody, apidesc.NoBody),
+		WithBodies(apidesc.NoBody, apidesc.Typed[deliveryDocument]("NotificationDelivery")),
 }
 
 // subscriptionBody returns the body that the subscription routes answer with.

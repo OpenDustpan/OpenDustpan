@@ -317,6 +317,7 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	for _, p := range cfg.oidcProviders {
 		providers = append(providers, session.Provider{
 			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+			HeaderIssuer: "", HeaderKeySource: "",
 		})
 	}
 
@@ -324,6 +325,7 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 		p := &cfg.ldapProviders[i]
 		providers = append(providers, session.Provider{
 			ID: p.ID, Issuer: "", UserinfoURL: "", DirectoryURL: p.URL, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderIssuer: "", HeaderKeySource: "",
 		})
 	}
 
@@ -536,7 +538,7 @@ func signInProvider(
 	}
 
 	return serverapi.SignInProvider{
-		Method: method, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
+		Method: method, Header: nil, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
 		Scopes: slices.Clone(p.Scopes), AutoCreate: p.AutoCreate, Stored: false,
 	}, nil
 }

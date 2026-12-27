@@ -1137,7 +1137,7 @@ func testPlanHostileRef(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
-	np := newPlanFor(t, h, a, recordingKey(nil))
+	np := newPlanFor(t, h, a)
 
 	reserved, err := h.Records.ReservePlan(t.Context(), a.Claim, np)
 	if err != nil {
