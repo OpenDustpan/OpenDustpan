@@ -18577,6 +18577,50 @@ func (q *Queries) InsertOutputSharingRuleOutput(ctx context.Context, arg InsertO
 	return err
 }
 
+const insertPreviewExemption = `-- name: InsertPreviewExemption :execrows
+INSERT INTO preview_exemptions (id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+ON CONFLICT DO NOTHING
+`
+
+type InsertPreviewExemptionParams struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
+}
+
+func (q *Queries) InsertPreviewExemption(ctx context.Context, arg InsertPreviewExemptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPreviewExemption,
+		arg.ID,
+		arg.NamespaceID,
+		arg.UnitID,
+		arg.RuleID,
+		arg.Revision,
+		arg.ClassID,
+		arg.PrincipalID,
+		arg.CreatorID,
+		arg.Reason,
+		arg.CreatedAtMs,
+		arg.Expiry,
+		arg.EndMs,
+		arg.RevokedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertProfile = `-- name: InsertProfile :exec
 INSERT INTO profiles (
     namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms, purge_after_ms,
@@ -26266,6 +26310,61 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 	return items, nil
 }
 
+const listPreviewExemptions = `-- name: ListPreviewExemptions :many
+SELECT id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms FROM preview_exemptions
+WHERE revoked_at_ms = 0 AND namespace_id = $1 AND unit_id = $2
+  AND rule_id = $3 AND revision = $4 AND class_id = $5
+ORDER BY principal_id FOR SHARE
+`
+
+type ListPreviewExemptionsParams struct {
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+}
+
+func (q *Queries) ListPreviewExemptions(ctx context.Context, arg ListPreviewExemptionsParams) ([]PreviewExemption, error) {
+	rows, err := q.db.Query(ctx, listPreviewExemptions,
+		arg.NamespaceID,
+		arg.UnitID,
+		arg.RuleID,
+		arg.Revision,
+		arg.ClassID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PreviewExemption
+	for rows.Next() {
+		var i PreviewExemption
+		if err := rows.Scan(
+			&i.ID,
+			&i.NamespaceID,
+			&i.UnitID,
+			&i.RuleID,
+			&i.Revision,
+			&i.ClassID,
+			&i.PrincipalID,
+			&i.CreatorID,
+			&i.Reason,
+			&i.CreatedAtMs,
+			&i.Expiry,
+			&i.EndMs,
+			&i.RevokedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPrincipals = `-- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
   p.break_glass, COALESCE(p.name, '')::text AS name,
@@ -31478,6 +31577,44 @@ func (q *Queries) PageObjectContextByOwner(ctx context.Context, arg PageObjectCo
 	return items, nil
 }
 
+const previewExemptionPrincipal = `-- name: PreviewExemptionPrincipal :one
+SELECT id FROM principals WHERE id = $1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND (namespace_id IS NULL OR namespace_id = $2) FOR SHARE
+`
+
+type PreviewExemptionPrincipalParams struct {
+	ID      string
+	ScopeID pgtype.Text
+}
+
+func (q *Queries) PreviewExemptionPrincipal(ctx context.Context, arg PreviewExemptionPrincipalParams) (string, error) {
+	row := q.db.QueryRow(ctx, previewExemptionPrincipal, arg.ID, arg.ScopeID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const previewExemptionUnit = `-- name: PreviewExemptionUnit :one
+WITH matching_stacks AS (
+    SELECT st.id FROM stacks st WHERE st.namespace = $1 AND st.id = $2 AND st.deleted_at_ms IS NULL FOR SHARE
+), matching_workspaces AS (
+    SELECT ws.id FROM workspaces ws WHERE ws.namespace = $1 AND ws.id = $2 AND ws.deleted_at_ms IS NULL FOR SHARE
+)
+SELECT count(*) FROM (SELECT id FROM matching_stacks UNION ALL SELECT id FROM matching_workspaces) AS units
+`
+
+type PreviewExemptionUnitParams struct {
+	Namespace string
+	ID        string
+}
+
+func (q *Queries) PreviewExemptionUnit(ctx context.Context, arg PreviewExemptionUnitParams) (int64, error) {
+	row := q.db.QueryRow(ctx, previewExemptionUnit, arg.Namespace, arg.ID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const principalExists = `-- name: PrincipalExists :one
 SELECT COUNT(*) FROM principals WHERE id = $1 AND deleted_at_ms IS NULL
 `
@@ -33872,6 +34009,25 @@ type RevokeGrantsOnTargetParams struct {
 // access-review history (ADR 52, decision 10).
 func (q *Queries) RevokeGrantsOnTarget(ctx context.Context, arg RevokeGrantsOnTargetParams) (int64, error) {
 	result, err := q.db.Exec(ctx, revokeGrantsOnTarget, arg.RevokedAtMs, arg.RevokedBy, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokePreviewExemption = `-- name: RevokePreviewExemption :execrows
+UPDATE preview_exemptions SET revoked_at_ms = $1
+WHERE namespace_id = $2 AND id = $3 AND revoked_at_ms = 0
+`
+
+type RevokePreviewExemptionParams struct {
+	RevokedAtMs int64
+	NamespaceID string
+	ID          string
+}
+
+func (q *Queries) RevokePreviewExemption(ctx context.Context, arg RevokePreviewExemptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokePreviewExemption, arg.RevokedAtMs, arg.NamespaceID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

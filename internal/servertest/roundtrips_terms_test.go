@@ -397,6 +397,9 @@ func swapRetryTerms() []tripTerm {
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},
+		// Each failed swap counts the preview exemptions of development
+		// principals once before the rollback. It copies no rows.
+		{"previewExemptionStripRetry", 1},
 		{"serverAuditLock", serverAuditLockTrips},
 		// The number of round trips of the reads of the restore access setting in the swap
 		// decision of one attempt: readAccessSetting and the static reader

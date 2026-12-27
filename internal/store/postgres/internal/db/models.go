@@ -1221,6 +1221,22 @@ type PlanUploadAttempt struct {
 	CreatedAtMs int64
 }
 
+type PreviewExemption struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string

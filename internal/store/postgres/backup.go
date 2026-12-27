@@ -149,6 +149,28 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyPreferenceTables()...)
 	tables = append(tables, pgCopyForgeLinkTables()...)
 	tables = append(tables, pgCopyFirstAdministratorTables()...)
+	tables = append(
+		tables,
+		pgCopyTable{
+			table: backup.TablePreviewExemptions,
+			columns: []string{
+				"id",
+				"namespace_id",
+				pgColUnitID,
+				pgColRuleID,
+				pgColRevision,
+				"class_id",
+				pgColPrincipalID,
+				pgColCreatorID,
+				pgColReason,
+				pgColCreatedAtMs,
+				"expiry",
+				"end_ms",
+				pgColRevokedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	)
 	tables = append(tables, pgCopyLocalUserTables()...)
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
@@ -2764,3 +2786,8 @@ func pgProbeUsage() pgCopyTable {
 		orderBy: []string{pgColProbeID, "check_name", pgColAttempt},
 	}
 }
+
+const (
+	pgColCreatorID = "creator_id"
+	pgColRuleID    = "rule_id"
+)

@@ -11,3 +11,7 @@
 - [ ] 2.2 Resolve the complete pusher set, current links, class, trusted rule and independent checks again before protected reads, writes and dispatch. Cover manual, scheduled, background and retry paths. Remove each guard in TestPreviewExemptionRecheck and verify TestPreviewExemptionRecheckDeniedAudit. Check one scoped record and no side effects on refusal.
 - [ ] 2.3 Persist the principal, rule, reason, creator, time and expiry in the API and audit. TestExemptionDelivery checks durable advance notice and one lapse across retries and downtime.
 - [ ] 2.4 TestExemptionAPI and an end-to-end usability check cover the date suggestion, prominent no expiry, reason, docs and refusal text. Run make check.
+
+### Remaining implementation for 2.1
+
+- [ ] Connect the protected management service to both stores. Bind the clock, actor, scope and operation to current authorization. Add scoped denial audit and tests on real handlers. Keep the API, delivery, dispatch and retry work in 2.2 through 2.4 open.
