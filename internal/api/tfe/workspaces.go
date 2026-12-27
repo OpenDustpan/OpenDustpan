@@ -309,7 +309,9 @@ func (h *Handler) forceDelete(
 // of the answer, which names the action and the next command.
 func (h *Handler) authorizeOverride(r *http.Request, p identity.Principal, obj identity.Object) error {
 	err := h.guard.Authorize(r.Context(), r, p, identity.ActionUnitDeleteForced, obj)
-	if errors.Is(err, identity.ErrDenied) {
+	// A caller that an access limit refuses has the action, so the text that names
+	// the action does not help. That error stays, and its answer names the limit.
+	if _, limited := errors.AsType[*gate.RefusalError](err); errors.Is(err, identity.ErrDenied) && !limited {
 		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, workspace.ErrDeleteOverride)
 	}
 

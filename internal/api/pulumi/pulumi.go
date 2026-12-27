@@ -1126,7 +1126,11 @@ func (h *Handler) forceDelete(
 
 	if has {
 		authErr := h.guard.Authorize(ctx, r, principal, identity.ActionUnitDeleteForced, obj)
-		if errors.Is(authErr, identity.ErrDenied) {
+		// A caller that an access limit refuses has the action, so the text that
+		// names the action does not help. That error stays, and its answer names
+		// the limit.
+		_, limited := errors.AsType[*gate.RefusalError](authErr)
+		if errors.Is(authErr, identity.ErrDenied) && !limited {
 			// The CLI prints the message of the answer, so a policy refusal
 			// answers the text that names the action and the next command.
 			// The recorder wrote the denied entry already.
