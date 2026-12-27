@@ -262,14 +262,16 @@ func (t settingsTx) Defaults(ctx context.Context, ns namespace.Name) (settingsst
 	}
 
 	return settingsstore.DefaultsRow{
-		Namespace: row.Namespace, Pool: row.Pool, Version: row.Version, UpdatedAtMs: row.UpdatedAtMs,
+		Namespace: row.Namespace, Pool: row.Pool, ApplyTiming: row.ApplyTiming,
+		ForbidTimingOverride: row.ForbidTimingOverride, Version: row.Version, UpdatedAtMs: row.UpdatedAtMs,
 	}, true, nil
 }
 
 // InsertDefaults implements settingsstore.Tx.
 func (t settingsTx) InsertDefaults(ctx context.Context, r settingsstore.DefaultsRow) (bool, error) {
 	n, err := t.q.InsertUnitDefaults(ctx, db.InsertUnitDefaultsParams{
-		Namespace: r.Namespace, Pool: r.Pool, UpdatedAtMs: r.UpdatedAtMs,
+		Namespace: r.Namespace, Pool: r.Pool, ApplyTiming: r.ApplyTiming,
+		ForbidTimingOverride: r.ForbidTimingOverride, UpdatedAtMs: r.UpdatedAtMs,
 	})
 	if err != nil {
 		return false, fmt.Errorf("insert unit defaults: %w", err)
@@ -281,7 +283,8 @@ func (t settingsTx) InsertDefaults(ctx context.Context, r settingsstore.Defaults
 // UpdateDefaults implements settingsstore.Tx.
 func (t settingsTx) UpdateDefaults(ctx context.Context, r settingsstore.DefaultsRow, expected int64) (bool, error) {
 	n, err := t.q.UpdateUnitDefaults(ctx, db.UpdateUnitDefaultsParams{
-		Pool: r.Pool, Expected: expected, UpdatedAtMs: r.UpdatedAtMs, Namespace: r.Namespace,
+		Pool: r.Pool, ApplyTiming: r.ApplyTiming, ForbidTimingOverride: r.ForbidTimingOverride,
+		Expected: expected, UpdatedAtMs: r.UpdatedAtMs, Namespace: r.Namespace,
 	})
 	if err != nil {
 		return false, fmt.Errorf("update unit defaults: %w", err)

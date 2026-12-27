@@ -153,3 +153,69 @@ func TestCorpusSequenceOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestCorpusVersion checks the version and the features of the replay of each
+// recorded case. The comparison of the suite leaves them out: with journaling
+// off, the CLI lowers the version for a server that does not name the newest
+// one. The features come from the resources of the recorded export.
+func TestCorpusVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range replayertest.LoadCorpus(t, openCorpus(t).FS()) {
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+
+			open := func(context.Context) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(c.Base)), nil
+			}
+
+			var out bytes.Buffer
+
+			err := pulumijournal.NewReplayer(corpusNow, cliVersion).Replay(t.Context(), open, c.Batches, &out)
+			if err != nil {
+				t.Fatalf("replay: %v", err)
+			}
+
+			var got struct {
+				Features []string `json:"features"`
+				Version  int      `json:"version"`
+			}
+
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("decode the replay: %v", err)
+			}
+
+			want := exportFeatures(c.Export)
+
+			version := 3
+			if len(want) > 0 {
+				version = 4
+			}
+
+			if got.Version != version || !slices.Equal(got.Features, want) {
+				t.Fatalf("version %d with features %q, want %d with %q", got.Version, got.Features, version, want)
+			}
+		})
+	}
+}
+
+// exportFeatures returns the features that a recorded export needs, in order.
+// Each feature shows as a member of a resource or of the deployment, or as the
+// signature of a byte string.
+func exportFeatures(export []byte) []string {
+	var out []string
+
+	for _, f := range []struct{ name, text string }{
+		{name: "byteString", text: `"803fd3297a5875dc03ca845dda5d2a98"`},
+		{name: "extensionParameterization", text: `"extensions":`},
+		{name: "refreshBeforeUpdate", text: `"refreshBeforeUpdate":true`},
+		{name: "snippets-prototype", text: `"snippets":`},
+		{name: "taint", text: `"taint":true`},
+	} {
+		if bytes.Contains(export, []byte(f.text)) {
+			out = append(out, f.name)
+		}
+	}
+
+	return out
+}

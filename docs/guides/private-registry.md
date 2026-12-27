@@ -566,7 +566,6 @@ A request has at most one manifest file. To find the cause, run
 | One module archive when unpacked | 1 GiB |
 | Entries in one module archive | 20,000 |
 | All files of one release | 2 GiB |
-| All files of one namespace, for a backup and a restore | 2 GiB |
 | Archives for one version | 64 |
 | Trusted keys for one namespace | 16 |
 | Validity of a signed file address | 300 seconds, and 60 more seconds for the difference between the clocks of two servers |
@@ -578,9 +577,9 @@ A request has at most one manifest file. To find the cause, run
 - The registry serves modules that you upload. It does not read modules from
   git tags yet.
 - A backup holds the records of the releases, the keys and the files of the
-  releases. The server refuses a backup when one file is larger than 512 MiB
-  or when the files of one namespace are together larger than 2 GiB, because a
-  restore refuses the same sizes. The refusal has the code
+  releases. The files of a namespace together have no limit there. The server
+  refuses a backup when one file is larger than 512 MiB, because a restore
+  refuses the same size. The refusal has the code
   `backup.registry-files-too-large`.
 - The registry does not copy a provider from a public registry. To use a
   provider that you do not build, keep using the public registry.

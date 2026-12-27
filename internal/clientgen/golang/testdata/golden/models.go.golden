@@ -575,6 +575,8 @@ const (
 	ErrorCodeTrustRulePrincipalRefused             ErrorCode = "trust-rule.principal-refused"
 	ErrorCodeTrustRuleSignInRequired               ErrorCode = "trust-rule.sign-in-required"
 	ErrorCodeTrustRuleSpiffeWildcard               ErrorCode = "trust-rule.spiffe-wildcard"
+	ErrorCodeUnitSettingsApplyTimingForbidden      ErrorCode = "unit-settings.apply-timing-forbidden"
+	ErrorCodeUnitSettingsApplyTimingUnavailable    ErrorCode = "unit-settings.apply-timing-unavailable"
 	ErrorCodeUnitSettingsBulkSize                  ErrorCode = "unit-settings.bulk-size"
 	ErrorCodeUnitSettingsConnectionLacksCapability ErrorCode = "unit-settings.connection-lacks-capability"
 	ErrorCodeUnitSettingsConnectionUnknown         ErrorCode = "unit-settings.connection-unknown"
@@ -618,6 +620,7 @@ const (
 	ErrorCodeWorkspaceAlreadyExists                ErrorCode = "workspace.already-exists"
 	ErrorCodeWorkspaceChangedConcurrently          ErrorCode = "workspace.changed-concurrently"
 	ErrorCodeWorkspaceClientEncrypted              ErrorCode = "workspace.client-encrypted"
+	ErrorCodeWorkspaceDeleteOverride               ErrorCode = "workspace.delete-override"
 	ErrorCodeWorkspaceInvalidName                  ErrorCode = "workspace.invalid-name"
 	ErrorCodeWorkspaceLockMismatch                 ErrorCode = "workspace.lock-mismatch"
 	ErrorCodeWorkspaceLocked                       ErrorCode = "workspace.locked"
@@ -627,6 +630,7 @@ const (
 	ErrorCodeWorkspaceNotLocked                    ErrorCode = "workspace.not-locked"
 	ErrorCodeWorkspaceOverrideRefused              ErrorCode = "workspace.override-refused"
 	ErrorCodeWorkspacePendingStateVersion          ErrorCode = "workspace.pending-state-version"
+	ErrorCodeWorkspaceStateChanged                 ErrorCode = "workspace.state-changed"
 	ErrorCodeWorkspaceTooManyPending               ErrorCode = "workspace.too-many-pending"
 )
 
