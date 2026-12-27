@@ -444,9 +444,9 @@ func (t *selfServiceTx) Quota(fn func(q quota.Tx) error) error {
 }
 
 // Provision implements selfservicestore.RequestTx.
-func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
+func (t *selfServiceTx) Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error) {
 	if t.units == nil {
-		return selfservicestore.MakeUnit(ctx, t, t.fence, &p)
+		return selfservicestore.MakeUnit(ctx, t, t.fence, p)
 	}
 
 	u, err := t.units(t.tx).Provision(ctx, p)

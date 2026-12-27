@@ -208,7 +208,7 @@ type UnitTx interface {
 	// collection, and collection.ErrPlacementCollectionMissing or
 	// collection.ErrCollectionChanged for a collection that is gone. It is not
 	// idempotent: the store calls it only for a request that has no unit.
-	Provision(ctx context.Context, p Provision) (identity.Object, error)
+	Provision(ctx context.Context, p *Provision) (identity.Object, error)
 }
 
 // UnitRemover deletes the empty unit of a create that failed. The internal

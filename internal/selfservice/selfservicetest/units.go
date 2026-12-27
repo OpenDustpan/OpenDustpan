@@ -104,7 +104,7 @@ func provisionIn(t *testing.T, h UnitTxHarness, p *selfservice.Provision) (ident
 	var got identity.Object
 
 	err := h.InTx(t.Context(), func(tx selfservice.UnitTx) error {
-		u, err := tx.Provision(t.Context(), *p)
+		u, err := tx.Provision(t.Context(), p)
 		got = u
 
 		return err
@@ -143,7 +143,7 @@ func testUnitRollback(t *testing.T, h UnitTxHarness, p *selfservice.Provision) {
 	before := len(unitEntries(t, h))
 
 	err := h.InTx(t.Context(), func(tx selfservice.UnitTx) error {
-		if _, err := tx.Provision(t.Context(), *p); err != nil {
+		if _, err := tx.Provision(t.Context(), p); err != nil {
 			t.Fatalf("Provision() = %v", err)
 		}
 
@@ -162,6 +162,9 @@ func testUnitPlaced(t *testing.T, h UnitTxHarness, workspace *selfservice.Provis
 	stack := unitProvision(toolPulumi, "databases/orders-db", workspace.CollectionID)
 
 	for _, p := range []*selfservice.Provision{workspace, &stack} {
+		// Only the server knows the ID of the new unit.
+		p.Entry.ObjectID = "id-forged"
+
 		u, err := provisionIn(t, h, p)
 		if err != nil || u.UnitID() == "" || u.Tool() != p.Tool || u.UnitName() != p.Unit {
 			t.Fatalf("Provision(%s) = %v, %v, want the unit with its unit ID", p.Tool, u, err)
@@ -172,17 +175,24 @@ func testUnitPlaced(t *testing.T, h UnitTxHarness, workspace *selfservice.Provis
 			t.Errorf("Unit(%s) = %v, %v, %v, want %v", p.Tool, got, ok, err, u)
 		}
 
-		if in, err := h.CollectionOf(t.Context(), u); err != nil || in != unitCollection {
-			t.Errorf("CollectionOf(%s) = %q, %v, want %q", p.Tool, in, err, unitCollection)
-		}
+		wantPlaced(t, h, p, u)
+	}
+}
 
-		found := slices.ContainsFunc(unitEntries(t, h), func(e audit.Entry) bool {
-			return e.Action == p.Entry.Action && e.Object == p.Entry.Object && e.Version == p.Entry.Version &&
-				e.ObjectID == u.UnitID()
-		})
-		if !found {
-			t.Errorf("AuditEntries() has no entry of the unit %s of %s", u.UnitID(), p.Tool)
-		}
+// wantPlaced checks the collection and the audit entry of the new unit u of p.
+func wantPlaced(t *testing.T, h UnitTxHarness, p *selfservice.Provision, u identity.Object) {
+	t.Helper()
+
+	if in, err := h.CollectionOf(t.Context(), u); err != nil || in != unitCollection {
+		t.Errorf("CollectionOf(%s) = %q, %v, want %q", p.Tool, in, err, unitCollection)
+	}
+
+	found := slices.ContainsFunc(unitEntries(t, h), func(e audit.Entry) bool {
+		return e.Action == p.Entry.Action && e.Object == p.Entry.Object && e.Version == p.Entry.Version &&
+			e.ObjectID == u.UnitID()
+	})
+	if !found {
+		t.Errorf("AuditEntries() has no entry of the unit %s of %s", u.UnitID(), p.Tool)
 	}
 }
 
@@ -295,17 +305,25 @@ func testChangeProvisions(t *testing.T, h Harness, f fixture) {
 
 	// The start operation can run again after its commit, with an old read or
 	// with a new one.
-	if _, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
-		entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
-	}); !errors.Is(err, selfservice.ErrConflict) {
+	again := []audit.Entry{entry(selfservice.ActionSelfServiceRequest, "payments/postgres")}
+	if _, err := h.Requests.Change(t.Context(), c, f.fence, again); !errors.Is(err, selfservice.ErrConflict) {
 		t.Fatalf("Change(again, old version) = %v, want ErrConflict", err)
 	}
 
 	c.Version = first.Version
 	mustChange(t, h, f, c)
 
-	if again := get(t, h); again.Unit != u {
-		t.Fatalf("unit after a second change = %v, want %v", again.Unit, u)
+	second := get(t, h)
+	if second.Unit != u {
+		t.Fatalf("unit after a second change = %v, want %v", second.Unit, u)
+	}
+
+	otherTool := *c.Provision
+	otherTool.Tool = toolPulumi
+	c.Version, c.Provision = second.Version, &otherTool
+
+	if _, err := h.Requests.Change(t.Context(), c, f.fence, again); !errors.Is(err, selfservice.ErrInvalid) {
+		t.Fatalf("Change(a unit of another tool) = %v, want ErrInvalid", err)
 	}
 
 	if got := unitCreates(t, h); entries != 1 || got != 1 {

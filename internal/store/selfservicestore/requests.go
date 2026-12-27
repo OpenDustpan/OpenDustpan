@@ -89,7 +89,7 @@ type RequestWriter interface {
 	// Quota runs fn with the quota.Tx of this transaction.
 	Quota(fn func(q quota.Tx) error) error
 	// Provision runs a new selfservice.UnitTx on this transaction.
-	Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error)
+	Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error)
 	// Start starts a durable operation, and returns the operation with the
 	// start key of req: the new one, or the one that the key already has.
 	Start(ctx context.Context, req durable.StartRequest) (durable.Operation, error)
@@ -123,15 +123,15 @@ func NewRequestStore(run RequestRunner) RequestStore {
 	return RequestStore{run: run}
 }
 
-// writer returns the write of a call that makes the unit p, or no unit.
-func (c RequestStore) writer(
-	p *selfservice.Provision,
+// writeFor returns the write of a call that makes the unit p, or no unit.
+func writeFor(
+	run RequestRunner, p *selfservice.Provision,
 ) func(context.Context, namespace.Fence, func(RequestTx) error) error {
 	if p == nil {
-		return c.run.Write
+		return run.Write
 	}
 
-	return c.run.WriteUnit
+	return run.WriteUnit
 }
 
 // submit is one Submit in its transaction. have is the stored request, or nil
@@ -159,7 +159,7 @@ func (c RequestStore) Submit(
 		return req, rev, err
 	}
 
-	err := c.writer(s.Provision)(ctx, fence, func(tx RequestTx) error {
+	err := writeFor(c.run, s.Provision)(ctx, fence, func(tx RequestTx) error {
 		var w submit
 
 		w.s, w.tx = s, tx
@@ -658,23 +658,24 @@ func (w *submit) provision(ctx context.Context) error {
 		return setUnit(ctx, w.tx, &w.req, w.s.Request.Unit)
 	}
 
-	return provisionUnit(ctx, w.tx, &w.req, *w.s.Provision)
+	return provisionUnit(ctx, w.tx, &w.req, w.s.Provision)
 }
 
 // provisionUnit makes the empty unit p of r and records it on r. A request that
 // has a unit keeps it, under each name that it has now.
-func provisionUnit(ctx context.Context, tx RequestTx, r *RequestRow, p selfservice.Provision) error {
+func provisionUnit(ctx context.Context, tx RequestTx, r *RequestRow, asked *selfservice.Provision) error {
 	if r.UnitID != "" && r.UnitCurrentName != "" {
-		if r.UnitTool != p.Tool {
+		if r.UnitTool != asked.Tool {
 			return fmt.Errorf("%w: request %s has a unit of the tool %q", selfservice.ErrInvalid, r.ID, r.UnitTool)
 		}
 
 		return nil
 	}
 
+	p := *asked
 	p.Request = selfservice.RequestID(r.ID)
 
-	u, err := tx.Provision(ctx, p)
+	u, err := tx.Provision(ctx, &p)
 	if err != nil {
 		return fmt.Errorf("make the unit %q: %w", p.Unit, err)
 	}
@@ -1096,7 +1097,7 @@ func (c RequestStore) Change(
 
 	var out selfservice.Revision
 
-	err := c.writer(d.Provision)(ctx, fence, func(tx RequestTx) error {
+	err := writeFor(c.run, d.Provision)(ctx, fence, func(tx RequestTx) error {
 		w, err := readChange(ctx, tx, d.Ref, d.Number, d.Version)
 		if err != nil {
 			return err
@@ -1274,7 +1275,7 @@ func (c *change) unit(ctx context.Context, tx RequestTx, d *selfservice.Revision
 		return err
 	}
 
-	return provisionUnit(ctx, tx, &c.req, *d.Provision)
+	return provisionUnit(ctx, tx, &c.req, d.Provision)
 }
 
 func (c *change) ref() selfservice.RequestRef {

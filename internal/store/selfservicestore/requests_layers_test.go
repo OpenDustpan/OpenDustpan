@@ -450,9 +450,17 @@ func TestEachRecordCanEnd(t *testing.T) {
 
 	hostile := selfservice.Failure{Input: "", Code: selfservice.FailurePolicy, Message: strings.Repeat("\x01", 1<<20)}
 	change := selfservice.RevisionChange{
-		Ref: layerRef(), To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "failed", Applied: nil,
-		Failures: slices.Repeat([]selfservice.Failure{hostile}, 100),
-		Unit:     identity.Object{}, Number: 1, Version: 1,
+		Ref:        layerRef(),
+		To:         selfservice.StateFailed,
+		Job:        "",
+		JobVersion: 0,
+		Reason:     "failed",
+		Applied:    nil,
+		Provision:  nil,
+		Failures:   slices.Repeat([]selfservice.Failure{hostile}, 100),
+		Unit:       identity.Object{},
+		Number:     1,
+		Version:    1,
 	}
 
 	_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: largest()}).
@@ -499,10 +507,10 @@ func TestEachRecordCanBeApplied(t *testing.T) {
 				JobVersion: 1,
 				Reason:     "",
 				Failures:   nil,
-				Applied:    applied,
-				Unit:       identity.Object{},
-				Number:     1,
-				Version:    1,
+				Applied:    applied, Provision: nil,
+				Unit:    identity.Object{},
+				Number:  1,
+				Version: 1,
 			}, layerFence(), e)
 		if err != nil {
 			t.Errorf("Change(the largest record, the largest facts) = %v, want nil", err)
@@ -522,7 +530,7 @@ func TestAppliedFactsAreCheckedFirst(t *testing.T) {
 	_, err := selfservicestore.NewRequestStore(txRunner{endedTx{tx}}).
 		Change(t.Context(), selfservice.RevisionChange{
 			Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-			Applied: nil, Unit: identity.Object{}, Number: 1, Version: 1,
+			Applied: nil, Provision: nil, Unit: identity.Object{}, Number: 1, Version: 1,
 		}, layerFence(), layerEntries())
 	if !errors.Is(err, selfservice.ErrInvalid) {
 		t.Errorf("Change(applied with no facts) = %v, want ErrInvalid", err)
@@ -627,8 +635,17 @@ func TestHostileNamesStayQuoted(t *testing.T) {
 	_, _, documentErr := store.Submit(t.Context(), document, layerFence())
 
 	_, changeErr := store.Change(t.Context(), selfservice.RevisionChange{
-		Ref: bad, To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil,
-		Unit: identity.Object{}, Number: 1, Version: 1,
+		Ref:        bad,
+		To:         selfservice.StateFailed,
+		Job:        "",
+		JobVersion: 0,
+		Reason:     "",
+		Failures:   nil,
+		Applied:    nil,
+		Provision:  nil,
+		Unit:       identity.Object{},
+		Number:     1,
+		Version:    1,
 	}, layerFence(), layerEntries())
 	_, extendErr := store.Extend(t.Context(), selfservice.DeadlineChange{
 		Ref: bad, Deadline: time.UnixMilli(1_900_000_000_000).UTC(), Number: 1, Version: 1,
@@ -659,7 +676,7 @@ func (*otherToolTx) Request(context.Context, selfservice.RequestRef) (selfservic
 func (*otherToolTx) CountRequests(context.Context, namespace.Name) (int64, error) { return 0, nil }
 func (*otherToolTx) CountInFlight(context.Context, namespace.Name) (int64, error) { return 0, nil }
 
-func (*otherToolTx) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
+func (*otherToolTx) Provision(_ context.Context, p *selfservice.Provision) (identity.Object, error) {
 	u, err := identity.UnitObject("pulumi", p.Ref.Namespace, p.Unit)
 	if err != nil {
 		return identity.Object{}, err

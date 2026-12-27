@@ -28,10 +28,13 @@ type unitTxHarness struct {
 	s *Store
 }
 
-func (h unitTxHarness) CreateNamespace(_ context.Context, name namespace.Name) (namespace.Fence, error) {
-	h.t.Helper()
+func (h unitTxHarness) CreateNamespace(ctx context.Context, name namespace.Name) (namespace.Fence, error) {
+	ns := internalNamespace(name)
+	if err := h.s.CreateNamespace(ctx, ns); err != nil {
+		return namespace.Fence{}, fmt.Errorf("create namespace: %w", err)
+	}
 
-	return ensureInternalNamespace(h.t, h.s, name), nil
+	return ns.Fence(), nil
 }
 
 func (h unitTxHarness) InTx(ctx context.Context, fn func(tx selfservice.UnitTx) error) error {
@@ -109,7 +112,7 @@ type dyingUnitTx struct {
 	die func()
 }
 
-func (d dyingUnitTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
+func (d dyingUnitTx) Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error) {
 	u, err := d.tx.Provision(ctx, p)
 	if err == nil {
 		d.die()

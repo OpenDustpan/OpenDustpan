@@ -51,7 +51,7 @@ var _ selfservicestore.RequestRunner = selfServiceRunner{s: nil, units: nil}
 func (r selfServiceRunner) Write(
 	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
 ) error {
-	return r.write(ctx, fence, fn, nil)
+	return r.run(ctx, fence, fn, nil)
 }
 
 // WriteUnit implements selfservicestore.RequestRunner. It takes the lock of the
@@ -60,11 +60,20 @@ func (r selfServiceRunner) Write(
 func (r selfServiceRunner) WriteUnit(
 	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
 ) error {
-	return r.write(ctx, fence, fn, takeServerAuditLock)
+	return r.run(ctx, fence, fn, takeServerAuditLock)
 }
 
-// write runs fn after first, the locks that come before the namespace row.
-func (r selfServiceRunner) write(
+// Read implements selfservicestore.RequestRunner.
+func (r selfServiceRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
+	return r.s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		return fn(&selfServiceTx{
+			tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+		})
+	})
+}
+
+// run runs fn after first, the locks that come before the namespace row.
+func (r selfServiceRunner) run(
 	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
 	first func(ctx context.Context, q *db.Queries) error,
 ) error {
@@ -98,15 +107,6 @@ func (r selfServiceRunner) write(
 	r.s.starts.Publish(write.starts...)
 
 	return nil
-}
-
-// Read implements selfservicestore.RequestRunner.
-func (r selfServiceRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
-	return r.s.inSnapshotTx(ctx, func(q *db.Queries) error {
-		return fn(&selfServiceTx{
-			tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
-		})
-	})
 }
 
 // selfServiceTx is the selfservicestore.RequestTx over one transaction. A read has
@@ -460,9 +460,9 @@ func (t *selfServiceTx) Quota(fn func(q quota.Tx) error) error {
 }
 
 // Provision implements selfservicestore.RequestTx.
-func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
+func (t *selfServiceTx) Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error) {
 	if t.units == nil {
-		return selfservicestore.MakeUnit(ctx, t, t.fence, &p)
+		return selfservicestore.MakeUnit(ctx, t, t.fence, p)
 	}
 
 	u, err := t.units(t.tx).Provision(ctx, p)

@@ -269,8 +269,8 @@ type answer struct {
 }
 
 // Provision implements selfservice.UnitTx.
-func (a answer) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
-	*a.got = p
+func (a answer) Provision(_ context.Context, p *selfservice.Provision) (identity.Object, error) {
+	*a.got = *p
 
 	return a.unit, nil
 }

@@ -8,7 +8,7 @@ Self-service request path for milestone 6 step 1. Main has the domain of request
 2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:29-63` states. It runs `selfservicetest.Run`. The section "Contract" gives the tables.
 3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:96`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
 4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:167`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
-5. **The unit before the job.** The durable operation `self-service.start` (`request.go:256`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:305`). Its start key is `Revision.Key`, which has a random part (see "Restore"), so a retry gives one unit and one job. It does nothing for a revision that is terminal.
+5. **The unit before the job.** The durable operation `self-service.start` (`request.go:256`) makes the unit with `Store.Change` (decision 18), then starts the job through `job.Service` with `StartRequestFor` (`request.go:305`). Its start key is `Revision.Key`, which has a random part (see "Restore"), so a retry gives one unit and one job. It does nothing for a revision that is terminal.
 6. **Settle or release.** The durable operation `self-service.quota` (`request.go:270`) settles the reservation of an applied create, and of another terminal create whose unit has state. It releases the reservation of each other terminal create.
 7. **Idempotent submit.** The submit route requires Idempotency-Key. The same key and body return the same revision. The same key and another body answer 409 with `request.idempotency-key-reused`.
 8. **Rules that the server cannot check fail closed.** ADR 228 decision 1 (owner) says that Expr never decides whether a change may go on. So the service runs no `validate` rule, no `policy` rule and no quota rule with an expression. It also has no adapter that reads the outputs of other units for a choice. A submit to a version with one of these gets a failure with the NEW code `rule-unsupported`, which names the input or the rule. The change `turn-blueprint-rules-catalog-into` replaces the rules with gates and lifts the refusal. A choice with a fixed list of values is checked. `unitName` is a value, so Expr computes it.
@@ -21,6 +21,8 @@ Self-service request path for milestone 6 step 1. Main has the domain of request
 15. **The audit entry of a submit.** It names the agent, the stable ID of the unit, the request, the operation, the blueprint version and the names of the changed inputs, also when the server refuses the submit. An entry says only what the service knows at the refusal. Before the read of the stored request, it has the `ensure` of the document in place of the operation, and its object is the blueprint. Before the read of the applied revision, it has no changed inputs. The number of the revision is in the entry of an accepted submit only, because a refused submit makes no revision. A refusal of the call is `denied`. A fault of the server is `failure`, also a damaged row. An agent reference that an entry cannot hold is left out, and the reason says so. For an accepted submit with a break-glass, the reason of the entry is the one of the break-glass. For a refused one, it is the reason of the refusal, and the reason of the break-glass is the change `break-glass-reason`. The reason of the submit is the change `submit-reason` in both cases, and in each refused submit with no break-glass. A document that is not valid names no object and has no entry.
 16. **A retired version and a failed create.** Only an applied revision keeps a retired version. After a first create that failed, nothing is applied, so a new submit counts as a new request, also when the failed create left a unit.
 17. **Error codes.** NEW codes in `internal/errcode/catalog_selfservice.go`: `self-service.check-failed` (422), `self-service.request-in-flight` (409) and `self-service.request-not-found` (404). A missing blueprint keeps `self-service.blueprint-not-found` (`catalog_selfservice.go:8`).
+18. **The unit and its record in one transaction.** The start operation makes the unit with `Store.Change` and `RevisionChange.Provision`, not with a port of its own. The store makes the empty stack or workspace, puts it in its collection, appends the audit entry of the create and sets the unit of the request, all in the transaction of the change. A server that stops before the commit leaves no unit, no entry and no record. A second run with the same read gets `ErrConflict`. A second run with a new read finds the unit on the request and makes none. So the create is idempotent by the request, as ADR 110 decision 6 says. The rule is in the store and not in `UnitTx`, because only the store knows the unit of a request. The store takes `Provision` only for a create in flight, for the unit name, the blueprint and the version of its revision, and never next to `Unit`.
+19. **The store writes the units of both tools.** `selfservicestore.MakeUnit` has the rules one time for both dialects, and each dialect gives the row writes that its tools already have. So a unit of a request gets the same inventory entry, sharing rule and check of a namespace lock as a unit that the tool makes. On PostgreSQL the transaction takes the lock of the scope `@server` first, then the namespace row, as each other create of a unit in a collection does. A unit with no collection or with no audit entry is refused.
 
 ## Contract
 
@@ -97,6 +99,9 @@ Both dialects use one set of rules in `internal/store/selfservicestore`. Each di
 // the fence first, and the writes of one namespace run one at a time.
 type RequestRunner interface {
 	Write(ctx context.Context, fence namespace.Fence, fn func(RequestTx) error) error
+	// WriteUnit is Write for an fn that can make a unit. It first takes each lock
+	// that a create of a unit needs.
+	WriteUnit(ctx context.Context, fence namespace.Fence, fn func(RequestTx) error) error
 	Read(ctx context.Context, fn func(RequestTx) error) error
 }
 
@@ -139,7 +144,9 @@ Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.E
 
 - `namespace.ErrFenced` for a stale fence, and for a request or a unit in another namespace than the fence.
 - `audit.ErrInvalidEntry` for a `Submit`, a `Change` or an `Extend` with no audit entry, with an entry that fails `Entry.Validate`, or with an entry of another namespace than the fence.
-- `selfservicestore.ErrNoUnitWriter`, which wraps `selfservice.ErrInvalid`, for a submit with a `Provision` on a store with a nil `SelfServiceUnits`.
+- `selfservice.ErrInvalid` for a `Provision` with an empty field, for another unit than the one of the create, next to a `Unit`, or in a terminal change. With no collection, the error is also `collection.ErrNoCollection`.
+- `collection.ErrCollectionChanged` for a `Provision` whose collection ID is not the ID of the collection with that name, and `collection.ErrPlacementCollectionMissing` for a collection that does not exist.
+- `selfservice.ErrUnitName` for a `Provision` whose unit name the tool refuses or that is in use.
 - `selfservice.ErrInvalid` for a decision to deny, a blueprint version that does not exist, a home or a unit name that differs from the stored request, a unit that the inventory does not have, and a unit that replaces a unit that exists.
 - `selfservice.ErrInvalid` for a reservation of a revision that is not a create, and for a create whose reservation does not have exactly the keys of `Request.QuotaKeys`.
 - `selfservice.ErrInvalid` for a submit with no new reservation whose quota keys differ from the keys of the stored request. This includes an update and a create that takes over a reservation. A stored request with no keys takes the keys of the submit.
@@ -278,6 +285,7 @@ The service is an unexported type `requests` that only `NewRequests` builds. The
 | HTTP handler | Body limit, strict decode, and the actions `self-service:request` and `self-service:read` on the namespace | A document above 64 KiB gives 413. A token without the action gets 403 and an audit entry. |
 | service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
 | port adapter | The store refuses a revision with no deadline, a unit that another request owns and a start key whose operation ended, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
+| port adapter, new unit | `MakeUnit` checks each field, the namespace of the request, of the collection and of the entry, the name by the rules of the tool, and the stable ID of the collection. | A provision with a path as its name, with a foreign collection, request or entry, with no collection or with the ID of a deleted collection makes no unit and appends no entry. |
 | port adapter, restore | The swap ends each revision in flight, with new random start keys. The store also refuses an operation that ended. | A restore with a revision in each state in flight, whose operations all ended after the backup, starts no operation of `self-service.start`, and each request takes a new submit. |
 | port adapter, state write | The marker checks the job claim, the namespace, the unit ID, the state of the revision and the audit entry | A write of a person, of another job, of no job, or with a job and no job token applies nothing, also when its facts cannot be recorded. A subject with a NUL, a line break or a direction override does not fail the write. A failed append leaves no state. |
 | port adapter, apply | `NewApplied` refuses facts that are missing or that do not agree. The change, the read and the check of a staged backup each refuse an applied revision with no record. A second report must repeat the record. `noWrite` needs a unit whose last final state is not from that job. | An applied change with no record, with a job of another revision, or with a silent or forged audit entry writes nothing. A second report with other facts appends no entry. A row with changed facts, with a raw subject or with a cause and a fact of the writer is corrupt. |
@@ -293,7 +301,7 @@ Developer->>API: POST request
 API->>Service: submit
 Service->>Store: submit with quota write
 Store->>Quota: reserve and record
-Durable->>Provisioner: make unit
+Durable->>Store: make unit and record it
 Durable->>JobService: start job
 Runner->>Unit: apply
 Durable->>Quota: settle or release
@@ -343,6 +351,7 @@ S --> R
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Provision then start job | Unit made but job start fails | The durable operation retries with the same start key | One unit and one job. The reservation stays until settle, release or its end time. |
+| Make unit | The server stops after the write of the unit and before the commit | The durable operation runs again | No unit after the stop. One unit after the second run, and the request names it. |
 | Submit | Quota exceeded | The client changes the answers or waits | No request, no revision, no unit and no reservation |
 
 ## Change impact (checked on main)

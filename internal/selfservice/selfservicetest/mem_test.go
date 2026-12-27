@@ -110,12 +110,12 @@ type memUnitTx struct {
 	entries     []audit.Entry
 }
 
-func (m *memDB) newUnitTx(units map[string]ownedUnit) *memUnitTx {
+func newUnitTx(m *memDB, units map[string]ownedUnit) *memUnitTx {
 	return &memUnitTx{units: units, collections: m.collections, entries: nil}
 }
 
-// check checks the fields of p and its collection.
-func (tx *memUnitTx) check(p *selfservice.Provision) error {
+// checkProvision checks the fields of p and its collection.
+func checkProvision(tx *memUnitTx, p *selfservice.Provision) error {
 	if p.Request == "" || p.Unit == "" || p.Ref.Name == "" || p.Blueprint.Name == "" || p.Version < 1 {
 		return fmt.Errorf("%w: a provision needs each field", selfservice.ErrInvalid)
 	}
@@ -136,6 +136,11 @@ func (tx *memUnitTx) check(p *selfservice.Provision) error {
 		return fmt.Errorf("provision: %w", audit.ErrInvalidEntry)
 	}
 
+	return checkCollection(tx, p)
+}
+
+// checkCollection checks that the collection of p exists with its ID.
+func checkCollection(tx *memUnitTx, p *selfservice.Provision) error {
 	for id, ref := range tx.collections {
 		if ref != p.Collection {
 			continue
@@ -178,12 +183,12 @@ func unitOf(p *selfservice.Provision) (identity.Object, error) {
 }
 
 // Provision implements selfservice.UnitTx.
-func (tx *memUnitTx) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
-	if err := tx.check(&p); err != nil {
+func (tx *memUnitTx) Provision(_ context.Context, p *selfservice.Provision) (identity.Object, error) {
+	if err := checkProvision(tx, p); err != nil {
 		return identity.Object{}, err
 	}
 
-	o, err := unitOf(&p)
+	o, err := unitOf(p)
 	if err != nil {
 		return identity.Object{}, err
 	}
@@ -228,20 +233,20 @@ func (m *memDB) InTx(_ context.Context, fn func(tx selfservice.UnitTx) error) er
 	defer m.mu.Unlock()
 
 	units := maps.Clone(m.units)
-	tx := m.newUnitTx(units)
+	tx := newUnitTx(m, units)
 
 	if err := fn(tx); err != nil {
 		return err
 	}
 
 	m.units = units
-	m.keep(tx)
+	keepEntries(m, tx)
 
 	return nil
 }
 
-// keep commits the entries of tx. The caller holds the mutex.
-func (m *memDB) keep(tx *memUnitTx) {
+// keepEntries commits the entries of tx. The caller holds the mutex.
+func keepEntries(m *memDB, tx *memUnitTx) {
 	for i := range tx.entries {
 		ns := tx.entries[i].Namespace
 		m.audit[ns] = append(m.audit[ns], tx.entries[i])
@@ -369,7 +374,7 @@ func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence nam
 	}
 
 	units := maps.Clone(m.units)
-	unitTx := m.newUnitTx(units)
+	unitTx := newUnitTx(m, units)
 
 	if err := m.provision(ctx, s, &rows, unitTx); err != nil {
 		return selfservice.Request{}, selfservice.Revision{}, err
@@ -383,7 +388,7 @@ func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence nam
 	}
 
 	m.commit(&rows, units, tx.state)
-	m.keep(unitTx)
+	keepEntries(m, unitTx)
 	maps.Copy(m.operations, starts)
 
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], s.Audit...)
@@ -1165,7 +1170,7 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 	p := *s.Provision
 	p.Request = m.requestID(&rows.req)
 
-	u, err := tx.Provision(ctx, p)
+	u, err := tx.Provision(ctx, &p)
 	if err != nil {
 		return err
 	}
@@ -1384,7 +1389,14 @@ func (m *memDB) changeUnit(
 		return fmt.Errorf("%w: this change makes no unit", selfservice.ErrInvalid)
 	}
 
-	p := *c.Provision
+	return m.provisionUnit(ctx, req, rev, c.Provision)
+}
+
+// provisionUnit makes the unit asked and records it on req.
+func (m *memDB) provisionUnit(
+	ctx context.Context, req *selfservice.Request, rev *selfservice.Revision, asked *selfservice.Provision,
+) error {
+	p := *asked
 	want := selfservice.BlueprintRef{Namespace: req.Ref.Namespace, Name: req.Ref.Blueprint}
 
 	if p.Ref != req.Ref || p.Blueprint != want || p.Unit != req.UnitName || p.Version != rev.BlueprintVersion ||
@@ -1393,18 +1405,22 @@ func (m *memDB) changeUnit(
 	}
 
 	if req.Unit.IsUnit() {
+		if req.Unit.Tool() != p.Tool {
+			return fmt.Errorf("%w: a unit of another tool", selfservice.ErrInvalid)
+		}
+
 		return nil
 	}
 
 	p.Request = req.ID
-	tx := m.newUnitTx(m.units)
+	tx := newUnitTx(m, m.units)
 
-	u, err := tx.Provision(ctx, p)
+	u, err := tx.Provision(ctx, &p)
 	if err != nil {
 		return err
 	}
 
-	m.keep(tx)
+	keepEntries(m, tx)
 
 	return m.setUnit(req, u, m.units)
 }

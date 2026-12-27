@@ -57,7 +57,7 @@ func MakeUnit(
 	e := p.Entry
 	e.At = now
 
-	made, err := makeUnit(ctx, tx, p, e)
+	made, err := writeUnit(ctx, tx, p, e)
 	if errors.Is(err, stack.ErrAlreadyExists) || errors.Is(err, workspace.ErrAlreadyExists) {
 		// The owner of the name can be a request, a person or a CI.
 		return identity.Object{}, fmt.Errorf("%w: the unit name %q is in use", selfservice.ErrUnitName, p.Unit)
@@ -102,8 +102,8 @@ func checkUnitToMake(fence namespace.Fence, p *selfservice.Provision) error {
 	return nil
 }
 
-// makeUnit writes the rows of the empty unit of p, at the time of its entry e.
-func makeUnit(
+// writeUnit writes the rows of the empty unit of p, at the time of its entry e.
+func writeUnit(
 	ctx context.Context, tx UnitTx, p *selfservice.Provision, e audit.Entry,
 ) (identity.Object, error) {
 	var none identity.Object
