@@ -166,6 +166,31 @@ func (w jobStackWrites) CheckStateWrite(ctx context.Context, jobID string, id st
 	return w.claims.checkStateWrite(ctx, jobID, stack.InventoryTool, id.String())
 }
 
+// CheckEncrypt implements the job port of the stack services. It reads the job one time, so
+// that the cancel and the step are of one version of the job.
+func (w jobStackWrites) CheckEncrypt(ctx context.Context, jobID string, id stack.ID) error {
+	j, err := w.claims.read(ctx, jobID)
+	if err != nil {
+		return err
+	}
+
+	claim, err := jobClaimOf(j)
+	if err != nil {
+		return err
+	}
+
+	err = writesState(claim, stack.InventoryTool, id.String())
+	if err != nil {
+		return err
+	}
+
+	if j.State == job.StateCanceling && !j.ApplyStepRuns() {
+		return fmt.Errorf("%w: job %s is canceling and no step of its apply phase runs", identity.ErrDenied, claim.Job)
+	}
+
+	return nil
+}
+
 // checkStateWrite returns nil when the job jobID holds the unit of tool with
 // the stable ID unitID and its current phase passed the apply decision.
 func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unitID string) error {
@@ -174,8 +199,14 @@ func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unit
 		return err
 	}
 
-	if holdErr := holdsUnit(claim, tool, unitID); holdErr != nil {
-		return holdErr
+	return writesState(claim, tool, unitID)
+}
+
+// writesState returns nil when claim holds the unit of tool with the stable ID unitID and its
+// phase passed the apply decision.
+func writesState(claim *gate.JobClaim, tool, unitID string) error {
+	if err := holdsUnit(claim, tool, unitID); err != nil {
+		return err
 	}
 
 	if !claim.PassedApply {
@@ -222,6 +253,41 @@ func holdsUnit(claim *gate.JobClaim, tool, unitID string) error {
 	})
 	if !holds {
 		return fmt.Errorf("%w: job %s does not hold the %s unit %s", identity.ErrDenied, claim.Job, tool, unitID)
+	}
+
+	return nil
+}
+
+// applyJobs answers for the claim registry whether a job can register an apply
+// claim. It reads the job record on each call.
+type applyJobs struct {
+	jobs jobClaimReader
+}
+
+// CheckApplyJob is the check of a workspace.ClaimRegistryConfig. It compares the stable ID of the
+// unit of the job, never its name.
+func (a applyJobs) CheckApplyJob(ctx context.Context, jobID string, id workspace.ID) error {
+	j, err := a.jobs.Get(ctx, job.ID(jobID))
+	if errors.Is(err, job.ErrNotFound) {
+		return fmt.Errorf("%w: job %q does not exist", identity.ErrDenied, jobID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("read job %q: %w", jobID, err)
+	}
+
+	// Defense in depth: the job token service refuses the token of a job that
+	// ended and binds the token to the unit. These checks do not rely on it.
+	if !j.State.HoldsUnit() {
+		return fmt.Errorf("%w: job %q is %s", identity.ErrDenied, jobID, j.State)
+	}
+
+	if j.Spec.Unit.Tool() != workspace.InventoryTool || id == "" || j.Spec.Unit.UnitID() != id.String() {
+		return fmt.Errorf("%w: job %q does not hold the workspace %s", identity.ErrDenied, jobID, id)
+	}
+
+	if !j.HasApplyPhase() {
+		return workspace.ErrClaimNoApply
 	}
 
 	return nil

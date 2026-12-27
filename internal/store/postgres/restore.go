@@ -1084,6 +1084,9 @@ var controlSchemaTables = []string{
 	backup.TableInstallation,
 	backup.TableMaintenanceRevocations,
 	backup.TableInstanceVersions,
+	backup.TableAuditSigningKeys,
+	backup.TableBootstrapTokens,
+	backup.TableBootstrapTokenHashing,
 	backup.TableStoreChecks,
 }
 
