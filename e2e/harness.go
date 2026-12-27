@@ -1241,12 +1241,12 @@ const (
 )
 
 // seedStateDocument returns a minimal tfstate document with lineage, serial
-// and the outputs of the seed. The outputs come from this body, not from the
+// and outputs. The outputs come from this body, not from the
 // declared rendering (ADR 49, decision 8), so the body carries both outputs.
-func seedStateDocument(lineage string, serial int64) []byte {
+func seedStateDocument(lineage string, serial int64, outputs string) []byte {
 	doc := `{"version":4,"terraform_version":"1.11.0","serial":` + strconv.FormatInt(serial, 10) +
 		`,"lineage":` + strconv.Quote(lineage) +
-		`,"outputs":` + seedStateOutputs + `,"resources":[]}`
+		`,"outputs":` + outputs + `,"resources":[]}`
 
 	return []byte(doc)
 }
@@ -1278,6 +1278,13 @@ type seedStateDoc struct {
 // unlocked workspace with state.
 func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 	tb.Helper()
+	e.SeedTofuOutputs(ctx, tb, seedStateOutputs)
+}
+
+// SeedTofuOutputs is SeedTofuState with outputs, the JSON object of the outputs
+// of a state document.
+func (e *Env) SeedTofuOutputs(ctx context.Context, tb testing.TB, outputs string) {
+	tb.Helper()
 
 	byID := "/api/v2/workspaces/" + e.WorkspaceID(ctx, tb)
 
@@ -1306,7 +1313,7 @@ func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 		tb.Fatalf("read current state version answers %d: %s", current.Status, current.Body)
 	}
 
-	content := seedStateDocument(lineage, serial)
+	content := seedStateDocument(lineage, serial, outputs)
 	sum := md5.Sum(content) //nolint:gosec // The TFE protocol names state by MD5 for integrity.
 
 	var created seedStateDoc
@@ -2519,6 +2526,41 @@ func (e *Env) StepIn(ctx context.Context, t *testing.T, dir string, spec StepSpe
 	) (Result, error) {
 		return e.runWithEnv(ctx, dir, e.cliEnv(extra), stdin, args...)
 	})
+}
+
+// StepMasked runs spec as Step does and replaces each of secrets in the output
+// before the check, the log and the report see it. The recorded bodies of the
+// step are removed, as for a redacted step. A failure of the step stays
+// readable, so use it instead of Redact when the test knows each secret.
+//
+// It finds only the exact text of a secret. The CLI must not print it in
+// another form, for example base64, and the arguments of the step must not hold
+// it.
+func (e *Env) StepMasked(ctx context.Context, t *testing.T, spec StepSpec, secrets ...string) Result {
+	t.Helper()
+
+	defer e.Recorder.RedactSteps(spec.Name)
+
+	return e.stepInWith(ctx, t, e.project, spec, func(
+		ctx context.Context, dir string, extra []string, stdin string, args ...string,
+	) (Result, error) {
+		res, err := e.runWithEnv(ctx, dir, e.cliEnv(extra), stdin, args...)
+		res.Stdout = maskAll(res.Stdout, secrets)
+		res.Stderr = maskAll(res.Stderr, secrets)
+
+		return res, err
+	})
+}
+
+// maskAll returns s with the redaction marker in place of each secret. With an
+// empty secret the test does not know the value, so the marker replaces all
+// of s.
+func maskAll(s string, secrets []string) string {
+	if slices.Contains(secrets, "") {
+		return redacted
+	}
+
+	return redactSecrets(s, secrets)
 }
 
 // StepSavedLogin runs spec in the project directory with the saved logins

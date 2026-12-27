@@ -2,10 +2,12 @@ package tofuplan_test
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -313,6 +315,106 @@ func TestSummaryUnknownBehindMask(t *testing.T) {
 		summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
 		if err != nil || len(summary.Changes) != 1 || summary.Changes[0].UnknownValues != 1 {
 			t.Errorf("%s: %+v, %v; want one unknown value", name, summary, err)
+		}
+	}
+}
+
+// TestSummaryUnknownSensitive checks that an unknown value says also that it is
+// masked and whether the plan holds a part of it, and that no part shows.
+func TestSummaryUnknownSensitive(t *testing.T) {
+	t.Parallel()
+
+	const (
+		sensitive    = plansummary.MaskSensitive
+		unclassified = plansummary.MaskUnclassified
+	)
+
+	for name, tc := range map[string]struct {
+		before, after, marks, unknown string
+		reason                        plansummary.MaskReason
+		hidden                        bool
+	}{
+		"a sensitive object with one unknown part": {
+			`null`, `{"a":{"user":"zq-user"}}`, `{"a":true}`, `{"a":{"id":true}}`, sensitive, true,
+		},
+		"a sensitive list with one unknown item": {
+			`null`, `{"a":["zq-user",null]}`, `{"a":true}`, `{"a":[false,true]}`, sensitive, true,
+		},
+		"a sensitive object that holds no value": {
+			`null`, `{"a":{"user":null,"tags":[null]}}`, `{"a":true}`, `{"a":{"id":true}}`, sensitive, false,
+		},
+		"a sensitive value that is unknown in full": {`null`, `{}`, `{"a":true}`, `{"a":true}`, sensitive, false},
+		"an unknown value beside a sensitive one": {
+			`{"a":"zq-user"}`, `{}`, `{"a":true}`, `{"a":true}`, sensitive, false,
+		},
+		"marks of another shape": {
+			`null`, `{"a":{"user":"zq-user"}}`, `{"a":["x"]}`, `{"a":{"id":true}}`, sensitive, true,
+		},
+		"no marks": {
+			`null`, `{"a":{"user":"zq-user"}}`, `null`, `{"a":{"id":true}}`, unclassified, true,
+		},
+		"an unknown value that is not sensitive": {`null`, `{}`, `{}`, `{"a":true}`, "", false},
+	} {
+		beforeMarks := tc.marks
+		if tc.before == "null" {
+			beforeMarks = "false"
+		}
+
+		body := planWith(`{"actions":["update"],"before":` + tc.before + `,"before_sensitive":` + beforeMarks +
+			`,"after":` + tc.after + `,"after_unknown":` + tc.unknown + `,"after_sensitive":` + tc.marks + `}`)
+
+		summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Errorf("%s: %+v, %v; want one value", name, summary, err)
+
+			continue
+		}
+
+		got := summary.Changes[0].Values[0]
+		if got.After.State() != plansummary.ValueUnknown || got.After.Reason() != tc.reason ||
+			got.After.HiddenPart() != tc.hidden {
+			t.Errorf("%s: after = %s %q, hidden part %t; want unknown %q, %t",
+				name, got.After.State(), got.After.Reason(), got.After.HiddenPart(), tc.reason, tc.hidden)
+		}
+
+		if got.Before.JSON() != nil || got.After.JSON() != nil || got.Before.HiddenPart() {
+			t.Errorf("%s: a side shows its content: %s, %s", name, got.Before.JSON(), got.After.JSON())
+		}
+	}
+}
+
+// TestUnknownPartWithNoMask checks a text that becomes an object with an unknown
+// part, in the summary and in the reveal. Nothing is masked, so both show the
+// text. Both say that the plan holds a part of the object, and do not show it.
+func TestUnknownPartWithNoMask(t *testing.T) {
+	t.Parallel()
+
+	body := planWith(`{"actions":["update"],"before":{"a":"zq-old"},"before_sensitive":{},` +
+		`"after":{"a":{"user":"zq-user"}},"after_unknown":{"a":{"id":true}},"after_sensitive":{"a":{}}}`)
+
+	for reader, read := range map[string]func(context.Context, io.Reader) (plansummary.UnitSummary, error){
+		"summary": tofuplan.SummaryReader{}.Summarize, "reveal": tofuplan.SummaryRevealer{}.Reveal,
+	} {
+		summary, err := read(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Fatalf("%s: %+v, %v; want one value", reader, summary, err)
+		}
+
+		got := summary.Changes[0].Values[0]
+		if string(got.Before.JSON()) != `"zq-old"` {
+			t.Errorf("%s: before = %s, want the old text", reader, got.Before.JSON())
+		}
+
+		if got.After.State() != plansummary.ValueUnknown || got.After.Reason() != "" || !got.After.HiddenPart() ||
+			got.After.JSON() != nil {
+			t.Errorf(
+				"%s: after = %s %q, hidden part %t, content %s; want unknown, no reason, a hidden part, no content",
+				reader,
+				got.After.State(),
+				got.After.Reason(),
+				got.After.HiddenPart(),
+				got.After.JSON(),
+			)
 		}
 	}
 }

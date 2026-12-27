@@ -1,16 +1,17 @@
 package inventory
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
@@ -19,44 +20,18 @@ const (
 	namespaceRulesPath  = namespacePath + "/sharing-rules"
 	collectionRulesPath = namespacePath + "/collections/{collection}/sharing-rules"
 	unitRulesPath       = namespacePath + "/units/{unit_id}/sharing-rules"
-	removeRuleSuffix    = "/{rule_id}"
+	oneRuleSuffix       = "/{rule_id}"
 )
-
-type sharingRuleRequest struct {
-	Consumer string `dustpan:"required" json:"consumer"`
-}
-
-type ruleConsumer struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace"`
-	ID        string `json:"id"`
-}
-
-type sharingRuleDocument struct {
-	ID       string       `json:"id"`
-	Consumer ruleConsumer `json:"consumer"`
-}
-
-type sharingRuleList struct {
-	Rules []sharingRuleDocument `json:"rules"`
-}
-
-func ruleDocument(r *outputshare.Rule) sharingRuleDocument {
-	return sharingRuleDocument{
-		ID: string(r.ID),
-		Consumer: ruleConsumer{
-			Kind:      string(r.Consumer.Kind),
-			Namespace: r.Consumer.Namespace.String(),
-			ID:        r.Consumer.ID,
-		},
-	}
-}
 
 // ruleCall is one call of a route for the rules of producer. The service is not nil.
 type ruleCall struct {
 	service  *outputsharesvc.RuleService
 	caller   identity.Principal
 	producer identity.Object
+	// refuse writes the answer of an error. A route that takes the
+	// Idempotency-Key header uses it, because the header needs the answer of the
+	// error inside its call.
+	refuse func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // serveRuleFunc serves one route for the rules of a producer.
@@ -72,22 +47,29 @@ func (h *Handler) sharingRuleRoutes() []Route {
 		}{
 			{http.MethodGet, "", read, h.listRules},
 			{http.MethodPost, "", identity.ActionUnitManageSharing, h.saveRule},
-			{http.MethodDelete, removeRuleSuffix, identity.ActionUnitManageSharing, h.removeRule},
+			{http.MethodGet, oneRuleSuffix, read, h.getRule},
+			{http.MethodPut, oneRuleSuffix, identity.ActionUnitManageSharing, h.replaceRule},
+			{http.MethodDelete, oneRuleSuffix, identity.ActionUnitManageSharing, h.removeRule},
 		} {
+			method, target, action, serve := row.method, path+row.suffix, row.action, row.serve
 			rows = append(
 				rows,
 				Route{
-					Method:           row.method,
-					Path:             path + row.suffix,
+					Method:           method,
+					Path:             target,
 					Scope:            route.ScopeAuthorized,
-					Actions:          []identity.Action{row.action},
+					Actions:          []identity.Action{action},
 					Resolve:          resolve,
 					NamespaceActions: nil,
 					DeniedAsNotFound: false,
 					Serve: func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-						d := refusal.Denial{Action: row.action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
-						if err := h.serveRule(w, r, p, obj, row.serve); err != nil {
+						d := refusal.Denial{Action: action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
+						refuse := func(w http.ResponseWriter, r *http.Request, err error) {
 							h.writeRuleFailure(w, r, p, d, err)
+						}
+						c := ruleCall{service: nil, caller: p, producer: obj, refuse: refuse}
+						if err := h.serveRule(w, r, c, serve); err != nil {
+							refuse(w, r, err)
 						}
 					},
 				},
@@ -100,18 +82,19 @@ func (h *Handler) sharingRuleRoutes() []Route {
 	return rows
 }
 
-func (h *Handler) serveRule(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, serve serveRuleFunc,
-) error {
-	svc := h.outputSharing.Rules()
-	if svc == nil {
+// serveRule sets the service of c and the stable ID of its producer, and serves
+// the call.
+func (h *Handler) serveRule(w http.ResponseWriter, r *http.Request, c ruleCall, serve serveRuleFunc) error {
+	c.service = h.outputSharing.Rules()
+	if c.service == nil {
 		return outputsharesvc.ErrMissingDependency
 	}
-	producer, err := h.ruleProducer(r, obj)
+	producer, err := h.ruleProducer(r, c.producer)
 	if err != nil {
 		return err
 	}
-	return serve(w, r, &ruleCall{service: svc, caller: p, producer: producer})
+	c.producer = producer
+	return serve(w, r, &c)
 }
 
 func (h *Handler) writeRuleFailure(
@@ -154,62 +137,141 @@ func (h *Handler) ruleProducer(r *http.Request, obj identity.Object) (identity.O
 	}
 }
 
-func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
-	rules, err := c.service.List(r.Context(), c.caller, c.producer)
+// ruleID reads the rule ID of the path.
+func ruleID(r *http.Request) (outputshare.ID, error) {
+	id := outputshare.ID(r.PathValue("rule_id"))
+	// Check the rule ID against its allowlist at the boundary.
+	// Defense in depth: RuleService and the store adapter check the
+	// ID too; this check stays so that a service or an adapter that skips
+	// its check cannot receive a hostile ID from this route.
+	return id, id.Validate()
+}
+
+func (h *Handler) getRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	id, err := ruleID(r)
 	if err != nil {
 		return err
 	}
-	out := sharingRuleList{Rules: make([]sharingRuleDocument, len(rules))}
-	for i := range rules {
-		out.Rules[i] = ruleDocument(&rules[i])
+	rule, err := c.service.Get(r.Context(), c.caller, c.producer, id)
+	if err != nil {
+		return err
 	}
-	h.writeJSON(r.Context(), w, http.StatusOK, out)
+	h.writeRule(w, r, c, http.StatusOK, &rule)
 	return nil
 }
 
 func (h *Handler) removeRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
-	id := outputshare.ID(r.PathValue("rule_id"))
-	// Check the rule ID against its allowlist at the boundary.
-	// Defense in depth: RuleService.Remove and the store adapter check the
-	// ID too; this check stays so that a service or an adapter that skips
-	// its check cannot receive a hostile ID from this route.
-	if err := id.Validate(); err != nil {
+	id, err := ruleID(r)
+	if err != nil {
 		return err
 	}
-	entry := auditEntry(r, c.caller, c.producer, identity.ActionUnitManageSharing, "")
-	if err := c.service.Remove(r.Context(), c.caller, c.producer, id, entry); err != nil {
+	if err := c.service.Remove(r.Context(), c.caller, c.producer, id, ruleEntry(r, c.caller, c.producer)); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
-	consumer, err := h.ruleConsumer(w, r, c.producer)
+func ruleEntry(r *http.Request, p identity.Principal, obj identity.Object) audit.Entry {
+	return auditEntry(r, p, obj, identity.ActionUnitManageSharing, "")
+}
+
+func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	rules, err := c.service.List(r.Context(), c.caller, c.producer)
 	if err != nil {
 		return err
 	}
-	entry := auditEntry(r, c.caller, c.producer, identity.ActionUnitManageSharing, "")
-	saved, err := c.service.Save(r.Context(), c.caller, c.producer, consumer, entry)
-	if err != nil {
-		return err
+	// One read of the state serves each rule of the list.
+	shares := make([]outputshare.Selection, 0, len(rules))
+	for i := range rules {
+		shares = append(shares, rules[i].Shares)
 	}
-	h.writeJSON(r.Context(), w, http.StatusCreated, ruleDocument(&saved))
+	states := h.outputStates(r, c, shares...)
+	out := sharingRuleList{Rules: make([]sharingRuleDocument, len(rules))}
+	for i := range rules {
+		out.Rules[i] = ruleDocument(&rules[i], states)
+	}
+	h.writeJSON(r.Context(), w, http.StatusOK, out)
 	return nil
 }
 
+func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	var in sharingRuleRequest
+	shares, err := readRuleBody(w, r, &in, &in.sharingRuleOutputs)
+	if err != nil {
+		return err
+	}
+	consumer, err := h.ruleConsumer(r, c.producer, in.Consumer)
+	if err != nil {
+		return err
+	}
+	asked := outputsharesvc.NewRule{Producer: c.producer, Consumer: consumer, Shares: shares}
+	saved, err := c.service.Save(r.Context(), c.caller, asked, ruleEntry(r, c.caller, c.producer))
+	if err != nil {
+		return err
+	}
+	h.writeRule(w, r, c, http.StatusCreated, &saved)
+	return nil
+}
+
+// replaceRule changes the outputs of a rule at the version of the If-Match
+// header. The header is required, so a caller cannot undo a change of somebody
+// else that it did not read. The request may carry the Idempotency-Key header.
+func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	keyed := idempotent.Present(r)
+	h.serveKeyed(w, r, h.keys, idempotent.Call{
+		Principal: c.caller.Subject, Build: replacedRuleAnswer, SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			change, err := readRuleChange(w, r, c.producer)
+			if err != nil {
+				c.refuse(w, r, err)
+				return
+			}
+			rule, err := c.service.Replace(r.Context(), c.caller, change, ruleEntry(r, c.caller, c.producer))
+			if err != nil {
+				c.refuse(w, r, err)
+				return
+			}
+			if !keyed {
+				h.writeRule(w, r, c, http.StatusOK, &rule)
+				return
+			}
+			out, err := replacedRuleAnswer(rule)
+			if err != nil {
+				c.refuse(w, r, err)
+				return
+			}
+			idempotent.Write(w, out)
+		},
+	})
+	return nil
+}
+
+// readRuleChange reads the change of a rule of producer from the path, the
+// If-Match header and the body.
+func readRuleChange(w http.ResponseWriter, r *http.Request, producer identity.Object) (outputshare.Change, error) {
+	id, err := ruleID(r)
+	if err != nil {
+		return outputshare.Change{}, err
+	}
+	version, err := ruleVersion(r)
+	if err != nil {
+		return outputshare.Change{}, err
+	}
+	var in sharingRuleOutputs
+	shares, err := readRuleBody(w, r, &in, &in)
+	if err != nil {
+		return outputshare.Change{}, err
+	}
+	return outputshare.Change{Producer: producer, ID: id, Version: version, Shares: shares}, nil
+}
+
 func (h *Handler) ruleConsumer(
-	w http.ResponseWriter,
 	r *http.Request,
 	producer identity.Object,
+	consumer string,
 ) (outputshare.Consumer, error) {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxOutputSharingBodyBytes))
-	dec.DisallowUnknownFields()
-	var in sharingRuleRequest
-	if dec.Decode(&in) != nil || !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		return outputshare.Consumer{}, outputshare.ErrInvalid
-	}
-	obj, err := identity.ParseObject(in.Consumer)
+	obj, err := identity.ParseObject(consumer)
 	if err != nil {
 		return outputshare.Consumer{}, outputshare.ErrInvalid
 	}
@@ -241,7 +303,32 @@ func (h *Handler) ruleConsumer(
 }
 
 func classifySharingRule(err error) (problem.Problem, bool) {
+	if tooLarge, ok := errors.AsType[*textbody.TooLargeError](err); ok {
+		return problem.New(http.StatusRequestEntityTooLarge, errcode.RequestBodyTooLarge, tooLarge.Error(),
+			errcode.Quantity("maxBytes", tooLarge.Limit)), true
+	}
+	if named, ok := errors.AsType[*ruleOutputsError](err); ok {
+		return problem.Refused(named, http.StatusBadRequest, errcode.RequestBodyInvalid), true
+	}
 	switch {
+	case errors.Is(err, errRuleVersionMissing):
+		return problem.New(
+			http.StatusPreconditionRequired,
+			errcode.RequestPreconditionRequired,
+			"This change needs the If-Match header. Read the rule with GET and send the value of its ETag header.",
+		), true
+	case errors.Is(err, errRuleVersionInvalid):
+		return problem.New(
+			http.StatusBadRequest,
+			errcode.RequestIfMatchInvalid,
+			`If-Match must be one stored version in quotes, for example "1"`,
+		), true
+	case errors.Is(err, outputshare.ErrConflict):
+		return problem.New(
+			http.StatusPreconditionFailed,
+			errcode.RequestPreconditionFailed,
+			"The rule changed since you read it. Read the rule with GET and send the request again.",
+		), true
 	case errors.Is(err, outputshare.ErrInvalid):
 		return problem.New(
 			http.StatusBadRequest,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -209,16 +210,16 @@ func TestCheckPreBackupResultRefusesBeforeTheCopy(t *testing.T) {
 		{name: "no result", sc: stepContextWith(t, nil), want: ErrPreBackupForeign},
 		{name: "a result that does not decode", sc: garbled, want: ErrPreBackupForeign},
 		{name: "a damaged live blob", sc: stepContextWith(t, &preBackupResult{Found: BlobFindings{
-			Named: 40, Missing: 0, Damaged: 1, Keys: []string{liveKey},
+			Named: 40, Missing: 0, Damaged: 1, DamagedHeld: 0, Keys: []string{liveKey}, Files: nil,
 		}}), want: ErrLiveBlobsDamaged},
 		{name: "11 missing of 1000", sc: stepContextWith(t, &preBackupResult{Found: BlobFindings{
-			Named: 1000, Missing: 11, Damaged: 0, Keys: []string{liveKey},
+			Named: 1000, Missing: 11, Damaged: 0, DamagedHeld: 0, Keys: []string{liveKey}, Files: nil,
 		}}), want: ErrLiveBlobsMissing},
 		{name: "a count that cannot be true", sc: stepContextWith(t, &preBackupResult{Found: BlobFindings{
-			Named: 1, Missing: 2, Damaged: 0, Keys: nil,
+			Named: 1, Missing: 2, Damaged: 0, DamagedHeld: 0, Keys: nil, Files: nil,
 		}}), want: ErrLiveBlobsMissing},
 		{name: "1 missing of 2", sc: stepContextWith(t, &preBackupResult{Found: BlobFindings{
-			Named: 2, Missing: 1, Damaged: 0, Keys: []string{liveKey},
+			Named: 2, Missing: 1, Damaged: 0, DamagedHeld: 0, Keys: []string{liveKey}, Files: nil,
 		}}), want: nil},
 	} {
 		u := newLiveBlobSetup(true)
@@ -251,11 +252,11 @@ func TestRestoreErrorCodeOfEachRefusal(t *testing.T) {
 		want RestoreErrorCode
 	}{
 		{
-			err:  &LiveBlobsError{Sentinel: ErrLiveBlobsDamaged, Findings: BlobFindings{Named: 0, Missing: 0, Damaged: 0, Keys: nil}, Limit: limit, Keys: nil},
+			err:  &LiveBlobsError{Sentinel: ErrLiveBlobsDamaged, Findings: BlobFindings{Named: 0, Missing: 0, Damaged: 0, DamagedHeld: 0, Keys: nil, Files: nil}, Limit: limit, Keys: nil},
 			want: CodeLiveBlobsDamaged,
 		},
 		{
-			err:  &LiveBlobsError{Sentinel: ErrLiveBlobsMissing, Findings: BlobFindings{Named: 0, Missing: 0, Damaged: 0, Keys: nil}, Limit: limit, Keys: nil},
+			err:  &LiveBlobsError{Sentinel: ErrLiveBlobsMissing, Findings: BlobFindings{Named: 0, Missing: 0, Damaged: 0, DamagedHeld: 0, Keys: nil, Files: nil}, Limit: limit, Keys: nil},
 			want: CodeLiveBlobsMissing,
 		},
 		{err: errors.Join(errThrottled, ErrPreBackupForeign), want: CodePreBackupForeign},
@@ -287,5 +288,30 @@ func TestCheckPreBackupFreeRefusesAnExistingBackup(t *testing.T) {
 
 	if err := svc.checkPreBackupFree(t.Context(), preBackupID); !errors.Is(err, ErrPreBackupForeign) {
 		t.Fatalf("checkPreBackupFree with no backups service = %v, want ErrPreBackupForeign", err)
+	}
+}
+
+// TestRefusedPreBackupEndsTheRestore proves that a restore whose backup the
+// runner refused ends at the first try, and that its row gives the reason. A
+// second try finds the backup row of the first one, and waits for it until the
+// lease ends.
+//
+// Removal test: remove ErrPreBackupNotRun from permanentRestoreError, or from
+// storedRestoreSentinels.
+func TestRefusedPreBackupEndsTheRestore(t *testing.T) {
+	t.Parallel()
+
+	err := fmt.Errorf("run backup: %w: %w", ErrPreBackupNotRun, durable.ErrInvalid)
+
+	if !permanentRestoreError(err) {
+		t.Error("a refused backup before a restore gets another try")
+	}
+
+	if permanentRestoreError(durable.ErrInvalid) {
+		t.Error("each invalid operation ends a restore, want the refused backup only")
+	}
+
+	if got := sanitizeRestoreError(err); !strings.Contains(got, ErrPreBackupNotRun.Error()) {
+		t.Errorf("text of the restore row = %q, want %q", got, ErrPreBackupNotRun)
 	}
 }

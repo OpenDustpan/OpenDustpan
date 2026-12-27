@@ -42,6 +42,18 @@ type sessionJobs struct {
 	// seed holds log counters above the bytes that the case sent, so a case of
 	// a cap does not write 256 MiB. The reserve adds them to the stored chunks.
 	seed map[string]logSeed
+	// proxyOpen is the open of the proxy log, and batches its records.
+	proxyOpen job.ProxyLogOpen
+	batches   [][]byte
+	// marks are the end marks, and proxyClaims the claims of the proxy writes.
+	marks       []job.ProxyLogMark
+	proxyClaims []job.PhaseClaim
+	// proxyChunks and proxyBytes are the caps of the last append.
+	proxyChunks int
+	proxyBytes  int64
+
+	// recordToken is the claim token of each step record.
+	recordToken int64
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -57,7 +69,75 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
+		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil, marks: nil, proxyClaims: nil,
+		proxyChunks: 0, proxyBytes: 0,
+		recordToken: 1,
 	}
+}
+
+// OpenProxyLog keeps the open. The fake holds the log of one claim.
+func (f *sessionJobs) OpenProxyLog(_ context.Context, _ job.PhaseClaim, o job.ProxyLogOpen) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-open"]; err != nil {
+		return err
+	}
+
+	f.proxyOpen = o
+
+	return nil
+}
+
+// AppendProxyRecords keeps a batch by the rules of the port: the next number
+// adds it, a stored number with the same bytes changes nothing.
+func (f *sessionJobs) AppendProxyRecords(_ context.Context, c job.PhaseClaim, a job.ProxyAppend) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.proxyClaims = append(f.proxyClaims, c)
+
+	f.proxyChunks, f.proxyBytes = a.MaxChunks, a.MaxBytes
+
+	if err := f.failure["proxy-append"]; err != nil {
+		return err
+	}
+
+	lines := a.Batch.Lines()
+
+	switch {
+	case a.Session != f.proxyOpen.Session:
+		return fmt.Errorf("%w: another session", job.ErrInvalid)
+	case a.Seq < len(f.batches) && !bytes.Equal(f.batches[a.Seq], lines):
+		return fmt.Errorf("%w: other records", job.ErrConflict)
+	case a.Seq > len(f.batches):
+		return fmt.Errorf("%w: not the next batch", job.ErrInvalid)
+	case a.Seq == len(f.batches):
+		f.batches = append(f.batches, lines)
+	default:
+	}
+
+	return nil
+}
+
+// MarkProxyLog keeps an end mark that names the stored batches.
+func (f *sessionJobs) MarkProxyLog(_ context.Context, c job.PhaseClaim, session string, m job.ProxyLogMark) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.proxyClaims = append(f.proxyClaims, c)
+
+	if err := f.failure["proxy-append"]; err != nil {
+		return err
+	}
+
+	if session != f.proxyOpen.Session || m.Batches != len(f.batches) || m.Missing < 0 {
+		return fmt.Errorf("%w: the end mark is wrong", job.ErrInvalid)
+	}
+
+	f.marks = append(f.marks, m)
+
+	return nil
 }
 
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {
@@ -67,6 +147,15 @@ func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string
 	f.calls = append(f.calls, "begin:"+name)
 
 	return f.failure["begin"]
+}
+
+func (f *sessionJobs) BeginCommit(context.Context, job.PhaseClaim, job.DeliveryIntent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "begin-commit")
+
+	return job.ErrInvalid
 }
 
 func (f *sessionJobs) EndStep(_ context.Context, c job.PhaseClaim, r job.StepRecord) error {
@@ -192,7 +281,12 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		}
 
 		records = append(records, job.StepRecord{
-			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
+			Name:        name,
+			Token:       f.recordToken,
+			ExitCode:    code,
+			StartedAt:   time.Unix(1, 0),
+			FinishedAt:  time.Unix(2, 0),
+			Log:         ref,
 			Earlier:     nil,
 			CleanupMode: "",
 			RunAs:       nil,
@@ -208,16 +302,51 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: nil,
 	}
 
 	return job.Job{
-		ID: id, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: []job.Phase{phase}, Current: 0,
-		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
-		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
-		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		ID:             id,
+		NamespaceID:    "",
+		Spec:           spec,
+		State:          "",
+		Wait:           "",
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         []job.Phase{phase},
+		Current:        0,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   "",
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 	}, nil
+}
+
+// proxyBatches returns the stored batches as text.
+func (f *sessionJobs) proxyBatches() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, 0, len(f.batches))
+	for _, b := range f.batches {
+		out = append(out, string(b))
+	}
+
+	return out
 }
 
 // appendChunk records the call, reads the body of ch and reserves it.
@@ -253,7 +382,13 @@ func (f *sessionJobs) reserveLog(c job.PhaseClaim, ch *fakeChunk) error {
 	j := f.logJob(c)
 	sum := sha256.Sum256(data)
 
-	reserve := job.ChunkReserve{Seq: seq, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Caps: ch.caps}
+	reserve := job.ChunkReserve{
+		Seq:    seq,
+		SHA256: hex.EncodeToString(sum[:]),
+		Size:   int64(len(data)),
+		Caps:   ch.caps,
+		Newest: time.Time{},
+	}
 	newLog := testLogRef("jlv-test", 0, 0)
 
 	lookup := func(_ string, at int) (job.ChunkRow, bool, error) {
@@ -269,8 +404,13 @@ func (f *sessionJobs) reserveLog(c job.PhaseClaim, ch *fakeChunk) error {
 		}, true, nil
 	}
 
-	plan, err := reserve.Caps.PlanChunk(&j, job.StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step},
-		reserve, newLog, lookup)
+	plan, err := reserve.Caps.PlanChunk(
+		&j,
+		job.StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step, LateAt: time.Time{}},
+		reserve,
+		newLog,
+		lookup,
+	)
 	if err != nil {
 		return err
 	}
@@ -297,7 +437,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		phases[i] = job.Phase{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 			Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: nil,
 		}
 	}
 
@@ -325,11 +465,33 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	var spec job.Spec
 
 	return job.Job{
-		ID: c.Job, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: phases, Current: 0,
-		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
-		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
-		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		ID:             c.Job,
+		NamespaceID:    "",
+		Spec:           spec,
+		State:          "",
+		Wait:           "",
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         phases,
+		Current:        0,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   "",
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 	}
 }
 
@@ -355,6 +517,14 @@ func (f *sessionJobs) seedLog(step string, chunks int, size int64) {
 	defer f.mu.Unlock()
 
 	f.seed[step] = logSeed{chunks: chunks, bytes: size}
+}
+
+// endPlan records the end of each step of the plan phase, with no call.
+func (f *sessionJobs) endPlan() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ended["init"], f.ended["plan"] = 0, 0
 }
 
 // initChunks returns the chunks that the fake stored for the step init.

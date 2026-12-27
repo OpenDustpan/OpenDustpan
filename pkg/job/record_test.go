@@ -26,9 +26,19 @@ func epoch() time.Time { return time.Date(2026, time.October, 21, 9, 0, 0, 0, ti
 // phaseOf returns a phase of kind k with no record.
 func emptyPhase(k job.PhaseKind) job.Phase {
 	return job.Phase{
-		Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
-		Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Kind:         k,
+		Operation:    "",
+		Claims:       0,
+		Executor:     "",
+		Steps:        nil,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         nil,
+		Gates:        nil,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     nil,
 	}
 }
 
@@ -39,11 +49,11 @@ func recordJob() *job.Job {
 	apply.Phase, apply.ChangesResources = job.PhaseApply, true
 
 	return &job.Job{
-		ID:             "job-1",
-		NamespaceID:    "",
-		State:          job.StateRunning,
-		Current:        0,
-		Wait:           job.WaitNone,
+		ID:          "job-1",
+		NamespaceID: "",
+		State:       job.StateRunning,
+		Current:     0,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		StartedBy:      "",
 		Source:         "",
@@ -52,6 +62,8 @@ func recordJob() *job.Job {
 		BreakGlass:     nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		Trigger:        nil,
 		IdempotencyKey: "",
@@ -185,7 +197,8 @@ func TestBeginStepRecord(t *testing.T) {
 		{"a phase that does not exist", noop, 5, "plan", job.ErrInvalid, false},
 		{"a negative phase", noop, -1, "plan", job.ErrInvalid, false},
 		{"a write-back step in a runner phase", noop, 0, job.WriteBackStepCommit, job.ErrInvalid, false},
-		{"a write-back step in a deliver phase", noop, 2, job.WriteBackStepCommit, nil, true},
+		{"a write-back step in a deliver phase", noop, 2, job.WriteBackStepReview, nil, true},
+		{"a commit with no intent", noop, 2, job.WriteBackStepCommit, job.ErrInvalid, false},
 		{"a runner step in a deliver phase", noop, 2, "plan", job.ErrInvalid, false},
 		{"during a cancel", func(j *job.Job) { j.State = job.StateCanceling }, 0, "plan", job.ErrCanceled, false},
 		{"an open step again", withSteps(openRec(token, nil)), 0, "plan", nil, false},
@@ -200,7 +213,11 @@ func TestBeginStepRecord(t *testing.T) {
 			j := recordJob()
 			tt.prepare(j)
 
-			changed, err := job.BeginStepRecord(j, job.StepKey{Phase: tt.phase, Token: token, Name: tt.step}, epoch())
+			changed, err := job.BeginStepRecord(
+				j,
+				job.StepKey{Phase: tt.phase, Token: token, Name: tt.step, LateAt: time.Time{}},
+				epoch(),
+			)
 			if !expect(err, tt.want) || changed != tt.changed {
 				t.Fatalf("BeginStepRecord = %v, %v; want %v, %v", changed, err, tt.want, tt.changed)
 			}
@@ -269,7 +286,7 @@ func TestEndStepRecord(t *testing.T) {
 			j := recordJob()
 			tt.prepare(j)
 
-			key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
+			key := job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}
 
 			changed, err := job.EndStepRecord(
 				j,
@@ -292,7 +309,7 @@ func TestEndStepRecord(t *testing.T) {
 
 // chunkOf returns the reserve of chunk seq with the content.
 func chunkOf(seq int, content string) job.ChunkReserve {
-	return job.ChunkReserve{Seq: seq, SHA256: sum(content), Size: int64(len(content)), Caps: nil}
+	return job.ChunkReserve{Seq: seq, SHA256: sum(content), Size: int64(len(content)), Caps: nil, Newest: time.Time{}}
 }
 
 // newLogRef returns the log version that a chunk 0 creates.
@@ -316,8 +333,8 @@ func TestPlanChunk(t *testing.T) {
 		return withSteps(openRec(token, openLog(chunks)))
 	}
 
-	tooBig := job.ChunkReserve{Seq: 0, SHA256: sum("a"), Size: job.MaxLogChunk + 1, Caps: nil}
-	noHash := job.ChunkReserve{Seq: 0, SHA256: "", Size: 1, Caps: nil}
+	tooBig := job.ChunkReserve{Seq: 0, SHA256: sum("a"), Size: job.MaxLogChunk + 1, Caps: nil, Newest: time.Time{}}
+	noHash := job.ChunkReserve{Seq: 0, SHA256: "", Size: 1, Caps: nil, Newest: time.Time{}}
 	none := job.ChunkPlan{Version: "", CreateLog: false, Insert: false, Duplicate: false}
 
 	tests := []struct {
@@ -372,7 +389,7 @@ func TestPlanChunk(t *testing.T) {
 			j := recordJob()
 			tt.prepare(j)
 
-			key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
+			key := job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}
 
 			got, err := job.PlanChunk(j, key, tt.c, tt.newLog, lookup)
 			if !expect(err, tt.want) || got != tt.plan {
@@ -467,7 +484,7 @@ func TestPlanChunkCaps(t *testing.T) {
 			j := recordJob()
 			tt.prepare(j)
 
-			key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
+			key := job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}
 
 			got, err := tt.caps.PlanChunk(j, key, tt.c, tt.newLog, lookup)
 			if !expect(err, tt.want) {
@@ -505,7 +522,7 @@ func TestPlanChunkCapsFailsClosedOnAClosedLog(t *testing.T) {
 	}
 
 	caps := &job.LogCaps{ChunksPerStep: 100, BytesPerStep: 100, ChunksPerPhase: 100, BytesPerPhase: 100}
-	key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
+	key := job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}
 
 	got, err := caps.PlanChunk(j, key, chunkOf(1, "a"), nil, lookup)
 	if !errors.Is(err, job.ErrInvalid) || !strings.Contains(err.Error(), "is closed") {
@@ -528,7 +545,7 @@ func TestPlanChunkCapsCountsTheReservedChunksFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	caps := &job.LogCaps{ChunksPerStep: 100, BytesPerStep: 100, ChunksPerPhase: 100, BytesPerPhase: 100}
-	key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
+	key := job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}
 
 	tests := []struct {
 		name   string
@@ -598,7 +615,13 @@ func TestPlanChunkNamesTheRule(t *testing.T) {
 			j := recordJob()
 			withSteps(openRec(token, tt.log))(j)
 
-			_, err := job.PlanChunk(j, job.StepKey{Phase: 0, Token: token, Name: stepRun}, tt.c, newLogRef(), lookup)
+			_, err := job.PlanChunk(
+				j,
+				job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}},
+				tt.c,
+				newLogRef(),
+				lookup,
+			)
 
 			chunkErr, ok := errors.AsType[*job.ChunkError](err)
 			if !ok || chunkErr.Rule != tt.rule || chunkErr.Next != tt.next || !errors.Is(err, tt.want) {
@@ -697,7 +720,7 @@ func TestConfirmChunkRecord(t *testing.T) {
 			t.Parallel()
 
 			row := job.ChunkRow{SHA256: sum("x"), Size: chunkBytes, Confirmed: false, BlobKey: ""}
-			key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
+			key := job.StepKey{Phase: 0, Token: token, Name: stepRun, LateAt: time.Time{}}
 
 			changed, err := job.ConfirmChunkRecord(tt.j, key, tt.version, tt.seq, row)
 			if !expect(err, tt.want) || changed != tt.changed {

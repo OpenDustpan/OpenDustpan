@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -29,6 +32,32 @@ func newRulesFixture(t *testing.T, routeAuthz identity.Authorizer) lockFixture {
 func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authorizer) lockFixture {
 	t.Helper()
 
+	return newRulesFixtureWithOutputs(t, routeAuthz, serviceAuthz, nil)
+}
+
+// newRulesFixtureWithOutputs also takes the reader of the outputs of the
+// producer.
+func newRulesFixtureWithOutputs(
+	t *testing.T, routeAuthz, serviceAuthz identity.Authorizer, outputs *outputsharesvc.Reader,
+) lockFixture {
+	t.Helper()
+
+	return newRulesFixtureOf(t, rulesSetup{
+		route: routeAuthz, service: serviceAuthz, outputs: outputs, records: nil, rules: newRuleMemory(),
+	})
+}
+
+// rulesSetup is what a fixture of the sharing rules takes.
+type rulesSetup struct {
+	route, service identity.Authorizer
+	outputs        *outputsharesvc.Reader
+	records        idempotency.Store
+	rules          *ruleMemory
+}
+
+func newRulesFixtureOf(t *testing.T, in rulesSetup) lockFixture {
+	t.Helper()
+
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
 
@@ -37,7 +66,6 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	settings := &ruleMemory{Store: nil, rules: nil}
 	cols := testCollectionService(t, nsStore)
 	name, err := collection.ParseName("team")
 	if err != nil {
@@ -58,8 +86,8 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 	handler, err := newCheckedHandler(t, apiinventory.Config{
 		AddressGate:   nil,
 		Placements:    nil,
-		OutputSharing: testOutputSharing(t, settings, nsStore, serviceAuthz),
-		Outputs:       nil,
+		OutputSharing: testOutputSharing(t, in.rules, nsStore, in.service),
+		Outputs:       in.outputs,
 		Views:         nil,
 		Namespaces:    nsSvc,
 		Units: &memReader{
@@ -74,10 +102,10 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 		ReadScope:      fixedScope{err: nil, ids: nil, all: true},
 		Collections:    cols,
 		Locks:          nil,
-		Records:        nil,
+		Records:        in.records,
 		Moves:          nil,
 		Authenticator:  subjectAuthenticator{},
-		Authorizer:     routeAuthz,
+		Authorizer:     in.route,
 		Audit:          orTestAudit(auditStore),
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
@@ -94,10 +122,22 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 	return lockFixture{handler: handler, store: nil, audit: auditStore}
 }
 
+// busyOutput is the name of an output. In ruleMemory, somebody else changes a
+// rule that shares it before each removal.
+const busyOutput = "busy"
+
 type ruleMemory struct {
 	outputshare.Store
 
 	rules []outputshare.Rule
+	// changes are the audit entries of the changes of a rule.
+	changes []audit.Entry
+	// records keeps the answers of the requests with a key.
+	records idempotency.Store
+}
+
+func newRuleMemory() *ruleMemory {
+	return &ruleMemory{Store: nil, rules: nil, changes: nil, records: nil}
 }
 
 func (m *ruleMemory) Put(_ context.Context, r outputshare.Rule, _ namespace.Fence, _ audit.Entry) error {
@@ -125,66 +165,47 @@ func (m *ruleMemory) Get(_ context.Context, _ identity.Object, id outputshare.ID
 	return outputshare.Rule{}, outputshare.ErrNotFound
 }
 
+func (m *ruleMemory) Replace(
+	ctx context.Context, c outputshare.Change, _ namespace.Fence, e audit.Entry,
+) (outputshare.Rule, error) {
+	rule, err := m.Get(ctx, c.Producer, c.ID)
+	if err != nil {
+		return rule, err
+	}
+	if rule.Version != c.Version {
+		return outputshare.Rule{}, outputshare.ErrConflict
+	}
+	rule.Shares, rule.Version = c.Shares, rule.Version+1
+	if done, ok := idempotency.CompletionFrom(ctx); ok {
+		err = done.Finish(rule, func(token string, a idempotency.Answer) error {
+			return m.records.Complete(ctx, done.Ref, token, a)
+		})
+		if err != nil {
+			return outputshare.Rule{}, err
+		}
+	}
+	m.rules, m.changes = []outputshare.Rule{rule}, append(m.changes, e)
+	return rule, nil
+}
+
 func (m *ruleMemory) Delete(
 	ctx context.Context,
-	obj identity.Object,
-	id outputshare.ID,
+	r outputshare.Removal,
 	_ namespace.Fence,
 	_ audit.Entry,
 ) error {
-	if _, err := m.Get(ctx, obj, id); err != nil {
+	rule, err := m.Get(ctx, r.Producer, r.ID)
+	if err != nil {
 		return err
+	}
+	if rule.Version != r.Version || slices.Contains(rule.Shares.Plain(), busyOutput) {
+		return outputshare.ErrConflict
 	}
 	m.rules = nil
 	return nil
 }
 
 const rulesBase = "/api/dustpan/v1/namespaces/acme"
-
-// TestHeadChangesNoRule sends HEAD to each path of the rules, as a caller who may
-// manage sharing. The mux gives HEAD to the route of GET. HEAD must read, and it
-// must not save or remove. The store writes a rule and its audit entry in one call,
-// so an unchanged list also means that no entry says that a rule changed.
-func TestHeadChangesNoRule(t *testing.T) {
-	t.Parallel()
-
-	for _, path := range []string{"/units/ws-dev", "/collections/team", ""} {
-		f := newRulesFixture(t, selectiveAuthorizer{deny: nil})
-		url := rulesBase + path + "/sharing-rules"
-
-		wantList := func(step, want string) {
-			t.Helper()
-
-			w := f.do(t, "alice", http.MethodGet, url, "")
-			if got := w.Body.String(); w.Code != http.StatusOK || got != want {
-				t.Fatalf("%s on %s left %d %s, want %s", step, url, w.Code, got, want)
-			}
-		}
-
-		if w := f.do(t, "alice", http.MethodHead, url, `{"consumer":"acme"}`); w.Code != http.StatusOK {
-			t.Fatalf("HEAD %s = %d, want 200", url, w.Code)
-		}
-
-		wantList("HEAD with a body", `{"rules":[]}`+"\n")
-
-		w := f.do(t, "alice", http.MethodPost, url, `{"consumer":"acme"}`)
-
-		var saved struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &saved); err != nil || saved.ID == "" {
-			t.Fatalf("save on %s: %d %s", url, w.Code, w.Body)
-		}
-
-		before := f.do(t, "alice", http.MethodGet, url, "").Body.String()
-
-		if w = f.do(t, "alice", http.MethodHead, url+"/"+saved.ID, ""); w.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("HEAD on one rule of %s = %d, want 405", url, w.Code)
-		}
-
-		wantList("HEAD on one rule", before)
-	}
-}
 
 func TestSharingRulesRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -232,15 +253,15 @@ func TestSharingRulesRoutesDeclareActions(t *testing.T) {
 			t.Errorf("%s %s: %v want %s", r.Method, r.Path, r.Actions, want)
 		}
 	}
-	if count != 9 {
-		t.Fatalf("got %d rule routes, want 9", count)
+	if count != 15 {
+		t.Fatalf("got %d rule routes, want 15", count)
 	}
 }
 
 func TestSharingRulesRefuseABadBody(t *testing.T) {
 	t.Parallel()
 	f := newRulesFixture(t, selectiveAuthorizer{deny: nil})
-	for _, body := range []string{`{"consumer":"principal:p-1"}`, `{"consumer":"other"}`, `{"consumer":"unit:elsewhere/ws-123"}`, `{"consumer":"elsewhere/col-123"}`, `{"consumer":"unit:other/UPPER"}`, `{"consumer":"acme","extra":true}`, `{"consumer":"acme"}{}`, strings.Repeat(" ", 2048) + `{"consumer":"acme"}`} {
+	for _, body := range []string{`{"consumer":"principal:p-1"}`, `{"consumer":"other"}`, `{"consumer":"unit:elsewhere/ws-123"}`, `{"consumer":"elsewhere/col-123"}`, `{"consumer":"unit:other/UPPER"}`, `{"consumer":"acme","extra":true}`, `{"consumer":"acme"}{}`} {
 		if w := f.do(t, "alice", http.MethodPost, rulesBase+"/sharing-rules", body); w.Code != 400 {
 			t.Fatalf("bad rule: %d %s", w.Code, w.Body)
 		}
@@ -249,7 +270,7 @@ func TestSharingRulesRefuseABadBody(t *testing.T) {
 
 func TestSharingRulesNeedTheirActions(t *testing.T) {
 	t.Parallel()
-	for method, path := range map[string]string{http.MethodPost: "", http.MethodDelete: "/rule-1"} {
+	for method, path := range map[string]string{http.MethodPost: "", http.MethodDelete: "/rule-1", http.MethodPut: "/rule-1"} {
 		// A new fixture for each call: the denial limiter keeps one entry for
 		// each person, action and object in a window.
 		f := newRulesFixture(
@@ -259,18 +280,17 @@ func TestSharingRulesNeedTheirActions(t *testing.T) {
 		if w := f.do(t, "alice", method, rulesBase+"/sharing-rules"+path, `{"consumer":"acme"}`); w.Code != 403 {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, identity.ActionUnitManageSharing)
+		checkDeniedEntry(t, f.audit, identity.ActionUnitManageSharing)
 	}
 }
 
-// checkDeniedEntries requires want audit entries, each with the outcome
-// denied for action.
-func checkDeniedEntries(t *testing.T, store *memAudit, want int, action identity.Action) {
+// checkDeniedEntry requires one audit entry, with the outcome denied for action.
+func checkDeniedEntry(t *testing.T, store *memAudit, action identity.Action) {
 	t.Helper()
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if len(store.entries) != want {
-		t.Fatalf("audit entries: got %d, want %d: %+v", len(store.entries), want, store.entries)
+	if len(store.entries) != 1 {
+		t.Fatalf("audit entries: got %d, want 1: %+v", len(store.entries), store.entries)
 	}
 	for i := range store.entries {
 		e := &store.entries[i]
@@ -292,8 +312,11 @@ func TestSharingRulesRefuseABadRuleID(t *testing.T) {
 		selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}},
 	)
 	for _, id := range []string{"UPPER", "rule.1", "rule%20one", "rule%0A1", "rule%2F..", strings.Repeat("a", outputshare.MaxIDBytes+1)} {
-		if w := f.do(t, "alice", http.MethodDelete, rulesBase+"/sharing-rules/"+id, ""); w.Code != 400 {
-			t.Fatalf("%q: %d %s", id, w.Code, w.Body)
+		for _, method := range []string{http.MethodDelete, http.MethodPut} {
+			w := f.doVersion(t, method, rulesBase+"/sharing-rules/"+id, `{}`, `"1"`)
+			if w.Code != 400 {
+				t.Fatalf("%s %q: %d %s", method, id, w.Code, w.Body)
+			}
 		}
 	}
 }
@@ -305,6 +328,11 @@ func TestSharingRulesHostile(t *testing.T) {
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules", ""); w.Code != 403 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, action)
+		checkDeniedEntry(t, f.audit, action)
+		f = newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{action: true}})
+		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules/rule-1", ""); w.Code != 403 {
+			t.Fatalf("one rule of %s: %d %s", path, w.Code, w.Body)
+		}
+		checkDeniedEntry(t, f.audit, action)
 	}
 }

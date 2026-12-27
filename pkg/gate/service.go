@@ -85,8 +85,12 @@ type SubjectSource interface {
 }
 
 // UnitInfo is what the server keeps about a unit for the gates and the
-// access limits: its collection and its labels.
+// access limits: its current reference, its collection and its labels.
 type UnitInfo struct {
+	// Current is the reference of the unit with its current name and its stable
+	// ID. A caller can hold a name from before a rename, for example the unit of
+	// a job. A source must set it for each unit that it knows.
+	Current identity.Object
 	// Collection is the collection of the unit, or the empty name for a unit
 	// in no collection.
 	Collection collection.Name
@@ -94,11 +98,12 @@ type UnitInfo struct {
 	Labels []string
 }
 
-// UnitSource gives the collection and the labels of a unit with one read, so
-// that both facts come from one state of the unit.
+// UnitSource gives the facts of a unit with one read, so that they come from
+// one state of the unit.
 type UnitSource interface {
-	// Unit returns the collection and the labels of unit. It returns
-	// ErrNotFound for a unit that does not exist.
+	// Unit returns the current reference, the collection and the labels of unit.
+	// It finds a reference with a stable ID by that ID, and any other reference
+	// by its name. It returns ErrNotFound for a unit that does not exist.
 	Unit(ctx context.Context, unit identity.Object) (UnitInfo, error)
 }
 
@@ -318,9 +323,14 @@ func checkProducers(producers []Producer) error {
 // production installation, no dev subject approves. A rule that keeps no
 // approver is unmeetable and denies.
 //
-// An evaluation that cannot start or cannot build the facts returns an error
-// that is no *RefusalError and writes no record: no gate decided. The caller
-// refuses the change for it too, and writes the refusal to the audit log.
+// Facts that cannot be made at change.planned give a *RefusalError too. Its
+// record has the result error, no gate and no fact document, and names each
+// unit with a Cause.
+//
+// An evaluation that cannot start, that cannot build the facts at state.write,
+// or whose record the store did not take returns an error that is no
+// *RefusalError: no record exists. The caller refuses the change for it too, and
+// writes the refusal to the audit log.
 //
 // This version evaluates the gates of state.write and of change.planned. It
 // returns an error that wraps ErrUnavailable for each other decision point,
@@ -372,31 +382,11 @@ func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 	return Decision{}, errNotImplemented
 }
 
-// jobTokenWrite applies the job model to a write at state.write with a job
-// token. It returns nil when the job model allows the write, and an error
-// that wraps identity.ErrDenied when it refuses it. The gates decide an
-// allowed write after it.
-func jobTokenWrite(c Change) error {
-	job := c.Subject.Job
-	if job == nil {
-		return fmt.Errorf("%w: a job token with no job writes no state", identity.ErrDenied)
-	}
-
-	for i := range c.Units {
-		unit := c.Units[i].String()
-		if !slices.ContainsFunc(job.Units, func(j identity.Object) bool { return j.String() == unit }) {
-			return fmt.Errorf("%w: job %s does not hold the unit %q", identity.ErrDenied, job.Job, unit)
-		}
-	}
-
-	if !job.PassedApply && !c.PlanLock {
-		return fmt.Errorf(
-			"%w: phase %s of job %s did not pass change.apply, and writes only the lock of its plan",
-			identity.ErrDenied, job.Phase, job.Job,
-		)
-	}
-
-	return nil
+// sameUnitID reports whether a and b are one unit: the same stable ID, namespace
+// and tool. A reference with no stable ID is no unit.
+func sameUnitID(a, b identity.Object) bool {
+	return a.UnitID() != "" && a.UnitID() == b.UnitID() &&
+		a.Namespace() == b.Namespace() && a.Tool() == b.Tool()
 }
 
 // CheckAccess evaluates the access limits of each scope of the chain of the
@@ -423,6 +413,47 @@ func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
 	}
 
 	return s.checkLimits(ctx, subject, call)
+}
+
+// jobTokenWrite applies the job model to a write at state.write with a job
+// token. It returns nil when the job model allows the write, and an error
+// that wraps identity.ErrDenied when it refuses it. The gates decide an
+// allowed write after it.
+//
+// It compares the stable IDs. A name is a label: a rename of the unit keeps the
+// job, and a new unit with the old name is not the unit of the job. A unit that the
+// source does not know is no unit of the job.
+//
+// Defense in depth: the authorization rule of job tokens compares the stable ID
+// too. This check does not rely on it.
+func (s *Service) jobTokenWrite(ctx context.Context, c Change) error {
+	job := c.Subject.Job
+	if job == nil {
+		return fmt.Errorf("%w: a job token with no job writes no state", identity.ErrDenied)
+	}
+
+	for i := range c.Units {
+		read, err := s.unitOf(ctx, c.Units[i])
+		if err != nil {
+			return fmt.Errorf("unit of the write of job %s: %w", job.Job, err)
+		}
+
+		held := func(j identity.Object) bool { return sameUnitID(j, read.info.Current) }
+		// The current reference of an unknown unit has no stable ID, so no unit of
+		// the job matches it.
+		if !slices.ContainsFunc(job.Units, held) {
+			return fmt.Errorf("%w: job %s does not hold the unit %q", identity.ErrDenied, job.Job, c.Units[i].String())
+		}
+	}
+
+	if !job.PassedApply && !c.PlanLock {
+		return fmt.Errorf(
+			"%w: phase %s of job %s did not pass change.apply, and writes only the lock of its plan",
+			identity.ErrDenied, job.Phase, job.Job,
+		)
+	}
+
+	return nil
 }
 
 // limitedAuthorizer is the identity.Authorizer that LimitedAuthorizer gives.

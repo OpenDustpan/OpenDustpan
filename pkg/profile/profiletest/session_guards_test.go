@@ -334,6 +334,11 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 			before := len(fx.m.entries[fx.ns])
 			svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
 			checkEndLog(t, logs.String(), tc.step)
+
+			if tc.noNamespace {
+				checkWarning(t, logs.String())
+			}
+
 			checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before), tc.reason)
 		})
 	}

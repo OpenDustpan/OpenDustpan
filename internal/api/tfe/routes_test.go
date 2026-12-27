@@ -329,9 +329,24 @@ func (stubWorkspaces) Get(_ context.Context, ref workspace.Ref) (workspace.Works
 	}
 }
 
-// Delete soft-deletes acme/web, answers ErrLocked for acme/locked,
+// StateSize answers that no workspace has a state.
+func (stubWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) { return 0, nil }
+
+// CheckState answers that no workspace manages resources.
+func (stubWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	checked, err := workspace.NewCheckedState("ws-stub", "", workspace.ResourcesNone)
+	if err != nil {
+		return workspace.CheckedState{}, fmt.Errorf("checked state: %w", err)
+	}
+
+	return checked, nil
+}
+
+// ForceDelete soft-deletes acme/web, answers ErrLocked for acme/locked,
 // ErrPendingState for acme/pending, and ErrNotFound for every other workspace.
-func (stubWorkspaces) Delete(_ context.Context, ref workspace.Ref, _ audit.Entry) error {
+func (stubWorkspaces) ForceDelete(
+	_ context.Context, ref workspace.Ref, _ workspace.CheckedState, _ audit.Entry,
+) error {
 	switch {
 	case ref.Namespace.String() != "acme":
 		return namespace.ErrNotFound
@@ -516,16 +531,16 @@ func (stubWorkspaces) MergeStateUpload(
 // wrong one unless they override it.
 func (stubWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 // CheckJSONRenderingUpload allows every capability: route tests never reach
 // it with a wrong one unless they override it.
 func (stubWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 // DiscardJSONRendering denies every rendering upload: route tests never
@@ -1287,36 +1302,50 @@ func TestNoPulumiImport(t *testing.T) {
 	}
 }
 
+// lastWritePatterns returns the only routes that the job token of a canceling job may
+// use: the state write under its lock and the release of this lock.
+func lastWritePatterns() []string {
+	return []string{
+		"POST /api/v2/workspaces/{id}/actions/unlock", "POST /api/v2/workspaces/{id}/state-versions",
+	}
+}
+
 // errInvalidRoute reports a route table row that fails the scope check.
 var errInvalidRoute = errors.New("invalid route")
+
+// limitedScopes returns, for each scope that only named routes may use, these routes.
+func limitedScopes() map[tfe.Scope][]string {
+	return map[tfe.Scope][]string{
+		tfe.ScopeStartupRead: {"GET /api/v2/organizations/{organization}/entitlement-set"},
+		tfe.ScopeConsole:     {revealPattern()},
+		tfe.ScopeLastWrite:   lastWritePatterns(),
+		tfe.ScopeRunnerPool:  {runnerPoolPattern},
+	}
+}
 
 // validateRoute fails for a route that is neither public, authorized with
 // actions and a resolver, nor an upload route with the capability scope.
 func validateRoute(route tfe.Route, public map[string]bool) error {
+	pattern := route.Method + " " + route.Path
+
 	switch route.Scope {
 	case tfe.ScopePublic:
 		return validatePublicRoute(route, public)
 	case tfe.ScopeAuthorized, tfe.ScopeDiscovery:
 		return validateAuthorizedRoute(route, public)
-	case tfe.ScopeConsole:
-		if route.Method+" "+route.Path != revealPattern() {
-			return fmt.Errorf("%w: %q uses the console scope", errInvalidRoute, route.Path)
+	case tfe.ScopeStartupRead, tfe.ScopeConsole, tfe.ScopeLastWrite, tfe.ScopeRunnerPool:
+		if !slices.Contains(limitedScopes()[route.Scope], pattern) {
+			return fmt.Errorf("%w: %q uses scope %d, which has other routes", errInvalidRoute, pattern, route.Scope)
 		}
 
 		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeRegistry, tfe.ScopeSigned:
 		// The registry routes are not in this table. registry_test.go checks them.
 		return fmt.Errorf("%w: %q uses a registry scope", errInvalidRoute, route.Path)
-	case tfe.ScopeRunnerPool:
-		if route.Method+" "+route.Path != runnerPoolPattern {
-			return fmt.Errorf("%w: %q uses the runner pool scope", errInvalidRoute, route.Path)
-		}
-
-		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeUpload:
 		return validateUploadRoute(route, public)
 	default:
-		return fmt.Errorf("%w: %q declares no scope", errInvalidRoute, route.Method+" "+route.Path)
+		return fmt.Errorf("%w: %q declares no scope", errInvalidRoute, pattern)
 	}
 }
 
@@ -1551,7 +1580,7 @@ func checkAuthTable(t *testing.T, handler *tfe.Handler) {
 	t.Helper()
 
 	for _, route := range handler.Routes() {
-		if route.Scope != tfe.ScopeAuthorized {
+		if route.Scope != tfe.ScopeAuthorized && route.Scope != tfe.ScopeLastWrite {
 			continue
 		}
 
@@ -1881,7 +1910,15 @@ func (errorWorkspaces) Create(_ context.Context, _ workspace.Ref, _ workspace.Pl
 	return workspace.Workspace{}, errTestInternal
 }
 
-func (errorWorkspaces) Delete(_ context.Context, _ workspace.Ref, _ audit.Entry) error {
+func (errorWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return 0, errTestInternal
+}
+
+func (errorWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	return workspace.CheckedState{}, errTestInternal
+}
+
+func (errorWorkspaces) ForceDelete(context.Context, workspace.Ref, workspace.CheckedState, audit.Entry) error {
 	return errTestInternal
 }
 
@@ -1949,14 +1986,14 @@ func (errorWorkspaces) MergeStateUpload(
 
 func (errorWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (errorWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (errorWorkspaces) DiscardJSONRendering(
@@ -2156,7 +2193,7 @@ func checkRouteObject(t *testing.T, route tfe.Route) {
 		checkUploadRouteObject(t, route)
 
 		return
-	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery:
+	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery, tfe.ScopeStartupRead, tfe.ScopeLastWrite:
 		checkAuthorizedRouteObject(t, route)
 
 		return
@@ -2782,9 +2819,4 @@ func TestCollectionGrantListsOnlyReadableWorkspaces(t *testing.T) {
 	if len(doc.Data) != 0 {
 		t.Fatalf("workspace list holds %d items, want 0", len(doc.Data))
 	}
-}
-
-// SetOverrides is not used by this fake.
-func (stubNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }

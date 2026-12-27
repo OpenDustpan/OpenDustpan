@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -75,6 +76,10 @@ type memUpdates struct {
 	// saves counts SaveUpdate calls, so tests prove that a retried end
 	// writes nothing.
 	saves int
+	// leasedSaves counts the SaveLeasedUpdate calls among them.
+	leasedSaves int
+	// jobEnded ends the job of every update, as CheckJobClaim answers it.
+	jobEnded bool
 	// cancelOnPut cancels the caller's context and fails PutCheckpoint, as a
 	// client hanging up mid-upload would.
 	cancelOnPut func()
@@ -95,6 +100,8 @@ type memUpdates struct {
 
 func newMemUpdates() *memUpdates {
 	return &memUpdates{
+		leasedSaves:  0,
+		jobEnded:     false,
 		nsID:         "",
 		updates:      map[stack.UpdateID]stack.Update{},
 		namespaces:   map[namespace.Name]namespace.Namespace{},
@@ -253,6 +260,12 @@ func (m *memUpdates) GetUpdate(ctx context.Context, _ stack.Ref, id stack.Update
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
+	if m.dbNow != nil {
+		u.ReadAt = m.dbNow()
+	} else {
+		u.ReadAt = time.Now()
+	}
+
 	return m.withSize(u), nil
 }
 
@@ -337,6 +350,34 @@ func restoreEntriesOf(m *memUpdates) []audit.Entry {
 	defer m.mu.Unlock()
 
 	return slices.Clone(m.restores)
+}
+
+// SaveLeasedUpdate saves u as SaveUpdate does and counts the save. It does not
+// check the job of u, so a test of the service sees the check of the service
+// alone.
+func (m *memUpdates) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	if err := m.SaveUpdate(ctx, u, fence); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.leasedSaves++
+
+	return nil
+}
+
+// CheckJobClaim refuses the update of a job when the test ended the job.
+func (m *memUpdates) CheckJobClaim(_ context.Context, u stack.Update) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if u.JobID != "" && m.jobEnded {
+		return stack.ErrJobClaimEnded
+	}
+
+	return nil
 }
 
 func (m *memUpdates) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
@@ -904,7 +945,7 @@ func newUpdatesWith(t *testing.T, clk *clock, blobs blob.Store, logger *slog.Log
 		clk,
 		blobs,
 		logger,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil},
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil, jobs: nil},
 	)
 }
 
@@ -915,7 +956,13 @@ func newUpdatesGuarded(
 ) updatesFixture {
 	t.Helper()
 
-	return newUpdatesFull(t, clk, blobs, logger, updatesFixtureOptions{guard: guard, wait: nil, wrap: nil, grace: nil})
+	return newUpdatesFull(
+		t,
+		clk,
+		blobs,
+		logger,
+		updatesFixtureOptions{guard: guard, wait: nil, wrap: nil, grace: nil, jobs: nil},
+	)
 }
 
 // newUpdatesWaiting is newUpdatesGuarded with wait as the hook of the refused
@@ -925,7 +972,13 @@ func newUpdatesWaiting(
 ) updatesFixture {
 	t.Helper()
 
-	return newUpdatesFull(t, clk, nil, nil, updatesFixtureOptions{guard: guard, wait: wait, wrap: nil, grace: nil})
+	return newUpdatesFull(
+		t,
+		clk,
+		nil,
+		nil,
+		updatesFixtureOptions{guard: guard, wait: wait, wrap: nil, grace: nil, jobs: nil},
+	)
 }
 
 // newUpdatesWrapped is newUpdatesWith with a wrap of the checkpoint store: a
@@ -940,7 +993,7 @@ func newUpdatesWrapped(
 		clk,
 		blobs,
 		nil,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: wrap, grace: nil},
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: wrap, grace: nil, jobs: nil},
 	)
 }
 
@@ -953,6 +1006,17 @@ type updatesFixtureOptions struct {
 	wrap  func(*memUpdates) stack.CheckpointStore
 	// grace reads the grace period of the sweep; nil applies the default.
 	grace func(context.Context) (time.Duration, error)
+	// jobs is the job port of the service. Nil refuses each job.
+	jobs jobPort
+}
+
+// newJobUpdates is newUpdates with a service that lets each job write.
+func newJobUpdates(t *testing.T) updatesFixture {
+	t.Helper()
+
+	return newUpdatesFull(t, newClock(), nil, nil, updatesFixtureOptions{
+		guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil, jobs: jobwritestest.AnyJob[stack.ID]{},
+	})
 }
 
 // newUpdatesFull builds the fixture with the guard and the wrap of opts.
@@ -1005,6 +1069,7 @@ func newUpdatesFull(
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
 		ManualLocks:        nil,
+		JobWrites:          opts.jobs,
 		Updates:            store,
 		Tokens:             nil,
 		Checkpoints:        checkpoints,
@@ -2264,11 +2329,6 @@ func (m *failBlob) Delete(ctx context.Context, key blob.Key) error {
 	return m.memBlob.Delete(ctx, key)
 }
 
-// SetOverrides is not used by this fake.
-func (*memUpdates) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // markSuperseded records the mark of the checkpoint row that cp replaces: the
 // blob of the row is superseded when the new write names another key. The
 // callers decide which writes mark: a sequenced save of the running update
@@ -2446,6 +2506,7 @@ func (f updatesFixture) withStacks(t *testing.T, stacks stack.CheckpointStacks) 
 		Sealer:             f.sealer,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            f.store,
 		Tokens:             nil,
 		Checkpoints:        f.store,
@@ -2554,7 +2615,8 @@ func (f updatesFixture) withKeepSetHook(t *testing.T, before func()) *stack.Upda
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
 		BlobGuard:       blobguardtest.None{},
-		ManualLocks:     nil, Updates: f.store, Tokens: nil,
+		ManualLocks:     nil,
+		JobWrites:       nil, Updates: f.store, Tokens: nil,
 		Checkpoints: hookedKeepSet{memUpdates: f.store, before: before},
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,
@@ -2578,7 +2640,8 @@ func (f updatesFixture) withKeepSetHookAndGuard(t *testing.T, guard blobguard.Le
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
 		BlobGuard:       guard,
-		ManualLocks:     nil, Updates: f.store, Tokens: nil,
+		ManualLocks:     nil,
+		JobWrites:       nil, Updates: f.store, Tokens: nil,
 		Checkpoints: hookedKeepSet{memUpdates: f.store, before: before},
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,

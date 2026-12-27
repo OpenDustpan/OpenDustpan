@@ -21,7 +21,9 @@ func queuedAfterPlan(t *testing.T, h Harness, f fixture) job.Job {
 	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationApply, steps: nil})
 	a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	endSteps(t, h, &a)
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish of the plan phase = %v", err)
 	}
 
@@ -166,7 +168,7 @@ func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Delivered during a cancel = %v", err)
 	}
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish of a deliver phase during a cancel = %v", err)
 	}
 

@@ -87,7 +87,12 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == protocol.PathSessionRenew:
 		s.writeJSON(
 			w,
-			&protocol.RenewResponse{ExpiresAt: time.Now().Add(time.Minute), Canceled: false, SessionOpen: false},
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now().Add(time.Minute),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    false,
+				SessionOpen: false,
+			},
 		)
 	case r.URL.Path == protocol.PathSessionFinish:
 		var f protocol.Finish
@@ -138,8 +143,16 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 
 	for i := range stepCount {
 		srv.steps = append(srv.steps, protocol.Step{
-			Name: "read-" + strconv.Itoa(i), Role: "hook", Args: []string{grep, "NoNewPrivs", "/proc/self/status"},
-			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+			Name:             "read-" + strconv.Itoa(i),
+			Role:             "hook",
+			Args:             []string{grep, "NoNewPrivs", "/proc/self/status"},
+			Env:              nil,
+			Dir:              "",
+			Timeout:          0,
+			AllowFailure:     false,
+			ChangesResources: false,
+			CountResources:   false,
+			Outputs:          nil,
 		})
 	}
 
@@ -292,7 +305,7 @@ func TestNoInheritedDescriptorReachesAStep(t *testing.T) {
 	srv := newSessionServer()
 	srv.steps = []protocol.Step{{
 		Name: "fds", Role: "hook", Args: []string{ls, "-1", "/proc/self/fd"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	}}
 
 	ts := httptest.NewTLSServer(srv)

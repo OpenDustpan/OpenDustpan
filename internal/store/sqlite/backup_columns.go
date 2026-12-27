@@ -9,66 +9,74 @@ import (
 // Column names that more than one table of the list holds. goconst keeps
 // each one a constant.
 const (
-	backupColAddedAtMs   = "added_at_ms"
-	backupColArrival     = "arrival"
-	backupColCreatedAtMs = "created_at_ms"
-	backupColDisplayName = "display_name"
-	backupColProviderID  = "provider_id"
-	backupColCreatedBy   = "created_by"
-	backupColDigest      = "digest"
-	backupColPrincipalID = "principal_id"
-	backupColEndedAtMs   = "ended_at_ms"
-	backupColError       = "error"
-	colAttempt           = "attempt"
-	backupColProbeID     = "probe_id"
-	backupColName        = "name"
-	backupColDescription = "description"
-	backupColIssuer      = "issuer"
-	backupColNameKey     = "name_key"
-	backupColNamespace   = "namespace"
-	backupColNamespaceID = "namespace_id"
-	backupColBlobKey     = "blob_key"
-	backupColReason      = "reason"
-	backupColWrapperID   = "wrapper_id"
-	backupColRetiredAtMs = "retired_at_ms"
-	backupColSequence    = "sequence"
-	backupColSize        = "size"
-	backupColStackID     = "stack_id"
-	backupColStartedAtMs = "started_at_ms"
-	backupColState       = "state"
-	backupColStatus      = "status"
-	backupColUpdateID    = "update_id"
-	backupColVersion     = "version"
-	backupColUpdatedBy   = "updated_by"
-	backupColBundleID    = "bundle_id"
-	backupColUpdatedAtMs = "updated_at_ms"
-	backupColDeletedAtMs = "deleted_at_ms"
-	backupColSource      = "source"
-	backupColSourceID    = "source_id"
-	backupColSourceKind  = "source_kind"
-	backupColGroupID     = "group_id"
-	backupColKind        = "kind"
-	backupColUsedAtMs    = "used_at_ms"
-	backupColSubject     = "subject"
-	backupColDeletedName = "deleted_name"
-	backupColTool        = "tool"
-	backupColPosition    = "position"
-	backupColProject     = "project"
-	backupColObjectKind  = "object_kind"
-	backupColObjectID    = "object_id"
-	backupColAtMs        = "at_ms"
-	backupColTarget      = "target"
-	backupColObject      = "object"
-	backupColScopeKey    = "scope_key"
-	backupColUnitID      = "unit_id"
-	backupColExpiresAtMs = "expires_at_ms"
-	backupColOwnerID     = "owner_id"
-	backupColOwnerKind   = "owner_kind"
-	backupColSealed      = "sealed"
-	backupColSeq         = "seq"
-	backupColJobID       = "job_id"
-	backupColPoolID      = "pool_id"
-	backupColEnabled     = "enabled"
+	backupColAddedAtMs    = "added_at_ms"
+	backupColArrival      = "arrival"
+	backupColCreatedAtMs  = "created_at_ms"
+	backupColPublicKey    = "public_key"
+	backupColRecordedAtMs = "recorded_at_ms"
+	backupColDisplayName  = "display_name"
+	backupColProviderID   = "provider_id"
+	backupColCreatedBy    = "created_by"
+	backupColDigest       = "digest"
+	backupColPrincipalID  = "principal_id"
+	backupColEndedAtMs    = "ended_at_ms"
+	backupColError        = "error"
+	colAttempt            = "attempt"
+	backupColProbeID      = "probe_id"
+	backupColName         = "name"
+	backupColPurpose      = "purpose"
+	backupColDescription  = "description"
+	backupColIssuer       = "issuer"
+	backupColNameKey      = "name_key"
+	backupColNamespace    = "namespace"
+	backupColNamespaceID  = "namespace_id"
+	backupColBlobKey      = "blob_key"
+	backupColReason       = "reason"
+	backupColWrapperID    = "wrapper_id"
+	backupColRetiredAtMs  = "retired_at_ms"
+	backupColSequence     = "sequence"
+	backupColSize         = "size"
+	backupColStackID      = "stack_id"
+	backupColStartedAtMs  = "started_at_ms"
+	backupColState        = "state"
+	backupColStatus       = "status"
+	backupColUpdateID     = "update_id"
+	backupColVersion      = "version"
+	backupColUpdatedBy    = "updated_by"
+	backupColBundleID     = "bundle_id"
+	backupColUpdatedAtMs  = "updated_at_ms"
+	backupColDeletedAtMs  = "deleted_at_ms"
+	backupColSource       = "source"
+	backupColSourceID     = "source_id"
+	backupColSourceKind   = "source_kind"
+	backupColGroupID      = "group_id"
+	backupColKind         = "kind"
+	backupColUsedAtMs     = "used_at_ms"
+	backupColSubject      = "subject"
+	backupColDeletedName  = "deleted_name"
+	backupColTool         = "tool"
+	backupColPosition     = "position"
+	backupColProject      = "project"
+	backupColObjectKind   = "object_kind"
+	backupColObjectID     = "object_id"
+	backupColAtMs         = "at_ms"
+	backupColTarget       = "target"
+	backupColObject       = "object"
+	backupColScopeKey     = "scope_key"
+	backupColUnitID       = "unit_id"
+	backupColUnitTool     = "unit_tool"
+	backupColRequestID    = "request_id"
+	backupColExpiresAtMs  = "expires_at_ms"
+	backupColOwnerID      = "owner_id"
+	backupColOwnerKind    = "owner_kind"
+	backupColSealed       = "sealed"
+	backupColSeq          = "seq"
+	backupColJobID        = "job_id"
+	backupColPoolID       = "pool_id"
+	backupColEnabled      = "enabled"
+
+	backupColPublishedAtMs = "published_at_ms"
+	backupColVersionID     = "version_id"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -146,6 +154,9 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"token_id",
 				"journal_records_changed",
 				backupColJobID,
+				"job_operation",
+				"job_claim",
+				"job_fence",
 				"git_head",
 				"cli_version",
 			},
@@ -381,7 +392,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"tool",
 				backupColKind,
 				"outcome",
-				"request_id",
+				backupColRequestID,
 				"prev_hash",
 				"hash",
 				"value_count",
@@ -416,6 +427,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				backupColCreatedAtMs,
 				backupColUpdatedAtMs,
 				"allow_forced_writes",
@@ -584,8 +596,12 @@ func sqliteOutputSharingBackupTables() []sqliteBackupTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				backupColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", backupColCreatedAtMs,
+				"consumer_id", "created_by", backupColCreatedAtMs, "shares_each_plain", backupColVersion,
 			},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{backupColNamespace, "rule_id", backupColName, "secret"},
 		},
 	}
 }
@@ -600,9 +616,9 @@ func sqliteControlTables() []sqliteBackupTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
-				"claim_expires_at_ms", "cancel_requested",
-				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
+				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token", "claim_expires_at_ms",
+				"cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms",
+				"required_labels", "avoid_owners", "avoid_until_ms",
 			},
 		},
 		{
@@ -653,16 +669,14 @@ func sqliteControlTables() []sqliteBackupTable {
 		{
 			table: backup.TableInstallation,
 			columns: []string{
-				"id",
-				backupColState,
-				"kind",
-				"housekeeping_installed_at_ms",
+				"id", backupColState, "kind", "housekeeping_installed_at_ms",
 			},
 		},
 	}
 
 	return slices.Concat(
-		core, sqliteRevocationControlTables(), sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
+		core, sqliteRevocationControlTables(), sqliteAgreementControlTables(),
+		sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
 		sqliteNameLockControlTables(), sqliteMFAControlTables(),
 	)
 }
@@ -719,6 +733,25 @@ func sqliteRevocationControlTables() []sqliteBackupTable {
 	}
 }
 
+// sqliteAgreementControlTables lists the columns of the record that each start
+// compares its signing key and its admin tokens with.
+func sqliteAgreementControlTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table:   backup.TableAuditSigningKeys,
+			columns: []string{"key_id", backupColPublicKey, backupColRecordedAtMs, "recorded_by"},
+		},
+		{
+			table:   backup.TableBootstrapTokens,
+			columns: []string{"id", "position", "verifier", backupColRecordedAtMs, "recorded_by"},
+		},
+		{
+			table:   backup.TableBootstrapTokenHashing,
+			columns: []string{"id", "salt", "memory_kib", "iterations", "parallelism"},
+		},
+	}
+}
+
 // sqliteBlobDeleteLeaseControlTables lists the columns of the blob delete
 // lease rows. The swap keeps the live rows, so the restore waits for the
 // deleters that run now.
@@ -731,28 +764,60 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteJobSweepTables lists the table of the place of the walk of the job
-// artifact sweep: a backup leaves it out, and a restore empties it.
-func sqliteJobSweepTables() []sqliteBackupTable {
+// sqliteSweepTables lists the table of the place of the walk of the job
+// artifact sweep and the table of the holds on the content blobs of the
+// registry: a backup leaves them out, and a restore empties them.
+func sqliteSweepTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   backup.TableJobArtifactSweepCursor,
 			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
 		},
+		{
+			table:   backup.TableRegistryBlobHolds,
+			columns: []string{backupColNamespaceID, "sha256", backupColHolder, backupColPurpose, backupColExpiresAtMs},
+		},
 	}
 }
 
 // sqliteEmptiedTables lists the column list of every table of
-// backup.EmptiedTables. CheckCoverage compares each list with the live schema.
+// backup.EmptiedTables and backup.DerivedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
-		sqliteJobSweepTables(),
+		sqliteUploadAttemptTables(),
+		sqliteSweepTables(),
 		sqliteSessionKeyTables(),
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
+		[]sqliteBackupTable{{
+			table: backup.TableFollowsDeliveries,
+			columns: []string{
+				backupColNamespaceID,
+				"trigger_id",
+				"source_unit_id",
+				backupColVersionID,
+				"target_unit_id",
+				"run_as_id",
+				"outcome",
+				backupColReason,
+				"limit_name",
+				"limit_value",
+				backupColJobID,
+				"started_by",
+				"newer_version_id",
+				backupColPublishedAtMs,
+				backupColEndedAtMs,
+				"attempt_count",
+				"next_attempt_ms",
+				"claim_id",
+				"outage_since_ms",
+				"notified_at_ms",
+			},
+		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 
@@ -779,6 +844,22 @@ func sqliteSessionKeyTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWrapperID, sinkColCiphertext, backupColCreatedAtMs, "seals_from_ms", "seals_until_ms",
 				backupColRetiredAtMs,
+			},
+		},
+	}
+}
+
+func sqliteUploadAttemptTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: "plan_upload_attempts",
+			columns: []string{
+				"attempt_id",
+				backupColNamespaceID,
+				backupColWorkspaceID,
+				"display_key",
+				"apply_key",
+				backupColCreatedAtMs,
 			},
 		},
 	}
@@ -828,7 +909,7 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 		{
 			table: backup.TableJobTokens,
 			columns: []string{
-				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, "unit_tool",
+				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, backupColUnitTool,
 				backupColUnitID, "claim_operation", "claim_token", backupColExpiresAtMs,
 				backupColCreatedAtMs,
 			},
@@ -851,8 +932,8 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				backupColUnitID, backupColNamespaceID, "version_id", "final_version_id", "final_commit",
-				"final_job", "final_at_ms",
+				backupColUnitID, backupColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 		},
 	}
@@ -915,6 +996,7 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"auth_time_ms",
 				"ended_at_ms",
 				"end_reason",
+				"sign_in_reason",
 				"source_ip",
 				"user_agent",
 				"generation",
@@ -959,7 +1041,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"authorization_url",
 				"token_url",
 				"userinfo_url",
-				"subject_claim",
 				"name_claim",
 				"username_claim",
 				"email_claim",
@@ -1158,8 +1239,12 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			table: "agent_probe_usage",
 			columns: []string{
 				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
-				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
+				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", backupColRecordedAtMs,
 			},
+		},
+		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
 		},
 		{
 			table: "agent_secret_items",

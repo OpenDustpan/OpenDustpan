@@ -23,7 +23,12 @@ func TestPulumiJournalingOnOutputs(t *testing.T) {
 	eachShareStore(t, func(t *testing.T, db e2e.Store) {
 		t.Helper()
 
-		checkJournalOutputs(t, e2e.NewEnv(t.Context(), t, cli, db))
+		verify := verifyCheckpointRead
+		if inVerifiedJournalRange(t, cli.Version) {
+			verify = verifyJournalRead
+		}
+
+		checkJournalOutputs(t, e2e.NewEnv(t.Context(), t, cli, db), verify)
 	})
 }
 
@@ -34,9 +39,14 @@ type journalRead struct {
 	batches int
 }
 
+// verifyRead checks the read before the update, the read during it and the read
+// after it.
+type verifyRead func(t *testing.T, id, prior, body string, during <-chan journalRead)
+
 // checkJournalOutputs reads the unit just before the server sees the complete
-// call. The CLI has sent its batches, but the new checkpoint cannot exist yet.
-func checkJournalOutputs(t *testing.T, env *e2e.Env) {
+// call. A CLI in the verified range has sent its batches, but the new checkpoint
+// cannot exist yet. A CLI outside it saved the new state as a checkpoint.
+func checkJournalOutputs(t *testing.T, env *e2e.Env, verify verifyRead) {
 	t.Helper()
 	ctx := t.Context()
 	const target = e2e.Namespace + "/" + e2e.Project + "/" + stackName
@@ -63,7 +73,8 @@ func checkJournalOutputs(t *testing.T, env *e2e.Env) {
 		step("change the output", nil, "up", "--yes", "--skip-preview", "--non-interactive", "--stack", target),
 	)
 
-	verifyJournalRead(t, id, prior, shareAPI(ctx, t, env, get), during)
+	verify(t, id, prior, shareAPI(ctx, t, env, get), during)
+
 	checkJournalGuide(t, env, id)
 }
 
@@ -108,6 +119,26 @@ func verifyJournalRead(t *testing.T, id, prior, body string, during <-chan journ
 		}
 	default:
 		t.Fatal("no complete call for the journaled update")
+	}
+}
+
+// verifyCheckpointRead checks the read of a CLI that sent no journal batch. The
+// last checkpoint has the new output before the update completes.
+func verifyCheckpointRead(t *testing.T, id, prior, body string, during <-chan journalRead) {
+	t.Helper()
+
+	select {
+	case read := <-during:
+		if read.err != nil || read.status != http.StatusOK || read.batches != 0 {
+			t.Fatalf("read during update: status %d, accepted batches %d, error %v, want 200 and no batch",
+				read.status, read.batches, read.err)
+		}
+
+		checkJournalRead(t, prior, id, journalOutput{value: "first", running: false})
+		checkJournalRead(t, read.body, id, journalOutput{value: "second", running: true})
+		checkJournalRead(t, body, id, journalOutput{value: "second", running: false})
+	default:
+		t.Fatal("no complete call for the update")
 	}
 }
 

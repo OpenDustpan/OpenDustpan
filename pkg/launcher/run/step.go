@@ -98,32 +98,20 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 
 		return stepResult{exitCode: -1, reason: startUnknownReason}
 	case stepRunning:
-		if err := r.endOrphan(ctx, &st); err != nil {
-			// Fail closed: the launcher could not end the process group, so
-			// it must not store the step as ended while a process may run.
-			r.log.ErrorContext(
-				ctx, "end the process group of the step", slog.String("step", step.Name), slog.Any("error", err),
-			)
-			reason := orphanUnknownReason(step.Name, r.store.Path(step.Name))
+		if err := r.endStored(ctx, step.Name, &st); err != nil {
+			// Fail closed: the launcher could not end the process group, or could
+			// not store the end, so it must not report the step as ended.
+			reason := errStepState.Error()
+			if !errors.Is(err, errStepState) {
+				r.log.ErrorContext(
+					ctx, "end the process group of the step", slog.String("step", step.Name), slog.Any("error", err),
+				)
+				reason = orphanUnknownReason(step.Name, r.store.Path(step.Name))
+			}
+
 			r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 
 			return stepResult{exitCode: -1, reason: reason}
-		}
-
-		st.State = stepDone
-		st.ExitCode = -1
-		st.FinishedAt = r.now().UTC().Format(time.RFC3339Nano)
-		if st.Reason == "" {
-			st.Reason = "the launcher restarted while the step ran"
-		}
-
-		// The report must name the state that the launcher keeps: a state
-		// that it cannot store would make a second restart report another
-		// code, so the step stops here with no report.
-		if err := r.store.Store(step.Name, st); err != nil {
-			r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
-
-			return stepResult{exitCode: -1, reason: errStepState.Error()}
 		}
 
 		return r.reportStored(ctx, step, st)
@@ -132,6 +120,31 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 
 		return stepResult{exitCode: -1, reason: errStepState.Error()}
 	}
+}
+
+// endStored ends the process group of the step that an earlier launcher left
+// running, and stores the end of the step in st. An error that wraps errStepState
+// says that the group ended and the launcher could not store the end.
+func (r *phaseRun) endStored(ctx context.Context, name string, st *StepState) error {
+	if err := r.endOrphan(ctx, st); err != nil {
+		return err
+	}
+
+	st.State = stepDone
+	st.ExitCode = -1
+	st.FinishedAt = r.now().UTC().Format(time.RFC3339Nano)
+
+	if st.Reason == "" {
+		st.Reason = "the launcher restarted while the step ran"
+	}
+
+	// The report must name the state that the launcher keeps: a state that it
+	// cannot store would make a second restart report another code.
+	if err := r.store.Store(name, *st); err != nil {
+		return fmt.Errorf("%w: %w", errStepState, err)
+	}
+
+	return nil
 }
 
 // freshStep records the begin of the step, runs it, sends its log and
@@ -178,8 +191,14 @@ func (r *phaseRun) freshStepWith(
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
 	}
 
+	// The mark comes before the call: the server can record the begin, and its
+	// answer can get lost.
+	if step.ChangesResources {
+		r.set(func() { r.beganChange = true })
+	}
+
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
-		return r.callFailed("record the begin of the step", err)
+		return r.beginFailed(err)
 	}
 
 	st := newStartingState(step.Name, r.now())
@@ -255,6 +274,13 @@ type stepFinish struct {
 // claim is lost.
 func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *stepFinish) stepResult {
 	res := end.res
+
+	// The launcher kills a step whose claim is lost, so such an end is no
+	// failure that the step may have.
+	if r.isLost() && res.exitCode != 0 && res.reason == "" {
+		res.reason = claimLostReason
+	}
+
 	if end.logErr != nil && res.reason == "" {
 		res.reason = end.logErr.Error()
 	}
@@ -304,7 +330,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		HelperDenials: r.takeHelperDenials(),
 	}
 
-	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
+	if err := r.retryReport(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
 		return r.callFailed("record the end of the step", err)
 	}
 
@@ -439,8 +465,12 @@ type startResult struct {
 // process is not the leader of its session, or the start is too slow. The
 // process ID comes from the start goroutine, so the caller never reads a pid
 // that the goroutine is still writing.
+//
+// A claim that ends during the start also kills the process, before its identity
+// is stored: the write to the disk can take longer than the rest of the lease.
 func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
 	started := make(chan startResult, 1)
+	running := make(chan int, 1)
 
 	go func() {
 		if err := r.startCmd(cmd); err != nil {
@@ -450,29 +480,80 @@ func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
 		}
 
 		pid := cmd.Process.Pid
+		running <- pid
 		started <- startResult{pid: pid, err: r.onStart(name, pid)}
 	}()
 
 	timeout, stop := r.startChannel()
 	defer stop()
 
-	select {
-	case res := <-started:
-		if res.err != nil && res.pid > 0 {
-			r.endRefused(res.pid)
-		}
+	lost := time.NewTicker(leaseCheckEvery)
+	defer lost.Stop()
 
-		return res.err
-	case <-timeout:
-		// A process that starts after the deadline is killed too: the pid
-		// arrives on the channel, and the caller never reads cmd.Process.
-		res := <-started
-		if res.pid > 0 {
-			r.endRefused(res.pid)
-		}
+	w := startWaiter{r: r, pid: 0, refused: nil}
 
-		return fmt.Errorf("%w: the step did not start in %v", errStepState, r.startLimit())
+	for {
+		select {
+		case pid := <-running:
+			w.runs(pid)
+		case <-lost.C:
+			w.checkLost()
+		case <-timeout:
+			// The ticker sends the signal again.
+			timeout = nil
+
+			w.refuse(fmt.Errorf("%w: the step did not start in %v", errStepState, r.startLimit()))
+		case res := <-started:
+			return w.end(res)
+		}
 	}
+}
+
+// startWaiter is the wait for one process start.
+type startWaiter struct {
+	r *phaseRun
+	// pid is the process, or 0 before it runs. The caller has not reaped it.
+	pid int
+	// refused is the first reason to end the process.
+	refused error
+}
+
+// refuse keeps the first refusal err, and kills the process when it runs.
+func (w *startWaiter) refuse(err error) {
+	if w.refused == nil {
+		w.refused = err
+	}
+
+	if w.pid > 0 {
+		w.r.endRefused(w.pid)
+	}
+}
+
+// runs records that the process pid runs, and kills it after a refusal.
+func (w *startWaiter) runs(pid int) {
+	w.pid = pid
+
+	if w.refused != nil {
+		w.refuse(w.refused)
+	}
+}
+
+// checkLost refuses the start when the claim is lost, and sends the signal of an
+// earlier refusal again.
+func (w *startWaiter) checkLost() {
+	if w.refused != nil || w.r.isLost() {
+		w.refuse(fmt.Errorf("%w: %s", ErrStepRefused, claimLostReason))
+	}
+}
+
+// end returns the result of the start, and kills a process that is refused.
+func (w *startWaiter) end(res startResult) error {
+	err := errors.Join(w.refused, res.err)
+	if err != nil && res.pid > 0 {
+		w.r.endRefused(res.pid)
+	}
+
+	return err
 }
 
 // startCmd starts the process of cmd. A test replaces it.
@@ -760,6 +841,17 @@ func (r *phaseRun) logRefusal(ctx context.Context, err error) {
 	r.log.ErrorContext(ctx, "record the refusal of a step", slog.Any("error", err))
 }
 
+// beginFailed returns the reason of a step whose begin the server did not
+// record. When a cancel, a stop signal or a lost claim ended the retries of
+// the call, that is the reason.
+func (r *phaseRun) beginFailed(err error) stepResult {
+	if why := r.endReason(); why != "" && errors.Is(err, session.ErrUnavailable) {
+		return stepResult{exitCode: -1, reason: why}
+	}
+
+	return r.callFailed("record the begin of the step", err)
+}
+
 // callFailed records a lost claim, or returns the reason of a failed call.
 func (r *phaseRun) callFailed(what string, err error) stepResult {
 	if errors.Is(err, session.ErrClaimLost) {
@@ -783,7 +875,8 @@ func (r *phaseRun) flushEvery() time.Duration {
 }
 
 // claimLostReason is the reason of a step whose claim is lost: the renewal
-// loop recorded the loss, and the launcher reports nothing more.
+// loop recorded the loss, and the launcher reports nothing more, except the
+// result of a phase that changes resources.
 const claimLostReason = "the claim is lost"
 
 // orphanUnknownReason is the reason of a running step whose process group the
@@ -844,50 +937,64 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 		return stepResult{exitCode: -1, reason: reason}, true
 	}
 
-	// This release cannot upload declared outputs. A step whose output a
-	// later phase of the job reads fails closed before its program starts;
-	// an output that no later phase reads does not stop the step.
-	for _, o := range step.Outputs {
-		if !o.Needed {
-			continue
-		}
+	if err := r.checkOutputs(step); err != nil {
+		r.note(log, err.Error())
 
-		// The kind comes from the assignment, so it may hold CR or LF:
-		// remove both before the kind goes into the reason and the log.
-		kind := strings.NewReplacer("\r", "", "\n", "").Replace(o.Kind)
-		reason := fmt.Sprintf("this launcher release cannot upload output %q that a later phase needs", kind)
-		r.note(log, reason)
+		return stepResult{exitCode: -1, reason: err.Error()}, true
+	}
 
+	if reason := r.endReason(); reason != "" {
 		return stepResult{exitCode: -1, reason: reason}, true
 	}
 
+	return stepResult{exitCode: 0, reason: ""}, false
+}
+
+// endReason returns why no step may start now: a lost claim, a cancel or a stop
+// signal. It returns an empty text when a step may start.
+func (r *phaseRun) endReason() string {
 	// Defense in depth: the renewal loop records a lost claim, and the wait
 	// loop kills the process group of a step that runs; this check stays so
 	// that a step whose claim is lost before its start never starts a
 	// process.
 	if r.isLost() {
-		return stepResult{exitCode: -1, reason: claimLostReason}, true
+		return claimLostReason
+	}
+
+	// Defense in depth: watchLease records the end of the lease too, once each
+	// second; this check stays so that no step starts in that second, for
+	// example when the machine was suspended.
+	if r.leaseEnded() {
+		r.markLost()
+
+		return claimLostReason
 	}
 
 	// Defense in depth: the renewal loop records a cancel, and the wait loop
 	// interrupts a step that runs; this check stays so that a canceled step
 	// never starts a process.
 	if r.isCanceled() {
-		return stepResult{exitCode: -1, reason: "the job was canceled"}, true
+		return canceledReason
 	}
 
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
 	// signal; this check stays so that a step after a stop never starts a
 	// process.
-	if stop := r.cfg.Stop; stop != nil {
-		select {
-		case <-stop:
-			return stepResult{exitCode: -1, reason: "the launcher got a stop signal"}, true
-		default:
-		}
+	if r.isStopped() {
+		return stopReason
 	}
 
-	return stepResult{exitCode: 0, reason: ""}, false
+	return ""
+}
+
+// isStopped reports whether the platform stops the launcher.
+func (r *phaseRun) isStopped() bool {
+	select {
+	case <-r.cfg.Stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // execStep starts the process of the step and waits for its end, its
@@ -905,11 +1012,8 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
-	// This release does not upload declared outputs. A step whose output a
-	// later phase reads was refused above, so a step that reaches this point
-	// declares outputs that no later phase reads.
-	if len(step.Outputs) > 0 {
-		r.note(log, "this launcher release does not upload declared outputs")
+	if res, refused := r.refusePlan(ctx, step, log); refused {
+		return res
 	}
 
 	cmd, err := r.command(step)
@@ -931,20 +1035,47 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
-	return r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log))
+	started := time.Now()
+	res = r.execStarted(ctx, step, cmd, log, nil)
+
+	// A program that lists the resources or writes an output is a part of this step, so
+	// it gets only the time that the step has left. The list needs the credentials of
+	// the step, so it runs before the helper closes.
+	ended := *step
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+	res = r.closeToolHelper(ctx, step, tool, r.countAfter(ctx, &ended, cmd, log, res))
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+
+	return r.storePlan(ctx, &ended, log, res)
 }
 
 // execStarted starts the process of the step with its command and waits for
-// its end.
+// its end. The output of the process goes to the log. With keep, the standard
+// output goes to keep and the error output is dropped, so that neither reaches
+// the log.
 func (r *phaseRun) execStarted(
-	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, keep *keptOutput,
 ) stepResult {
+	// Defense in depth: refuseStep and refusePlan check the claim too, and the
+	// wait loop ends a step that runs; this check stays because the launcher
+	// gets the credentials of the step after them, and the claim can end there.
+	if reason := r.endReason(); reason != "" {
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
 	}
 
 	cmd.Stdout, cmd.Stderr = pw, pw
+
+	read := func() error { return pump(pr, log) }
+
+	if keep != nil {
+		cmd.Stderr = nil
+		read = func() error { return keep.readFrom(pr) }
+	}
 
 	if res, failed := r.startProcess(step.Name, cmd, log, pr, pw); failed {
 		// Pid 0 sends no signal: the call only reads the failed signals of
@@ -971,7 +1102,7 @@ func (r *phaseRun) execStarted(
 	// process of the step closed the write end.
 	r.closeFile(pw)
 
-	return r.endStep(ctx, step, cmd, log, pr)
+	return r.endStep(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, read)
 }
 
 // refuseCredential refuses a step whose command does not run as the step
@@ -1045,16 +1176,15 @@ func (r *phaseRun) failStarted(ctx context.Context, st *startedStep, cause error
 }
 
 // endStep waits for the end of a running step, ends its group, reaps it,
-// sweeps and waits for the end of its output.
-func (r *phaseRun) endStep(
-	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, pr *os.File,
-) stepResult {
+// sweeps and waits for the end of its output, which read reads.
+func (r *phaseRun) endStep(ctx context.Context, st *startedStep, read func() error) stepResult {
+	step, cmd, log, pr := st.step, st.cmd, st.log, st.pr
 	pumped := make(chan struct{})
 
 	go func() {
 		defer close(pumped)
 
-		if pumpErr := pump(pr, log); pumpErr != nil {
+		if pumpErr := read(); pumpErr != nil {
 			r.log.WarnContext(
 				ctx,
 				"read the output of the step",
@@ -1362,13 +1492,26 @@ type waiter struct {
 	cmd  *exec.Cmd
 	step *protocol.Step
 	why  stopKind
+	// kill is the time of the next SIGKILL.
 	kill <-chan time.Time
+	// killing is true after the first SIGKILL.
+	killing bool
+}
+
+// killNow sends SIGKILL to the process group, and again after killEvery until
+// the process ends: one signal can fail. The caller has not reaped the process,
+// so its number cannot name another group.
+func (w *waiter) killNow() {
+	w.killing = true
+	w.r.signalGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+	w.kill = time.After(killEvery)
 }
 
 // interrupt sends SIGINT to the process group once, for the reason k, and
 // arms SIGKILL after the grace period.
 func (w *waiter) interrupt(k stopKind) {
-	if w.why != stopNone {
+	// A step that the launcher kills gets no grace period.
+	if w.why != stopNone || w.killing {
 		return
 	}
 
@@ -1385,7 +1528,7 @@ func (w *waiter) stopNow(k stopKind) {
 	}
 
 	w.why = k
-	w.r.signalGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+	w.killNow()
 }
 
 // onEvent applies the state that the renewal or the log sink recorded: a
@@ -1394,7 +1537,7 @@ func (w *waiter) stopNow(k stopKind) {
 func (w *waiter) onEvent() {
 	switch {
 	case w.r.isLost():
-		w.r.signalGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+		w.killNow()
 	case w.r.isLogStateStopped():
 		w.stopNow(stopLogState)
 	case w.r.isCanceled():
@@ -1402,6 +1545,15 @@ func (w *waiter) onEvent() {
 	default:
 		// The event named no stop.
 	}
+}
+
+// stepTimeout returns the timeout of step.
+func stepTimeout(step *protocol.Step) time.Duration {
+	if t := step.Timeout.Std(); t > 0 {
+		return t
+	}
+
+	return job.DefaultStepTimeout
 }
 
 // wait waits for the end of the process of the step, and leaves the process
@@ -1414,15 +1566,12 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 	go func() { ended <- r.sys.waitEnd(cmd.Process.Pid) }()
 
-	timeout := step.Timeout.Std()
-	if timeout <= 0 {
-		timeout = job.DefaultStepTimeout
-	}
+	timeout := stepTimeout(step)
 
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
-	w := &waiter{r: r, cmd: cmd, step: step, why: stopNone, kill: nil}
+	w := &waiter{r: r, cmd: cmd, step: step, why: stopNone, kill: nil, killing: false}
 	stop, done := r.cfg.Stop, ctx.Done()
 
 	for {
@@ -1441,7 +1590,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		case <-deadline.C:
 			w.interrupt(stopTimeout)
 		case <-w.kill:
-			r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
+			w.killNow()
 		case <-stop:
 			stop = nil
 
@@ -1449,12 +1598,15 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		case <-done:
 			done = nil
 
-			r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
+			w.killNow()
 		case <-r.events:
 			w.onEvent()
 		}
 	}
 }
+
+// timeoutReason starts the reason of a step that did not end in its time.
+const timeoutReason = "the step did not end in"
 
 // result returns the end of a step from the error of its wait.
 func result(err error, why stopKind, timeout time.Duration) stepResult {
@@ -1474,11 +1626,11 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 
 	switch why {
 	case stopTimeout:
-		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
+		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout)}
 	case stopCanceled:
-		return stepResult{exitCode: code, reason: "the job was canceled"}
+		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
-		return stepResult{exitCode: code, reason: "the launcher got a stop signal"}
+		return stepResult{exitCode: code, reason: stopReason}
 	case stopLogState:
 		return stepResult{exitCode: code, reason: errStepState.Error()}
 	case stopLostProcess:
@@ -1544,6 +1696,15 @@ func (r *phaseRun) takeSweepFailure() protocol.SweepFailure {
 	r.sweepFailure = protocol.SweepFailureNone
 
 	return f
+}
+
+// sweepFailed reports whether a sweep of the running step failed. It keeps the reason
+// for the step end.
+func (r *phaseRun) sweepFailed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.sweepFailure != protocol.SweepFailureNone
 }
 
 // noteSweepFailure keeps the reason of a failed sweep for the step end.

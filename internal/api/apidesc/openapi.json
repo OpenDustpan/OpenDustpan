@@ -21,7 +21,7 @@
         }
       },
       "IfMatch": {
-        "description": "The ETag of the version that the request replaces. A version that does not match answers 412.",
+        "description": "The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
         "in": "header",
         "name": "If-Match",
         "required": false,
@@ -30,10 +30,19 @@
         }
       },
       "IfMatchRequired": {
-        "description": "The ETag of the version that the request replaces. The request needs it: without it the answer is 428. A version that does not match answers 412.",
+        "description": "The ETag of the version that the request replaces. The request needs it: without it the answer is 428. A version that does not match answers 409 or 412, as the reference page of the route says.",
         "in": "header",
         "name": "If-Match",
         "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IfNoneMatch": {
+        "description": "The value * makes the object only when it does not exist. When it exists, the answer is 412 and nothing changes. A request with If-Match and If-None-Match answers 400.",
+        "in": "header",
+        "name": "If-None-Match",
+        "required": false,
         "schema": {
           "type": "string"
         }
@@ -716,6 +725,43 @@
         ],
         "type": "object"
       },
+      "AuditSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "publicKey": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "publicKey",
+          "recordedAt",
+          "recordedBy"
+        ],
+        "type": "object"
+      },
+      "AuditSigningKeys": {
+        "properties": {
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/AuditSigningKey"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "signingKeys"
+        ],
+        "type": "object"
+      },
       "BackupAlreadyRunningError": {
         "description": "The error answer with the code backup.already-running.",
         "properties": {
@@ -1039,6 +1085,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LiveFile"
+            },
+            "type": "array"
+          },
           "keys": {
             "items": {
               "type": "string"
@@ -1056,9 +1108,47 @@
         },
         "required": [
           "damaged",
+          "files",
           "keys",
           "missing",
           "named"
+        ],
+        "type": "object"
+      },
+      "BootstrapToken": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recordedAt",
+          "recordedBy",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "BootstrapTokens": {
+        "properties": {
+          "bootstrapTokens": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapToken"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bootstrapTokens"
         ],
         "type": "object"
       },
@@ -1150,6 +1240,13 @@
           },
           "message": {
             "type": "string"
+          },
+          "positions": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
           },
           "reauthenticate": {
             "type": "string"
@@ -1593,6 +1690,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
           }
         },
         "required": [
@@ -2910,6 +3010,9 @@
       },
       "DecisionRecordUnit": {
         "properties": {
+          "cause": {
+            "type": "string"
+          },
           "digest": {
             "type": "string"
           },
@@ -2930,8 +3033,8 @@
           }
         },
         "required": [
+          "cause",
           "digest",
-          "facts",
           "gates",
           "result",
           "unit"
@@ -3323,12 +3426,14 @@
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
             "context.field-from-code": "#/components/schemas/ContextFieldFromCodeError",
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
+            "job.log-match-not-found": "#/components/schemas/JobLogMatchNotFoundError",
             "lock.locked": "#/components/schemas/LockLockedError",
             "maintenance.active-work": "#/components/schemas/MaintenanceActiveWorkError",
             "mfa.passkey-limit": "#/components/schemas/MfaPasskeyLimitError",
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
             "preferences.field-read-only": "#/components/schemas/PreferencesFieldReadOnlyError",
+            "registry.publish-busy": "#/components/schemas/RegistryPublishBusyError",
             "registry.spools-busy": "#/components/schemas/RegistrySpoolsBusyError",
             "request.body-too-large": "#/components/schemas/RequestBodyTooLargeError",
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
@@ -3347,6 +3452,7 @@
             "stack.reveal-path-too-long": "#/components/schemas/StackRevealPathTooLongError",
             "state-version.reveal-path-too-long": "#/components/schemas/StateVersionRevealPathTooLongError",
             "store.failover-setting-invalid": "#/components/schemas/StoreFailoverSettingInvalidError",
+            "unit-settings.apply-timing-forbidden": "#/components/schemas/UnitSettingsApplyTimingForbiddenError",
             "unit.no-state": "#/components/schemas/UnitNoStateError",
             "workspace.no-state-at": "#/components/schemas/WorkspaceNoStateAtError"
           },
@@ -3378,6 +3484,9 @@
             "$ref": "#/components/schemas/GateApproversCountAboveError"
           },
           {
+            "$ref": "#/components/schemas/JobLogMatchNotFoundError"
+          },
+          {
             "$ref": "#/components/schemas/LockLockedError"
           },
           {
@@ -3394,6 +3503,9 @@
           },
           {
             "$ref": "#/components/schemas/PreferencesFieldReadOnlyError"
+          },
+          {
+            "$ref": "#/components/schemas/RegistryPublishBusyError"
           },
           {
             "$ref": "#/components/schemas/RegistrySpoolsBusyError"
@@ -3450,6 +3562,9 @@
             "$ref": "#/components/schemas/StoreFailoverSettingInvalidError"
           },
           {
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingForbiddenError"
+          },
+          {
             "$ref": "#/components/schemas/UnitNoStateError"
           },
           {
@@ -3475,6 +3590,10 @@
           "agent-connection.secret-not-found",
           "agent.sponsor-invalid",
           "agent.subject-reserved",
+          "agreement.invalid-id",
+          "agreement.key-in-use",
+          "agreement.not-found",
+          "audit-chain.changed",
           "audit.entry-not-found",
           "audit.entry-read-unavailable",
           "audit.export-not-recorded",
@@ -3490,6 +3609,7 @@
           "backup.too-many-unverified",
           "break-glass.limit-unavailable",
           "break-glass.not-found",
+          "break-glass.request-unrecorded",
           "break-glass.self-review",
           "changeorder.agent-denied",
           "changeorder.applying",
@@ -3537,12 +3657,14 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.object-exists",
           "gate.rule-failed",
           "gate.unavailable",
           "gate.version-conflict",
           "git-host.app-budget-spent",
           "git-host.app-no-rotation",
           "git-host.app-not-registered",
+          "git-host.connection-in-use",
           "git-host.installation-not-assigned",
           "git-host.link-account-invalid",
           "git-host.link-body-invalid",
@@ -3570,22 +3692,35 @@
           "issuer.not-configured",
           "job.agent-denied",
           "job.already-approved",
+          "job.base-commit-gone",
+          "job.check-unavailable",
           "job.conflict",
           "job.damaged",
           "job.finished",
           "job.frozen",
           "job.gate-enforced",
+          "job.git-host-refused",
+          "job.git-host-unavailable",
           "job.invalid",
           "job.limit",
+          "job.log-gone",
+          "job.log-match-not-found",
           "job.log-not-available",
+          "job.log-other-redaction",
           "job.no-requirement",
           "job.not-awaiting-approval",
           "job.not-found",
           "job.plan-changed",
+          "job.plan-not-available",
+          "job.plan-redacted",
           "job.plan-stale",
+          "job.plan-too-large",
+          "job.plan-unreadable",
           "job.policy-denied",
+          "job.records-read-stopped",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -3713,16 +3848,19 @@
           "profile.conflict",
           "profile.deletion-protected",
           "profile.final",
+          "profile.flag-change-needs-manage",
           "profile.import-cycle",
           "profile.in-use",
           "profile.invalid",
           "profile.limit",
           "profile.never-store",
           "profile.not-found",
+          "profile.object-not-found",
           "profile.provider",
           "profile.reference",
           "profile.routing-change-needs-open",
           "profile.schema-version",
+          "profile.unfinished",
           "registry.archive-corrupt",
           "registry.archive-set-refused",
           "registry.bad-archive",
@@ -3734,6 +3872,7 @@
           "registry.no-keys",
           "registry.not-found",
           "registry.not-staged",
+          "registry.publish-busy",
           "registry.signature-invalid",
           "registry.signature-untrusted-key",
           "registry.spools-busy",
@@ -3753,6 +3892,7 @@
           "request.idempotency-key-unavailable",
           "request.idempotency-key-unsupported",
           "request.if-match-invalid",
+          "request.if-none-match-invalid",
           "request.invalid-object",
           "request.invalid-path",
           "request.invalid-query",
@@ -3797,6 +3937,7 @@
           "server.method-not-allowed",
           "server.route-not-found",
           "session.csrf",
+          "session.ended-by-time",
           "session.other-site",
           "session.reason-required",
           "settings.key-unknown",
@@ -3808,7 +3949,9 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.other-site",
           "sign-in.refused",
+          "sign-in.subject-missing",
           "sign-in.unavailable",
           "sink.access-token",
           "sink.conflict",
@@ -3855,6 +3998,7 @@
           "state-version.too-complex",
           "state-version.too-large",
           "state-version.upload-denied",
+          "state-version.upload-locked",
           "state-version.whole-unit-locked",
           "state.bad-path",
           "state.read-timeout",
@@ -3897,6 +4041,8 @@
           "trust-rule.principal-refused",
           "trust-rule.sign-in-required",
           "trust-rule.spiffe-wildcard",
+          "unit-settings.apply-timing-forbidden",
+          "unit-settings.apply-timing-unavailable",
           "unit-settings.bulk-size",
           "unit-settings.connection-lacks-capability",
           "unit-settings.connection-unknown",
@@ -3927,6 +4073,10 @@
           "update.not-found",
           "update.too-large",
           "update.wrong-state",
+          "upload.forbidden",
+          "upload.plan-required",
+          "upload.unavailable",
+          "upload.unavailable-service",
           "view.already-exists",
           "view.invalid",
           "view.limit",
@@ -3936,6 +4086,7 @@
           "workspace.already-exists",
           "workspace.changed-concurrently",
           "workspace.client-encrypted",
+          "workspace.delete-override",
           "workspace.invalid-name",
           "workspace.lock-mismatch",
           "workspace.locked",
@@ -3945,6 +4096,7 @@
           "workspace.not-locked",
           "workspace.override-refused",
           "workspace.pending-state-version",
+          "workspace.state-changed",
           "workspace.too-many-pending"
         ],
         "type": "string"
@@ -3993,6 +4145,21 @@
         },
         "required": [
           "token"
+        ],
+        "type": "object"
+      },
+      "FileRelease": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
         ],
         "type": "object"
       },
@@ -4267,6 +4434,9 @@
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
           },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
+          },
           "startedAt": {
             "type": "string"
           },
@@ -4336,6 +4506,9 @@
           },
           "requestedBy": {
             "type": "string"
+          },
+          "runners": {
+            "$ref": "#/components/schemas/RestoredRunners"
           },
           "startedAt": {
             "type": "string"
@@ -4829,6 +5002,9 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/JobCleanup"
+          },
           "closed": {
             "$ref": "#/components/schemas/JobClosed"
           },
@@ -4868,6 +5044,9 @@
             "type": "object"
           },
           "namespace": {
+            "type": "string"
+          },
+          "notice": {
             "type": "string"
           },
           "operation": {
@@ -4921,6 +5100,9 @@
             },
             "type": "array"
           },
+          "tokenLimit": {
+            "$ref": "#/components/schemas/JobTokenLimit"
+          },
           "trigger": {
             "$ref": "#/components/schemas/JobTrigger"
           },
@@ -4940,6 +5122,12 @@
           },
           "wait": {
             "type": "string"
+          },
+          "waitsFor": {
+            "type": "string"
+          },
+          "writeBack": {
+            "$ref": "#/components/schemas/JobWriteBack"
           }
         },
         "required": [
@@ -5012,6 +5200,29 @@
         ],
         "type": "object"
       },
+      "JobCleanup": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "branch",
+          "state"
+        ],
+        "type": "object"
+      },
       "JobClosed": {
         "properties": {
           "at": {
@@ -5056,6 +5267,87 @@
         },
         "required": [
           "delivery"
+        ],
+        "type": "object"
+      },
+      "JobEdit": {
+        "properties": {
+          "keys": {
+            "additionalProperties": {
+              "description": "Any JSON value."
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditFile": {
+        "properties": {
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditValue": {
+        "properties": {
+          "after": {
+            "description": "Any JSON value."
+          },
+          "before": {
+            "description": "Any JSON value."
+          },
+          "key": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEdits": {
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditValue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "edits"
         ],
         "type": "object"
       },
@@ -5207,6 +5499,51 @@
         ],
         "type": "object"
       },
+      "JobLogMatchNotFoundError": {
+        "description": "The error answer with the code job.log-match-not-found.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/JobLogMatchNotFoundErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "job.log-match-not-found"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "JobLogMatchNotFoundErrorArgs": {
+        "description": "The arguments of the text of the error with the code job.log-match-not-found.",
+        "properties": {
+          "sentCount": {
+            "type": "integer"
+          },
+          "unmatchedCount": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sentCount",
+          "unmatchedCount"
+        ],
+        "type": "object"
+      },
       "JobLogSubstitution": {
         "properties": {
           "match": {
@@ -5250,6 +5587,15 @@
           "plan": {
             "$ref": "#/components/schemas/JobPlan"
           },
+          "proxyRecords": {
+            "$ref": "#/components/schemas/RecordsCompleteness"
+          },
+          "refusals": {
+            "items": {
+              "$ref": "#/components/schemas/JobRefusal"
+            },
+            "type": "array"
+          },
           "startedAt": {
             "format": "date-time",
             "type": "string"
@@ -5269,6 +5615,7 @@
           "claims",
           "gates",
           "kind",
+          "refusals",
           "steps"
         ],
         "type": "object"
@@ -5331,6 +5678,127 @@
         ],
         "type": "object"
       },
+      "JobPlanChange": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "deposed": {
+            "type": "string"
+          },
+          "importing": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "movedFrom": {
+            "type": "string"
+          },
+          "needsAttention": {
+            "type": "boolean"
+          },
+          "replaceOrder": {
+            "type": "string"
+          },
+          "toolAction": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "unknownValues": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/JobPlanValueChange"
+            },
+            "type": "array"
+          },
+          "valuesOmitted": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "importing",
+          "kind",
+          "needsAttention",
+          "type",
+          "unknownValues",
+          "values",
+          "valuesOmitted"
+        ],
+        "type": "object"
+      },
+      "JobPlanCounts": {
+        "properties": {
+          "create": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "delete": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "forget": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "import": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "move": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "read": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "replace": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unknown": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "update": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "create",
+          "delete",
+          "forget",
+          "import",
+          "move",
+          "read",
+          "replace",
+          "unknown",
+          "update"
+        ],
+        "type": "object"
+      },
+      "JobPlanNotListed": {
+        "properties": {
+          "drift": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "outputs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "JobPlanPart": {
         "properties": {
           "kind": {
@@ -5352,6 +5820,253 @@
           "secret",
           "sha256",
           "size"
+        ],
+        "type": "object"
+      },
+      "JobPlanSummary": {
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/JobPlanChange"
+            },
+            "type": "array"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/JobPlanCounts"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "needsAttention": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "nextPageToken": {
+            "type": "string"
+          },
+          "notListed": {
+            "$ref": "#/components/schemas/JobPlanNotListed"
+          },
+          "planBinding": {
+            "$ref": "#/components/schemas/JobPlanBinding"
+          },
+          "revealed": {
+            "type": "boolean"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unknownValues": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changes",
+          "counts",
+          "createdAt",
+          "needsAttention",
+          "notListed",
+          "planBinding",
+          "revealed",
+          "tool",
+          "unknownValues"
+        ],
+        "type": "object"
+      },
+      "JobPlanValue": {
+        "properties": {
+          "hiddenPart": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Any JSON value."
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "JobPlanValueChange": {
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/JobPlanValue"
+          },
+          "before": {
+            "$ref": "#/components/schemas/JobPlanValue"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "after",
+          "before",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobProxyRecord": {
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobProxyRecordEnd"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed",
+          "end",
+          "host",
+          "method",
+          "mode",
+          "path",
+          "reason",
+          "rule",
+          "seq",
+          "time"
+        ],
+        "type": "object"
+      },
+      "JobProxyRecordEnd": {
+        "enum": [
+          "recorded",
+          "not-recorded",
+          "not-read"
+        ],
+        "type": "string"
+      },
+      "JobProxyRecords": {
+        "properties": {
+          "allowed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "completeness": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordsCompleteness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "proxied": {
+            "type": "boolean"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/JobProxyRecord"
+            },
+            "type": "array"
+          },
+          "refused": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rulesDigest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed",
+          "completeness",
+          "last",
+          "more",
+          "proxied",
+          "records",
+          "refused",
+          "rulesDigest"
+        ],
+        "type": "object"
+      },
+      "JobRefusal": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "othersFirstUntil": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "runner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason",
+          "runner"
         ],
         "type": "object"
       },
@@ -5402,7 +6117,10 @@
           },
           "exitCode": {
             "format": "int64",
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "finishedAt": {
             "format": "date-time",
@@ -5436,6 +6154,27 @@
         ],
         "type": "object"
       },
+      "JobTokenLimit": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "startupReads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actions",
+          "startupReads"
+        ],
+        "type": "object"
+      },
       "JobTrigger": {
         "properties": {
           "id": {
@@ -5453,6 +6192,9 @@
       },
       "JobUnit": {
         "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -5482,6 +6224,32 @@
         "required": [
           "name",
           "tool"
+        ],
+        "type": "object"
+      },
+      "JobWriteBack": {
+        "properties": {
+          "chosenBy": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "editsPath": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "chosenBy",
+          "delivery",
+          "editsPath",
+          "files"
         ],
         "type": "object"
       },
@@ -5944,6 +6712,24 @@
         ],
         "type": "object"
       },
+      "ListOwnershipRulesResponse": {
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "ownershipRules": {
+            "items": {
+              "$ref": "#/components/schemas/OwnershipRule"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "nextPageToken",
+          "ownershipRules"
+        ],
+        "type": "object"
+      },
       "ListPasskeysResponse": {
         "properties": {
           "passkeys": {
@@ -5955,6 +6741,20 @@
         },
         "required": [
           "passkeys"
+        ],
+        "type": "object"
+      },
+      "ListPathSetsResponse": {
+        "properties": {
+          "pathSets": {
+            "items": {
+              "$ref": "#/components/schemas/PathSet"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pathSets"
         ],
         "type": "object"
       },
@@ -6154,6 +6954,71 @@
         },
         "required": [
           "views"
+        ],
+        "type": "object"
+      },
+      "LiveFile": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "manifestDiffers": {
+            "type": "boolean"
+          },
+          "namesUnread": {
+            "type": "boolean"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "otherReleases": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "releases": {
+            "items": {
+              "$ref": "#/components/schemas/FileRelease"
+            },
+            "type": "array"
+          },
+          "restoredBackup": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "reason",
+          "state",
+          "text"
         ],
         "type": "object"
       },
@@ -7297,6 +8162,74 @@
         ],
         "type": "object"
       },
+      "OwnershipEntry": {
+        "properties": {
+          "if": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "if",
+          "result"
+        ],
+        "type": "object"
+      },
+      "OwnershipRule": {
+        "properties": {
+          "approvers": {
+            "$ref": "#/components/schemas/Approvers"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "enforced": {
+            "type": "boolean"
+          },
+          "freshAuthSeconds": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "when": {
+            "items": {
+              "$ref": "#/components/schemas/OwnershipEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "approvers",
+          "count",
+          "enforced",
+          "freshAuthSeconds",
+          "mode",
+          "paths",
+          "when"
+        ],
+        "type": "object"
+      },
       "Passkey": {
         "properties": {
           "backupEligible": {
@@ -7425,6 +8358,30 @@
         },
         "required": [
           "minLength"
+        ],
+        "type": "object"
+      },
+      "PathSet": {
+        "properties": {
+          "globs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "globs"
         ],
         "type": "object"
       },
@@ -7892,11 +8849,27 @@
       },
       "ProfileEntry": {
         "properties": {
+          "access": {
+            "description": "Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "string"
+          },
+          "allowReviewUnitApplies": {
+            "description": "The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
+          "allowUntrustedPreviews": {
+            "description": "The plan of an untrusted ref gets the secret. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
           "description": {
             "type": "string"
           },
           "final": {
             "type": "boolean"
+          },
+          "id": {
+            "description": "The stable ID of the entry.",
+            "type": "string"
           },
           "kind": {
             "type": "string"
@@ -7915,6 +8888,8 @@
           }
         },
         "required": [
+          "allowReviewUnitApplies",
+          "allowUntrustedPreviews",
           "path",
           "secret"
         ],
@@ -7955,6 +8930,25 @@
         ],
         "type": "object"
       },
+      "ProfileLoginBlock": {
+        "properties": {
+          "allowUntrustedPreviews": {
+            "description": "The plan of an untrusted ref uses the login. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowUntrustedPreviews",
+          "name"
+        ],
+        "type": "object"
+      },
       "ProfileRevision": {
         "properties": {
           "author": {
@@ -7969,6 +8963,12 @@
           "entries": {
             "items": {
               "$ref": "#/components/schemas/ProfileEntry"
+            },
+            "type": "array"
+          },
+          "loginBlocks": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileLoginBlock"
             },
             "type": "array"
           },
@@ -7987,6 +8987,12 @@
           },
           "sha256": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/WarningEntry"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -8359,6 +9365,25 @@
         ],
         "type": "object"
       },
+      "RecordsCompleteness": {
+        "properties": {
+          "missing": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "missing",
+          "state"
+        ],
+        "type": "object"
+      },
       "RedactJobLogRequest": {
         "properties": {
           "reason": {
@@ -8571,6 +9596,47 @@
         "required": [
           "name",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyError": {
+        "description": "The error answer with the code registry.publish-busy.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RegistryPublishBusyErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "registry.publish-busy"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyErrorArgs": {
+        "description": "The arguments of the text of the error with the code registry.publish-busy.",
+        "properties": {
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retryAfterSeconds"
         ],
         "type": "object"
       },
@@ -9068,6 +10134,43 @@
         ],
         "type": "object"
       },
+      "RestoredRunners": {
+        "properties": {
+          "activeRunners": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "drainingRunners": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "endedJoinTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "keptRunnerKeys": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "openJoinTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retiredRunners": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activeRunners",
+          "drainingRunners",
+          "endedJoinTokens",
+          "keptRunnerKeys",
+          "openJoinTokens",
+          "retiredRunners"
+        ],
+        "type": "object"
+      },
       "RetractProfileRevisionRequest": {
         "properties": {
           "reason": {
@@ -9104,6 +10207,17 @@
           "replacement",
           "retractedAt",
           "retractedBy"
+        ],
+        "type": "object"
+      },
+      "RevealJobPlanRequest": {
+        "properties": {
+          "plan": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
         ],
         "type": "object"
       },
@@ -9233,6 +10347,57 @@
         ],
         "type": "object"
       },
+      "RuleOutput": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "description": "What the present state of the producer has: plain, secret, not-found or unknown. It is unknown when the producer is a collection or a namespace, when the caller does not hold unit:read-outputs, and when the server cannot read the state. The answer to a change with an Idempotency-Key always has unknown: the server keeps this answer for a repeat, and the caller of a repeat may not hold unit:read-outputs. Read the rule to see the state.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RuleSecretOutput": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "description": "What the present state of the producer has: plain, secret, not-found or unknown. It is unknown when the producer is a collection or a namespace, when the caller does not hold unit:read-outputs, and when the server cannot read the state. The answer to a change with an Idempotency-Key always has unknown: the server keeps this answer for a repeat, and the caller of a repeat may not hold unit:read-outputs. Read the rule to see the state.",
+            "type": "string"
+          },
+          "valueDelivered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "valueDelivered"
+        ],
+        "type": "object"
+      },
+      "RuleWarning": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "type": "object"
+      },
       "Runner": {
         "properties": {
           "draining": {
@@ -9274,6 +10439,9 @@
           "name": {
             "type": "string"
           },
+          "network": {
+            "type": "string"
+          },
           "pool": {
             "type": "string"
           },
@@ -9301,6 +10469,7 @@
           "labels",
           "lastSeenAt",
           "name",
+          "network",
           "pool",
           "release",
           "status"
@@ -9678,6 +10847,12 @@
                 "type": "string"
               }
             ]
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "runAsPrincipal": {
             "type": "string"
@@ -10736,11 +11911,36 @@
           },
           "id": {
             "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/RuleOutput"
+            },
+            "type": "array"
+          },
+          "secretOutputs": {
+            "items": {
+              "$ref": "#/components/schemas/RuleSecretOutput"
+            },
+            "type": "array"
+          },
+          "sharesEachPlainOutput": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/RuleWarning"
+            },
+            "type": "array"
           }
         },
         "required": [
           "consumer",
-          "id"
+          "id",
+          "outputs",
+          "secretOutputs",
+          "sharesEachPlainOutput",
+          "warnings"
         ],
         "type": "object"
       },
@@ -10758,10 +11958,39 @@
         ],
         "type": "object"
       },
+      "SharingRuleOutputs": {
+        "properties": {
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secretOutputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "SharingRuleRequest": {
         "properties": {
           "consumer": {
             "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secretOutputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -11006,6 +12235,12 @@
         "properties": {
           "breakFreezeReason": {
             "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEdit"
+            },
+            "type": "array"
           },
           "location": {
             "oneOf": [
@@ -11508,6 +12743,92 @@
           "needsNewSave": {
             "type": "boolean"
           },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "runAsPrincipal": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/TriggerUnit"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/TriggerUnit"
+          }
+        },
+        "required": [
+          "enabled",
+          "id",
+          "kind",
+          "lastSaver",
+          "namespace",
+          "needsNewSave",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "TriggerDetail": {
+        "properties": {
+          "deliveryHidden": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/TriggerFrequencyAnswer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerKind"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "lastSaver": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "needsNewSave": {
+            "type": "boolean"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "runAsPrincipal": {
             "type": "string"
           },
@@ -11639,6 +12960,14 @@
           "revision"
         ],
         "type": "object"
+      },
+      "TriggerPathsOrigin": {
+        "enum": [
+          "trigger",
+          "unit",
+          "built-in-default"
+        ],
+        "type": "string"
       },
       "TriggerSourceRequest": {
         "properties": {
@@ -11971,6 +13300,9 @@
       },
       "UnitDefaults": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTiming"
+          },
           "namespace": {
             "type": "string"
           },
@@ -11986,6 +13318,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "namespace",
           "pool",
           "updatedAt",
@@ -11993,13 +13326,47 @@
         ],
         "type": "object"
       },
+      "UnitDefaultsApplyTiming": {
+        "properties": {
+          "allowOverride": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowOverride",
+          "value"
+        ],
+        "type": "object"
+      },
+      "UnitDefaultsApplyTimingRequest": {
+        "properties": {
+          "allowOverride": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowOverride",
+          "value"
+        ],
+        "type": "object"
+      },
       "UnitDefaultsRequest": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTimingRequest"
+          },
           "pool": {
             "type": "string"
           }
         },
         "required": [
+          "applyTiming",
           "pool"
         ],
         "type": "object"
@@ -12290,6 +13657,47 @@
         ],
         "type": "object"
       },
+      "UnitSettingsApplyTimingForbiddenError": {
+        "description": "The error answer with the code unit-settings.apply-timing-forbidden.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingForbiddenErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "unit-settings.apply-timing-forbidden"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "UnitSettingsApplyTimingForbiddenErrorArgs": {
+        "description": "The arguments of the text of the error with the code unit-settings.apply-timing-forbidden.",
+        "properties": {
+          "level": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "type": "object"
+      },
       "UnitSettingsBoolField": {
         "properties": {
           "origin": {
@@ -12330,6 +13738,9 @@
       },
       "UnitSettingsEffective": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitSettingsStringField"
+          },
           "connection": {
             "$ref": "#/components/schemas/UnitSettingsStringField"
           },
@@ -12362,6 +13773,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "connection",
           "delivery",
           "directory",
@@ -12377,6 +13789,9 @@
       },
       "UnitSettingsFields": {
         "properties": {
+          "applyTiming": {
+            "type": "string"
+          },
           "codeLocation": {
             "$ref": "#/components/schemas/UnitSettingsCodeLocation"
           },
@@ -12400,6 +13815,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "codeLocation",
           "executor",
           "pool",
@@ -13119,6 +14535,21 @@
         ],
         "type": "object"
       },
+      "WarningEntry": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "type": "object"
+      },
       "WorkerReport": {
         "properties": {
           "components": {
@@ -13591,6 +15022,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -13680,7 +15114,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -13875,6 +15315,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -13964,7 +15407,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -14010,6 +15459,85 @@
         "x-dustpan-actions": [
           {
             "action": "installation:manage-gates",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/audit-signing-keys": {
+      "get": {
+        "operationId": "listAuditSigningKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditSigningKeys"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-audit",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/audit-signing-keys/{id}": {
+      "delete": {
+        "description": "Deletes one recorded audit signing key. The server that answers refuses the key that it signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running instances. So first start each instance with --audit-checkpoints=false and without --audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication. In maintenance mode, send the request without the Idempotency-Key header: with the header, the server deletes nothing and answers 503.",
+        "operationId": "deleteAuditSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-audit",
             "object": "server"
           }
         ]
@@ -14246,6 +15774,85 @@
         "x-dustpan-actions": [
           {
             "action": "server:backup",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/bootstrap-tokens": {
+      "get": {
+        "operationId": "listBootstrapTokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapTokens"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-settings",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/bootstrap-tokens/{id}": {
+      "delete": {
+        "description": "Deletes the record of one bootstrap admin token. The token itself stays valid on each instance that has it. The next start with the token records it again, at any position. With the setting freshAuthEnabled on, the request needs a fresh authentication. In maintenance mode, send the request without the Idempotency-Key header: with the header, the server deletes nothing and answers 503.",
+        "operationId": "deleteBootstrapToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-settings",
             "object": "server"
           }
         ]
@@ -14579,13 +16186,16 @@
             }
           },
           {
-            "description": "Why a final gate is deleted. A final gate needs a reason to be deleted.",
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
             "in": "query",
             "name": "reason",
             "required": false,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           },
           {
             "$ref": "#/components/parameters/IfMatch"
@@ -14677,7 +16287,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -16477,6 +18093,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -16582,7 +18201,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -16749,6 +18374,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -16838,7 +18466,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -16956,6 +18590,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -17061,7 +18698,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -17706,6 +19349,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -17827,7 +19473,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18010,6 +19662,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -18115,7 +19770,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18249,6 +19910,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -18370,7 +20034,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18694,13 +20364,16 @@
             }
           },
           {
-            "description": "Why a final gate is deleted. A final gate needs a reason to be deleted.",
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
             "in": "query",
             "name": "reason",
             "required": false,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           },
           {
             "$ref": "#/components/parameters/IfMatch"
@@ -18824,7 +20497,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -19083,6 +20762,562 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules": {
+      "get": {
+        "operationId": "listCollectionOwnershipRules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListOwnershipRulesResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules/{id}": {
+      "delete": {
+        "operationId": "deleteCollectionOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getCollectionOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setCollectionOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnershipRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/path-sets": {
+      "get": {
+        "operationId": "listCollectionPathSets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPathSetsResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/path-sets/{id}": {
+      "delete": {
+        "operationId": "deleteCollectionPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getCollectionPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setCollectionPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/sharing-rules": {
       "get": {
         "operationId": "listCollectionSharingRules",
@@ -19175,7 +21410,12 @@
                 }
               }
             },
-            "description": "The request succeeded."
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -19231,6 +21471,152 @@
         "responses": {
           "204": {
             "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:manage-sharing",
+            "object": "collection"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getCollectionSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "collection:read-access",
+            "object": "collection"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceCollectionSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingRuleOutputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -19912,6 +22298,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -20019,13 +22408,16 @@
             }
           },
           {
-            "description": "Why a final gate is deleted. A final gate needs a reason to be deleted.",
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
             "in": "query",
             "name": "reason",
             "required": false,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           },
           {
             "$ref": "#/components/parameters/IfMatch"
@@ -20133,7 +22525,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -21008,6 +23406,10 @@
             "object": "unit"
           },
           {
+            "action": "unit:write-back",
+            "object": "unit"
+          },
+          {
             "action": "namespace:break-freeze",
             "object": "namespace"
           }
@@ -21320,6 +23722,72 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/edits": {
+      "get": {
+        "operationId": "getJobEdits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobEdits"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-back",
+            "object": "unit"
+          },
+          {
+            "action": "job:approve",
+            "object": "unit"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions": {
       "post": {
         "operationId": "redactJobLog",
@@ -21437,6 +23905,273 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobLogEntry"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-logs",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal": {
+      "post": {
+        "operationId": "revealJobPlan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevealJobPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPlanSummary"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-plans",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read-secrets",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/summary": {
+      "get": {
+        "operationId": "getJobPlanSummary",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPlanSummary"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-plans",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records": {
+      "get": {
+        "operationId": "listJobProxyRecords",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The seq of the last record that the client has. The page starts after it.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The largest number of records on the page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The phase of the job: plan, apply or deliver.",
+            "in": "query",
+            "name": "phase",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobProxyRecords"
                 }
               }
             },
@@ -21843,6 +24578,498 @@
         "x-dustpan-actions": [
           {
             "action": "namespace:set-overrides",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/ownership-rules": {
+      "get": {
+        "operationId": "listOwnershipRules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListOwnershipRulesResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id}": {
+      "delete": {
+        "operationId": "deleteOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnershipRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/path-sets": {
+      "get": {
+        "operationId": "listPathSets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPathSetsResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/path-sets/{id}": {
+      "delete": {
+        "operationId": "deletePathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
             "object": "namespace"
           }
         ]
@@ -25644,6 +28871,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -25701,6 +28931,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -26165,7 +29398,12 @@
                 }
               }
             },
-            "description": "The request succeeded."
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -26213,6 +29451,136 @@
         "responses": {
           "204": {
             "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:manage-sharing",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getNamespaceSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-access",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceNamespaceSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingRuleOutputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -27770,6 +31138,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -27826,6 +31197,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28164,6 +31538,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -28301,7 +31678,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -28379,6 +31762,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           },
           {
             "$ref": "#/components/parameters/IfMatch"
@@ -28502,7 +31888,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -28652,6 +32044,9 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
           }
         ],
@@ -28789,7 +32184,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -28939,13 +32340,16 @@
             }
           },
           {
-            "description": "Why a final gate is deleted. A final gate needs a reason to be deleted.",
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
             "in": "query",
             "name": "reason",
             "required": false,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           },
           {
             "$ref": "#/components/parameters/IfMatch"
@@ -29085,7 +32489,13 @@
             }
           },
           {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -29127,6 +32537,626 @@
         },
         "tags": [
           "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules": {
+      "get": {
+        "operationId": "listUnitOwnershipRules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListOwnershipRulesResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules/{id}": {
+      "delete": {
+        "operationId": "deleteUnitOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getUnitOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setUnitOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnershipRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/path-sets": {
+      "get": {
+        "operationId": "listUnitPathSets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPathSetsResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/path-sets/{id}": {
+      "delete": {
+        "operationId": "deleteUnitPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getUnitPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setUnitPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
         ],
         "x-dustpan-actions": [
           {
@@ -30117,7 +34147,12 @@
                 }
               }
             },
-            "description": "The request succeeded."
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -30173,6 +34208,152 @@
         "responses": {
           "204": {
             "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:manage-sharing",
+            "object": "unit"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getUnitSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:read-access",
+            "object": "unit"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceUnitSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingRuleOutputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -30423,7 +34604,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerDetail"
                 }
               }
             },
@@ -30932,6 +35113,432 @@
           "description"
         ],
         "x-dustpan-actions": []
+      }
+    },
+    "/api/dustpan/v1/ownership-rules": {
+      "get": {
+        "operationId": "listInstallationOwnershipRules",
+        "parameters": [
+          {
+            "description": "The largest number of rules on the page. The default and the maximum are 256.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same scope.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListOwnershipRulesResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:read-gates",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/ownership-rules/{id}": {
+      "delete": {
+        "operationId": "deleteInstallationOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:manage-gates",
+            "object": "server"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getInstallationOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:read-gates",
+            "object": "server"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setInstallationOwnershipRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnershipRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnershipRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "ownership-rules"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:manage-gates",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/path-sets": {
+      "get": {
+        "operationId": "listInstallationPathSets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPathSetsResponse"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:read-gates",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/path-sets/{id}": {
+      "delete": {
+        "operationId": "deleteInstallationPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Why the object is deleted. A final gate, and a path set that a final gate reads, need a reason to be deleted.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:manage-gates",
+            "object": "server"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getInstallationPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:read-gates",
+            "object": "server"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "setInstallationPathSet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathSet"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "path-sets"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "installation:manage-gates",
+            "object": "server"
+          }
+        ]
       }
     },
     "/api/dustpan/v1/plugin-downloads/{token}/{file}": {
@@ -32384,6 +36991,9 @@
       "name": "agent"
     },
     {
+      "name": "agreement"
+    },
+    {
       "name": "approvals"
     },
     {
@@ -32459,7 +37069,13 @@
       "name": "outputs"
     },
     {
+      "name": "ownership-rules"
+    },
+    {
       "name": "passkeys"
+    },
+    {
+      "name": "path-sets"
     },
     {
       "name": "placement"

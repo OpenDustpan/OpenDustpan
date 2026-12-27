@@ -42,6 +42,10 @@ type Config struct {
 	// Logger gets the messages of the launcher itself. They never hold a
 	// secret or the output of a step. Nil writes none.
 	Logger *slog.Logger
+	// LogMask gets each token of the run. A caller that writes its log through
+	// LogMask.Writer gives the same mask here. Nil takes a new one: Run then
+	// masks its own records only.
+	LogMask *LogMask
 	// Stop closes when the platform stops the launcher, for example with
 	// SIGTERM. The launcher stops the step as on a cancel and finishes the
 	// phase failed.
@@ -63,6 +67,10 @@ type Config struct {
 	// Sleep waits before a retry of a call and reports false when the
 	// wait ended before the duration. Nil waits on the clock.
 	Sleep func(ctx context.Context, d time.Duration) bool
+	// Clock returns the time since a fixed moment, and also counts the time
+	// that the machine was suspended. The launcher measures the lease of the
+	// claim on it. Nil takes the clock of the machine.
+	Clock func() (time.Duration, error)
 	// StepState is the durable local state of the steps. Run refuses a nil
 	// store: a step must resume after a restart.
 	StepState *StepStore
@@ -140,26 +148,37 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		return code
 	}
 
+	mask := logMask(cfg)
+	if code := maskHandoff(ctx, cfg, mask); code != launcher.ExitOK {
+		return code
+	}
+
 	r := &phaseRun{
 		cfg:             cfg,
-		log:             logger(cfg),
+		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:            mask,
 		sess:            nil,
 		profile:         "",
 		claim:           "",
 		store:           cfg.StepState,
-		audit:           cfg.Audit,
+		audit:           &maskAudit{next: cfg.Audit, mask: mask},
 		mu:              sync.Mutex{},
+		leaseEnds:       0,
+		lease:           0,
+		clock:           clockOf(cfg),
 		lost:            false,
 		canceled:        false,
 		logStateStopped: false,
-		signalErr:       nil,
-		events:          make(chan struct{}, 1),
+		signalErr:       nil, resourcesLeft: nil,
+		renewSent: time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
+		changed:         nil,
 		checkout:        "",
 		home:            "",
 		tmp:             "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
+		stepDirInfo:     nil,
 		stepDirPath:     "",
 		helperDenials:   nil,
 		procFS:          os.DirFS("/proc"),
@@ -179,16 +198,19 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		startLimitValue: 0,
 	}
 
-	if code := r.setupIdentity(ctx); code != launcher.ExitOK {
-		return code
+	return r.runWithIdentity(ctx)
+}
+
+// maskHandoff adds the handoff token to mask. It refuses a token that the log
+// cannot mask, before a call with it.
+func maskHandoff(ctx context.Context, cfg *Config, mask *LogMask) launcher.ExitCode {
+	if err := mask.add(cfg.Handoff); err != nil {
+		logger(cfg).ErrorContext(ctx, "the handoff token is not valid", slog.Any("error", err))
+
+		return launcher.ExitHandoff
 	}
 
-	code := r.runAfterSetup(ctx)
-	if rootCode := r.closeStepRoot(ctx); code == launcher.ExitOK {
-		code = rootCode
-	}
-
-	return code
+	return launcher.ExitOK
 }
 
 // checkStart refuses a memory volume directory with ":" (launcher.ExitUsage),
@@ -303,6 +325,15 @@ func closeConns(conns [2]*net.UnixConn, extra net.Conn) {
 	}
 }
 
+// clockOf returns the clock of cfg, or the clock of the machine.
+func clockOf(cfg *Config) func() (time.Duration, error) {
+	if cfg.Clock == nil {
+		return bootClock
+	}
+
+	return cfg.Clock
+}
+
 // logger returns the logger of cfg, or a logger that writes nothing.
 func logger(cfg *Config) *slog.Logger {
 	if cfg == nil || cfg.Logger == nil {
@@ -312,11 +343,22 @@ func logger(cfg *Config) *slog.Logger {
 	return cfg.Logger
 }
 
+// logMask returns the mask of cfg, or a new one for a caller with a plain logger.
+func logMask(cfg *Config) *LogMask {
+	if cfg.LogMask == nil {
+		return NewLogMask()
+	}
+
+	return cfg.LogMask
+}
+
 // phaseRun is the state of one run.
 type phaseRun struct {
 	cfg *Config
 	// log gets the messages of the launcher.
-	log  *slog.Logger
+	log *slog.Logger
+	// mask holds the tokens that log and audit mask.
+	mask *LogMask
 	sess *session.Session
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
@@ -335,6 +377,8 @@ type phaseRun struct {
 	kill func(pid int, sig syscall.Signal) error
 	// now returns the time of the step state. A test replaces it.
 	now func() time.Time
+	// clock measures the lease (Config.Clock).
+	clock func() (time.Duration, error)
 	// sys holds the system calls of the sweep and of the wait for a step.
 	sys procSys
 	// sweep ends the processes that a step left. selectSweeper made it at the
@@ -359,17 +403,35 @@ type phaseRun struct {
 	// startLimitValue is the longest wait for the start of a step. Zero
 	// takes startWait, the constant. A test sets it.
 	startLimitValue time.Duration
-	// mu guards lost, canceled, logStateStopped and signalErr, which the
-	// renewal, the log sink and the signals set.
-	mu              sync.Mutex
+	// mu guards leaseEnds, lease, lost, canceled, logStateStopped and signalErr, which
+	// the renewal, the log sink and the signals set.
+	mu sync.Mutex
+	// leaseEnds is the time on clock at which the claim counts as lost. Each
+	// accepted renewal moves it.
+	leaseEnds time.Duration
+	// lease is the lease that the last accepted renewal started.
+	lease           time.Duration
 	lost            bool
 	canceled        bool
 	logStateStopped bool
 	// signalErr is the first signal of the running step that failed for a
 	// reason other than an empty group.
 	signalErr error
+	// renewSent is the time of the last renewal. mu guards it too.
+	renewSent time.Time
+	// beganChange is true after the launcher asked the server to record the
+	// begin of a step that changes resources. mu guards it too.
+	beganChange bool
+	// taken is true after the server took the finish of the phase, or ended the
+	// phase itself. Only the goroutine of the phase uses it.
+	taken bool
+	// endWork ends the context of the steps and of the calls of the session. mu
+	// guards it too.
+	endWork context.CancelFunc
 	// events gets a value when one of those changes.
-	events   chan struct{}
+	events chan struct{}
+	// changed closes at the next change of the state. Nil when no retry waits.
+	changed  chan struct{}
 	checkout string
 	home     string
 	tmp      string
@@ -379,6 +441,9 @@ type phaseRun struct {
 	// stepRoot is the path of the step root, and stepRootDir its open handle.
 	stepRoot    string
 	stepRootDir *os.Root
+	// stepDirInfo is the directory of the step that runs, as the launcher saw it
+	// when it was new.
+	stepDirInfo os.FileInfo
 	// stepDirPath is the path of the directory of the step that runs, in the
 	// step root, or empty between two steps.
 	stepDirPath string
@@ -391,6 +456,23 @@ type phaseRun struct {
 	// sandboxErr is the first failure that ends the launcher with
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
+	// resourcesLeft is the count of the resources that a destroy left in the state,
+	// or nil when the launcher did not count them. Only the goroutine of the phase uses it.
+	resourcesLeft *protocol.ResourcesLeft
+}
+
+// runWithIdentity checks the step user, runs the phase and removes the step root.
+func (r *phaseRun) runWithIdentity(ctx context.Context) launcher.ExitCode {
+	if code := r.setupIdentity(ctx); code != launcher.ExitOK {
+		return code
+	}
+
+	code := r.runAfterSetup(ctx)
+	if rootCode := r.closeStepRoot(ctx); code == launcher.ExitOK {
+		code = rootCode
+	}
+
+	return code
 }
 
 // runAfterSetup is the rest of Run, after the check of the step user and the
@@ -582,34 +664,55 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	if reason, code := unsupported(r.sess.AssignmentVersion, a); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
-		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason}, code)
+		return r.finish(
+			ctx,
+			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: false},
+			code,
+		)
 	}
 
+	r.endLeftSteps(ctx)
+
+	if code, ok := r.startLease(ctx); !ok {
+		if r.isLost() {
+			return r.endLost(ctx)
+		}
+
+		return code
+	}
+
+	// The end of the claim ends each call that still waits for the server. The
+	// function is set before the loops start, because each of them can end the
+	// claim.
+	work, endWork := context.WithCancel(ctx)
+	defer endWork()
+
+	r.set(func() { r.endWork = endWork })
+
 	renewCtx, stopRenew := context.WithCancel(ctx)
-	done := make(chan struct{})
 
-	go func() {
-		defer close(done)
+	var loops sync.WaitGroup
 
-		r.renewLoop(renewCtx)
-	}()
+	loops.Go(func() { r.renewLoop(renewCtx) })
+	loops.Go(func() { r.watchLease(renewCtx) })
 
-	outcome := r.runSteps(ctx)
+	outcome := r.runSteps(work)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(ctx, outcome, launcher.ExitOK)
+		code = r.finishSteps(ctx, work, outcome)
 	}
 
 	stopRenew()
-	<-done
+	loops.Wait()
 
-	if r.isLost() {
-		r.log.WarnContext(ctx, "the claim is lost: the launcher reports nothing more")
-
-		return launcher.ExitClaimLost
+	// A renewal that the server refuses because it already took the finish also
+	// marks the claim as lost. The server has the outcome then, and gets no
+	// second one.
+	if r.isLost() && !r.taken {
+		return r.endLost(ctx)
 	}
 
 	if code == launcher.ExitOK && r.sandboxFailed() {
@@ -628,8 +731,6 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 			v, runner.AssignmentVersion), launcher.ExitOK
 	case a.Source != nil:
 		return "this launcher release cannot download a source snapshot", launcher.ExitSource
-	case a.Plan != nil:
-		return "this launcher release cannot read the plan of an apply phase", launcher.ExitOK
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:
@@ -641,10 +742,32 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 // outcome, launcher.ExitClaimLost when the claim is lost, and
 // launcher.ExitUnreported when the report failed.
 func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.ExitCode) launcher.ExitCode {
-	err := r.retry(ctx, func() error { return r.sess.Finish(ctx, f) })
+	return r.finished(ctx, r.retryReport(ctx, func() error { return r.sess.Finish(ctx, f) }), code)
+}
 
+// finishSteps is finish for the outcome of the steps, while the renewal runs.
+// Without the result of a change, nobody knows if the change was complete. So
+// the launcher goes on while it holds the claim, for at most lateResultFor.
+//
+// waits ends with the claim, and ends only the waits. A call that is on its way
+// goes on until its answer or its time limit: the server can have taken it, and
+// must not get a second result.
+func (r *phaseRun) finishSteps(ctx, waits context.Context, f protocol.Finish) launcher.ExitCode {
+	err := r.retryWithin(waits, func() error { return r.tryFinish(ctx, f) })
+	if lateRetry(err) && !r.isLost() && r.changeBegan() {
+		err = r.keepTrying(ctx, waits, f)
+	}
+
+	return r.finished(ctx, err, launcher.ExitOK)
+}
+
+// finished returns the exit code of a finish that ended with err, and code when
+// the server took it.
+func (r *phaseRun) finished(ctx context.Context, err error, code launcher.ExitCode) launcher.ExitCode {
 	switch {
 	case err == nil:
+		r.taken = true
+
 		return code
 	case errors.Is(err, session.ErrClaimLost):
 		r.log.WarnContext(ctx, "finish the phase: the claim is lost")
@@ -661,7 +784,33 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // up to retries times. A Retry-After of the answer that is longer than the
 // wait raises the wait, up to runner.MinLease: the shortest claim lease, so
 // one wait never outlasts a lease. The backoff of the next wait is unchanged.
+//
+// It is for a call that the end of the work makes useless: a call before the
+// process of a step, or the upload of a plan. A lost claim, a cancel and a stop
+// signal end the wait at once.
 func (r *phaseRun) retry(ctx context.Context, call func() error) error {
+	return r.retryUntil(ctx, r.cfg.Stop, r.endReason, call)
+}
+
+// retryReport is retry for a report: a part of a log, the end of a step or the
+// end of the phase. Only a lost claim ends its wait, because the server also
+// needs the reports of a job that a cancel or a stop signal ended.
+func (r *phaseRun) retryReport(ctx context.Context, call func() error) error {
+	return r.retryUntil(ctx, nil, r.lostReason, call)
+}
+
+// retryWithin is retry with a context that ends only the waits: a call that
+// runs goes on until it has its answer.
+func (r *phaseRun) retryWithin(waits context.Context, call func() error) error {
+	return r.retryUntil(waits, nil, r.lostReason, call)
+}
+
+// retryUntil is retry with a wait that ends at once when reason gives a text.
+// It asks reason after each change of the state and when stop closes. The
+// error then holds that text and the last error of call.
+func (r *phaseRun) retryUntil(
+	ctx context.Context, stop <-chan struct{}, reason func() string, call func() error,
+) error {
 	wait := r.cfg.Retry
 	if wait <= 0 {
 		wait = DefaultRetry
@@ -679,7 +828,11 @@ func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 			d = min(serr.RetryAfter, runner.MinLease)
 		}
 
-		if !r.sleep(ctx, d) {
+		if !r.waitRetry(ctx, d, stop, reason) {
+			if why := reason(); why != "" {
+				return fmt.Errorf("%s: %w", why, err)
+			}
+
 			return err
 		}
 
@@ -688,6 +841,44 @@ func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 	}
 
 	return err
+}
+
+// waitRetry waits for d. It returns false at once when ctx ends, and when
+// reason gives a text before or during the wait.
+func (r *phaseRun) waitRetry(ctx context.Context, d time.Duration, stop <-chan struct{}, reason func() string) bool {
+	if reason() != "" {
+		return false
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go func() {
+		defer cancel()
+
+		// Take the channel before the check, so that no change is missed.
+		for changed := r.nextChange(); reason() == ""; changed = r.nextChange() {
+			select {
+			case <-changed:
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return r.sleep(ctx, d)
+}
+
+// lostReason returns why the launcher reports nothing more, except the result
+// of a phase that changes resources, or "".
+func (r *phaseRun) lostReason() string {
+	if r.isLost() {
+		return claimLostReason
+	}
+
+	return ""
 }
 
 // sleep waits for d before a retry. The Sleep of the config replaces the
@@ -703,12 +894,7 @@ func (r *phaseRun) sleep(ctx context.Context, d time.Duration) bool {
 // renewLoop renews the claim until ctx ends. It records a cancel and a lost
 // claim, and signals each change on events.
 func (r *phaseRun) renewLoop(ctx context.Context) {
-	every := r.cfg.RenewEvery
-	if every <= 0 {
-		every = max(r.sess.Lease/renewParts, minRenewEvery)
-	}
-
-	t := time.NewTicker(every)
+	t := time.NewTimer(r.renewAfter(nil))
 	defer t.Stop()
 
 	for {
@@ -718,29 +904,30 @@ func (r *phaseRun) renewLoop(ctx context.Context) {
 		case <-t.C:
 		}
 
-		resp, err := r.sess.Renew(ctx)
-
-		switch {
-		case errors.Is(err, session.ErrClaimLost):
-			r.set(func() { r.lost = true })
-
+		err := r.renewClaim(ctx)
+		if r.isLost() {
 			return
-		case err != nil:
-			if ctx.Err() == nil {
-				r.log.WarnContext(ctx, "renew the claim", slog.Any("error", err))
-			}
-		case resp.Canceled:
-			r.set(func() { r.canceled = true })
-		default:
-			// The claim is live and no cancel stops the work.
 		}
+
+		if err != nil && ctx.Err() == nil {
+			r.log.WarnContext(ctx, "renew the claim", slog.Any("error", err))
+		}
+
+		t.Reset(r.renewAfter(err))
 	}
 }
 
-// set changes the state under the lock and signals events.
+// set changes the state under the lock, and signals events and each wait of a
+// retry.
 func (r *phaseRun) set(change func()) {
 	r.mu.Lock()
 	change()
+
+	if r.changed != nil {
+		close(r.changed)
+		r.changed = nil
+	}
+
 	r.mu.Unlock()
 
 	select {
@@ -749,9 +936,28 @@ func (r *phaseRun) set(change func()) {
 	}
 }
 
+// nextChange returns a channel that closes at the next change of the state.
+// Unlike events, it wakes each reader.
+func (r *phaseRun) nextChange() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.changed == nil {
+		r.changed = make(chan struct{})
+	}
+
+	return r.changed
+}
+
 // markLost records that the claim is lost.
 func (r *phaseRun) markLost() {
-	r.set(func() { r.lost = true })
+	r.set(func() {
+		r.lost = true
+
+		if r.endWork != nil {
+			r.endWork()
+		}
+	})
 }
 
 // isLost reports whether the claim is lost.
@@ -804,19 +1010,27 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		switch {
 		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost"}
+			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false}
 		case res.reason != "":
-			return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, res.reason)}
+			return protocol.Finish{
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			}
 		case res.exitCode != 0 && !step.AllowFailure:
 			return protocol.Finish{
-				Succeeded: false, Message: fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}
 		default:
 			// The step succeeded, or its failure is allowed: the next step runs.
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: ""}
+	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the
@@ -826,7 +1040,12 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 	r.log.WarnContext(ctx, "the sandbox of a step failed", slog.String("step", step), slog.Any("error", err))
 	r.setSandboxErr(err)
 
-	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step, sandboxReason(err))}
+	return protocol.Finish{
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
+		ResourcesLeft: nil,
+		LeaseLost:     false,
+	}
 }
 
 // removeFailed fails the phase after the directory of the step with the index
@@ -846,7 +1065,12 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 		r.sandboxDetail(err, ErrStepDirRemove))
 	r.refuseUnstarted(ctx, next, reason)
 
-	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err))}
+	return protocol.Finish{
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
+		ResourcesLeft: nil,
+		LeaseLost:     false,
+	}
 }
 
 // sandboxReason returns the text of a failure of the sandbox that the server

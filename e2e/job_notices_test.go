@@ -100,6 +100,14 @@ func (r *signedReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 	t.Helper()
 
+	return r.waitForAttribute(t, kind, "job.id", id)
+}
+
+// waitForAttribute returns the first verified body of the type kind whose
+// attribute key has the value want.
+func (r *signedReceiver) waitForAttribute(t *testing.T, kind, key, want string) jobNoticeDoc {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(t.Context(), chatDeliveryWait)
 	defer cancel()
 
@@ -113,7 +121,7 @@ func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 		}
 
 		for i := range bodies {
-			if bodies[i].Type == kind && bodies[i].Attributes["job.id"] == id {
+			if bodies[i].Type == kind && bodies[i].Attributes[key] == want {
 				return bodies[i]
 			}
 		}
@@ -121,7 +129,7 @@ func (r *signedReceiver) waitFor(t *testing.T, id, kind string) jobNoticeDoc {
 		select {
 		case <-r.arrived:
 		case <-ctx.Done():
-			t.Fatalf("no signed %s of job %s arrived", kind, id)
+			t.Fatalf("no signed %s with %s %s arrived", kind, key, want)
 		}
 	}
 }
@@ -192,7 +200,12 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 	pool := makeLoopPool(t, env)
 	runner := env.JoinFakeRunner(ctx, t, e2e.Namespace, pool, "builder")
 
-	passed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: true, Message: ""})
+	passed := runLoopJob(
+		t,
+		env,
+		runner,
+		protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+	)
 	started := recv.waitFor(t, passed, "job.started")
 
 	if started.Scope != e2e.Namespace || started.Object != "opentofu:"+e2e.Namespace+"/"+loopUnit ||
@@ -204,7 +217,12 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		t.Fatalf("job.succeeded has the sequence %d, want more than %d", ended.Sequence, started.Sequence)
 	}
 
-	failed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker})
+	failed := runLoopJob(
+		t,
+		env,
+		runner,
+		protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker, ResourcesLeft: nil, LeaseLost: false},
+	)
 	recv.waitFor(t, failed, "job.failed")
 
 	canceled := startLoopJob(t, env)

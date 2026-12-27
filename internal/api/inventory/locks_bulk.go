@@ -432,13 +432,13 @@ func (h *Handler) bulkLockFailure(r *http.Request, p identity.Principal, unit bu
 		// The Authorizer failed inside the service after the check of the item
 		// passed. The item fails closed and writes one entry. An error of a
 		// canceled or expired context is in this case too. The check of the item
-		// in bulkItem treats it the same way: refusal.ReasonFor gives
-		// refusal.ReasonFailed for any error that is not identity.ErrDenied, and
+		// in bulkItem treats it the same way: refusal.ReasonFor gives the
+		// reason of refusal.FailureReason for any error that is not identity.ErrDenied, and
 		// no classifier maps a context error, so both layers answer 500.
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action:       identity.ActionUnitLock,
 			Object:       unit.obj,
-			Reason:       refusal.ReasonFailed,
+			Reason:       refusal.FailureReason(err),
 			ReasonWithin: nil,
 			Window:       0,
 		})
@@ -458,7 +458,7 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 	// proved to be a code of the catalog with its arguments.
 	failure := problem.Body{
 		Message: pr.Message, Code: pr.Status, ErrorCode: errcode.ServerInternal, ErrorArgs: nil,
-		Reauthenticate: "", Units: nil, HeldLocks: nil,
+		Reauthenticate: "", Units: nil, HeldLocks: nil, Positions: nil,
 	}
 
 	if made, mErr := errcode.New(pr.Code, pr.Values...); mErr == nil {
@@ -767,7 +767,7 @@ func (h *Handler) lockOne(
 
 	l, err := h.locks.Lock(ctx, p, lockTarget(obj), reason, entry)
 	if err != nil {
-		h.recordLockFailure(r, p, lockDenial(obj, identity.ActionUnitLock), err)
+		h.recordLockFailure(r, p, lockDenial(obj), err)
 
 		return manuallock.Lock{}, err
 	}
@@ -781,7 +781,7 @@ func (h *Handler) unlockOne(ctx context.Context, r *http.Request, p identity.Pri
 	entry := lockAuditEntry(r, p, obj, identity.ActionUnitLock, "unlock")
 
 	if err := h.locks.Unlock(ctx, p, lockTarget(obj), entry); err != nil {
-		h.recordLockFailure(r, p, lockDenial(obj, identity.ActionUnitLock), err)
+		h.recordLockFailure(r, p, lockDenial(obj), err)
 
 		return err
 	}
@@ -789,8 +789,8 @@ func (h *Handler) unlockOne(ctx context.Context, r *http.Request, p identity.Pri
 	return nil
 }
 
-// lockDenial returns the refusal record of an action on obj, with no reason
-// yet.
-func lockDenial(obj identity.Object, action identity.Action) refusal.Denial {
-	return refusal.Denial{Action: action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
+// lockDenial returns the refusal record of a lock or an unlock of obj, with no
+// reason yet.
+func lockDenial(obj identity.Object) refusal.Denial {
+	return refusal.Denial{Action: identity.ActionUnitLock, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
 }

@@ -468,6 +468,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithSinkStore(st.NotificationSinks()),
 		WithInstallationKindStore(st),
 		WithInstanceStore(st),
+		WithAgreementStore(st),
 	}
 }
 
@@ -479,6 +480,7 @@ func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
 		WithScanStore(st.UnmanagedScans()),
 		WithJobTokenStore(st.JobTokens()),
 		WithSourceFilters(st.SourceFilters()),
+		withSourceSnapshots(st.SourceSnapshots()),
 		WithTrustRules(st.TrustRules()),
 		WithUnitSettingsStore(st.UnitSettings()),
 		WithProfileStore(st.Profiles()),
@@ -498,6 +500,7 @@ func postgresStoreOptions(cfg *settings, st *postgres.Store) []Option {
 		WithScanStore(st.UnmanagedScans()),
 		WithJobTokenStore(st.JobTokens()),
 		WithSourceFilters(st.SourceFilters()),
+		withSourceSnapshots(st.SourceSnapshots()),
 		WithTrustRules(st.TrustRules()),
 		WithUnitSettingsStore(st.UnitSettings()),
 		WithProfileStore(st.Profiles()),

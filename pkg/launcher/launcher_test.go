@@ -319,6 +319,13 @@ func TestOpenTofuAnswer(t *testing.T) {
 	if _, err := launcher.OpenTofuAnswer("x", "not a url", "tok"); err == nil {
 		t.Error("OpenTofuAnswer with a bad server URL succeeded")
 	}
+
+	const secret = "not-a-real-word"
+
+	_, err := launcher.OpenTofuAnswer("x", fakecred.URL("https", "user", secret, "server.example:port", ""), "tok")
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Error("OpenTofuAnswer accepted a bad server URL with a password, or its error holds the password")
+	}
 }
 
 func TestPulumiCredentials(t *testing.T) {
@@ -332,9 +339,14 @@ func TestPulumiCredentials(t *testing.T) {
 	var got struct {
 		Current      string            `json:"current"`
 		AccessTokens map[string]string `json:"accessTokens"`
+		Accounts     map[string]struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"accounts"`
 	}
 
-	if err := json.Unmarshal(b, &got); err != nil || got.Current != server || got.AccessTokens[server] != "tok" {
+	// Some releases of the CLI read accounts, and older ones read accessTokens.
+	if err := json.Unmarshal(b, &got); err != nil || got.Current != server || got.AccessTokens[server] != "tok" ||
+		got.Accounts[server].AccessToken != "tok" {
 		t.Fatalf("PulumiCredentials = %s, %v", b, err)
 	}
 }
@@ -665,7 +677,7 @@ func TestCheckSandboxSpecRefuses(t *testing.T) {
 			t.Parallel()
 
 			spec := runner.SandboxSpec{
-				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, Deadline: 0, Grace: 0,
+				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, ProxySocket: "", Deadline: 0, Grace: 0,
 				MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: tt.uid, StepGID: tt.gid,
 			}
 

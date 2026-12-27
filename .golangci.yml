@@ -314,11 +314,13 @@ linters:
             - "**/internal/incident/**"
             - "**/internal/selfservice/**"
             - "**/internal/policy/**"
+            - "**/internal/serviceclass/**"
             - "**/pkg/gate/**"
             - "**/internal/quota/**"
             - "**/pkg/blob/*.go"
             - "**/pkg/logsink/*.go"
             - "**/internal/unitimport/*.go"
+            - "**/internal/uploadstage/**"
             - "**/internal/plansummary/**"
             - "**/internal/planread/**"
             - "**/pkg/installation/**"
@@ -869,13 +871,14 @@ linters:
       # The ban on the method of the request covers the adapters. A test serves
       # no route. These packages use the method and choose no action with it: route
       # says if it changes data, idempotent puts it in the reference of a record,
-      # refusal writes it to the audit log, and the two files of the runner API
-      # put it in the signed part of a request.
+      # refusal writes it to the audit log, the two files of the runner API put it
+      # in the signed part of a request, and the start-up reads of a job token
+      # refuse each method other than GET.
       - path-except: ^internal/api/
         linters:
           - forbidigo
         text: never choose the action by the method
-      - path: (_test\.go$|^internal/api/(route/route|idempotent/idempotent|refusal/refusal|runnerapi/enforce|runnerapi/session)\.go$)
+      - path: (_test\.go$|^internal/api/(route/route|idempotent/idempotent|refusal/refusal|runnerapi/enforce|runnerapi/session|pulumi/jobstartup)\.go$)
         linters:
           - forbidigo
         text: never choose the action by the method

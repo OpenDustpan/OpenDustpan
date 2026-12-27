@@ -58,10 +58,9 @@ steps get the address of the proxy in the variables `HTTP_PROXY`,
 `HTTPS_PROXY`, `http_proxy` and `https_proxy`. A step of one claim cannot use
 the proxy of another claim.
 
-This version does not set a route for the sandbox, and it does not drop other
-packets. A step that does not use the address of the proxy can still connect
-to the network directly. The proxy checks only the connections that go
-through it.
+No runner of this version makes a sandbox with no network. A step that does
+not use the address of the proxy can still connect to the network directly.
+The proxy checks only the connections that go through it.
 
 To see if a unit has proxy rules, read its joined set:
 
@@ -156,12 +155,25 @@ blocked by the job proxy: GET registry.example.com/admin: no-rule-matched
 The reason `no-rule-host` says that no proxy rule has this host. The reason
 `no-rule-matched` says that a rule has the host, but no rule allows this
 method and path. The line does not name a rule, because a job log can be
-read by people who cannot read the rules.
+read by people who cannot read the rules. The
+[records of the job proxy](job-proxy-records.md) do name it.
 
 The reason `session-refused` says that a connection did not send the session
 credential of its own claim. The reason `proxy-lost` says that the proxy
 stopped during the phase. The reason `start-failed` says that the proxy or the
 sandbox did not start.
+
+A job proxy holds at most 512 open connections of the steps. When a new
+connection comes at the limit, the job proxy closes the connection that has no
+request for the longest time. So a step with many open connections does not stop
+the calls to the server. A request that has its answer does not count, also when
+its body did not come. The job proxy closes no tunnel for this limit.
+
+Of these connections, at most 256 can be tunnels, TLS connections and plain
+requests to hosts at one time, and 64 more can go to the server. The next one
+gets the status 503. A connection with no byte in either direction for 150
+seconds ends. These limits are fixed, and they apply to each claim: the
+job proxies of one runner share its file descriptors.
 
 One job log holds at most 1000 blocked lines. After the 1000th line, the proxy
 writes this one line and no more blocked lines:
@@ -181,6 +193,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 If the host or the path is missing, add a rule with the steps in
 [Set the proxy rules of a job](job-proxy-rules.md). If the rule exists and the
 proxy still refuses the host, check the allowed ranges of the pool.
+
+To read all the requests of a phase, also the allowed ones, see
+[Read the requests of a job through the job proxy](job-proxy-records.md).
 
 A refusal does not stop the job. The proxy answers 403, and the tool decides if
 the phase goes on.
@@ -211,7 +226,10 @@ reason and no step output.
 1. Read the reason in the blocked line. The reason `rules-not-renderable`
    says that the server cannot make the proxy rules of the job. The reasons
    `claim-lost`, `bad-proof` and `wrong-session-kind` say that the server
-   refused the proxy session of the claim. The reason `start-failed` says that
+   refused the proxy session of the claim. The reason `isolation-refused` says
+   that the unit has proxy rules and the runner uses the isolation `process`,
+   which cannot keep them. Run the job on a pool with another isolation. The
+   reason `start-failed` says that
    the proxy or the sandbox did not start. The reason `unavailable` says that
    the open of the proxy session failed for another cause.
 2. Read the rules that the job got. This is the one command that helps. Use the

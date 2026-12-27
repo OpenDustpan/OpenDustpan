@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
@@ -29,22 +30,16 @@ func (f *failures) add(sub, class string) {
 func (d *Dispatcher) deliverRound(ctx context.Context) error {
 	scopes, err := d.cfg.Deliveries.DueScopes(ctx, d.cfg.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("list due scopes: %w", err)
+		return unlessStopped(ctx, fmt.Errorf("list due scopes: %w", err))
 	}
 
-	for _, scope := range scopes {
-		if err := d.deliverScope(ctx, scope); err != nil && !skipScope(err) {
-			return err
-		}
-	}
-
-	return nil
+	return eachScope(ctx, scopes, d.deliverScope)
 }
 
 func (d *Dispatcher) deliverScope(ctx context.Context, scope notify.Scope) error {
 	fence, err := d.cfg.Fencer.Fence(ctx, scope)
 	if err != nil {
-		return fmt.Errorf("fence %s: %w", scope, err)
+		return fmt.Errorf("read the fence: %w", err)
 	}
 
 	owner := ident.NewID("owner-")
@@ -153,29 +148,53 @@ func (r *run) attempt(ctx context.Context) string {
 		return ""
 	}
 
+	if class, stop := r.creatorLost(ctx, sub); stop {
+		return class
+	}
+
 	if err := notify.BeforeAttempt(ctx, r.dlv, sub, n, access{Reader: r.d.cfg.Reader}); err != nil {
-		return r.refused(ctx, sub, n, err)
+		return r.refused(ctx, err)
 	}
 
 	return r.send(ctx, n)
 }
 
-// refused handles a delivery that BeforeAttempt did not allow. A refusal of
-// access is a skip. When the subscription still sends but its creator lost
-// access, the subscription is also suspended.
-func (r *run) refused(ctx context.Context, sub notify.Subscription, n notify.Notification, err error) string {
-	if !errors.Is(err, notify.ErrNoAccess) {
-		return r.temporary(ctx, err)
+// creatorLost checks that the creator of sub can still manage the
+// notifications of the scope. When the creator cannot, it suspends sub and
+// skips the delivery. The bool is true when the attempt ends here, and the
+// string is then the result of the attempt. A delivery that sub no longer sends
+// gives no suspend: BeforeAttempt refuses it.
+//
+// Defense in depth: managedSubscriptions makes the same check before the server
+// makes a delivery. This check stays, because the creator can lose the access
+// while the delivery is pending.
+func (r *run) creatorLost(ctx context.Context, sub notify.Subscription) (string, bool) {
+	if !notify.SendsFor(sub, r.dlv) {
+		return "", false
 	}
 
-	if sub.ID != "" && notify.SendsFor(sub, r.dlv) {
-		ok, qerr := r.d.cfg.Reader.CanRead(ctx, r.dlv.Principal, n)
-		if qerr != nil {
-			return r.temporary(ctx, qerr)
-		}
-		if !ok {
-			r.d.suspendCreator(ctx, r.fence, r.scope, sub, r.now)
-		}
+	refusal, err := r.d.cfg.Reader.ScopeRefusal(ctx, sub.CreatedBy, r.scope)
+	if err != nil {
+		return r.temporary(ctx, err), true
+	}
+
+	if refusal == "" {
+		return "", false
+	}
+
+	r.d.suspendCreator(ctx, r.fence, sub, refusal, r.now)
+	r.skipped(ctx)
+
+	return "", true
+}
+
+// refused handles a delivery that BeforeAttempt did not allow. A refusal of
+// access skips this one delivery, and the subscription stays active: its
+// creator can still read other notifications. The delivery records the skip.
+// When the reader refused, it records the missing action in the audit log.
+func (r *run) refused(ctx context.Context, err error) string {
+	if !errors.Is(err, notify.ErrNoAccess) {
+		return r.temporary(ctx, err)
 	}
 
 	r.skipped(ctx)
@@ -219,6 +238,14 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 		// Defense in depth: the sender guards the dial too; this check stays
 		// so that a refused address never reaches the sender.
 		return r.abandoned(ctx, notify.ClassRefused)
+	}
+
+	// The reader needs both unit IDs. No sender, including a custom one,
+	// needs the private source ID.
+	// Defense in depth: the webhook and chat encoders remove it too. This
+	// filter does not rely on them, so that a custom sender never gets it.
+	if n.Type == post.DeliveryDelayed {
+		n.Attributes = post.Attributes(n.Type, n.Attributes)
 	}
 
 	return r.deliver(ctx, sender, notify.Message{

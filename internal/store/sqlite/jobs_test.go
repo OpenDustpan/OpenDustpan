@@ -1,9 +1,11 @@
 package sqlite_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // jobDomain makes the rows that the job stores need, on the real
@@ -223,7 +226,7 @@ func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit 
 			return fmt.Errorf("workspace name: %w", err)
 		}
 		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
-		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+		if err = workspacetest.ForceDelete(ctx, d.s, ref, fence, deletion); err != nil {
 			return fmt.Errorf("delete workspace: %w", err)
 		}
 
@@ -393,6 +396,13 @@ func (d *jobDomain) DamageJobBody(ctx context.Context, id job.ID) error {
 // check, as a restore or another version of the server leaves a row.
 func (d *jobDomain) SetJobUnitID(ctx context.Context, id job.ID, unitID string) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET unit_id = ? WHERE id = ?`, unitID, string(id))
+}
+
+// SetJobStates implements jobtest.Domain. It writes the state with no check.
+func (d *jobDomain) SetJobStates(ctx context.Context, ns namespace.Name, state job.State) error {
+	return d.s.ExecForTest(ctx,
+		`UPDATE jobs SET state = ? WHERE namespace_id = (SELECT id FROM namespaces WHERE name = ?)`,
+		string(state), ns.String())
 }
 
 // SetJobOperation implements jobtest.Domain. It writes the operation with no
@@ -611,10 +621,12 @@ BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`
 func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 	t.Parallel()
 
+	var logs bytes.Buffer
+
 	jobtest.RunUnitReadFailure(t, func(t *testing.T) jobtest.UnitReadFailure {
 		t.Helper()
 
-		s := open(t)
+		s, _ := openUnitStateStoreWithLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
 		j := s.Jobs()
 		setFreshSettingOff(t, j)
 
@@ -647,6 +659,23 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 			},
 		}
 	})
+
+	checkUnitReadLog(t, logs.String())
+}
+
+// checkUnitReadLog fails t unless logs holds the cause of the failed read of
+// the unit one time, at error level, with the text of the driver.
+func checkUnitReadLog(t *testing.T, logs string) {
+	t.Helper()
+
+	const line = `level=ERROR msg="read the namespace of the unit of a job"`
+	if n := strings.Count(logs, line); n != 1 {
+		t.Fatalf("log lines of the failed read = %d, want 1: %s", n, logs)
+	}
+
+	if !strings.Contains(logs, "no such column") {
+		t.Fatalf("log = %s, want the text of the driver", logs)
+	}
 }
 
 // TestUnitNamespaceReturnsTheReadError proves that UnitNamespace returns an

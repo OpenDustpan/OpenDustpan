@@ -236,11 +236,11 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 	)
 
 	j := job.Job{
-		ID:             jobID,
-		NamespaceID:    ns.ID,
-		Spec:           artifactJobSpec(unit.WithUnitID(ws.ID.String())),
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
+		ID:          jobID,
+		NamespaceID: ns.ID,
+		Spec:        artifactJobSpec(unit.WithUnitID(ws.ID.String())),
+		State:       job.StateQueued,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        0,
@@ -252,6 +252,8 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "",
 		RequestHash:    "",

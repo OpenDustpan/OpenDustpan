@@ -5,7 +5,9 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -96,7 +98,7 @@ func TestOutputReadPaths(t *testing.T) {
 		})
 	}
 
-	plugin := sharePlugin(t.Context(), fetcher.CacheDir)
+	plugins := sharePlugins(t.Context(), fetcher.CacheDir)
 
 	for _, label := range e2e.OpenTofu().Versions() {
 		t.Run("opentofu/"+label, func(t *testing.T) {
@@ -114,39 +116,54 @@ func TestOutputReadPaths(t *testing.T) {
 
 					env := e2e.NewEnvWithSignIn(t.Context(), t, cli, db)
 					tofuReadPath(t, env)
-					crossToolReadPath(t, env, pulumiCLI, plugin(t))
+					crossToolReadPath(t, env, pulumiCLI, plugins(t, pulumiCLI))
 				})
 			}
 		})
 	}
 }
 
-// sharePlugin fetches the provider once, only on the shard with a cross-tool
+// crossToolPlugins holds the verified archives of the plugins of the step
+// across tools. The path yaml is empty when the CLI ships the YAML plugin.
+type crossToolPlugins struct {
+	terraform string
+	yaml      string
+}
+
+// sharePlugins fetches the plugins once, only on the shard with a cross-tool
 // case. Each CLI runs in its own project, so --file needs an absolute path.
-func sharePlugin(parent context.Context, cache string) func(*testing.T) string {
-	fetch := sync.OnceValues(func() (string, error) {
+func sharePlugins(parent context.Context, cache string) func(*testing.T, e2e.Install) crossToolPlugins {
+	fetcher := sync.OnceValues(func() (*e2e.Fetcher, error) {
 		dir, err := filepath.Abs(filepath.Join(cache, "pulumi-plugins"))
 		if err != nil {
-			return "", fmt.Errorf("resolve plugin cache: %w", err)
+			return nil, fmt.Errorf("resolve plugin cache: %w", err)
 		}
+
+		return &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}, nil
+	})
+
+	return func(t *testing.T, cli e2e.Install) crossToolPlugins {
+		t.Helper()
 
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 
-		f := &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}
+		f, err := fetcher()
+		if err != nil {
+			t.Fatalf("prepare the plugins before cross-tool read: %v", err)
+		}
 
-		return f.TerraformPlugin(ctx)
-	})
-
-	return func(t *testing.T) string {
-		t.Helper()
-
-		archive, err := fetch()
+		terraform, err := f.TerraformPlugin(ctx)
 		if err != nil {
 			t.Fatalf("prepare Pulumi terraform plugin %s before cross-tool read: %v", e2e.TerraformPluginVersion, err)
 		}
 
-		return archive
+		yaml, err := f.YAMLPlugin(ctx, cli)
+		if err != nil {
+			t.Fatalf("prepare Pulumi YAML plugin %s before cross-tool read: %v", e2e.YAMLPluginVersion, err)
+		}
+
+		return crossToolPlugins{terraform: terraform, yaml: yaml}
 	}
 }
 
@@ -504,7 +521,7 @@ func tofuProducerRoute(e *e2e.Entry, producerID string) (string, error) {
 
 // crossToolProgram is a Pulumi program that reads the outputs of the producer
 // workspace with the remote state reference of the terraform package. The
-// token is a test token of this run, and the step that runs it is redacted.
+// token is a test token of this run, and the step that runs it masks the token.
 func crossToolProgram(host, token string) string {
 	return "name: " + e2e.Project + "\nruntime: yaml\n" +
 		"variables:\n" +
@@ -526,7 +543,7 @@ func crossToolProgram(host, token string) string {
 // crossToolReadPath reads the outputs of the producer workspace from a Pulumi
 // stack and checks that the terraform package used the routes of
 // terraform_remote_state. It runs after tofuReadPath on the same server.
-func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archive string) {
+func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, plugins crossToolPlugins) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -534,21 +551,57 @@ func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archiv
 	reader := shareStack("cross-tool-reader")
 
 	env.SetCLI(pulumiCLI)
-	result, err := env.Run(ctx, nil, "plugin", "install", "resource", "terraform",
-		e2e.TerraformPluginVersion, "--exact", "--file", archive)
-	if err != nil || result.ExitCode != 0 {
-		t.Fatalf("install Pulumi terraform plugin %s from verified archive: exit %d, error %v",
-			e2e.TerraformPluginVersion, result.ExitCode, err)
+	installPlugin(t, env, plugins.terraform, "resource", "terraform", e2e.TerraformPluginVersion)
+
+	if plugins.yaml != "" {
+		installPlugin(t, env, plugins.yaml, "language", "yaml", e2e.YAMLPluginVersion)
 	}
+
+	installYAMLRuntime(ctx, t, env, pulumiCLI)
 
 	env.WritePulumiProject(t, crossToolProgram(env.Host(), env.TokenA()))
 	env.Step(ctx, t, step("share init cross-tool reader", nil, "stack", "init", reader, "--no-select"))
 	up := step("share up cross-tool reader",
 		checkTofuReadPath(env, "share up cross-tool reader", producerID),
 		"up", "--yes", "--non-interactive", "--stack", reader)
-	env.Step(ctx, t, redacted(withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true")))
+	env.StepMasked(ctx, t, withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true"), env.TokenA())
 	env.Step(ctx, t, step("share output cross-tool reader", contains(shareVPC),
 		"stack", "output", "--json", "--stack", reader))
+}
+
+// installPlugin installs a plugin of the Pulumi CLI from a verified archive.
+// The words in plugin are its kind, its name and its version.
+func installPlugin(t *testing.T, env *e2e.Env, archive string, plugin ...string) {
+	t.Helper()
+
+	args := append([]string{"plugin", "install"}, plugin...)
+
+	result, err := env.Run(t.Context(), nil, append(args, "--exact", "--file", archive)...)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("install Pulumi plugin %v from verified archive: exit %d, error %v", plugin, result.ExitCode, err)
+	}
+}
+
+// installYAMLRuntime installs the YAML language plugin when the archive of the
+// CLI does not have it. Newer CLIs download it at the first use, and the step
+// across tools turns that download off.
+func installYAMLRuntime(ctx context.Context, t *testing.T, env *e2e.Env, cli e2e.Install) {
+	t.Helper()
+
+	_, err := os.Stat(filepath.Join(cli.Dir, "pulumi-language-yaml"))
+	if err == nil {
+		return
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("look for the YAML language plugin of pulumi %s: %v", cli.Version, err)
+	}
+
+	result, err := env.Run(ctx, nil, "plugin", "install", "language", "yaml")
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("install the YAML language plugin for pulumi %s: exit %d, error %v\n%s",
+			cli.Version, result.ExitCode, err, result.Stderr)
+	}
 }
 
 // redacted returns s with its output hidden from the log and the report.
@@ -696,23 +749,8 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 		t.Fatalf("private stack ID: %v", err)
 	}
 
-	var token, consumer string
-	var want neutralWant
-
-	if producer == "pulumi" {
-		want = seedSharedStack(t, env)
-		_, issued := jobTokenOfAJob(t, env)
-		token = issued.Token
-		consumer = "opentofu:" + e2e.Namespace + "/" + jobsUnit
-	} else {
-		want = seedSharedWorkspace(t, env)
-		token = stackConsumerToken(t, env)
-		consumer = "pulumi:" + e2e.Namespace + "/" + exportProject + "/" + exportOwn
-	}
-
-	if token == "" {
-		t.Fatal("the launcher got no job token")
-	}
+	seeded := seedSharedJob(t, env, producer)
+	want, consumer, token := seeded.want, seeded.consumer, seeded.token
 
 	unit := sharingAPI + e2e.Namespace + "/units/" + want.unitID
 	refusal, err := env.ServerAPIHeadersAs(ctx, token, unit+"/outputs")
@@ -720,6 +758,7 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 		t.Fatalf("job with no rule: status %d, want 403: %v", refusal.Status, err)
 	}
 	denied := refusal.Body
+	checkNoSecretName(t, "refusal", denied, refusal.Header)
 
 	var problem struct {
 		Code    string `json:"errorCode"`
@@ -736,13 +775,127 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 	got := shareAPI(ctx, t, env, shareCall{
 		"job with a rule", token, http.MethodGet, unit + "/outputs", "", http.StatusOK,
 	})
+	// The rule names no secret output, so the job does not get even the name.
+	want.secrets = nil
 	checkNeutralOutputs(t, got, want)
+	checkJobReadHidesSecret(t, env, token, unit+"/outputs")
 
 	prefix := sharingAPI + e2e.Namespace2 + "/units/"
 	checkHiddenProducer(ctx, t, env, token, []hiddenPair{
 		{prefix + hidden + "/outputs", prefix + "stk-nosuchstack0000/outputs"},
 	})
 	checkOutputDenialAudit(t, env, refusal.Header.Get("X-Request-ID"))
+}
+
+// sharedJob is a producer with outputs and a running job that reads them.
+type sharedJob struct {
+	want neutralWant
+	// consumer is the reference of the unit of the job.
+	consumer string
+	// token is the token of the job.
+	token string
+}
+
+// seedSharedJob makes a producer of the tool with outputs, and a running job of
+// the other tool.
+func seedSharedJob(t *testing.T, env *e2e.Env, producer string) sharedJob {
+	t.Helper()
+
+	var job sharedJob
+
+	if producer == "pulumi" {
+		job.want = seedSharedStack(t, env)
+		_, issued := jobTokenOfAJob(t, env)
+		job.token = issued.Token
+		job.consumer = "opentofu:" + e2e.Namespace + "/" + jobsUnit
+	} else {
+		job.want = seedSharedWorkspace(t, env)
+		job.token = stackConsumerToken(t, env)
+		job.consumer = "pulumi:" + e2e.Namespace + "/" + exportProject + "/" + exportOwn
+	}
+
+	if job.token == "" {
+		t.Fatal("the launcher got no job token")
+	}
+
+	return job
+}
+
+// checkJobReadHidesSecret reads path with the job token. The headers of the
+// answer and the audit entry of the read name no secret output, and the job
+// cannot read the audit log.
+func checkJobReadHidesSecret(t *testing.T, env *e2e.Env, token, path string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	answer, err := env.ServerAPIHeadersAs(ctx, token, path)
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("read the outputs as the job: status %d, %v", answer.Status, err)
+	}
+
+	checkNoSecretName(t, "answer", "", answer.Header)
+
+	checkJobReadEntry(t, env, answer.Header.Get("X-Request-ID"))
+
+	audit, err := env.ServerAPIHeadersAs(ctx, token, "/api/audit/entries?organization="+e2e.Namespace)
+	if err != nil || audit.Status != http.StatusForbidden {
+		t.Errorf("audit log as the job: status %d, %v, want 403", audit.Status, err)
+	}
+}
+
+// checkJobReadEntry proves that the audit entry of the read with this request ID
+// names the plain output and its rule, and has no trace of the secret output.
+func checkJobReadEntry(t *testing.T, env *e2e.Env, requestID string) {
+	t.Helper()
+
+	ctx := t.Context()
+	entries := readAuditEntries(ctx, t, env, e2e.Namespace)
+
+	i := slices.IndexFunc(entries, func(e auditListItem) bool {
+		return e.RequestID != "" && e.RequestID == requestID
+	})
+	if i < 0 {
+		t.Fatal("the read of the job has no audit entry")
+	}
+
+	// The raw entry also has the fields that auditListItem leaves out.
+	status, entry, err := env.APIStatus(ctx, http.MethodGet, "/api/audit/entries/"+
+		strconv.FormatInt(entries[i].Sequence, 10)+"?organization="+e2e.Namespace, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("read the audit entry: status %d, %v", status, err)
+	}
+
+	checkNoSecretName(t, "audit entry", entry, nil)
+
+	keys := make([]string, 0, len(entries[i].Changes))
+	for _, c := range entries[i].Changes {
+		keys = append(keys, c.Key)
+	}
+
+	if entries[i].Outcome != "success" || !strings.Contains(entry, "greeting") || entries[i].ValueCount != nil ||
+		!slices.Equal(keys, []string{"outputs", "rules"}) {
+		t.Errorf("audit entry = %s, want a success with the plain output and its rule only", entry)
+	}
+}
+
+// checkNoSecretName proves that body and headers have no trace of the output
+// with the name "secret", in any case, and that no header is there that could
+// hold a count of the outputs.
+func checkNoSecretName(t *testing.T, what, body string, headers http.Header) {
+	t.Helper()
+
+	if text := strings.ToLower(body + fmt.Sprint(headers)); strings.Contains(text, "secret") {
+		t.Errorf("the %s names the secret output: %s", what, text)
+	}
+
+	known := []string{"Cache-Control", "Content-Length", "Content-Type", "Date", "Vary", "X-Request-Id"}
+
+	for name := range headers {
+		if !slices.Contains(known, name) {
+			t.Errorf("the %s has the header %s, which this test does not know", what, name)
+		}
+	}
 }
 
 // checkOutputDenialAudit reads the audit API through a console session.
@@ -797,20 +950,30 @@ func checkOutputDenialAudit(t *testing.T, env *e2e.Env, requestID string) {
 func seedSharedStack(t *testing.T, env *e2e.Env) neutralWant {
 	t.Helper()
 
-	ctx := t.Context()
 	id := makeSharingStack(t, env, shareProducer)
-	held := env.StartHeldUpdate(ctx, t, e2e.Namespace, e2e.Project, shareProducer)
-
-	const deployment = `{"version":3,"deployment":{"manifest":{},"resources":[` +
-		`{"urn":"urn:pulumi:producer::e2e-project::pulumi:pulumi:Stack::e2e-project-producer",` +
-		`"type":"pulumi:pulumi:Stack","outputs":{"greeting":"hello","secret":{` +
-		`"4dabf18193072939515e22adb298388d":"1b47061264138c4ac30d75fd1eb44270","ciphertext":"c2VjcmV0"}}}]}}`
-	env.SaveHeldPaddedCheckpoint(ctx, t, held, deployment, nil)
-	env.EndHeldUpdate(ctx, t, held, "succeeded")
+	saveStackOutputs(t, env, `"greeting":"hello","secret":`+maskedOutput)
 
 	return neutralWant{
 		tool: "pulumi", unitID: id, plain: map[string]string{"greeting": `"hello"`}, secrets: []string{"secret"},
 	}
+}
+
+// maskedOutput is a secret output as the checkpoint of the Pulumi CLI holds it.
+const maskedOutput = `{"4dabf18193072939515e22adb298388d":"1b47061264138c4ac30d75fd1eb44270","ciphertext":"c2VjcmV0"}`
+
+// saveStackOutputs gives the producer stack a new checkpoint with outputs, the
+// members of the JSON object of the outputs.
+func saveStackOutputs(t *testing.T, env *e2e.Env, outputs string) {
+	t.Helper()
+
+	ctx := t.Context()
+	held := env.StartHeldUpdate(ctx, t, e2e.Namespace, e2e.Project, shareProducer)
+
+	deployment := `{"version":3,"deployment":{"manifest":{},"resources":[` +
+		`{"urn":"urn:pulumi:producer::e2e-project::pulumi:pulumi:Stack::e2e-project-producer",` +
+		`"type":"pulumi:pulumi:Stack","outputs":{` + outputs + `}}]}}`
+	env.SaveHeldPaddedCheckpoint(ctx, t, held, deployment, nil)
+	env.EndHeldUpdate(ctx, t, held, "succeeded")
 }
 
 func seedSharedWorkspace(t *testing.T, env *e2e.Env) neutralWant {
@@ -885,6 +1048,12 @@ func checkRuleRoutes(t *testing.T, env *e2e.Env) {
 		if id := listedNamespaceRule(t, env, path); id != saved.ID {
 			t.Fatalf("%s lists %q, want %q", path, id, saved.ID)
 		}
+
+		one := path + "/" + saved.ID
+		shareAPI(ctx, t, env, shareCall{"read a rule", "", http.MethodGet, one, "", http.StatusOK})
+		changeRule(t, env, ruleChange{
+			path: one, version: `"1"`, body: `{"outputs":["zone"]}`, want: http.StatusOK, key: "",
+		})
 
 		shareAPI(ctx, t, env, shareCall{
 			"remove a rule", "", http.MethodDelete, path + "/" + saved.ID, "", http.StatusNoContent,
@@ -1935,6 +2104,8 @@ type neutralOutputs struct {
 	UnitID  string          `json:"unitId"`  //nolint:tagliatelle // The tool-neutral API names this field in lower camel case.
 	StateID string          `json:"stateId"` //nolint:tagliatelle // The tool-neutral API names this field in lower camel case.
 	Outputs []neutralOutput `json:"outputs"`
+	// UpdateRunning is not checked here.
+	UpdateRunning bool `json:"updateRunning"`
 }
 
 // neutralOutput is one output of neutralOutputs.
@@ -1960,8 +2131,12 @@ type neutralWant struct {
 func checkNeutralOutputs(t *testing.T, body string, want neutralWant) {
 	t.Helper()
 
+	// An unknown field can hold a count of the outputs that the reader does not get.
+	strict := json.NewDecoder(strings.NewReader(body))
+	strict.DisallowUnknownFields()
+
 	var doc neutralOutputs
-	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+	if err := strict.Decode(&doc); err != nil {
 		t.Fatalf("decode the outputs answer: %v: %s", err, body)
 	}
 
@@ -1984,6 +2159,12 @@ func checkNeutralOutputs(t *testing.T, body string, want neutralWant) {
 
 	if strings.Contains(body, shareSecret) {
 		t.Fatalf("the outputs answer holds a secret value: %s", body)
+	}
+
+	// Without the mark of the plain outputs, the text has no trace of the output
+	// with the name "secret".
+	if len(want.secrets) == 0 && strings.Contains(strings.ReplaceAll(body, `"secret":false`, ""), "secret") {
+		t.Fatalf("the outputs answer names the secret output: %s", body)
 	}
 
 	// The checkpoint of the Pulumi CLI holds a secret as a ciphertext, and
