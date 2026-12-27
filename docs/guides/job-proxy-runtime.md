@@ -155,16 +155,24 @@ blocked by the job proxy: GET registry.example.com/admin: no-rule-matched
 The reason `no-rule-host` says that no proxy rule has this host. The reason
 `no-rule-matched` says that a rule has the host, but no rule allows this
 method and path. The line does not name a rule, because a job log can be
-read by people who cannot read the rules.
+read by people who cannot read the rules. The
+[records of the job proxy](job-proxy-records.md) do name it.
 
 The reason `session-refused` says that a connection did not send the session
 credential of its own claim. The reason `proxy-lost` says that the proxy
 stopped during the phase. The reason `start-failed` says that the proxy or the
 sandbox did not start.
 
-A job proxy holds at most 512 open connections of the steps. The next
-connection waits until one ends. A connection with no byte in either direction
-for 150 seconds ends. These limits are fixed, and they apply to each claim: the
+A job proxy holds at most 512 open connections of the steps. When a new
+connection comes at the limit, the job proxy closes the connection that has no
+request for the longest time. So a step with many open connections does not stop
+the calls to the server. A request that has its answer does not count, also when
+its body did not come. The job proxy closes no tunnel for this limit.
+
+Of these connections, at most 256 can be tunnels, TLS connections and plain
+requests to hosts at one time, and 64 more can go to the server. The next one
+gets the status 503. A connection with no byte in either direction for 150
+seconds ends. These limits are fixed, and they apply to each claim: the
 job proxies of one runner share its file descriptors.
 
 One job log holds at most 1000 blocked lines. After the 1000th line, the proxy
@@ -185,6 +193,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 If the host or the path is missing, add a rule with the steps in
 [Set the proxy rules of a job](job-proxy-rules.md). If the rule exists and the
 proxy still refuses the host, check the allowed ranges of the pool.
+
+To read all the requests of a phase, also the allowed ones, see
+[Read the requests of a job through the job proxy](job-proxy-records.md).
 
 A refusal does not stop the job. The proxy answers 403, and the tool decides if
 the phase goes on.

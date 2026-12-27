@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -66,7 +67,7 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 		})
 	}()
 
-	waitForLockWaiter(t, tx, done)
+	postgres.WaitUntilBlocked(t, tx, done)
 
 	select {
 	case <-entered:
@@ -85,44 +86,10 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 	}
 }
 
-// waitForLockWaiter asks the database, through tx, until a backend waits for
-// a row lock in the statement that locks a workspace for its claims. Each
-// round trip is the pause between two asks, so the test reads no clock; the
-// test timeout ends a wait that never comes.
-func waitForLockWaiter(t *testing.T, tx pgx.Tx, done <-chan error) {
-	t.Helper()
-
-	const ask = `SELECT count(*) FROM pg_stat_activity
-WHERE wait_event_type = 'Lock' AND query LIKE '%FROM workspaces WHERE id%FOR UPDATE%'`
-
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("WithClaims returned %v while another transaction held the workspace row lock", err)
-		default:
-		}
-
-		// The activity view is cached for the life of a transaction: drop the
-		// cache, or the first answer stays.
-		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatalf("clear the activity snapshot: %v", err)
-		}
-
-		var waiting int
-
-		if err := tx.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
-			t.Fatalf("ask for the lock waiters: %v", err)
-		}
-
-		if waiting > 0 {
-			return
-		}
-	}
-}
-
-// holdWorkspaceRowLock opens a second connection to the schema, takes the row
-// lock of the workspace ws in a transaction and returns the transaction. The
-// caller ends it.
+// holdWorkspaceRowLock opens a second connection to the schema, takes a row lock
+// of the workspace ws in a transaction and returns the transaction. The caller
+// ends it. The lock is FOR KEY SHARE, and only FOR UPDATE waits for it. So a
+// session that waits for it takes the lock that orders two claims.
 func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.Tx {
 	t.Helper()
 
@@ -142,7 +109,7 @@ func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.T
 		t.Fatalf("begin: %v", err)
 	}
 
-	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, ws.String()); err != nil {
+	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE`, ws.String()); err != nil {
 		t.Fatalf("lock the workspace row: %v", err)
 	}
 

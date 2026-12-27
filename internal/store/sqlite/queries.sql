@@ -1589,6 +1589,15 @@ SELECT
 FROM installation AS i
 WHERE i.id = 1;
 
+-- name: AuditChainWaits :one
+-- Whether a change of the audit chain waits.
+SELECT pending FROM audit_chain_state WHERE id = 1;
+
+-- name: ClearAuditChainMaintenanceNote :exec
+-- Clears the note that the chain entered maintenance mode, at the start and at
+-- the end of a stay in maintenance mode.
+UPDATE audit_chain_state SET entered_maintenance = 0 WHERE id = 1 AND entered_maintenance = 1;
+
 -- name: GetInstallationState :one
 -- The installation state: normal or maintenance. The migration seeds the
 -- one row; a missing row is a fault.
@@ -2562,17 +2571,61 @@ SELECT COUNT(*) FROM grants
 WHERE role = ? AND object_kind IN ('namespace', 'collection', 'unit') AND revoked_at_ms IS NULL;
 
 -- name: CountSiteAdministrators :one
--- The principals that can act now with the role ?: a current grant of the
--- role on the installation to the principal, or to a group with an active
--- membership of the principal. A principal that was ended, was disabled or
--- belongs to a namespace does not count. Only a person counts: a service
--- principal can hold the role, but every route that makes a site administrator
--- needs a fresh console session, which only a person has.
-SELECT COUNT(*) FROM principals p
+-- holders counts the principals that can act now with the role @role: a
+-- current grant of the role on the installation to the principal, or to a
+-- group with an active membership of the principal. A principal that was
+-- ended, was disabled or belongs to a namespace does not count. Only a person
+-- counts: a service principal can hold the role, but every route that makes a
+-- site administrator needs a fresh console session, which only a person has.
+--
+-- lasting counts the holders that can sign in and whose role has no end:
+--   - no temporary administrator, and a grant with no end and no condition;
+--   - a break-glass account needs a passkey that is not suspended;
+--   - another local user needs such a passkey, or a password while the
+--     password sign-in is on and no identity provider exists: beside a
+--     provider, the server refuses each password sign-in. The demo user never
+--     counts;
+--   - each other person needs an identity provider with the ID in front of the
+--     colon of the subject: an enabled stored one, or one of the configuration.
+-- @configured_providers holds the IDs of the providers of the configuration,
+-- each between two line feeds. @static_password is the static value of the
+-- password sign-in, or empty: it wins over the stored value.
+SELECT
+  COUNT(*) AS holders,
+  CAST(COALESCE(SUM(
+    NOT EXISTS (SELECT 1 FROM temp_admins ta WHERE ta.principal_id = p.id)
+    AND EXISTS (
+      SELECT 1 FROM grants g
+      WHERE g.role = CAST(@role AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NULL AND g.condition IS NULL
+        AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+          OR (g.subject_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members m
+            JOIN principal_groups pg ON pg.id = m.group_id
+            WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+              AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+    )
+    AND (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+        AND CAST(@configured_providers AS TEXT) = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
+        AND CASE WHEN CAST(@static_password AS TEXT) <> '' THEN CAST(@static_password AS TEXT) <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(@server_scope AS TEXT) AND st.key = CAST(@password_setting AS TEXT) AND st.value = 'false') END)
+      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND instr(p.subject, ':') > 1
+        AND (instr(CAST(@configured_providers AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    )
+  ), 0) AS INTEGER) AS lasting
+FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.role = ? AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    WHERE g.role = CAST(@role AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
       AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
           SELECT 1 FROM group_members m
@@ -3474,8 +3527,9 @@ WHERE p.subject = ? AND p.deleted_at_ms IS NULL;
 -- name: ListLastSiteAdministratorExpiries :many
 -- The records of temporary administrators that end after now and at or before
 -- until, whose person is a site administrator now, and after whose expiry no
--- other person is one. CountSiteAdministrators has the same rule for who is a
--- site administrator. A person does not count after the expiry of the record
+-- other person is one. The holders of CountSiteAdministrators have the same
+-- rule for who is a site administrator. It does not ask whether the person can
+-- sign in. A person does not count after the expiry of the record
 -- when the own temporary record of the person ended or ends by then, or when
 -- the grant of the person ends by then.
 WITH admins AS (
@@ -5077,6 +5131,21 @@ INSERT INTO profiles (
 INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
 VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
 
+-- name: ListUnitOwners :many
+-- The namespace and the tool of the stacks and workspaces with the IDs ids,
+-- the deleted ones too, because a restore brings a deleted one back with its ID.
+SELECT id, namespace, 'pulumi' AS tool FROM stacks WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')))
+UNION ALL
+SELECT id, namespace, 'opentofu' AS tool FROM workspaces WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
+
+-- name: InsertProfileRevisionUnit :exec
+-- One source of a block of a revision. unit_name is the name at the save.
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(block), sqlc.arg(unit_key),
+    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(unit_name)
+);
+
 -- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -5155,6 +5224,11 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 DELETE FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id);
 
+-- name: DeleteProfileRevisionUnits :exec
+-- The final delete of the sources of each revision of a profile.
+DELETE FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
 -- name: DeleteProfileRevisions :exec
 -- The final delete of the revisions of a profile.
 DELETE FROM profile_revisions
@@ -5166,6 +5240,15 @@ SELECT target_id
 FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number)
 ORDER BY target_id;
+
+-- name: ListProfileRevisionUnits :many
+-- The sources of the revisions from first to last, in the order of the
+-- revision, then in the byte order of the block and the key.
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+  AND number >= sqlc.arg(first) AND number <= sqlc.arg(last)
+ORDER BY number, block, unit_key;
 
 -- name: ListProfileReferrers :many
 -- The live profiles whose newest revision reads target_id, ordered by name.
@@ -5780,6 +5863,30 @@ VALUES (
 ON CONFLICT (unit_id) DO UPDATE SET version_id = excluded.version_id,
     final_version_id = excluded.final_version_id, final_commit = excluded.final_commit,
     final_job = excluded.final_job, final_at_ms = excluded.final_at_ms;
+
+-- name: SupersedeFollowsDeliveries :execrows
+-- Run right after the write of the final version to unit_state, in the same
+-- fenced transaction, and before the statements that close waiting jobs. So the
+-- delivery rows are locked before the job rows. ended_at_ms is the final_at_ms
+-- that unit_state holds now. Zero rows can also mean that the publication does
+-- not match.
+-- Defense in depth: match that publication, not just the caller's source ID.
+-- Version IDs establish identity, even when the clock moved backwards.
+-- Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
+UPDATE follows_deliveries
+SET outcome = 'superseded', newer_version_id = sqlc.arg(newer_version_id),
+    ended_at_ms = sqlc.arg(ended_at_ms), next_attempt_ms = 0, claim_id = '',
+    reason = '', limit_name = '', limit_value = 0, started_by = ''
+WHERE namespace_id = (
+    SELECT n.id FROM namespaces AS n
+    JOIN unit_state AS u ON u.namespace_id = n.id
+    WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version)
+      AND u.unit_id = sqlc.arg(source_unit_id) AND u.unit_id <> ''
+      AND u.final_version_id = sqlc.arg(newer_version_id) AND u.final_version_id <> ''
+      AND u.version_id = u.final_version_id AND u.final_at_ms = sqlc.arg(ended_at_ms)
+)
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND outcome = 'pending' AND version_id <> sqlc.arg(newer_version_id);
 
 -- name: GetPersonPreferences :one
 -- One row for a live person, with the stored preferences when the person has
@@ -7040,7 +7147,7 @@ ORDER BY c.seq;
 
 -- name: ListJobPlanIDs :many
 -- The ID of each plan row of one job: a stored plan, a plan that a replan
--- cleared and a reserved plan. The sweep of the artifact blobs keeps every
+-- or a later claim cleared and a reserved plan. The sweep of the artifact blobs keeps every
 -- part of each of these plans.
 SELECT p.id
 FROM job_plans AS p
@@ -7088,7 +7195,8 @@ SELECT t.digest, n.name AS namespace, COALESCE(st.namespace, ws.namespace) AS un
        t.claim_operation, t.claim_token, t.expires_at_ms, t.created_at_ms,
        o.state AS operation_state, o.claim_token AS operation_claim_token,
        o.claim_expires_at_ms AS operation_claim_expires_at_ms,
-       j.id AS job_record_id, j.state AS job_state, j.current_operation AS job_operation,
+       j.id AS job_record_id, j.state AS job_state, j.state_changed_at_ms AS job_state_changed_at_ms,
+       j.current_operation AS job_operation,
        j.unit_id AS job_unit_id, jn.name AS job_namespace, js.id AS job_starter_id,
        s.id AS starter_record_id, s.subject AS starter_subject, s.display_name AS starter_display_name,
        s.kind AS starter_kind, s.disabled_at_ms AS starter_disabled_at_ms
@@ -7251,6 +7359,23 @@ UPDATE unit_defaults
 SET pool = sqlc.arg(pool), version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE version = CAST(sqlc.arg(expected) AS INTEGER)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = sqlc.arg(namespace) AND n.id = sqlc.arg(namespace_id)
+  AND w.id = sqlc.arg(workspace_id) AND w.deleted_at_ms IS NULL;
+
+-- name: GetUploadAttempt :one
+SELECT * FROM plan_upload_attempts
+WHERE attempt_id = sqlc.arg(attempt_id) AND namespace_id = sqlc.arg(namespace_id)
+  AND workspace_id = sqlc.arg(workspace_id);
+
+-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES (sqlc.arg(attempt_id), sqlc.arg(namespace_id), sqlc.arg(workspace_id),
+        sqlc.arg(display_key), sqlc.arg(apply_key), sqlc.arg(created_at_ms))
+ON CONFLICT DO NOTHING;
 
 -- name: CreatePlacementRule :exec
 -- The caller checks the fence in the same transaction and renumbers the list
