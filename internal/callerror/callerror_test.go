@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
@@ -330,6 +331,58 @@ func TestAReusedConnectionNamesTheServer(t *testing.T) {
 
 	if err = <-served; err != nil {
 		t.Error(err)
+	}
+}
+
+// dialed is a transport whose dial fails in the TLS handshake with handshake, and
+// whose call ends with err.
+type dialed struct{ handshake, err error }
+
+func (d dialed) RoundTrip(req *http.Request) (*http.Response, error) {
+	var state tls.ConnectionState
+
+	httptrace.ContextClientTrace(req.Context()).TLSHandshakeDone(state, d.handshake)
+
+	return nil, d.err
+}
+
+// TestHandshakeIsTheFailureOfTheCall checks that Handshake gives the error of a
+// handshake only when it ended the call. A dial that the call did not use can fail
+// too, for example after the call took the connection of another one.
+func TestHandshakeIsTheFailureOfTheCall(t *testing.T) {
+	t.Parallel()
+
+	failed := valueError{"tls: protocol version not supported"}
+
+	for name, tc := range map[string]struct {
+		transport dialed
+		want      error
+	}{
+		"the handshake ended the call": {dialed{failed, fmt.Errorf("dial: %w", failed)}, failed},
+		"a dial that the call left":    {dialed{failed, io.ErrUnexpectedEOF}, nil},
+		"a correct handshake":          {dialed{nil, io.ErrUnexpectedEOF}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			resp, err := callerror.NewClient(tc.transport, time.Minute).
+				Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
+			if err == nil {
+				t.Fatal(resp.Body.Close())
+			}
+
+			if got := callerror.Handshake(err); !errors.Is(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Errorf("Handshake = %v, want %v", got, tc.want)
+			}
+
+			if !errors.Is(err, tc.transport.err) || strings.Contains(err.Error(), failed.Error()) {
+				t.Errorf("Do = %v, want its cause and no text of the handshake", err)
+			}
+		})
+	}
+
+	if got := callerror.Handshake(nil); got != nil {
+		t.Errorf("Handshake(nil) = %v, want nil", got)
 	}
 }
 

@@ -454,6 +454,12 @@ func profileWrites(t *testing.T, env *e2e.Env, one string, tag *profileTag) {
 	profileStep(t, env, profileRequest("the read shows the access and the ID of an entry",
 		http.MethodGet, one+"/revisions/latest", http.StatusOK).
 		checking(profileMasked(`"access":"read"`, `"id":"ent-`)))
+	profileStep(t, env, profileRequest("an open of all paths names the never-store path",
+		http.MethodPost, one+"/open", http.StatusUnprocessableEntity).withBody(`{"consumer":"api"}`).
+		checking(profileMasked(`profile.never-store`, `db.password`)))
+	profileStep(t, env, profileRequest("an open that lists the other paths",
+		http.MethodPost, one+"/open", http.StatusCreated).withBody(`{"consumer":"api","paths":["region"]}`).
+		checking(profileMasked(`"expiresAt"`)))
 	profileStep(t, env, profileRequest("save an ID that the caller made",
 		http.MethodPost, one+"/revisions", http.StatusBadRequest).
 		withBody(`{"document":"schemaVersion: 1\nvalues:\n  a: { $value: 1, $id: ent-aaaaaaaaaaaaaaaaaaaaaaaaaa }\n"}`).

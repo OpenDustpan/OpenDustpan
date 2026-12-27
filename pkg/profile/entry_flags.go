@@ -27,10 +27,20 @@ const (
 // entry and each login block, and wraps identity.ErrDenied too.
 var ErrFlagChange = errors.New("this change sets or clears a flag, or changes what a flag allows")
 
-func flagError(changes []string) error {
-	return fmt.Errorf("%w (%s) and needs profile:manage: %w", ErrFlagChange, strings.Join(changes, ", "),
-		identity.ErrDenied)
+// FlagError refuses a change of flags for a caller with no profile:manage. It
+// wraps ErrFlagChange and identity.ErrDenied. Changes names each entry and each
+// login block, and never a value.
+type FlagError struct {
+	Changes []string
 }
+
+// Error implements error.
+func (e *FlagError) Error() string {
+	return ErrFlagChange.Error() + " (" + strings.Join(e.Changes, ", ") + ") and needs profile:manage"
+}
+
+// Unwrap returns ErrFlagChange and identity.ErrDenied.
+func (e *FlagError) Unwrap() []error { return []error{ErrFlagChange, identity.ErrDenied} }
 
 // setTrue reads a flag that is true or absent.
 func setTrue(dst *bool, key string, val *yaml.Node) error {
