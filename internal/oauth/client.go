@@ -125,8 +125,8 @@ type Client struct {
 // New reads the discovery document of the provider and returns a client.
 // It answers ErrConfig for a configuration with a missing or wrong field,
 // and ErrProvider when the discovery document cannot be read, names an
-// endpoint that does not use HTTPS, or names no signature algorithm that
-// the client accepts.
+// endpoint that does not use HTTPS, or names no signature algorithm or no
+// client authentication method that the client supports.
 func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -153,6 +153,13 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 
+	endpoint := provider.Endpoint()
+
+	endpoint.AuthStyle, err = tokenAuthStyle(provider)
+	if err != nil {
+		return nil, err
+	}
+
 	scopes := []string{scopeOpenID}
 	for _, s := range cfg.Scopes {
 		if !slices.Contains(scopes, s) {
@@ -168,7 +175,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		oauth2: oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
-			Endpoint:     provider.Endpoint(),
+			Endpoint:     endpoint,
 			RedirectURL:  cfg.RedirectURL,
 			Scopes:       scopes,
 		},
@@ -452,14 +459,12 @@ type Identity struct {
 // token against the pending request p. Before it calls Finish, the caller
 // checks the state of the callback with CheckState and deletes the stored
 // p, so that a pending request works once. Finish answers
-// ErrProvider when the token endpoint refuses the code, and ErrIDToken
-// when the ID token is missing or fails a check.
+// ErrProvider when the token endpoint refuses the code or does not answer in
+// time, and ErrIDToken when the ID token is missing or fails a check.
 func (c *Client) Finish(ctx context.Context, code string, p Pending) (Identity, error) {
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
-
-	token, err := c.oauth2.Exchange(ctx, code, oauth2.VerifierOption(p.Verifier))
+	token, err := exchangeCode(ctx, c.http, &c.oauth2, code, p.Verifier)
 	if err != nil {
-		return Identity{}, exchangeError(err)
+		return Identity{}, err
 	}
 
 	raw, ok := token.Extra("id_token").(string)
