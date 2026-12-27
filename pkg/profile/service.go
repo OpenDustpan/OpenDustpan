@@ -71,6 +71,8 @@ type Service struct {
 	now        func() time.Time
 	retention  time.Duration
 	logger     *slog.Logger
+	// units is nil when the server cannot find a stack or a workspace.
+	units unitResolver
 	// freshGuard says if a reveal needs a fresh authentication. Its check
 	// returns ErrFreshRequired, so a refusal of the guard means that the
 	// reveal needs the check of the caller.
@@ -80,6 +82,7 @@ type Service struct {
 // options holds the values that the options of NewService set.
 type options struct {
 	freshPolicy freshstep.Policy
+	units       unitResolver
 }
 
 // Option changes a Service that NewService makes.
@@ -97,17 +100,22 @@ func refuseFresh(context.Context, string) error {
 	return ErrFreshRequired
 }
 
-// newFreshGuard runs opts and returns the fresh step guard of their policy.
-// A nil policy requires a step (fail closed).
-func newFreshGuard(opts []Option) (freshstep.Guard, error) {
-	o := options{freshPolicy: nil}
+// optionsOf runs opts and returns the values that they set.
+func optionsOf(opts []Option) options {
+	o := options{freshPolicy: nil, units: nil}
+
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&o)
 		}
 	}
 
-	policy := o.freshPolicy
+	return o
+}
+
+// newFreshGuard returns the fresh step guard of policy. A nil policy requires
+// a step (fail closed).
+func newFreshGuard(policy freshstep.Policy) (freshstep.Guard, error) {
 	if policy == nil {
 		policy = freshstep.PolicyFunc(nil)
 	}
@@ -183,6 +191,7 @@ type View struct {
 	Profile  Profile
 	Revision Revision
 	Entries  []Entry
+	Blocks   []Entry
 	Secrets  map[string]string
 }
 
@@ -212,7 +221,9 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
-	guard, err := newFreshGuard(opts)
+	o := optionsOf(opts)
+
+	guard, err := newFreshGuard(o.freshPolicy)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +240,7 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		now:        now,
 		retention:  retention,
 		logger:     logger,
+		units:      o.units,
 		freshGuard: guard,
 	}
 
@@ -263,7 +275,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	doc, err := parseForSave(ns, in.Document)
+	doc, named, err := parseForSave(ns, in.Document)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -275,12 +287,12 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, err
 	}
 
-	fence, err := s.fence(ctx, ns)
+	units, err := s.resolveUnits(ctx, a, unitsJob{ns: ns, id: id, name: in.Name}, named)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
-	stored, err := s.seal(ctx, a, sealJob{ns: ns, id: id, before: nil, doc: doc})
+	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -290,14 +302,20 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		ID: id, Namespace: ns, Name: in.Name, Latest: 1, CreatedAt: at, CreatedBy: a.Principal.Subject, UpdatedAt: at,
 		DeletionProtection: false,
 	}
+
+	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: nil, doc: doc, rollback: false})
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
 	r := newRevision(id, 1, stored, at)
-	r.Author, r.Reason, r.Reads = a.Principal.Subject, in.Reason, reads
+	r.Author, r.Reason, r.Reads, r.Units = a.Principal.Subject, in.Reason, reads, units
 	e := s.entry(a, record{
 		ns: ns, action: identity.ActionProfileWrite, id: id, name: in.Name, rev: 1, kind: audit.KindChange,
 		reason: in.Reason,
 	})
 
-	created, err := s.store.Create(ctx, p, r, fence, []audit.Entry{e})
+	created, err := s.store.Create(ctx, p, r, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...))
 	if err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, err)
 	}
@@ -376,7 +394,7 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 		return View{}, fmt.Errorf("stored revision %d of %s: %w", r.Number, p.Name, err)
 	}
 
-	v := View{Profile: p, Revision: r, Entries: doc.Entries(), Secrets: nil}
+	v := View{Profile: p, Revision: r, Entries: doc.Entries(), Blocks: doc.LoginBlocks(), Secrets: nil}
 
 	if !o.Reveal {
 		return v, nil
@@ -395,18 +413,37 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 }
 
 // parseForSave parses the text of a create or a save of a profile of ns, and
-// checks the rules that need the namespace.
-func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
+// checks the rules that hold for a new text only. A stored text can break them, and
+// a read or an open of it must still work. It returns the sources that the text
+// names, with no stable ID.
+func parseForSave(ns namespace.Name, text []byte) (*Document, []UnitRead, error) {
 	doc, err := ParseDocument(text)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	named, err := doc.checkNewText(ns)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return doc, named, nil
+}
+
+// checkNewText checks the rules for each text that becomes a new revision of a
+// profile of ns: a create, a save and a rollback. It returns the sources that
+// the text names, with no stable ID.
+func (d *Document) checkNewText(ns namespace.Name) ([]UnitRead, error) {
+	named, err := d.unitSources(ns)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := doc.checkUnitOutputs(ns); err != nil {
+	if err := d.refuseBlockNeverStore(); err != nil {
 		return nil, err
 	}
 
-	return doc, nil
+	return named, nil
 }
 
 // Save adds a revision on top of the revision that the caller read.
@@ -416,7 +453,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	doc, err := parseForSave(p.Namespace, in.Document)
+	doc, named, err := parseForSave(p.Namespace, in.Document)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -430,7 +467,19 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	return s.commit(ctx, a, p, pending{prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, changes: nil})
+	units, err := s.resolveUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name}, named)
+	if err != nil {
+		return Profile{}, Revision{}, err
+	}
+
+	return s.commit(
+		ctx,
+		a,
+		p,
+		pending{
+			prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, units: units, changes: nil, rollback: false,
+		},
+	)
 }
 
 // record is what the audit entry of one write names.
@@ -451,25 +500,32 @@ type pending struct {
 	reason string
 	// reads are the reads of doc, which resolveReads checked.
 	reads []ID
+	// units are the sources of the blocks of doc.
+	units []UnitRead
 	// changes are more changes for the audit entry of the save, for
 	// example the revision of a rollback.
 	changes []audit.Change
+	// rollback reports that doc is an earlier revision of the profile, so its
+	// IDs are IDs of the profile.
+	rollback bool
 }
 
-// base is the newest revision that a save builds on: its document and its
-// reads.
+// base is a stored revision that a write builds on or goes back to: its
+// document, its reads and its sources.
 type base struct {
 	doc   *Document
 	reads []ID
+	units []UnitRead
 }
 
 // sealJob is one document that the service seals for a profile. before is
 // the revision that the document replaces, or nil.
 type sealJob struct {
-	ns     namespace.Name
-	id     ID
+	p      Profile
 	before *Document
 	doc    *Document
+	// rollback reports that doc is an earlier revision of the profile.
+	rollback bool
 }
 
 func (s *Service) require(ctx context.Context, a *Actor, ns namespace.Name, action identity.Action) error {
@@ -512,17 +568,30 @@ func (s *Service) entry(a *Actor, r record) audit.Entry {
 	return e
 }
 
-// seal checks the routing rule against the revision that the document
-// replaces, checks each $sealed value, seals each $secret and returns the
-// text to store.
-func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, error) {
-	sc, err := scopeOf(job.ns, job.id)
+// seal checks the IDs and the right to make the change against the revision that
+// the document replaces, checks each $sealed value, gives an ID to each entry and
+// login block that has none, seals each $secret and returns the text to store and
+// the flags that the document sets or clears.
+func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []flagChange, error) {
+	sc, err := scopeOf(job.p.Namespace, job.p.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+
+	if !job.rollback {
+		if idErr := job.doc.checkKnownIDs(job.before); idErr != nil {
+			return nil, nil, idErr
+		}
 	}
 
 	if sealErr := s.checkSealed(ctx, sc, job.doc); sealErr != nil {
-		return nil, sealErr
+		return nil, nil, sealErr
+	}
+
+	arrived := job.doc.assignIDs()
+	if job.rollback {
+		// The caller sent no text, so no entry can keep its $id line.
+		arrived.noID = nil
 	}
 
 	text, err := job.doc.Seal(func(plain [][]byte) ([][]byte, error) {
@@ -534,25 +603,22 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 		return out, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	after, err := ParseDocument(text)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if changes := RoutingChanges(job.before, after, s.evaluator.Reads); len(changes) > 0 {
-		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
-			if errors.Is(authErr, identity.ErrDenied) {
-				return nil, &RoutingError{Changes: changes}
-			}
-
-			return nil, authErr
-		}
+	flags, err := s.authorizeChange(ctx, a, documentChange{
+		p: job.p, before: job.before, after: after, arrived: arrived,
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 
-	return text, nil
+	return text, flags, nil
 }
 
 // checkSealed opens each $sealed value of doc under the scope sc, so a value
@@ -755,7 +821,7 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
 	}
 
-	return p, base{doc: prev, reads: r.Reads}, nil
+	return p, base{doc: prev, reads: r.Reads, units: r.Units}, nil
 }
 
 // commit seals the document of ch and adds it as the next revision of p.
@@ -765,7 +831,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		return Profile{}, Revision{}, err
 	}
 
-	stored, err := s.seal(ctx, a, sealJob{ns: p.Namespace, id: p.ID, before: ch.prev, doc: ch.doc})
+	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: ch.prev, doc: ch.doc, rollback: ch.rollback})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -773,7 +839,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 	at := s.now().UTC()
 	number := p.Latest + 1
 	r := newRevision(p.ID, number, stored, at)
-	r.Author, r.Reason, r.Reads = a.Principal.Subject, ch.reason, ch.reads
+	r.Author, r.Reason, r.Reads, r.Units = a.Principal.Subject, ch.reason, ch.reads, ch.units
 	e := s.entry(a, record{
 		ns: p.Namespace, action: identity.ActionProfileWrite, id: p.ID, name: p.Name, rev: number,
 		kind: audit.KindChange, reason: ch.reason,
@@ -785,7 +851,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		Anchor{Namespace: p.Namespace, ID: p.ID, Latest: p.Latest},
 		r,
 		fence,
-		[]audit.Entry{e},
+		append([]audit.Entry{e}, flagEntries(&e, flags)...),
 	)
 	if err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, err)
@@ -810,6 +876,6 @@ func newRevision(id ID, number int, text []byte, at time.Time) Revision {
 
 	return Revision{
 		Profile: id, Number: number, Document: text, SHA256: hex.EncodeToString(sum[:]),
-		Author: "", CreatedAt: at, Reason: "", Reads: nil, Retracted: nil,
+		Author: "", CreatedAt: at, Reason: "", Reads: nil, Units: nil, Retracted: nil,
 	}
 }

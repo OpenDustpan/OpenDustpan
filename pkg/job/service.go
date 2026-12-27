@@ -31,10 +31,16 @@ type UnitResolver interface {
 	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
 	// UnitByID returns the live unit with the stable ID unitID of the
 	// namespace ns, as Unit does. It returns ErrNotFound for an unknown
-	// unit and for a unit of another namespace. The service uses it for a
-	// damaged job row, which holds no unit reference that can be read.
+	// unit and for a unit of another namespace. When no live unit of the
+	// installation has the ID, the error wraps ErrUnitGone too: the unit is
+	// deleted, and possibly purged. The service uses the method for a damaged
+	// job row, which holds no unit reference that can be read.
 	UnitByID(ctx context.Context, ns namespace.Name, unitID string) (identity.Object, error)
 }
+
+// ErrLimitsUnknown is the refusal of an action on a purged unit: an access limit
+// exists, and the facts that it can read are gone. It is an identity.ErrDenied.
+var ErrLimitsUnknown = fmt.Errorf("%w: the access limits cannot be checked", identity.ErrDenied)
 
 // Planner completes a start request into the spec of a job. It reads the
 // settings of the unit and the defaults of its tool, and it is the only
@@ -199,6 +205,16 @@ type ServiceConfig struct {
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
+	// DeletedLimits checks the access limits of the unit unitID of ns that is not
+	// live, which Authorizer cannot see. The service calls it after the grants on
+	// the namespace allowed the action. It returns nil when no access limit forbids
+	// p to do action. A refusal wraps identity.ErrDenied. A purged unit has no facts
+	// left, so any limit that could hold for it refuses with ErrLimitsUnknown. A unit
+	// that is live again is ErrConflict. Any other error is a failure to read, and
+	// refuses too. Nil refuses each action on a deleted unit.
+	DeletedLimits func(
+		ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
+	) error
 	// Gates tells which enforced gates cover a unit. It is required: a
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
@@ -256,6 +272,11 @@ type ServiceConfig struct {
 	// closed), so a missing field fails closed. The server builds it from the
 	// same policy that it gives to the HTTP handler and to the job store.
 	FreshGuard freshstep.Guard
+	// DispatchQueued dispatches a job at the approval that opens its last gate.
+	// The server gives it Reconciler.DispatchQueued with a context of its own, never
+	// the one of the request. Nil leaves the job to the
+	// next run of the reconcile.
+	DispatchQueued func(id ID) error
 }
 
 // NewFreshGuard returns the Guard of a destroy approval over the policy p.
@@ -279,30 +300,32 @@ func NewFreshGuard(p freshstep.Policy) (freshstep.Guard, error) {
 // service is the Service of this package. It starts, reads, cancels,
 // approves and confirms a job, and redacts its logs.
 type service struct {
-	store        Store
-	units        UnitResolver
-	planner      Planner
-	refProtected RefProtected
-	executors    map[ExecutorKind]Executor
-	decider      Decider
-	authorizer   identity.Authorizer
-	gates        GateGuard
-	fences       FenceSource
-	denials      DenialAuditor
-	freezes      FreezeStore
-	switches     func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
-	now          func() time.Time
-	newID        func() ID
-	log          *slog.Logger
-	approvers    gate.ApproverPolicy
-	groups       GroupReader
-	principals   PrincipalIDs
-	owners       UnitOwnerReader
-	groupNames   GroupNames
-	maxPlanAge   time.Duration
-	artifacts    ArtifactStore
-	reviews      func(ctx context.Context, j *Job) (Change, bool, error)
-	fresh        freshstep.Guard
+	store          Store
+	units          UnitResolver
+	planner        Planner
+	refProtected   RefProtected
+	executors      map[ExecutorKind]Executor
+	decider        Decider
+	authorizer     identity.Authorizer
+	deleted        func(context.Context, identity.Principal, identity.Action, namespace.Name, string) error
+	gates          GateGuard
+	fences         FenceSource
+	denials        DenialAuditor
+	freezes        FreezeStore
+	switches       func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
+	now            func() time.Time
+	newID          func() ID
+	log            *slog.Logger
+	approvers      gate.ApproverPolicy
+	groups         GroupReader
+	principals     PrincipalIDs
+	owners         UnitOwnerReader
+	groupNames     GroupNames
+	maxPlanAge     time.Duration
+	artifacts      ArtifactStore
+	reviews        func(ctx context.Context, j *Job) (Change, bool, error)
+	fresh          freshstep.Guard
+	dispatchQueued func(id ID) error
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -337,6 +360,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
+		deleted:      cfg.DeletedLimits,
 		gates:        cfg.Gates,
 		fences:       cfg.Fences,
 		denials:      cfg.Denials,
@@ -346,15 +370,16 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		newID:        cfg.NewID,
 		log:          cfg.Log,
 		// A nil policy is the closed one: it counts no signature (fail closed).
-		approvers:  gate.ApproverPolicy{Production: true, IsDev: nil},
-		groups:     cfg.Groups,
-		principals: cfg.Principals,
-		owners:     cfg.Owners,
-		groupNames: cfg.GroupNames,
-		maxPlanAge: DefaultMaxPlanAge,
-		artifacts:  cfg.Artifacts,
-		fresh:      cfg.FreshGuard,
-		reviews:    cfg.Reviews,
+		approvers:      gate.ApproverPolicy{Production: true, IsDev: nil},
+		groups:         cfg.Groups,
+		principals:     cfg.Principals,
+		owners:         cfg.Owners,
+		groupNames:     cfg.GroupNames,
+		maxPlanAge:     DefaultMaxPlanAge,
+		artifacts:      cfg.Artifacts,
+		fresh:          cfg.FreshGuard,
+		reviews:        cfg.Reviews,
+		dispatchQueued: cfg.DispatchQueued,
 	}
 
 	if cfg.Approvers != nil {
@@ -393,65 +418,7 @@ func (s *service) Start(ctx context.Context, a Actor, req StartRequest) (Job, er
 // the agent mode, the executor, the policy and last the store, which holds the
 // freezes, the manual locks and the limits.
 func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job, bool, error) {
-	err := ctx.Err()
-	if err != nil {
-		return Job{}, false, fmt.Errorf("start job: %w", err)
-	}
-
-	source, err := checkRequest(a, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	unit, err := s.unitOf(ctx, a, source, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	// The executor may come from the settings of the unit, which the planner
-	// reads. A caller must not learn those settings without an action, so the
-	// planner runs only for a caller who holds the start action of at least
-	// one executor that can do the operation. The exact actions of the spec
-	// are checked after it.
-	err = s.preAuthorize(ctx, a, unit, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	origin, err := s.startOrigin(ctx, a, source, unit, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	first, replayed, err := s.replay(ctx, a, origin.source, unit, &req)
-	if replayed || err != nil {
-		return first, false, err
-	}
-
-	spec, err := s.planOf(ctx, a, unit, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	err = s.authorize(ctx, a, &spec, &req)
-	if err != nil {
-		return Job{}, false, err
-	}
-
-	// Fail closed on the gates that this version cannot evaluate. The caller
-	// holds the start actions, so the answer names the gate. From here on a
-	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
-	}
-
-	j, created, err := s.create(ctx, a, origin, &req, spec)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
-	}
-
-	return j, created, nil
+	return s.startRequest(ctx, a, req, nil)
 }
 
 // fixServerFacts sets the facts of the spec that the server decides, so a
@@ -573,4 +540,90 @@ func (s *service) Get(ctx context.Context, a Actor, id ID) (Job, error) {
 	default:
 		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobRead, err)
 	}
+}
+
+func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f *followsAdmission) (Job, bool, error) {
+	if f != nil {
+		a, req = f.plan()
+	}
+	err := ctx.Err()
+	if err != nil {
+		return Job{}, false, fmt.Errorf("start job: %w", err)
+	}
+
+	source, err := checkRequest(a, &req, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	if f != nil {
+		// Keep every decision uncached through creation and its retry.
+		ctx = f.WithoutRequestCache(ctx)
+	}
+	j, created, err := s.startPlan(ctx, a, &req, source, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if f != nil && !created && !f.matches(&j) {
+		return Job{}, false, ErrKeyConflict
+	}
+	return j, created, nil
+}
+
+func (s *service) startPlan(
+	ctx context.Context,
+	a Actor,
+	req *StartRequest,
+	source SourceKind,
+	f *followsAdmission,
+) (Job, bool, error) {
+	unit, err := s.startUnit(ctx, a, source, req, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+	// The executor may come from the settings of the unit, which the planner
+	// reads. A caller must not learn those settings without an action, so the
+	// planner runs only for a caller who holds the start action of at least
+	// one executor that can do the operation. The exact actions of the spec
+	// are checked after it.
+	err = s.preAuthorize(ctx, a, unit, req)
+	if err != nil {
+		return Job{}, false, s.checkRefusal(ctx, f, err)
+	}
+
+	origin := startOrigin{source: source, starterID: "", bound: directStart(source, req), follows: f}
+	err = s.bindStarter(ctx, a, unit, req, &origin)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	first, replayed, err := s.replay(ctx, a, origin, unit, req)
+	if replayed || err != nil {
+		return first, false, err
+	}
+
+	spec, err := s.planOf(ctx, a, unit, req, f)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	err = s.authorize(ctx, a, &spec, req)
+	if err != nil {
+		return Job{}, false, s.checkRefusal(ctx, f, err)
+	}
+
+	// Fail closed on the gates that this version cannot evaluate. The caller
+	// holds the start actions, so the answer names the gate. From here on a
+	// refusal names the start action of the planned job.
+	err = s.checkGates(ctx, unit)
+	if err != nil {
+		return Job{}, false, startRefusal(&spec, err)
+	}
+
+	j, created, err := s.create(ctx, a, origin, req, spec)
+	if err != nil {
+		return Job{}, false, startRefusal(&spec, err)
+	}
+
+	return j, created, nil
 }

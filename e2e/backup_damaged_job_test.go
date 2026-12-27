@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"database/sql"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -188,6 +189,29 @@ func runDamagedJobBackupOnStore(t *testing.T, cli e2e.Install, store e2e.Store) 
 		for _, want := range []string{"damaged job job-dmg", "of unit unit-dmg", "cancel the damaged job"} {
 			if !strings.Contains(restoreOut, want) {
 				t.Fatalf("restore %v output lacks %q:\n%s", extra, want, restoreOut)
+			}
+		}
+	}
+
+	cancelDamagedJobsOfADeletedUnit(ctx, t, env)
+}
+
+// cancelDamagedJobsOfADeletedUnit cancels the damaged jobs, whose unit is not
+// in the inventory, as after a delete and a purge.
+func cancelDamagedJobsOfADeletedUnit(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	for _, row := range damagedJobRows() {
+		path := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/jobs/" + row.id + "/cancel"
+
+		status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, path, `{"reason":"the row is damaged"}`)
+		if err != nil {
+			t.Fatalf("cancel %s: %v", row.id, err)
+		}
+
+		for _, want := range []string{`"state":"canceled"`, `"id":"unit-dmg"`, `"deleted":true`} {
+			if status != http.StatusOK || !strings.Contains(body, want) {
+				t.Fatalf("cancel %s = %d %s, want 200 with %s", row.id, status, body, want)
 			}
 		}
 	}
