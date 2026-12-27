@@ -162,8 +162,9 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 //   - ErrInvalid for a value that fails validation;
 //   - ErrCycle (a *CycleError with the names of the units) for a loop;
 //   - a *LimitError when the save would exceed a trigger limit;
-//   - runner.ErrPoolRequired for a trigger without a jobs pool in its namespace;
-//   - the errors of Store.Put.
+//   - runner.ErrPoolRequired for a trigger that is on, without a jobs pool in its
+//     namespace. A trigger that is off needs no pool;
+//   - the errors of Store.PutWithPool.
 func (m *Manager) Create(ctx context.Context, caller identity.Principal, info RequestInfo, in SaveInput,
 ) (Trigger, error) {
 	return m.save(ctx, &saveCall{

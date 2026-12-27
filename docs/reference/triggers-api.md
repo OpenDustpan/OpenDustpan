@@ -124,7 +124,7 @@ last unit of a loop are the same unit.
 | 409 | `trigger.disabled` | A fire of a trigger that is off |
 | 409 | `trigger.fire-conflict` | A second fire with the same key, or without a key in the same minute, with another reason or location |
 | 409 | `namespace.fenced` | The namespace moved to another installation during the call. Try again. |
-| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save or fire any trigger. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
+| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save a trigger that is on, and to fire any trigger. A save with `"enabled": false` needs no pool. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409, 422, 429 | `job.frozen`, `job.unsupported`, `job.limit` | The refusal of the job service |
 | 503 | `job.check-unavailable` | The server cannot read the unit at a fire. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | The refusal of the job service |
