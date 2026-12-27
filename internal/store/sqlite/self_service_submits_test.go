@@ -31,6 +31,8 @@ type submitPorts struct {
 	job.FreezeStore
 
 	fence namespace.Fence
+	// now is the time of the database at the start of the test.
+	now time.Time
 }
 
 func (*submitPorts) Authorize(
@@ -55,7 +57,7 @@ func (*submitPorts) CheckNew(context.Context, string, namespace.Name, string, id
 	return nil
 }
 
-func (*submitPorts) Now() time.Time { return time.Now() }
+func (p *submitPorts) Now() time.Time { return p.now }
 
 func (p *submitPorts) Fence(context.Context, namespace.Name) (namespace.Fence, error) {
 	return p.fence, nil
@@ -86,7 +88,18 @@ func newSubmitFixture(t *testing.T, quotas string) *submitFixture {
 
 	f.ports.fence = fence
 
-	engine, err := expr.New(expr.NewLimiter())
+	d, ok := f.h.Domain.(requestDomain)
+	if !ok {
+		t.Fatalf("Domain = %T, want a requestDomain", f.h.Domain)
+	}
+
+	if f.ports.now, err = d.s.DatabaseNow(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// The time limit of a server can end a run on a slow machine. This test is not
+	// about that limit.
+	engine, err := expr.NewWithTimeout(expr.NewLimiter(), expr.MaxTestTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +118,10 @@ func newSubmitFixture(t *testing.T, quotas string) *submitFixture {
 	return &f
 }
 
-func submitEntry(changes []audit.Change) []audit.Entry {
+func (f *submitFixture) entry(changes []audit.Change) []audit.Entry {
 	var e audit.Entry
 
-	e.At, e.Namespace, e.Subject = time.Now().UTC(), "payments", "platform"
+	e.At, e.Namespace, e.Subject = f.ports.now, "payments", "platform"
 	e.Action, e.Object = string(selfservice.ActionBlueprintPublish), "payments/postgres"
 	e.Channel, e.Kind, e.Outcome, e.Changes = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess, changes
 
@@ -123,7 +136,7 @@ func (f *submitFixture) publish(t *testing.T, text string, draft int64) {
 		t.Fatal(err)
 	}
 
-	version, err := f.h.Blueprints.PutDraft(t.Context(), b, draft, f.ports.fence, submitEntry(nil))
+	version, err := f.h.Blueprints.PutDraft(t.Context(), b, draft, f.ports.fence, f.entry(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,9 +144,9 @@ func (f *submitFixture) publish(t *testing.T, text string, draft int64) {
 	b.ExprVersion = selfservice.ExprVersionName(f.expr)
 
 	_, err = f.h.Blueprints.Publish(t.Context(), selfservice.Publication{
-		At: time.Now(), Ref: selfservice.BlueprintRef{Namespace: "payments", Name: "postgres"},
+		At: f.ports.now, Ref: selfservice.BlueprintRef{Namespace: "payments", Name: "postgres"},
 		By: "platform", Blueprint: b, DraftVersion: version,
-	}, f.ports.fence, submitEntry(nil))
+	}, f.ports.fence, f.entry(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +202,7 @@ func (f *submitFixture) end(t *testing.T, to selfservice.RevisionState, unit ide
 		c.Applied, notes = applied, applied.Changes()
 	}
 
-	if _, err = f.h.Requests.Change(t.Context(), c, f.ports.fence, submitEntry(notes)); err != nil {
+	if _, err = f.h.Requests.Change(t.Context(), c, f.ports.fence, f.entry(notes)); err != nil {
 		t.Fatal(err)
 	}
 }
