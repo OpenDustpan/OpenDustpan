@@ -904,7 +904,7 @@ func reconcileJobs(t *testing.T, b JobBackup) {
 		Store: b.Jobs, Principal: reconcilePrincipal(t), Authorizer: allowEveryAction{},
 		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
-		Batch: 0, Now: nil, Log: nil,
+		Batch: 0, Now: nil, Log: nil, DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)
