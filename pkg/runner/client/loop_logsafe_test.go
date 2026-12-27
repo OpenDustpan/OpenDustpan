@@ -209,6 +209,88 @@ func TestRunReturnsASanitizedServerMessage(t *testing.T) {
 	}
 }
 
+// TestRunnerShowsTheSupportedRange proves that the error and the log record of
+// version-unsupported have the range of releases that the server accepts, and
+// that any other value of the field, and a range with another code, is in
+// neither of them, not even in part.
+func TestRunnerShowsTheSupportedRange(t *testing.T) {
+	t.Parallel()
+
+	const (
+		valid = "1.6.x to 1.8.x"
+		old   = protocol.ErrorVersionUnsupported
+		token = runner.HandoffTokenPrefix + "0123456789abcdef"
+	)
+
+	// The longest range has 32 bytes.
+	longest := "1.6.x to 1." + strings.Repeat("8", 19) + ".x"
+
+	for _, tc := range []struct{ name, code, supported, want string }{
+		{"valid range", old, valid, valid},
+		{"longest range", old, longest, longest},
+		{"one byte too long", old, "1.6.x to 1." + strings.Repeat("8", 20) + ".x", ""},
+		{"no range", old, "", ""},
+		{"a token", old, token, ""},
+		{"a token after the range", old, valid + " " + token, ""},
+		{"a second line", old, valid + "\n" + valid, ""},
+		{"an escape sequence", old, "\x1b[2J" + valid, ""},
+		{"another code", protocol.ErrorVersionAhead, valid, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := newFakeServer(map[string][]answer{protocol.PathPoll: {{
+				status:     http.StatusUpgradeRequired,
+				body:       protocol.Error{Code: tc.code, Message: "refused", Supported: tc.supported},
+				retryAfter: 0, raw: nil,
+			}}})
+			l, logs := loggedLoop(t, srv, newFakeTicks())
+
+			err := boundedRun(t, l).run
+
+			ce, found := errors.AsType[*client.Error](err)
+			if !found {
+				t.Fatalf("Run = %v, want a *client.Error", err)
+			}
+
+			want := "the server answered 426 " + tc.code + ": refused"
+			if tc.want != "" {
+				want = "the server answered 426 " + tc.code + ", and accepts the releases " + tc.want + ": refused"
+			}
+
+			if got := ce.Error(); got != want {
+				t.Errorf("Error() = %q, want %q", got, want)
+			}
+
+			checkRangeRecord(t, logs, tc.code, tc.want)
+		})
+	}
+}
+
+// checkRangeRecord fails unless a record holds the code, and each record with
+// the code holds exactly the range want, or no range for "".
+func checkRangeRecord(t *testing.T, logs logCapture, code, want string) {
+	t.Helper()
+
+	found := false
+
+	for _, r := range logs.all() {
+		if r.attrs["error.code"] != code {
+			continue
+		}
+
+		found = true
+
+		if got, ok := r.attrs["error.supported"]; got != want || ok != (want != "") {
+			t.Errorf("record %q has the range %q, want %q", r.message, got, want)
+		}
+	}
+
+	if !found {
+		t.Errorf("no record has the code %s; records: %+v", code, logs.all())
+	}
+}
+
 func TestErrorStringHidesInvalidCode(t *testing.T) {
 	t.Parallel()
 
