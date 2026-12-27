@@ -560,7 +560,7 @@ path of an input starts with `/inputs`, and an option has a path such as
 |---|---|
 | `value` | `value` holds the value |
 | `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, or when the value holds a copy of a sensitive value. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
-| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value. The reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object |
+| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value, also when there is no `reason`. A null and an empty object or list do not count as a part. When there is no `reason`, the reveal does not show that part either. When there is a `reason`, the reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object. It also does not show a part that is more than 32 levels deep or has a path of more than 1024 bytes |
 | `absent` | This side has no value |
 | `omitted` | The value is larger than 16 KiB, so no answer shows it. `size` is its size in bytes |
 
@@ -751,6 +751,7 @@ the item key of a plan or of a log.
 | `kind` | `plan`, `apply` or `deliver` |
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
+| `refusals` | The claims that a runner refused, the oldest first: `runner`, `reason`, `at` and `othersFirstUntil`. The third refusal fails the phase. Until `othersFirstUntil`, all runners that refused the phase leave it to another runner. A refusal has no `othersFirstUntil` when no other runner could take the phase. A later refusal ends the time of the earlier ones. A new run of the plan phase, for a plan that is stale, starts with an empty list. |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |

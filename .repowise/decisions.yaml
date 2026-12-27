@@ -5015,6 +5015,18 @@ decisions:
   accepted_artifact: "docs/adr/0445-a-job-token-reads-its-user-for-the-pulumi-cli.md"
   evidence:
   - "docs/adr/0445-a-job-token-reads-its-user-for-the-pulumi-cli.md"
+- id: "adr-0448"
+  title: "ADR 448: A `pulumi import` has the operation kind `apply` at `state.write`"
+  decision: "1. **The kind is `apply` (owner, 2026-12-22).** A `pulumi import` from a person's own CLI has the operation kind `apply` at `state.write`, always. The server does not read the kind from a header or from a field that the client sends. No fact tells the command to a gate.\n2. **A gate that tests `import` there is refused (owner, 2026-12-22).** A gate at `state.write` that compares the operation kind with `import` can never do what its text says. The server refuses to save it, and the message names `apply`. At `change.planned` the kind `import` stays."
+  reason: "ADR 224 decision 16 gives the create of a Pulumi update the kind `apply`, `destroy`, `refresh` or `import`. The server takes the kind from the route. The Pulumi CLI has no route for `pulumi import`. It sends the command to the route of `pulumi up`."
+  scope:
+  - "docs/adr/0448-a-pulumi-import-has-the-kind-apply-at-state-write.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0448-a-pulumi-import-has-the-kind-apply-at-state-write.md"
+  evidence:
+  - "docs/adr/0448-a-pulumi-import-has-the-kind-apply-at-state-write.md"
 - id: "adr-0449"
   title: "ADR 449: A service principal of a namespace has its stable ID as its subject"
   decision: "1. **The subject is the ID (lead, 2026-12-22).** The server makes the subject of a service principal of a namespace: a fixed prefix and the ID of the principal. No other subject can have the prefix, in any letter case. Each lookup and each comparison by subject stays as it is.\n2. **The name is a label (lead, 2026-12-22).** The short name is a column of its own. It is unique in its namespace among the principals that exist. The server uses it for no lookup, except to find the principal that a request names by its namespace and its name.\n3. **The answers show the three values (lead, 2026-12-22).** The API gives the subject, the name and the namespace. The audit log stores the three values at the time of the action. The console and the CLI show `ci-deploy (acme)`, and never the bare ID alone.\n4. **Two rows for one subject are an error (lead, 2026-12-22).** A lookup that finds two principals for one subject fails. The unique index on the subject for the whole installation stays as the second layer.\n5. **Other principals do not change (lead, 2026-12-22).** The subjects of installation principals and of people stay. No tag shipped the old shape, so no conversion of old rows exists."
