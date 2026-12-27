@@ -69,27 +69,21 @@ func startHealthServer(t *testing.T, args ...string) (string, func()) {
 		done <- serve(ctx, args, &logs)
 	}()
 
-	ticker := time.NewTicker(serveStartPoll)
-	defer ticker.Stop()
+	var addr string
 
-	timeout := time.NewTimer(serveStartTimeout)
-	defer timeout.Stop()
+	waitForServe(t, &logs, done, func(text string) bool {
+		var ok bool
 
-	for {
-		select {
-		case <-ticker.C:
-			if addr, ok := listeningAddrFromLogs(logs.String()); ok {
-				return addr, func() {
-					cancel()
+		addr, ok = listeningAddrFromLogs(text)
 
-					if err := <-done; err != nil {
-						t.Errorf("serve: %v", err)
-					}
-				}
-			}
-		case <-timeout.C:
-			cancel()
-			t.Fatal("server did not start in time")
+		return ok
+	})
+
+	return addr, func() {
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
 		}
 	}
 }
