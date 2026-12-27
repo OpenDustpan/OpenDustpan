@@ -344,7 +344,12 @@ func TestQueueStopsBeforeItTells(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				got := stopsOf(t, tt.first, tt.last)
 				if len(got) != 1 || !errors.Is(got[0].told, tt.last) || !errors.Is(got[0].answer, tt.want) {
-					t.Errorf("calls of Stopped = %v, want one with %v that gives a new request %v", got, tt.last, tt.want)
+					t.Errorf(
+						"calls of Stopped = %v, want one with %v that gives a new request %v",
+						got,
+						tt.last,
+						tt.want,
+					)
 				}
 			})
 		})
