@@ -106,7 +106,7 @@ func TestStarterChangesDuringSharedRead(t *testing.T) {
 
 				callers := new(changingCallers)
 				e, sourceID := setupAutomaticReadWith(t, job.SourceAPI, nil, callers.option(t))
-				e.startAsReader(t)
+				e.startAsReader(t, e.f.store)
 				e.readShared(t, route, sourceID, http.StatusOK)
 
 				entry := storetest.ServerChange(e.now, principal.Ref(outputReaderID))
@@ -165,10 +165,10 @@ func (c *changingCallers) option(t *testing.T) func(st *sqlite.Store) []dustpan.
 
 // startAsReader makes a person the starter of job-1. Only a group gives the
 // person the role that reads outputs in the namespace.
-func (e gateEnv) startAsReader(t *testing.T) {
+func (e gateEnv) startAsReader(t *testing.T, st sharedReadStore) {
 	t.Helper()
 
-	ctx, st := t.Context(), e.f.store
+	ctx := t.Context()
 	entry := storetest.ServerChange(e.now, principal.Ref(outputReaderID))
 
 	person := principal.Principal{
@@ -197,7 +197,7 @@ func (e gateEnv) startAsReader(t *testing.T) {
 		t.Fatalf("add the starter to the group: %v", err)
 	}
 
-	fence := e.fence(t)
+	fence := sharedFence(t, st)
 	entry.Namespace, entry.FenceVersion = "acme", fence.FailoverVersion
 	grant := access.Grant{
 		CreatedAt: e.now, Condition: nil, ExpiresAt: nil, Object: identity.NamespaceObject("acme"),
@@ -303,7 +303,7 @@ func setupAutomaticReadWith(
 		)
 	})
 
-	sourceID := e.shareSource(t)
+	sourceID := e.shareSource(t, e.f.store)
 	unit := e.jobMatch(t).Token.Unit
 
 	triggers.row = trigger.Trigger{
@@ -318,7 +318,7 @@ func setupAutomaticReadWith(
 		DisplayName: "Plan service", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme",
 		GroupCount: 0, BreakGlass: false,
 	})
-	fence := e.fence(t)
+	fence := sharedFence(t, e.f.store)
 	entry := storetest.ServerChange(e.now, principal.Ref(p.ID))
 	entry.Namespace, entry.FenceVersion = "acme", fence.FailoverVersion
 	if err := e.f.store.CreateNamespacePrincipal(t.Context(), p, fence, entry); err != nil {
@@ -337,7 +337,7 @@ func setupAutomaticReadWith(
 
 // shareSource makes the workspace acme/src with one output, and a sharing rule
 // from it to the unit of job-1. It returns the ID of the workspace.
-func (e gateEnv) shareSource(t *testing.T) string {
+func (e gateEnv) shareSource(t *testing.T, st outputShareStore) string {
 	t.Helper()
 
 	state, err := json.Marshal(map[string]any{
@@ -364,7 +364,7 @@ func (e gateEnv) shareSource(t *testing.T) string {
 		t.Fatalf("producer: %v", err)
 	}
 
-	fence := e.fence(t)
+	fence := sharedFence(t, st)
 	rule := outputshare.Rule{
 		CreatedAt: e.now, ID: "osr-aaaaaaaaaaaaaaaaaaaa", CreatedBy: "prn-alice", Producer: producer.WithUnitID(id),
 		Consumer: outputshare.Consumer{
@@ -375,20 +375,26 @@ func (e gateEnv) shareSource(t *testing.T) string {
 	entry := storetest.ServerChange(e.now, "unit:acme/"+id)
 	entry.Namespace, entry.Action = "acme", string(identity.ActionUnitManage)
 	entry.FenceVersion = fence.FailoverVersion
-	if err := e.f.store.OutputSharing().Put(t.Context(), rule, fence, entry); err != nil {
+	if err := st.OutputSharing().Put(t.Context(), rule, fence, entry); err != nil {
 		t.Fatalf("save the sharing rule: %v", err)
 	}
 
 	return id
 }
 
-func (e gateEnv) fence(t *testing.T) namespace.Fence {
+func sharedFence(t *testing.T, st namespace.Store) namespace.Fence {
 	t.Helper()
 
-	ns, err := e.f.store.GetNamespace(t.Context(), "acme")
+	ns, err := st.GetNamespace(t.Context(), "acme")
 	if err != nil {
 		t.Fatalf("namespace: %v", err)
 	}
 
 	return ns.Fence()
+}
+
+func (e gateEnv) fence(t *testing.T) namespace.Fence {
+	t.Helper()
+
+	return sharedFence(t, e.f.store)
 }
