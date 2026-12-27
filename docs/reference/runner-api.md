@@ -661,7 +661,7 @@ launcher refused because of their repository. Each entry has these fields:
 
 | Field | Content |
 | --- | --- |
-| `reason` | `git-other-repository`: the path names another repository. `git-no-path`: git sent no path. `git-path-invalid`: the path is not a repository path. `git-more-refusals`: the refusals that have no entry of their own. |
+| `reason` | `git-other-repository`: the path names another repository. `git-no-path`: git sent no path. `git-path-invalid`: the path is not a repository path, or it holds a token or the whole value of a run variable. `git-more-refusals`: the refusals that have no entry of their own. |
 | `repository` | The repository of the request, at most 1024 bytes. Only the reason `git-other-repository` has this field. |
 | `count` | The number of requests with this reason and this repository, from 1 to 2147483647. |
 
