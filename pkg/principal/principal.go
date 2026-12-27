@@ -51,6 +51,9 @@ var (
 	// and keeps, such as a principal of the source builtin, which no API
 	// deletes.
 	ErrReservedSubject = errors.New("reserved subject")
+	// ErrAmbiguousSubject reports a subject that two principals have. A read
+	// fails with it and never answers with one of them.
+	ErrAmbiguousSubject = errors.New("two principals have this subject")
 	// ErrAgentSubjectReserved reports the subject of the agent record for a
 	// principal of another kind. The error wraps ErrReservedSubject too.
 	ErrAgentSubjectReserved = errors.New("the subject of the agent record is reserved")
@@ -158,6 +161,8 @@ const (
 	// SourceOAuth is a person that the first sign-in through a plain
 	// OAuth 2.0 provider made.
 	SourceOAuth Source = "oauth"
+	// SourceCAS is a person that the first sign-in through a CAS server made.
+	SourceCAS Source = "cas"
 	// SourceBuiltin is a record that the server makes at the install.
 	SourceBuiltin Source = "builtin"
 )
@@ -165,7 +170,7 @@ const (
 // ParseSource returns the Source that s names, or ErrInvalid.
 func ParseSource(s string) (Source, error) {
 	switch src := Source(s); src {
-	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth, SourceBuiltin:
+	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth, SourceCAS, SourceBuiltin:
 		return src, nil
 	default:
 		return "", fmt.Errorf("%w: unknown source %q", ErrInvalid, s)
@@ -217,6 +222,11 @@ type Principal struct {
 	Namespace   namespace.Name
 	GroupCount  int64
 	BreakGlass  bool
+
+	// name is the short name of a service principal of a namespace.
+	// newNamespaceService and WithStoredName set it, so no other code makes
+	// such a principal.
+	name string
 }
 
 // Group is the stored record of one group. ID is stable and opaque, with the
@@ -402,6 +412,10 @@ func ValidateSubject(s string) error {
 
 	if IsLocalSubject(s) {
 		return errLocalSubject(s)
+	}
+
+	if err := refuseNamespaceSubject(s); err != nil {
+		return err
 	}
 
 	return refuseNamespaceServiceSubject(s)
@@ -628,10 +642,20 @@ func (p Principal) Validate() error {
 			ErrInvalid, p.Kind, AgentSubject, p.Subject)
 	}
 
-	if p.Kind != KindAgent && p.Source != SourceBuiltin {
-		if err := ValidateSubject(p.Subject); err != nil {
-			return err
-		}
+	if p.isNamespaceService() {
+		return p.validateNamespaceService()
+	}
+
+	// Defense in depth: only newNamespaceService and WithStoredName set the
+	// name. This check stays so that a change of the kind or the namespace of
+	// a copy never keeps the name or the subject. The dev, local and builtin
+	// paths do not call ValidateSubject.
+	if err := CheckNamespaceSubject(p); err != nil {
+		return err
+	}
+
+	if err := p.validateChosenSubject(); err != nil {
+		return err
 	}
 
 	// Defense in depth: ValidateSubject refuses this subject too; this check
@@ -672,6 +696,16 @@ func (p Principal) ValidateLocalPerson(userID string) error {
 	}
 
 	return p.validateFields()
+}
+
+// validateChosenSubject checks the subject of a principal that a caller names.
+// The server sets the subject of an agent and of a built-in principal.
+func (p Principal) validateChosenSubject() error {
+	if p.Kind == KindAgent || p.Source == SourceBuiltin {
+		return nil
+	}
+
+	return ValidateSubject(p.Subject)
 }
 
 // validateStored is Validate for a record that the store holds already. It
@@ -780,12 +814,13 @@ func validateSource(s Source) error {
 
 // checkGroupSource returns ErrInvalid for a source that a group cannot
 // have. A group has its own allowlist: builtin is only the source of a
-// principal that the server makes at the install.
+// principal that the server makes at the install, and cas is only the source
+// of a person.
 func checkGroupSource(s Source) error {
 	switch s {
 	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth:
 		return nil
-	case SourceBuiltin:
+	case SourceCAS, SourceBuiltin:
 		return fmt.Errorf("%w: a group cannot have the source %q", ErrInvalid, s)
 	default:
 		return fmt.Errorf("%w: unknown source %q", ErrInvalid, s)

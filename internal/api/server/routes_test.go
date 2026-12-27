@@ -45,6 +45,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/preferences"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
@@ -405,10 +406,11 @@ func newServiceBackedHandlerAt(
 		SessionPolicy:    sessionPolicies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			Service:      newTestSignInService(t, st, sessions, routePrincipals),
-			OnDevRefused: nil,
-			Sealer:       testSealer(),
-			Sessions:     sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
+			CASAllowedRanges: nil,
+			Service:          newTestSignInService(t, st, sessions, routePrincipals),
+			OnDevRefused:     nil,
+			Sealer:           testSealer(),
+			Sessions:         sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
 			Providers: []apiserver.SignInProvider{
@@ -435,6 +437,7 @@ func newServiceBackedHandlerAt(
 		GitHost:            nil,
 		Idempotency:        settingsIdempotency(t, st),
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        checks,
 		FirstAdministrator: newRouteFirstAdmin(t, st, routePrincipals),
 		LockRecorder:       nil,
@@ -767,11 +770,11 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 func seedNamespacePrincipal(t *testing.T, st *sqlite.Store, at time.Time) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: testNamespacePrincipalID, Subject: "ci-routes",
 		DisplayName: "CI routes", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: testNamespace, GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject(testNamespace), at, principal.Ref(p.ID))
 	if err := st.CreateNamespacePrincipal(t.Context(), p, fence, e); err != nil {
@@ -1184,6 +1187,13 @@ func checkRouteScope(t *testing.T, route apiserver.Route, public map[string]bool
 	case apiserver.ScopePublic:
 		checkPublicRoute(t, route, public)
 	case apiserver.ScopeAuthorized:
+		checkAuthorizedRoute(t, route, public)
+	case apiserver.ScopeSignOut:
+		// A break-glass session passes this scope with no entry of the request.
+		if pattern != "POST /api/server/sign-out" {
+			t.Fatalf("route %q has the scope of the sign-out", pattern)
+		}
+
 		checkAuthorizedRoute(t, route, public)
 	default:
 		t.Fatalf("route %q declares no scope", pattern)
@@ -1877,6 +1887,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -2073,6 +2084,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -2131,6 +2143,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

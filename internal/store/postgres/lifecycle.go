@@ -393,7 +393,8 @@ func purgeWorkspaceRows(
 }
 
 // deleteWorkspaceBlame deletes the resource change rows, the blame items, the
-// blame cursor, the claim touches and the claims of the workspace id.
+// blame cursor, the claim touches, the claims and the remote runs of the
+// workspace id.
 func deleteWorkspaceBlame(ctx context.Context, q *db.Queries, id workspace.ID) error {
 	if err := q.DeleteWorkspaceResourceChanges(ctx, id.String()); err != nil {
 		return fmt.Errorf("delete resource changes of workspace: %w", err)
@@ -415,7 +416,7 @@ func deleteWorkspaceBlame(ctx context.Context, q *db.Queries, id workspace.ID) e
 		return fmt.Errorf("delete claims of workspace: %w", err)
 	}
 
-	return nil
+	return deleteRemoteRuns(ctx, q, id)
 }
 
 // retentionEnded reports whether the retention period of the deleted unit

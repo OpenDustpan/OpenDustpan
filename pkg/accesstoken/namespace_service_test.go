@@ -49,13 +49,22 @@ func plantServiceToken(t *testing.T, f *fixture, p principal.Principal) accessto
 func plantServiceTokenWithID(t *testing.T, f *fixture, p principal.Principal, id string) accesstoken.Secret {
 	t.Helper()
 
+	return plantTokenWithID(t, f, p, id, accesstoken.KindService)
+}
+
+// plantTokenWithID is plantServiceTokenWithID for a token of kind.
+func plantTokenWithID(
+	t *testing.T, f *fixture, p principal.Principal, id string, kind accesstoken.Kind,
+) accesstoken.Secret {
+	t.Helper()
+
 	other := newFixture(t, nil)
 	_, secret := other.create(t, other.service, "donor")
 
 	at := f.clock.Now()
 	tok := accesstoken.Token{
 		CreatedAt: at, ExpiresAt: at.Add(24 * time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
-		DisabledAt: time.Time{}, ID: id, PrincipalID: p.ID, Name: "planted", Kind: accesstoken.KindService,
+		DisabledAt: time.Time{}, ID: id, PrincipalID: p.ID, Name: "planted", Kind: kind,
 		ReplacedBy: "", CreatedBy: "restore", MakerID: "",
 	}
 

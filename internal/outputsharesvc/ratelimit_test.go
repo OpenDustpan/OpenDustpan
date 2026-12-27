@@ -15,10 +15,10 @@ func TestCheckerDeniedReadFlood(t *testing.T) {
 	t.Parallel()
 	f := newJobReadFixture(t)
 	f.rules.missing = true
-	_, err := f.checker.CheckRead(t.Context(), f.request)
+	_, err := f.checker.CheckRead(t.Context(), &f.request)
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 	for range 100 {
-		_, err = f.checker.CheckRead(t.Context(), f.request)
+		_, err = f.checker.CheckRead(t.Context(), &f.request)
 		if !errors.Is(err, outputsharesvc.ErrJobReadLimited) {
 			t.Fatalf("denied job read over the limit = %v", err)
 		}
@@ -30,7 +30,7 @@ func TestCheckerDeniedReadFlood(t *testing.T) {
 	// The first entry of the next window carries the count of the denials
 	// that the limiter held back.
 	f.clock.Add(2 * time.Minute)
-	_, err = f.checker.CheckRead(t.Context(), f.request)
+	_, err = f.checker.CheckRead(t.Context(), &f.request)
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 	if len(f.audit.entries) != 2 ||
 		!strings.Contains(f.audit.entries[1].Reason, "; 100 further refusals since the last entry") {
@@ -38,7 +38,7 @@ func TestCheckerDeniedReadFlood(t *testing.T) {
 	}
 
 	f.rules.missing = false
-	if _, err = f.checker.CheckRead(t.Context(), f.request); err != nil {
+	if _, err = f.checker.CheckRead(t.Context(), &f.request); err != nil {
 		t.Fatalf("read after grant = %v", err)
 	}
 }
@@ -51,7 +51,7 @@ func TestCheckerFlushesTheCountOfAQuietJob(t *testing.T) {
 	f := newJobReadFixture(t)
 	f.rules.missing = true
 	for i := range 31 {
-		_, err := f.checker.CheckRead(t.Context(), f.request)
+		_, err := f.checker.CheckRead(t.Context(), &f.request)
 		if err == nil || (i > 0 && !errors.Is(err, outputsharesvc.ErrJobReadLimited)) {
 			t.Fatalf("denial %d = %v", i, err)
 		}
@@ -64,7 +64,7 @@ func TestCheckerFlushesTheCountOfAQuietJob(t *testing.T) {
 	other := f.request
 	other.Caller.JobID = "job-2"
 	f.jobs.current.ID = "job-2"
-	_, err := f.checker.CheckRead(t.Context(), other)
+	_, err := f.checker.CheckRead(t.Context(), &other)
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 
 	var flushed int

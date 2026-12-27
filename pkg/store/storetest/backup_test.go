@@ -141,6 +141,9 @@ type fakeBackupStore struct {
 	// mem is the store of durable operations of the fake. Reopened handles
 	// share it, as handles on one database do.
 	mem *durabletest.Mem
+	// chain is the record of the audit chain of the installation, which a
+	// restore keeps. Reopened handles share it.
+	chain *audit.ChainRecord
 }
 
 var (
@@ -188,6 +191,10 @@ func newFakeBackupStore() *fakeBackupStore {
 		dropOnClose:      false,
 		closed:           false,
 		mem:              durabletest.NewMem(),
+		chain: &audit.ChainRecord{
+			ChangedAt: time.Time{}, ChangedBy: "", State: audit.ChainStateOff, Pending: false,
+			EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
+		},
 	}
 }
 
@@ -523,7 +530,7 @@ func (s *fakeBackupStore) RenameStack(
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *fakeBackupStore) CreateUpdate(
-	_ context.Context, u stack.Update, _ stack.UpdateKey, fence namespace.Fence,
+	_ context.Context, u stack.Update, _ secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -576,6 +583,8 @@ func (s *fakeBackupStore) GetUpdate(
 	if !ok {
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
+
+	u.ReadAt = time.Now()
 
 	return u, nil
 }
@@ -1626,7 +1635,7 @@ func (s *fakeBackupStore) GetKeys(_ context.Context, scopes []secret.Scope) ([]s
 	return out, nil
 }
 
-func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+func (s *fakeBackupStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1634,11 +1643,13 @@ func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.I
 		return nil, errFakeClosed
 	}
 
-	out := make([]workspace.Workspace, 0, len(ids))
+	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range ids {
 		if w, ok := s.data.workspaces[id.String()]; ok {
-			out = append(out, w)
+			out = append(out, workspace.StateOwner{
+				ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: false,
+			})
 		}
 	}
 
@@ -1758,7 +1769,7 @@ func (s *fakeBackupStore) SaveWorkspace(
 // DeleteWorkspace implements workspace.Store: it removes the workspace with
 // its state versions, its wrapped data key and its inventory entry.
 func (s *fakeBackupStore) DeleteWorkspace(
-	_ context.Context, ref workspace.Ref, fence namespace.Fence, _ inventory.Deletion,
+	_ context.Context, ref workspace.Ref, _ workspace.DeleteGuard, fence namespace.Fence, _ inventory.Deletion,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2303,6 +2314,57 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 	return nil
 }
 
+// LeaveMaintenance implements maintenance.Store.
+func (s *fakeBackupStore) LeaveMaintenance(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case s.closed:
+		return errFakeClosed
+	case s.chain.Pending:
+		return maintenance.ErrHeld
+	case s.data.installation != maintenance.StateMaintenance:
+		return maintenance.ErrStateChanged
+	}
+
+	s.data.installation = maintenance.StateNormal
+	s.chain.EnteredMaintenance = false
+
+	return nil
+}
+
+// ChainRecord answers the record of the audit chain, as audit.ChainStore does.
+func (s *fakeBackupStore) ChainRecord(context.Context) (audit.ChainRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return audit.ChainRecord{}, errFakeClosed
+	}
+
+	return *s.chain, nil
+}
+
+// SwapChainRecord stores next when the record is still old, as audit.ChainStore
+// does.
+func (s *fakeBackupStore) SwapChainRecord(_ context.Context, old, next audit.ChainRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return errFakeClosed
+	}
+
+	if *s.chain != old {
+		return audit.ErrChainRecordChanged
+	}
+
+	*s.chain = next
+
+	return nil
+}
+
 // SetStateIf implements maintenance.Store.
 func (s *fakeBackupStore) SetStateIf(
 	_ context.Context, expected, next maintenance.State,
@@ -2326,7 +2388,9 @@ func (s *fakeBackupStore) SetStateIf(
 		return maintenance.ErrStateChanged
 	}
 
+	// Each change of the state ends the maintenance note of the audit chain.
 	s.data.installation = next
+	s.chain.EnteredMaintenance = false
 
 	return nil
 }
@@ -2968,6 +3032,7 @@ func (s *fakeBackupStore) Reopen() storetest.BackupStore { //nolint:ireturn // R
 		dropOnClose:      s.dropOnClose,
 		closed:           false,
 		mem:              s.mem,
+		chain:            s.chain,
 	}
 }
 

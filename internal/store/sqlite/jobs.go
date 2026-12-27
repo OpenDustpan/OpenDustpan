@@ -19,7 +19,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
-	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // JobStore is the persistence of jobs and change freezes: job.Store and
@@ -175,7 +174,7 @@ func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, err
 // PrincipalKind implements jobstore.Tx. It reads the principal of the subject
 // in this transaction, and returns its stored kind as it is.
 func (t *jobTx) PrincipalKind(ctx context.Context, subject, expectedID string) (identity.Kind, bool, error) {
-	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	p, err := principalRowBySubject(ctx, t.q, subject)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -648,7 +647,16 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 	case job.EndFail:
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
-		rule = releaseEnd
+		rule = delayedReleaseEnd(end.Delay)
+
+		if end.Avoid != nil {
+			avoiding, err := avoidingReleaseEnd(*end.Avoid)
+			if err != nil {
+				return fmt.Errorf("release operation %s: %w", end.Claim.Operation, err)
+			}
+
+			rule = avoiding
+		}
 	default:
 		return fmt.Errorf("%w: unknown end %q", job.ErrInvalid, end.Kind)
 	}
@@ -719,7 +727,7 @@ func (t *jobTx) UpdatePlan(ctx context.Context, ns namespace.Name, r jobstore.Pl
 // ItemKeys implements jobstore.Tx.
 //
 //nolint:ireturn // The method of jobstore.Tx returns the interface.
-func (t *jobTx) ItemKeys(fence namespace.Fence) secret.ItemKeyTx {
+func (t *jobTx) ItemKeys(fence namespace.Fence) jobstore.ItemKeyTx {
 	return itemKeyTx{q: t.q, fence: fence, attempt: t.attempt}
 }
 

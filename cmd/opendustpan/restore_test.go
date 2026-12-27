@@ -150,6 +150,7 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -163,6 +164,7 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -176,6 +178,7 @@ func succeededRestoreScript(sqlSize int64) restoreScript {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
 			},
 		},
 	}
@@ -261,6 +264,7 @@ func TestRestoreCommandCheckOnly(t *testing.T) {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
 			},
 			{
 				ID:             restoreTestID,
@@ -274,6 +278,7 @@ func TestRestoreCommandCheckOnly(t *testing.T) {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
 			},
 		},
 	}
@@ -357,6 +362,7 @@ func TestRestoreCommandFailedRestore(t *testing.T) {
 				DevData:        nil,
 				PreBackupFound: nil,
 				NotHeld:        nil,
+				Runners:        nil,
 			},
 		},
 	}
@@ -433,6 +439,7 @@ func TestRestoreCommandActiveWorkNamesForce(t *testing.T) {
 						DevData:        nil,
 						PreBackupFound: nil,
 						NotHeld:        nil,
+						Runners:        nil,
 					},
 				},
 			}
@@ -665,6 +672,7 @@ func TestRestoreCommandRetriesTransientMissing(t *testing.T) {
 		DevData:        nil,
 		PreBackupFound: nil,
 		NotHeld:        nil,
+		Runners:        nil,
 	}
 	checking := restoreStatusResponse{
 		ID:             restoreTestID,
@@ -678,6 +686,7 @@ func TestRestoreCommandRetriesTransientMissing(t *testing.T) {
 		DevData:        nil,
 		PreBackupFound: nil,
 		NotHeld:        nil,
+		Runners:        nil,
 	}
 
 	var reads atomic.Int64

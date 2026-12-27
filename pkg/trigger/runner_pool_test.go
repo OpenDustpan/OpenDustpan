@@ -48,6 +48,100 @@ func TestTriggerRefusedWithoutRunnerPool(t *testing.T) {
 	}
 }
 
+// TestTriggerOffNeedsNoRunnerPool checks that a trigger of each kind can be saved
+// off with no pool and with pools that cannot be read, with no pool read, and
+// that the checks of the caller and of the saver stay.
+func TestTriggerOffNeedsNoRunnerPool(t *testing.T) {
+	t.Parallel()
+
+	inputs := map[string]trigger.SaveInput{"follows": followsInput("b", "a"), "schedule": scheduleInput("b")}
+	for _, tc := range []struct {
+		name  string
+		setup func(*managerRig)
+		want  error
+	}{
+		{"no pool", func(r *managerRig) { r.pools.Rows = nil }, nil},
+		{"pools cannot be read", func(r *managerRig) { r.pools.Err = errPrivatePoolRead }, nil},
+		{"no start action", func(r *managerRig) {
+			delete(r.authz.allow, ada+" "+string(trigger.StartAction)+" b")
+		}, identity.ErrDenied},
+		{"no saver", func(r *managerRig) { r.savers.err = trigger.ErrSaverDenied }, trigger.ErrSaverDenied},
+	} {
+		for kind, in := range inputs {
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+
+				r := newManagerRig(t)
+				tc.setup(r)
+				in.Enabled = false
+				_, err := r.m.Create(t.Context(), person(ada), reqInfo(), in)
+				checkPoolSave(t, err, tc.want, r.store.callCount())
+				if len(r.pools.Reads) != 0 {
+					t.Fatal("a trigger that is off read the pools")
+				}
+			})
+		}
+	}
+}
+
+// revokingFences runs revoke at the fence read, after the first checks of a save.
+type revokingFences struct {
+	trigger.Fences
+
+	revoke func()
+}
+
+func (f revokingFences) Fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {
+	f.revoke()
+
+	return f.Fences.Fence(ctx, ns)
+}
+
+// TestTriggerOffChecksAccessAgain checks that a save that leaves the trigger off
+// reads the access of the caller and of the saver again before the write, as a
+// save with a pool read does.
+func TestTriggerOffChecksAccessAgain(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		revoke func(*managerRig)
+		want   error
+	}{
+		{"settings action", func(r *managerRig) {
+			delete(r.authz.allow, ada+" "+string(trigger.SettingsAction)+" b")
+		}, identity.ErrDenied},
+		{"start action", func(r *managerRig) {
+			delete(r.authz.allow, ada+" "+string(trigger.StartAction)+" b")
+		}, identity.ErrDenied},
+		{"source read", func(r *managerRig) {
+			delete(r.authz.allow, ada+" "+string(identity.ActionUnitRead)+" a")
+		}, identity.ErrDenied},
+		{"saver", func(r *managerRig) { r.savers.err = trigger.ErrSaverDenied }, trigger.ErrSaverDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newManagerRig(t)
+			m, err := trigger.NewManager(trigger.ManagerConfig{
+				Pools: r.pools, Records: nil, Tokens: nil,
+				Store: r.store, Dispatcher: r.disp, Authorizer: r.authz, Savers: r.savers, Units: r.units,
+				Fences: revokingFences{Fences: r.fences, revoke: func() { tc.revoke(r) }}, Limits: r.limits,
+				Now:   func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
+				NewID: func() trigger.ID { return "trg-1" },
+			})
+			if err != nil {
+				t.Fatalf("NewManager = %v", err)
+			}
+
+			in := followsInput("b", "a")
+			in.Enabled = false
+			_, err = m.Create(t.Context(), person(ada), reqInfo(), in)
+			checkPoolSave(t, err, tc.want, r.store.callCount())
+		})
+	}
+}
+
 // checkPoolSave checks the result of one save: a save with one write when want
 // is nil, else the error want and no write. Only want ErrPoolRequired allows
 // the pool refusal.

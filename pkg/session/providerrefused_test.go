@@ -103,8 +103,18 @@ func requireIssuerChangeRefused(t *testing.T, f adminFixture, stored session.Pro
 	fixed := "https://idp.example/fixed"
 
 	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
-		Mode: nil, Issuer: &fixed, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: stored.Version,
+		Mode:                nil,
+		Issuer:              &fixed,
+		DisplayName:         nil,
+		ClientID:            nil,
+		ClientSecret:        nil,
+		Scopes:              nil,
+		OAuth:               noOAuthChange(),
+		CASServerURL:        nil,
+		CASSubjectAttribute: nil,
+		AutoCreate:          nil,
+		Enabled:             nil,
+		Version:             stored.Version,
 	})
 	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("change of the issuer = %v, want ErrIssuerChanged", err)
@@ -123,8 +133,18 @@ func requireDisableWorks(t *testing.T, f adminFixture, stored session.ProviderCo
 	off := false
 
 	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: stored.Version,
+		Mode:                nil,
+		Issuer:              nil,
+		DisplayName:         nil,
+		ClientID:            nil,
+		ClientSecret:        nil,
+		Scopes:              nil,
+		OAuth:               noOAuthChange(),
+		CASServerURL:        nil,
+		CASSubjectAttribute: nil,
+		AutoCreate:          nil,
+		Enabled:             &off,
+		Version:             stored.Version,
 	})
 	if err != nil {
 		t.Fatalf("disable: %v", err)
@@ -169,8 +189,18 @@ func TestProviderAdminRefusedRowHostileChanges(t *testing.T) {
 			before, entries := f.store.providers[stored.ID], len(f.store.entries)
 
 			c := session.ProviderChange{
-				Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-				OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: stored.Version,
+				Mode:                nil,
+				Issuer:              nil,
+				DisplayName:         nil,
+				ClientID:            nil,
+				ClientSecret:        nil,
+				Scopes:              nil,
+				OAuth:               noOAuthChange(),
+				CASServerURL:        nil,
+				CASSubjectAttribute: nil,
+				AutoCreate:          nil,
+				Enabled:             nil,
+				Version:             stored.Version,
 			}
 			tc.change(&c)
 
@@ -205,8 +235,18 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 
 	change := func(version int64, enabled *bool, issuer *string) session.ProviderChange {
 		return session.ProviderChange{
-			Mode: nil, Issuer: issuer, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: enabled, Version: version,
+			Mode:                nil,
+			Issuer:              issuer,
+			DisplayName:         nil,
+			ClientID:            nil,
+			ClientSecret:        nil,
+			Scopes:              nil,
+			OAuth:               noOAuthChange(),
+			CASServerURL:        nil,
+			CASSubjectAttribute: nil,
+			AutoCreate:          nil,
+			Enabled:             enabled,
+			Version:             version,
 		}
 	}
 

@@ -33,14 +33,31 @@ func (s *Store) ListNamespacePrincipals(
 		return nil, 0, fmt.Errorf("%w: no namespace", principal.ErrInvalid)
 	}
 
-	return listPage(ctx, s, pq, pageReads[db.ListPrincipalsRow, principal.Principal]{
-		list: func(ctx context.Context, q *db.Queries, pq principal.Query) ([]db.ListPrincipalsRow, error) {
-			return listPrincipalRows(ctx, q, pq, principalFilter{kind: "", source: "", ns: ns})
+	return listPage(ctx, s, pq, pageReads[db.ListNamespacePrincipalsRow, principal.Principal]{
+		list: func(ctx context.Context, q *db.Queries, pq principal.Query) ([]db.ListNamespacePrincipalsRow, error) {
+			return listNamespacePrincipalRows(ctx, q, ns, pq)
 		},
 		count: func(ctx context.Context, q *db.Queries, pq principal.Query) (int64, error) {
-			return countPrincipalRows(ctx, q, pq, principalFilter{kind: "", source: "", ns: ns})
+			return countNamespacePrincipalRows(ctx, q, ns, pq)
 		},
-		conv: principalFromList,
+		conv: principalFromNamespaceList,
+	})
+}
+
+// listNamespacePrincipalRows reads one page of the principals of ns.
+func listNamespacePrincipalRows(
+	ctx context.Context, q *db.Queries, ns namespace.Name, pq principal.Query,
+) ([]db.ListNamespacePrincipalsRow, error) {
+	return q.ListNamespacePrincipals(ctx, db.ListNamespacePrincipalsParams{
+		After: pq.After, Low: pq.Low, High: pq.High, Namespace: ns.String(), RowLimit: rowLimit(pq.Limit),
+	})
+}
+
+func countNamespacePrincipalRows(
+	ctx context.Context, q *db.Queries, ns namespace.Name, pq principal.Query,
+) (int64, error) {
+	return q.CountNamespacePrincipals(ctx, db.CountNamespacePrincipalsParams{
+		Low: pq.Low, High: pq.High, Namespace: ns.String(),
 	})
 }
 
@@ -83,7 +100,7 @@ func (s *Store) DeleteNamespacePrincipal(
 		ctx,
 		fence,
 		e,
-		endRecordTx(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
+		s.endRecordTx(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
 			record: func(q *db.Queries, at int64) (int64, error) {
 				// Defense in depth: the service and the HTTP handler send a
 				// break-glass account to DeleteNamespaceBreakGlassWithNotice.

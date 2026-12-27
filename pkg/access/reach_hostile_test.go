@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,80 @@ func (s stuckPrincipals) ListNamespacePrincipals(
 	return rows, 0, nil
 }
 
+// errWrongCursor reports a page read with a cursor other than the name of the
+// last principal of the page before it.
+var errWrongCursor = errors.New("the cursor is not the last name")
+
+// pagedPrincipals answers one full page of the principals of a namespace, and
+// one more principal after the last name of that page. The subjects have the
+// reverse order of the names.
+type pagedPrincipals struct {
+	access.PrincipalNamespaces
+}
+
+func (pagedPrincipals) ListNamespacePrincipals(
+	_ context.Context, _ namespace.Name, q principal.Query,
+) ([]principal.Principal, int64, error) {
+	row := func(i int) principal.Principal {
+		id := fmt.Sprintf("prn-%05d", 2*principal.MaxLimit-i)
+
+		return principal.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: id,
+			Subject: principal.NamespaceSubjectPrefix + id, DisplayName: "", Kind: principal.KindService,
+			Source: principal.SourceLocal, Namespace: "acme", GroupCount: 0, BreakGlass: false,
+		}.WithStoredName(fmt.Sprintf("ci-%05d", i))
+	}
+
+	switch q.After {
+	case "":
+		rows := make([]principal.Principal, principal.MaxLimit)
+		for i := range rows {
+			rows[i] = row(i)
+		}
+
+		return rows, 0, nil
+	case fmt.Sprintf("ci-%05d", principal.MaxLimit-1):
+		return []principal.Principal{row(principal.MaxLimit)}, 0, nil
+	default:
+		return nil, 0, errWrongCursor
+	}
+}
+
+// TestAuthorizerReadsEachPageOfNamespacePrincipals proves that ListObjects
+// reads the principals after the first full page.
+func TestAuthorizerReadsEachPageOfNamespacePrincipals(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	nsTokens := f.customRole(t, identity.ActionNamespaceManagePrincipalTokens)
+
+	carol := f.person(t, "carol")
+	f.grant(t, prn("carol"), nsTokens.ID, identity.NamespaceObject("acme"))
+
+	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
+		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store,
+		Principals: pagedPrincipals{PrincipalNamespaces: f.store},
+	})
+	if err != nil {
+		t.Fatalf("new authorizer: %v", err)
+	}
+
+	scope, err := authz.ListObjects(t.Context(), carol, identity.ActionPrincipalManageTokens)
+	if err != nil {
+		t.Fatalf("list objects: %v", err)
+	}
+
+	last, err := identity.ParsePrincipalObject(fmt.Sprintf("prn-%05d", principal.MaxLimit))
+	if err != nil {
+		t.Fatalf("parse object: %v", err)
+	}
+
+	if !scope.Contains(last) {
+		t.Error("the scope does not hold the principal of the second page")
+	}
+}
+
 // hostileSubjectLists are the lists that SubjectsOf must never give for the
 // namespace principal ci-acme: each one carries a group of the installation
 // that holds the site administrator role, and none has the principal subject
@@ -118,7 +193,7 @@ func TestReachAndAuthorizerFailClosedOnHostileSubjects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			callers := fixedCallers{Callers: f.store, subject: "ci-acme", subjects: subjects}
+			callers := fixedCallers{Callers: f.store, subject: ciAcmeSubject, subjects: subjects}
 
 			cfg := f.reach()
 			cfg.Callers = callers
@@ -158,7 +233,7 @@ func TestReachMatchesAuthorizerOnHostileFixture(t *testing.T) {
 	f.grant(t, team, access.RoleSiteAdministrator, identity.ServerObject())
 	f.grant(t, team, access.RoleViewer, identity.NamespaceObject("beta"))
 
-	callers := groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID}
+	callers := groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID}
 
 	cfg := f.reach()
 	cfg.Callers = callers
@@ -237,7 +312,7 @@ func TestReachRefusesGrantOfAnotherSubject(t *testing.T) {
 		{
 			name: "group read with a grant of an outsider", read: team, row: foreign,
 			walk: func(ctx context.Context, cfg access.ReachConfig) error {
-				_, err := access.GroupReachOf(ctx, cfg, team.ID)
+				_, err := access.GroupTargetReachOf(ctx, cfg, team.ID)
 
 				return err
 			},
@@ -245,7 +320,7 @@ func TestReachRefusesGrantOfAnotherSubject(t *testing.T) {
 		{
 			name: "group read with a grant of a namespace principal on the installation", read: team, row: planted,
 			walk: func(ctx context.Context, cfg access.ReachConfig) error {
-				_, err := access.GroupReachOf(ctx, cfg, team.ID)
+				_, err := access.GroupTargetReachOf(ctx, cfg, team.ID)
 
 				return err
 			},
@@ -276,7 +351,7 @@ func TestReachFailsClosedOnAFailedSubjectConfinementRead(t *testing.T) {
 	team := f.group(t, "team")
 
 	cfg := f.reach()
-	cfg.Callers = groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID}
+	cfg.Callers = groupCallers{Callers: f.store, subject: ciAcmeSubject, group: team.ID}
 	// The first read is the visit of the principal; the second is the
 	// confinement of its subjects.
 	cfg.Principals = failAfterPrincipals{PrincipalNamespaces: f.store, reads: new(atomic.Int64), limit: 2}
@@ -357,7 +432,7 @@ func TestEmptyPrincipalSubjectIsRefusedOnItsOwn(t *testing.T) {
 
 	team := f.group(t, "team")
 	subjects := []access.Subject{empty, prn("ci-acme"), {Kind: access.SubjectGroup, ID: team.ID}}
-	callers := fixedCallers{Callers: f.store, subject: "ci-acme", subjects: subjects}
+	callers := fixedCallers{Callers: f.store, subject: ciAcmeSubject, subjects: subjects}
 
 	cfg := f.reach()
 	cfg.Callers = callers
@@ -410,7 +485,7 @@ func TestServiceGrantReachDropsPlantedNamespacePrincipalRows(t *testing.T) {
 	team := f.group(t, "team")
 	hostile := f.reach()
 	hostile.Callers = fixedCallers{
-		Callers: f.store, subject: "ci-acme",
+		Callers: f.store, subject: ciAcmeSubject,
 		subjects: []access.Subject{{Kind: access.SubjectGroup, ID: team.ID}},
 	}
 

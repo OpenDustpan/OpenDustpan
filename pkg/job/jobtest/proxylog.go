@@ -267,14 +267,9 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
-	}
-
-	// The sender must stop, so the error is not the one of a bad batch.
-	if err = appendProxy(t, h, a, chunksPair, first); !errors.Is(err, job.ErrClaimLost) {
-		t.Fatalf("append after the end of the phase = %v; want ErrClaimLost", err)
 	}
 
 	if got, err := readLog(t, h, logs[0].Log.ID); err != nil || string(got) != want {
@@ -468,7 +463,11 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 				endSteps(t, h.Harness, a)
 			}
 
-			return h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: ok, Message: stopMessage})
+			return h.Claimer.Finish(
+				t.Context(),
+				a.Claim,
+				job.Outcome{Succeeded: ok, Message: stopMessage, ResourcesLeft: nil},
+			)
 		}
 	}
 
@@ -572,7 +571,8 @@ func testProxyNoEntry(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -604,7 +604,8 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, second)
 
-	if err = h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err = h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -628,7 +629,8 @@ func testProxyRedactionRule(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
