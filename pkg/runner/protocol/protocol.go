@@ -91,6 +91,14 @@ const (
 	// PathSessionSourceObject streams one large file object of the
 	// snapshot (Git LFS). Path parameter: {oid}.
 	PathSessionSourceObject = Prefix + "/session/source/objects/{oid}"
+	// PathSessionFilesManifest streams the plain manifest of the file set of
+	// the job. The request names no file set and no job: the server reads both
+	// from the claim. This is so for the next two paths too.
+	PathSessionFilesManifest = Prefix + "/session/files/manifest"
+	// PathSessionFilesTar streams the plain tar file of the file set.
+	PathSessionFilesTar = Prefix + "/session/files/tar"
+	// PathSessionVariables gets the run variables of the job (RunVariables).
+	PathSessionVariables = Prefix + "/session/variables"
 	// PathSessionPlanPart streams the part plan-apply of the plan that an
 	// apply phase applies. Path parameter: {part}.
 	PathSessionPlanPart = Prefix + "/session/plan/parts/{part}"
@@ -450,7 +458,14 @@ type Assignment struct {
 	ServerURL string `json:"serverURL"`
 	// Source names the snapshot of the code, or nil for a sweep.
 	Source *Source `json:"source,omitempty"`
-	Steps  []Step  `json:"steps"`
+	// FileSet names the uploaded files of the job, or is nil. An assignment has
+	// a Source or a FileSet, never both.
+	FileSet *FileSet `json:"fileSet,omitempty"`
+	// Variables is true when the job has run variables. Only a plan phase has
+	// them. The values are secret, so they are not here: the launcher gets them
+	// at PathSessionVariables.
+	Variables bool   `json:"variables,omitempty"`
+	Steps     []Step `json:"steps"`
 	// Plan is the plan of an apply phase, with the hashes of its parts.
 	Plan *Plan `json:"plan,omitempty"`
 	// GitCredentials is the git credential mode of the pool, and Helper
@@ -460,6 +475,43 @@ type Assignment struct {
 	// Profile names the profile whose credentials the tool steps need, or is
 	// empty when they need none.
 	Profile string `json:"profile,omitempty"`
+}
+
+// FileSet names one uploaded file set. The SHA-256 of the tar file is in the
+// manifest, which the launcher compares with Digest first.
+type FileSet struct {
+	// Digest is "sha256:" and the hex SHA-256 of the manifest.
+	Digest string `json:"digest"`
+	// ManifestSize and TarSize are the sizes in bytes of the plain content.
+	ManifestSize int64 `json:"manifestSize"`
+	TarSize      int64 `json:"tarSize"`
+	// Limits are the effective limits of the pool.
+	Limits FileSetLimits `json:"limits"`
+}
+
+// FileSetLimits are the limits of a file set for the jobs of one pool.
+type FileSetLimits struct {
+	// Manifest is the most bytes of a manifest, Tar of the tar file, Content of
+	// all files together and File of one file.
+	Manifest int64 `json:"manifest"`
+	Tar      int64 `json:"tar"`
+	Content  int64 `json:"content"`
+	File     int64 `json:"file"`
+	// Entries is the most entries of a file set.
+	Entries int `json:"entries"`
+}
+
+// RunVariables is the answer of PathSessionVariables. The values are secret:
+// the launcher masks them in the log.
+type RunVariables struct {
+	Variables []RunVariable `json:"variables"`
+}
+
+// RunVariable is one variable of a run.
+type RunVariable struct {
+	Name string `json:"name"`
+	// Value is the HCL expression as the CLI sent it. It is secret.
+	Value string `json:"value"`
 }
 
 // Source names one source snapshot.
@@ -565,11 +617,15 @@ type CredentialsResponse struct {
 // in the git credential mode forge. Token reads only the repository of the
 // code location of the job, and it expires at ExpiresAt, at most one hour
 // after the server made it. The launcher gives Username and Token to git
-// only for Host, and only over HTTPS.
+// only for Host and Repository, and only over HTTPS.
 type GitCredential struct {
 	// Host is the host of the git address of the repository, with its port
 	// when the address has one.
 	Host string `json:"host"`
+	// Repository is the path of the git address of the repository on Host,
+	// with no slash at its start and no ".git" at its end, for example
+	// "acme/infra". The launcher refuses a git request for another path.
+	Repository string `json:"repository"`
 	// Username is the user name that the Git host expects with Token.
 	Username string `json:"username"`
 	// Token is the secret. The launcher masks it in the log.
@@ -708,6 +764,58 @@ type StepEnd struct {
 	// HelperDenials counts the requests that the helper socket of the step
 	// refused, one entry for each reason with a count above 0.
 	HelperDenials []HelperDenial `json:"helperDenials,omitempty"`
+	// GitRefusals are the git requests of the step that the launcher refused
+	// for their repository, at most MaxGitRefusals entries. The server writes
+	// one audit entry for each.
+	GitRefusals []GitRefusal `json:"gitRefusals,omitempty"`
+}
+
+// GitRefusedReason is why the launcher gave no git credential to a git
+// request for the host of the credential.
+type GitRefusedReason string
+
+// The reasons of a refused git request.
+const (
+	// GitRefusedNoPath is a request that names no repository: git sends the
+	// path only with the setting credential.useHttpPath.
+	GitRefusedNoPath GitRefusedReason = "git-no-path"
+	// GitRefusedPath is a request whose path is not a repository path.
+	GitRefusedPath GitRefusedReason = "git-path-invalid"
+	// GitRefusedRepository is a request for a repository that is not the
+	// repository of the credential.
+	GitRefusedRepository GitRefusedReason = "git-other-repository"
+	// GitRefusedMore counts the refusals that have no entry of their own,
+	// because the step end holds MaxGitRefusals entries.
+	GitRefusedMore GitRefusedReason = "git-more-refusals"
+)
+
+// GitRefusedReasons returns each reason of a refused git request, in a fixed
+// order.
+func GitRefusedReasons() []GitRefusedReason {
+	return []GitRefusedReason{GitRefusedNoPath, GitRefusedPath, GitRefusedRepository, GitRefusedMore}
+}
+
+// Limits of the refused git requests of one step end.
+const (
+	// MaxGitRepository is the longest repository path of a git request or of a
+	// git credential, in bytes. The launcher and the server have this one limit.
+	MaxGitRepository = 1 << 10
+	// MaxGitRefusals is the most entries of GitRefusals. The last one has the
+	// reason GitRefusedMore when the step made more different refusals.
+	MaxGitRefusals = 16
+	// MaxGitRefusalCount is the largest count of one entry.
+	MaxGitRefusalCount = 1<<31 - 1
+)
+
+// GitRefusal is the refused git requests of a step with one reason and one
+// repository.
+type GitRefusal struct {
+	Reason GitRefusedReason `json:"reason"`
+	// Repository is the repository that git asked for. Only the reason
+	// GitRefusedRepository has it.
+	Repository string `json:"repository,omitempty"`
+	// Count is the number of requests, 1 or more.
+	Count int64 `json:"count"`
 }
 
 // HelperDeniedReason is why the helper socket of a step refused a connection,

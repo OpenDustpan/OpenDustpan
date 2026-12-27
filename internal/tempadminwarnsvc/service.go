@@ -31,8 +31,8 @@ const (
 )
 
 // summary is the text of each warning.
-const summary = "A temporary administrator expires soon, and no other site administrator exists. " +
-	"Make another person a site administrator before the expiry."
+const summary = "A temporary administrator expires soon, and no other site administrator can sign in after that. " +
+	"Before the expiry, make a person who can sign in a site administrator."
 
 // Config holds the dependencies of the job. The outbox must also implement
 // notify.Fetcher, so that the job counts only a new notification.

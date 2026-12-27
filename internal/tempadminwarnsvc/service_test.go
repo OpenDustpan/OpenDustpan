@@ -208,6 +208,10 @@ func checkWarning(t *testing.T, n notify.Notification) {
 		t.Errorf("warning = %+v, want a critical one for the administrators", n)
 	}
 
+	if !strings.Contains(n.Summary, "no other site administrator can sign in") {
+		t.Errorf("summary = %q, want the text that names the sign-in", n.Summary)
+	}
+
 	want := map[string]string{"principal.id": "prn-alice", "expires-at": "2026-10-15T12:20:00Z"}
 	if !maps.Equal(n.Attributes, want) || strings.Contains(n.Summary, "canary") {
 		t.Errorf("attributes = %v, summary = %q, want %v and no text of a person", n.Attributes, n.Summary, want)

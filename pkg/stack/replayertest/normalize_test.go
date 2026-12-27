@@ -9,7 +9,7 @@ import (
 
 // normalizeSample is an export that holds each member that the comparison
 // reads in a special way.
-const normalizeSample = `{"version":4,"deployment":{` +
+const normalizeSample = `{"version":4,"features":["taint"],"deployment":{` +
 	`"manifest":{"time":"2026-01-01T00:00:00Z"},` +
 	`"secrets_providers":{"type":"service","state":{"stack":"dev"}},` +
 	`"resources":[` +
@@ -30,7 +30,12 @@ func TestNormalize(t *testing.T) {
 		name, from, to string
 		equal          bool
 	}{
-		{name: "another version", from: `"version":4`, to: `"version":3`, equal: true},
+		{name: "another version", from: `"version":4`, to: `"version":3`, equal: false},
+		{name: "a lost version", from: `"version":4,`, to: ``, equal: false},
+		{name: "another feature", from: `["taint"]`, to: `["byteString"]`, equal: false},
+		{name: "one more feature", from: `["taint"]`, to: `["byteString","taint"]`, equal: false},
+		{name: "a lost feature", from: `["taint"]`, to: `[]`, equal: false},
+		{name: "no list of features", from: `"features":["taint"],`, to: ``, equal: false},
 		{name: "another time of a resource", from: `"created":"2026-01-01`, to: `"created":"2026-01-02`, equal: true},
 		{name: "another time of a pending operation", from: `2026-01-03`, to: `2026-01-04`, equal: true},
 		{name: "another resource of a pending operation", from: `"urn:b"`, to: `"urn:c"`, equal: false},
