@@ -47,6 +47,8 @@ After a kill, another worker can take the claim when its 30-second lease ends.
 The new worker can reuse blob copies that match the manifest.
 It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text. Give each database its own backup target, also a copy of a database. When the target already holds a `live.json` of the same backup, the server deletes nothing there. The backup then ends as `failed` with the text `the target already holds a live pointer of this backup`. This can also happen after you put an older state of the database back.
 
+A backup holds the state of a deleted stack or workspace until somebody purges it or its retention period ends. After a restore you can bring it back, as [Deleted units](deleted-units.md) shows. An error at the state of a deleted workspace names it with its name before the delete.
+
 Keep `DUSTPAN_KEY_ENCRYPTION_KEY` apart from the backup target. A backup never holds the key. A lost key still means lost secrets and lost OpenTofu state. Without the key the server cannot open secret values or OpenTofu state after a restore.
 
 The target can also be S3-compatible storage. Set the credentials in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`. Set `--s3-endpoint` for a server other than AWS.

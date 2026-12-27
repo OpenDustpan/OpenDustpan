@@ -124,21 +124,35 @@ func TestStreamGivesSafeErrors(t *testing.T) {
 	}
 }
 
-// TestAnUploadNamesTheLocalFault checks an upload whose file cannot be read: the
-// text does not blame the server or a proxy.
+// TestAnUploadNamesTheLocalFault checks an upload whose file cannot be read, or is
+// shorter than its size: the text does not blame the server or a proxy.
 func TestAnUploadNamesTheLocalFault(t *testing.T) {
 	t.Parallel()
 
-	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
-		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
-		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
-	})
-	if err == nil {
-		t.Fatalf("Stream = %+v, want an error", resp)
-	}
+	const want = "the client could not read the content to send"
 
-	if want := "the client could not read the content to send"; err.Error() != want || !errors.Is(err, errFile) {
-		t.Errorf("Stream = %v, want %q with its cause", err, want)
+	tr := streamTransport(t)
+
+	for name, tc := range map[string]struct {
+		content io.Reader
+		cause   error
+	}{
+		"unreadable": {iotest.ErrReader(errFile), errFile},
+		"short":      {strings.NewReader("plan"), io.ErrUnexpectedEOF},
+	} {
+		resp, err := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
+			Body:    tc.content, Size: 6, Sink: nil, SinkMax: 0,
+		})
+		if err == nil {
+			t.Errorf("%s: Stream = %+v, want an error", name, resp)
+
+			continue
+		}
+
+		if err.Error() != want || !errors.Is(err, tc.cause) {
+			t.Errorf("%s: Stream = %v, want %q with its cause", name, err, want)
+		}
 	}
 }
 

@@ -221,6 +221,7 @@ func TestJobTokenRuleAuthorize(t *testing.T) {
 		refuseCase("another unit is refused", token, identity.ActionUnitRead, otherUnit),
 		refuseCase("a unit of another namespace is refused", token, identity.ActionUnitRead, otherNamespace),
 		refuseCase("a namespace is refused", token, identity.ActionNamespaceRead, identity.NamespaceObject("acme")),
+		refuseCase("the registry is refused", token, identity.ActionRegistryRead, identity.NamespaceObject("acme")),
 		refuseCase(
 			"a collection is refused", token, identity.ActionCollectionRead,
 			identity.CollectionObject("acme", "web"),
@@ -339,6 +340,7 @@ func refusedActionsWanted() []identity.Action {
 		"collection:read-access",
 		"collection:set-context",
 		"collection:update",
+		"installation:break-gate-error",
 		"installation:manage-gates",
 		"installation:read-gates",
 		"installation:store-check",
@@ -350,6 +352,7 @@ func refusedActionsWanted() []identity.Action {
 		"job:reconcile",
 		"namespace:admin",
 		"namespace:break-freeze",
+		"namespace:break-gate-error",
 		"namespace:manage-access",
 		"namespace:manage-agent",
 		"namespace:manage-agent-runs",

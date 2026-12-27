@@ -64,6 +64,10 @@ type Store interface {
 	Submit(ctx context.Context, s *Submission, fence namespace.Fence) (Request, Revision, error)
 	// Get returns the request ref, or ErrNotFound.
 	Get(ctx context.Context, ref RequestRef) (Request, error)
+	// GetByID returns the request id of the namespace ns. It returns
+	// ErrNotFound for an ID that no request has, for an ID of another
+	// namespace and for a text that is no request ID.
+	GetByID(ctx context.Context, ns namespace.Name, id RequestID) (Request, error)
 	// Revision returns revision n of the request id, or ErrNotFound.
 	Revision(ctx context.Context, id RequestID, n int) (Revision, error)
 	// ListRequests returns the requests that f selects, by ID, at most one
@@ -285,13 +289,17 @@ type RequestFiles interface {
 
 // SubmitRequest is the body of a submit: the document, the reason of the
 // change, and an optional break-glass through an active freeze.
-// IdempotencyKey makes a retry safe.
+// The API makes a retry safe with the idempotency record of the call, so the
+// request has no key.
 type SubmitRequest struct {
-	BreakGlass     *job.BreakGlass
-	Document       Document
-	Reason         string
-	IdempotencyKey string
-	Channel        audit.Channel
+	// BreakGlass is nil for no break-glass. The service sets its Freeze.
+	BreakGlass *job.BreakGlass
+	Document   Document
+	Reason     string
+	// Channel is the channel of the audit entries. Empty takes the one of the
+	// context. An agent call sets it, because the context has only api or
+	// console.
+	Channel audit.Channel
 }
 
 // SubmitResult is the answer of a submit. Unchanged is true when the
@@ -315,7 +323,8 @@ type OptionsQuery struct {
 // Self-service requests call. It checks the actions of Requirements, runs the
 // checks at each recheck point, writes the audit entries, and starts jobs
 // through job.Service. Each method that takes a request returns ErrNotFound
-// when the principal lacks self-service:read on the unit of the request.
+// when the principal lacks self-service:read on the unit of the request, or
+// self-service:request on its blueprint while the request has no unit.
 type Service interface {
 	// Submit checks req at PointSubmit and stores a revision. It returns a
 	// *CheckError that matches ErrCheckFailed with every failure, ErrInFlight,
@@ -342,8 +351,8 @@ type Service interface {
 	// Submit does, ErrPathMismatch, ErrConflict for a supersede that
 	// CheckSupersede refuses, and the errors of RequestFiles.
 	Render(ctx context.Context, a job.Actor, r RenderRequest) (Rendered, error)
-	// Get returns the request ref.
-	Get(ctx context.Context, a job.Actor, ref RequestRef) (Request, error)
+	// Get returns the request id of ns and its last revision.
+	Get(ctx context.Context, a job.Actor, ns namespace.Name, id RequestID) (Request, Revision, error)
 	// Cancel cancels the revision in flight of ref through job.Service, and
 	// returns the error of the job model, for example job.ErrDelivered.
 	Cancel(ctx context.Context, a job.Actor, ref RequestRef, reason string) (Revision, error)

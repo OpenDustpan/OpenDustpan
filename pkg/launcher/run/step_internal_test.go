@@ -353,6 +353,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		stepRoot:        "",
 		stepDirPath:     "",
 		helperDenials:   nil,
+		gitRefusals:     nil,
 		stepRootDir:     stepRoot,
 		stepDirInfo:     nil,
 		procFS:          os.DirFS("/proc"),
