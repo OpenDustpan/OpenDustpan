@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,10 +32,15 @@ const (
 	dirMode         = 0o750
 	fileMode        = 0o750
 	lockMode        = 0o600
-	// downloadAttempts is how many times a download of an archive is tried.
-	// The wait before attempt n+1 is n times downloadRetryWait.
-	downloadAttempts  = 3
-	downloadRetryWait = 2 * time.Second
+	// firstRetryWait is the wait after the first failed try of a download. It
+	// doubles after each try, up to longestRetryWait. The tries end when the
+	// next wait would make the sum of the waits more than downloadWaitLimit.
+	firstRetryWait    = 2 * time.Second
+	longestRetryWait  = 30 * time.Second
+	downloadWaitLimit = 2 * time.Minute
+	// longestRetryAfter caps the Retry-After of an answer, so that a large
+	// number cannot overflow.
+	longestRetryAfter = 24 * time.Hour
 	// localhostName is the host name that always means the loopback address.
 	localhostName = "localhost"
 )
@@ -61,12 +67,16 @@ type Fetcher struct {
 
 	mu      sync.Mutex
 	checked map[checkKey]bool
+	// failed holds the error of each URL whose download used up its tries.
+	failed map[string]error
 
 	// checks counts the checks of cache entries. beforeLock, if set, runs
 	// after a call finds no record of a check and before it takes the lock
-	// of the entry. Only tests read checks and set beforeLock.
+	// of the entry. pause, if set, replaces the wait between two tries of a
+	// download. Only tests read checks and set beforeLock and pause.
 	checks     atomic.Int64
 	beforeLock func()
+	pause      func(context.Context, time.Duration) error
 }
 
 // checkKey names one cache check: the archive and the sum it was checked
@@ -89,11 +99,14 @@ type Install struct {
 	// Dir is the directory holding the binary (and, for Pulumi, its language plugins).
 	Dir    string
 	binary string
+	// fetcher installed the CLI. The provider mirror of the CLI uses it too, so
+	// that it knows which downloads failed before.
+	fetcher *Fetcher
 }
 
 // NoCLI returns the Install of a test that drives the API without a CLI.
 func NoCLI() Install {
-	return Install{Tool: "", Label: "", Version: "", ChecksumSource: "", Dir: "", binary: ""}
+	return Install{Tool: "", Label: "", Version: "", ChecksumSource: "", Dir: "", binary: "", fetcher: nil}
 }
 
 // Binary returns the path of the executable.
@@ -188,6 +201,7 @@ func (f *Fetcher) installEntry(tool Tool, label, version, source, archive string
 		ChecksumSource: source,
 		Dir:            filepath.Dir(binary),
 		binary:         binary,
+		fetcher:        f,
 	}
 
 	return inst, filepath.FromSlash(tool.ArchiveBinaryName(version))
@@ -825,12 +839,23 @@ func stageMember(stage string, rel release) error {
 	return nil
 }
 
-// fetchWithRetry calls fetchTo up to downloadAttempts times. It tries again
-// only after a network error or a status of mayPass, and empties dst before
-// each new attempt. A checksum mismatch is not retried: download checks the sum
-// after this returns.
+// fetchWithRetry calls fetchTo until it succeeds or uses up its tries. It
+// tries again only after a network error or a status of mayPass, and empties
+// dst before each new try. A checksum mismatch is not retried: the caller
+// checks the sum after this returns.
+//
+// The caller holds the lock of the file, so all callers that need the file wait
+// for one series of tries. When the series fails, f remembers the error. A later
+// call for url returns that error and makes no request: many tests need the same
+// file, and the requests of each one would keep the host busy.
 func (f *Fetcher) fetchWithRetry(ctx context.Context, url string, dst *os.File) (string, error) {
-	for attempt := 1; ; attempt++ {
+	if err := f.failedBefore(url); err != nil {
+		return "", fmt.Errorf("no new try, because the download failed before: %w", err)
+	}
+
+	var waited time.Duration
+
+	for tries := 1; ; tries++ {
 		if err := dst.Truncate(0); err != nil {
 			return "", fmt.Errorf("empty download file: %w", err)
 		}
@@ -839,29 +864,83 @@ func (f *Fetcher) fetchWithRetry(ctx context.Context, url string, dst *os.File) 
 			return "", fmt.Errorf("rewind download file: %w", err)
 		}
 
-		sum, retry, err := f.fetchTo(ctx, url, dst)
+		sum, again, err := f.fetchTo(ctx, url, dst)
 		if err == nil {
 			return sum, nil
 		}
 
-		if !retry {
+		if !again.allowed {
 			return "", err
 		}
 
-		if attempt == downloadAttempts {
-			return "", fmt.Errorf("%w (attempt %d of %d)", err, attempt, downloadAttempts)
+		wait := max(retryWait(tries), again.after)
+		if waited+wait > downloadWaitLimit {
+			err = fmt.Errorf("%w (tries: %d, waited: %s, the next wait of %s is above the limit of %s)",
+				err, tries, waited, wait, downloadWaitLimit)
+			f.markFailed(url, err)
+
+			return "", err
 		}
 
-		timer := time.NewTimer(time.Duration(attempt) * downloadRetryWait)
-
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-
-			return "", fmt.Errorf("%w (attempt %d of %d): %w", err, attempt, downloadAttempts, ctx.Err())
-		case <-timer.C:
+		// The end of ctx says nothing about the host, so the error is not kept.
+		if waitErr := f.waitForRetry(ctx, wait); waitErr != nil {
+			return "", fmt.Errorf("%w (tries: %d, waited: %s): %w", err, tries, waited, waitErr)
 		}
+
+		waited += wait
 	}
+}
+
+func (f *Fetcher) failedBefore(url string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.failed[url]
+}
+
+func (f *Fetcher) markFailed(url string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failed == nil {
+		f.failed = make(map[string]error)
+	}
+
+	f.failed[url] = err
+}
+
+// waitForRetry waits for d, or returns the error of ctx when ctx ends first.
+func (f *Fetcher) waitForRetry(ctx context.Context, d time.Duration) error {
+	if f.pause != nil {
+		return f.pause(ctx, d)
+	}
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the next try: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+// retryWait returns the wait after the failed try number tries, from 1.
+func retryWait(tries int) time.Duration {
+	wait := firstRetryWait
+	for range tries - 1 {
+		wait = min(2*wait, longestRetryWait)
+	}
+
+	return wait
+}
+
+// retry says whether a failed request may succeed later, and the shortest wait
+// that the host asks for.
+type retry struct {
+	allowed bool
+	after   time.Duration
 }
 
 // mayPass reports whether a later request can succeed after an answer with
@@ -872,34 +951,56 @@ func mayPass(status int) bool {
 		status == http.StatusTooManyRequests || status == http.StatusForbidden
 }
 
+// retryAfter returns the wait that the Retry-After header value asks for: a
+// number of seconds or a date. It returns 0 for any other value.
+func retryAfter(value string, now time.Time) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return min(time.Duration(seconds)*time.Second, longestRetryAfter)
+	}
+
+	date, err := http.ParseTime(value)
+	if err != nil {
+		return 0
+	}
+
+	return min(max(date.Sub(now), 0), longestRetryAfter)
+}
+
 // fetchTo streams url into dst and returns the sha256 of what was written.
-// The bool is true when the error may not happen again: a network error or
-// an answer with a status of mayPass.
-func (f *Fetcher) fetchTo(ctx context.Context, url string, dst io.Writer) (string, bool, error) {
+// After an error, retry says whether the error may not happen again: a network
+// error or an answer with a status of mayPass.
+func (f *Fetcher) fetchTo(ctx context.Context, url string, dst io.Writer) (string, retry, error) {
+	never := retry{allowed: false, after: 0}
+	later := retry{allowed: true, after: 0}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return "", false, fmt.Errorf("build request for %s: %w", url, err)
+		return "", never, fmt.Errorf("build request for %s: %w", url, err)
 	}
 
 	resp, err := f.Client.Do(req)
 	if err != nil {
-		return "", true, fmt.Errorf("get %s: %w", url, err)
+		return "", later, fmt.Errorf("get %s: %w", url, err)
 	}
 
 	defer func() { ignoreErr(resp.Body.Close) }()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", mayPass(resp.StatusCode),
-			fmt.Errorf("get %s: %w: %d", url, ErrUnexpectedStatus, resp.StatusCode)
+		again := never
+		if mayPass(resp.StatusCode) {
+			again = retry{allowed: true, after: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		}
+
+		return "", again, fmt.Errorf("get %s: %w: %d", url, ErrUnexpectedStatus, resp.StatusCode)
 	}
 
 	hash := sha256.New()
 
 	if _, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(resp.Body, maxArchiveBytes)); err != nil {
-		return "", true, fmt.Errorf("download %s: %w", url, err)
+		return "", later, fmt.Errorf("download %s: %w", url, err)
 	}
 
-	return hex.EncodeToString(hash.Sum(nil)), false, nil
+	return hex.EncodeToString(hash.Sum(nil)), never, nil
 }
 
 // extract unpacks a gzipped tarball into dir. Only directories and regular

@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -134,7 +133,7 @@ type crossToolPlugins struct {
 // case. Each CLI runs in its own project, so --file needs an absolute path.
 func sharePlugins(parent context.Context, cache string) func(*testing.T, e2e.Install) crossToolPlugins {
 	fetcher := sync.OnceValues(func() (*e2e.Fetcher, error) {
-		dir, err := filepath.Abs(filepath.Join(cache, "pulumi-plugins"))
+		dir, err := filepath.Abs(e2e.PluginCacheDir(cache))
 		if err != nil {
 			return nil, fmt.Errorf("resolve plugin cache: %w", err)
 		}
@@ -145,7 +144,7 @@ func sharePlugins(parent context.Context, cache string) func(*testing.T, e2e.Ins
 	return func(t *testing.T, cli e2e.Install) crossToolPlugins {
 		t.Helper()
 
-		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, installLimit)
 		defer cancel()
 
 		f, err := fetcher()
