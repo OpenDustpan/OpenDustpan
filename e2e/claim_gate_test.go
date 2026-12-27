@@ -182,6 +182,9 @@ func overlappingClaimRefused(t *testing.T, env *e2e.Env) {
 		}, headers)
 	}
 
+	// Only a job that applies registers a claim.
+	env.PassApplyOfJob(ctx, t, runA.job)
+	env.PassApplyOfJob(ctx, t, runC.job)
 	register(issuedA.Token, runA.job, []string{"aws_instance.a", "aws_instance.b"}, http.StatusCreated, nil)
 	register(issuedC.Token, runC.job, []string{"aws_instance.b", "aws_instance.c"}, http.StatusConflict,
 		func(body string) error {

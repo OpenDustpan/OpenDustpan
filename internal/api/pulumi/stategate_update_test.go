@@ -24,15 +24,25 @@ func createdUpdates(f updateFixture) int {
 	return len(f.mem.updates)
 }
 
-// runCreate sends one update create with a job token to the route kind with
-// body, to a new handler with guard.
+// runCreate sends one update create to the route kind with body, to a new
+// handler with guard.
 func runCreate(t *testing.T, guard stategate.Guard, kind, body string) routeRun {
 	t.Helper()
 
-	f := jobFixture(t, guard)
+	f := guardedFixture(t, guard)
 	status, answer := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/"+kind, body))
 
 	return routeRun{status: status, body: answer, wrote: createdUpdates(f) != 0, denied: deniedCount(f)}
+}
+
+// createRun returns the run of a guarded create route: a create with no dry
+// run.
+func createRun(kind string) func(*testing.T, stategate.Guard) routeRun {
+	return func(t *testing.T, guard stategate.Guard) routeRun {
+		t.Helper()
+
+		return runCreate(t, guard, kind, `{"options":{"dryRun":false}}`)
+	}
 }
 
 // refusal is the answer of a guard with a deny gate that matches each write.
@@ -54,28 +64,26 @@ func TestUpdateCreateWarnGoesOn(t *testing.T) {
 	}
 }
 
-// TestAccessTokenUpdateMeetsNoCheck proves that the create and the start of an
-// update with an access token ask no guard: the check is for a job token only.
-func TestAccessTokenUpdateMeetsNoCheck(t *testing.T) {
+// TestImportCommandHasTheKindApply sends the create of an update as the Pulumi
+// CLI sends `pulumi import`, and with text that claims the kind import. The
+// text of the client never changes the kind that a gate reads.
+func TestImportCommandHasTheKindApply(t *testing.T) {
 	t.Parallel()
 
-	guard := newStateGuard("", refusal())
+	guard := newStateGuard(gate.ResultAllow, nil)
 	f := guardedFixture(t, guard)
 
-	const stackPath = "/api/stacks/acme/web/prod/update"
+	req := accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/update",
+		`{"kind":"import","options":{"dryRun":false},"metadata":{"message":"import","environment":{"cmd":"import"}}}`)
+	req.UserAgent = "pulumi-cli/1 (v3.282.0; linux; cmd=import)"
 
-	status, body := f.doUpdate(t, accessRequest(http.MethodPost, stackPath, `{}`))
-
-	var created struct {
-		UpdateID string `json:"updateID"`
-	}
-	if err := json.Unmarshal([]byte(body), &created); err != nil || status != http.StatusOK {
-		t.Fatalf("create = %d %s, %v", status, body, err)
+	if status, body := f.doUpdate(t, req); status != http.StatusOK {
+		t.Fatalf("create = %d %s, want 200", status, body)
 	}
 
-	status, body = f.doUpdate(t, accessRequest(http.MethodPost, stackPath+"/"+created.UpdateID, `{}`))
-	if status != http.StatusOK || len(guard.checks()) != 0 {
-		t.Fatalf("start = %d %s after %d checks, want 200 and no check", status, body, len(guard.checks()))
+	checks := guard.checks()
+	if len(checks) != 1 || checks[0].Operation != gate.OperationApply {
+		t.Fatalf("checks = %+v, want one with the kind %s", checks, gate.OperationApply)
 	}
 }
 
@@ -132,7 +140,7 @@ func TestUpdateCreateReadsDryRunStrictly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := jobFixture(t, newStateGuard("", refusal()))
+			f := guardedFixture(t, newStateGuard("", refusal()))
 
 			status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/update", tc.body))
 			if status != tc.status {
@@ -181,7 +189,7 @@ func checkUnknownKind(t *testing.T, kind stack.UpdateKind, body string) {
 	t.Helper()
 
 	guard := newStateGuard(gate.ResultAllow, nil)
-	f := jobFixture(t, guard)
+	f := guardedFixture(t, guard)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
 	req.SetPathValue("namespace", "acme")

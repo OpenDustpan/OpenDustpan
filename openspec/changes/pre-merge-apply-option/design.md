@@ -4,7 +4,7 @@ Apply after the merge is the default. Pre-merge apply is an explicit per-unit op
 
 ## Decisions
 
-1. **Pre-merge apply reads the effective applyTiming.** This change stores no setting. The values are pre-merge and post-merge (default).
+1. **Pre-merge apply reads the effective applyTiming.** This change stores no setting. Until it lands, the server refuses a write of pre-merge, so no stored value starts to apply after an update. The values are pre-merge and post-merge (default).
 2. **Branch apply needs approval and plan on the exact commit.** An approved review request starts an apply from the branch only when the effective value of the unit is pre-merge, the approval targets the current head SHA, and a plan exists on that SHA.
 3. **Pin SHA and re-check before first change.** Pin the SHA in the job and fetch the SHA, not the branch name. Re-check the head at start and before the first change. A forge check failure fails closed with no change and a record.
 4. **One writer per unit.** The branch apply takes the unit lock. A second branch apply or a post-merge apply on the same unit while the lock is held is refused as locked. Each start writes an audit entry with the starter and the pinned SHA. A restarted job re-runs both checks.
