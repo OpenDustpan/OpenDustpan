@@ -46,13 +46,14 @@ func TestAccessLimitHoldsForATrustDecisionInAGrant(t *testing.T) {
 		limit           error
 		trusted, decide bool
 		want            error
+		after           trustAndGrant
 	}{
-		"no limit":                           {nil, false, true, nil},
-		"trust under a limit":                {identity.ErrDenied, false, true, access.ErrTrustDecisionDenied},
-		"end the trust under a limit":        {identity.ErrDenied, true, false, access.ErrTrustDecisionDenied},
-		"a decision that changes nothing":    {identity.ErrDenied, false, false, nil},
-		"the limits cannot be read":          {errLimitStore, false, true, errLimitStore},
-		"no change, and the limits not read": {errLimitStore, false, false, nil},
+		"no limit":                           {nil, false, true, nil, trustAndGrant{true, true}},
+		"trust under a limit":                {identity.ErrDenied, false, true, access.ErrTrustDecisionDenied, trustAndGrant{false, false}},
+		"end the trust under a limit":        {identity.ErrDenied, true, false, access.ErrTrustDecisionDenied, trustAndGrant{true, false}},
+		"a decision that changes nothing":    {identity.ErrDenied, false, false, nil, trustAndGrant{false, true}},
+		"the limits cannot be read":          {errLimitStore, false, true, errLimitStore, trustAndGrant{false, false}},
+		"no change, and the limits not read": {errLimitStore, false, false, nil, trustAndGrant{false, true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -81,14 +82,9 @@ func TestAccessLimitHoldsForATrustDecisionInAGrant(t *testing.T) {
 				t.Errorf("a failed read of the limits = %v, want no refused decision", err)
 			}
 
-			want := trustAndGrant{trusted: tc.trusted, granted: false}
-			if tc.want == nil {
-				want = trustAndGrant{trusted: tc.decide, granted: true}
-			}
-
 			got := trustAndGrant{trusted: isTrusted(t, f, g.ID), granted: f.holds(t, g, in.Role)}
-			if got != want {
-				t.Errorf("group = %+v, want %+v", got, want)
+			if got != tc.after {
+				t.Errorf("group = %+v, want %+v", got, tc.after)
 			}
 		})
 	}
