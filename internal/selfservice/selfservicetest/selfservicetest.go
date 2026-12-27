@@ -44,6 +44,9 @@ type Domain interface {
 	// CreateUnit creates a unit of tool in the namespace of fence, with its
 	// inventory entry, and returns its reference, with its stable unit ID set.
 	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
+	// DeleteUnit deletes the unit u of the namespace of fence, as a person does.
+	// Its name is then free, and its unit ID stays with the deleted unit.
+	DeleteUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error
 	// Operation returns the kind of the durable operation with the start
 	// key key, and false when none exists.
 	Operation(ctx context.Context, key string) (durable.Kind, bool, error)
@@ -104,6 +107,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a supersede of a change that is in git is ErrConflict", testSupersedeDelivered},
 		{"a create from git makes its unit in the submit", testSubmitProvisions},
 		{"a change makes the unit of a create one time", testChangeProvisions},
+		{"a change makes no second unit in place of a deleted one", testChangeDeletedUnit},
 		{"a refused change makes no unit", testChangeProvisionRefused},
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
 		{"list selects by blueprint and by state", testList},

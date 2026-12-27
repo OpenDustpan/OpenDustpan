@@ -95,6 +95,9 @@ var (
 	// cases have one text, so that the answer does not tell that a collection
 	// exists.
 	ErrBlueprintCollection = errors.New("the namespace has no collection with this ID, or you cannot read it")
+	// ErrUnitDeleted reports a create in flight whose unit someone deleted after
+	// the server made it. The server makes no second unit for one submit.
+	ErrUnitDeleted = errors.New("the unit of the request was deleted")
 	// ErrSourceUnavailable reports an output source that cannot read. It is
 	// not a failure of the answer: the check cannot run.
 	ErrSourceUnavailable = errors.New("output source is not available")

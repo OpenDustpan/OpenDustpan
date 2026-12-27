@@ -153,7 +153,7 @@ func checkCollection(tx *memUnitTx, p *selfservice.Provision) error {
 		return nil
 	}
 
-	return fmt.Errorf("provision: %w", collection.ErrPlacementCollectionMissing)
+	return fmt.Errorf("provision: %w", collection.ErrNotFound)
 }
 
 // unitOf returns the new unit of p.
@@ -193,6 +193,10 @@ func (tx *memUnitTx) Provision(_ context.Context, p *selfservice.Provision) (ide
 		return identity.Object{}, err
 	}
 
+	if err := checkUnitEntry(&p.Entry, o); err != nil {
+		return identity.Object{}, err
+	}
+
 	key := unitKey(p.Ref.Namespace, p.Tool, p.Unit)
 	if _, ok := tx.units[key]; ok {
 		return identity.Object{}, fmt.Errorf("%w: %s is in use", selfservice.ErrUnitName, p.Unit)
@@ -200,10 +204,30 @@ func (tx *memUnitTx) Provision(_ context.Context, p *selfservice.Provision) (ide
 
 	tx.units[key] = ownedUnit{unit: o, request: p.Request, collection: p.Collection.Name}
 	e := p.Entry
-	e.ObjectID = o.UnitID()
+	e.ObjectID, e.At = o.UnitID(), time.Now().UTC()
 	tx.entries = append(tx.entries, e)
 
 	return o, nil
+}
+
+// checkUnitEntry checks that e says that o was made.
+func checkUnitEntry(e *audit.Entry, o identity.Object) error {
+	if e.Action != string(identity.ActionCollectionCreateUnit) || e.Object != o.String() ||
+		e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange {
+		return fmt.Errorf("provision: %w", audit.ErrInvalidEntry)
+	}
+
+	return selfservice.CheckAppliedEntry([]audit.Entry{*e}, nil)
+}
+
+// DeleteUnit implements selfservicetest.Domain.
+func (m *memDB) DeleteUnit(_ context.Context, _ namespace.Fence, u identity.Object) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.units, unitKey(u.Namespace(), u.Tool(), u.UnitName()))
+
+	return nil
 }
 
 // CreateCollection implements selfservicetest.Domain.
@@ -1124,9 +1148,19 @@ func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
 		have.QuotaKeys = rows.req.QuotaKeys
 	}
 
-	rows.req, rows.last = have, &last
+	rows.req, rows.last = m.withoutDeletedUnit(have, rows.rev.Operation), &last
 
 	return rows, nil
+}
+
+// withoutDeletedUnit returns req for a submit of op. A new create makes a new
+// unit in place of a deleted one.
+func (m *memDB) withoutDeletedUnit(req selfservice.Request, op selfservice.Operation) selfservice.Request {
+	if op == selfservice.OperationCreate && !hasUnit(m.units, req.Unit) {
+		req.Unit = identity.Object{}
+	}
+
+	return req
 }
 
 // supersede gives the reservation of a superseded create to the new
@@ -1182,21 +1216,22 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 	return m.setUnit(&rows.req, u, tx.units)
 }
 
+// hasUnit reports whether o is one of units, by its unit ID.
+func hasUnit(units map[string]ownedUnit, o identity.Object) bool {
+	for key := range units {
+		have := units[key].unit
+		if have.Namespace() == o.Namespace() && have.Tool() == o.Tool() && have.UnitID() == o.UnitID() {
+			return true
+		}
+	}
+
+	return false
+}
+
 // setUnit sets the unit of req to u, which must be one of units. A request
 // keeps its unit while that unit exists.
 func (m *memDB) setUnit(req *selfservice.Request, u identity.Object, units map[string]ownedUnit) error {
-	exists := func(o identity.Object) bool {
-		for key := range units {
-			have := units[key].unit
-			if have.Namespace() == o.Namespace() && have.Tool() == o.Tool() && have.UnitID() == o.UnitID() {
-				return true
-			}
-		}
-
-		return false
-	}
-
-	if !exists(u) {
+	if !hasUnit(units, u) {
 		return fmt.Errorf("%w: the unit %s does not exist", selfservice.ErrInvalid, u)
 	}
 
@@ -1206,7 +1241,7 @@ func (m *memDB) setUnit(req *selfservice.Request, u identity.Object, units map[s
 		}
 	}
 
-	if req.Unit.IsUnit() && req.Unit.UnitID() != u.UnitID() && exists(req.Unit) {
+	if req.Unit.IsUnit() && req.Unit.UnitID() != u.UnitID() && hasUnit(units, req.Unit) {
 		return fmt.Errorf("%w: the request owns the unit %s", selfservice.ErrInvalid, req.Unit)
 	}
 
@@ -1407,6 +1442,10 @@ func (m *memDB) provisionUnit(
 	if req.Unit.IsUnit() {
 		if req.Unit.Tool() != p.Tool {
 			return fmt.Errorf("%w: a unit of another tool", selfservice.ErrInvalid)
+		}
+
+		if !hasUnit(m.units, req.Unit) {
+			return fmt.Errorf("change: %w", selfservice.ErrUnitDeleted)
 		}
 
 		return nil

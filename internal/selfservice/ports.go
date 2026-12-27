@@ -40,7 +40,8 @@ type Store interface {
 	//     it starts the operation of KindQuota of the old one,
 	//   - makes the empty unit of s.Provision with UnitTx.Provision on the
 	//     same transaction, with Provision.Request set to the ID of the
-	//     request, and sets Request.Unit,
+	//     request, and sets Request.Unit. A request that has a unit keeps it. A
+	//     create of a request whose unit someone deleted starts with no unit,
 	//   - writes s.Quota through the quota.Tx of the transaction: Reserve
 	//     first, then Record, and sets Revision.Reservation. A create with a
 	//     new reservation also sets Request.QuotaKeys, which must be the keys
@@ -59,9 +60,9 @@ type Store interface {
 	// Request.QuotaKeys, other keys than the stored request has in a submit
 	// with no new reservation, a revision with no deadline, a reservation whose end time is not the deadline, or a new
 	// reservation
-	// next to a supersede that moves one; ErrUnitName for a unit of
-	// s.Provision that another request or no request owns; and the errors
-	// of quota.Tx, such as an *quota.ExceededError.
+	// next to a supersede that moves one; ErrUnitName for a name of
+	// s.Provision that is in use or that the tool refuses; the other errors of
+	// UnitTx.Provision; and the errors of quota.Tx, such as an *quota.ExceededError.
 	Submit(ctx context.Context, s *Submission, fence namespace.Fence) (Request, Revision, error)
 	// Get returns the request ref, or ErrNotFound.
 	Get(ctx context.Context, ref RequestRef) (Request, error)
@@ -87,12 +88,15 @@ type Store interface {
 	// store keeps ClipReason of the reason and ClipFailures of the failures,
 	// so no text of them refuses the change. With c.Provision, it makes the
 	// empty unit of a create with UnitTx.Provision and sets Request.Unit. A
-	// request that has a unit keeps it, so a second call makes no second unit. It
-	// returns ErrNotFound, ErrConflict, the errors of CheckTransition,
+	// request that has a unit keeps it, so a second call makes no second unit.
+	// When someone deleted that unit, the change gives ErrUnitDeleted and makes
+	// none: only a new submit can make another unit. It returns ErrNotFound, ErrConflict, the errors of
+	// CheckTransition,
 	// ErrInvalid for a unit that does not exist or that replaces a unit that
 	// exists, ErrInvalid for a c.Provision that is not the unit of the create or
 	// next to a c.Unit or in a terminal change, and ErrUnitName for a unit of
-	// another request and for a name in use.
+	// another request and for a name in use. With c.Provision it also returns the
+	// other errors of UnitTx.Provision.
 	Change(ctx context.Context, c RevisionChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 	// Extend applies d to a revision in flight, at or after ExtendLead before
 	// its deadline, whose job has not ended, at d.Version of the request, in
@@ -205,8 +209,14 @@ type UnitTx interface {
 	// ID of the unit, and returns the unit with its stable unit ID set. It
 	// returns ErrUnitName for a name that the tool refuses or that is in use,
 	// ErrInvalid for an empty field of p, collection.ErrNoCollection for no
-	// collection, and collection.ErrPlacementCollectionMissing or
-	// collection.ErrCollectionChanged for a collection that is gone. It is not
+	// collection, collection.ErrNotFound for a collection that does not exist,
+	// and collection.ErrCollectionChanged for one with another ID. It returns
+	// audit.ErrInvalidEntry for an entry that does not say that this unit was
+	// made: the action collection:create-unit on the unit, with the outcome
+	// success and no fact of an apply. It returns workspace.ErrLocked for a
+	// workspace in a namespace with a manual lock, as each create of a workspace
+	// does, and collection.ErrGateConflict when the gates of the collection
+	// cannot hold for the unit. A lock ends, so a later call can pass. It is not
 	// idempotent: the store calls it only for a request that has no unit.
 	Provision(ctx context.Context, p *Provision) (identity.Object, error)
 }

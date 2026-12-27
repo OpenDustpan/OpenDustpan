@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -164,6 +166,7 @@ func testUnitPlaced(t *testing.T, h UnitTxHarness, workspace *selfservice.Provis
 	for _, p := range []*selfservice.Provision{workspace, &stack} {
 		// Only the server knows the ID of the new unit.
 		p.Entry.ObjectID = "id-forged"
+		p.Entry.At = time.UnixMilli(1).UTC()
 
 		u, err := provisionIn(t, h, p)
 		if err != nil || u.UnitID() == "" || u.Tool() != p.Tool || u.UnitName() != p.Unit {
@@ -189,7 +192,7 @@ func wantPlaced(t *testing.T, h UnitTxHarness, p *selfservice.Provision, u ident
 
 	found := slices.ContainsFunc(unitEntries(t, h), func(e audit.Entry) bool {
 		return e.Action == p.Entry.Action && e.Object == p.Entry.Object && e.Version == p.Entry.Version &&
-			e.ObjectID == u.UnitID()
+			e.ObjectID == u.UnitID() && e.At.After(time.UnixMilli(1_750_000_000_000))
 	})
 	if !found {
 		t.Errorf("AuditEntries() has no entry of the unit %s of %s", u.UnitID(), p.Tool)
@@ -243,15 +246,40 @@ func testUnitInvalid(t *testing.T, h UnitTxHarness, valid *selfservice.Provision
 		},
 		{
 			func(p *selfservice.Provision) { p.Collection.Name = "gone" },
-			collection.ErrPlacementCollectionMissing, "a collection that does not exist",
+			collection.ErrNotFound, "a collection that does not exist",
 		},
 		{func(p *selfservice.Provision) { p.Collection.Namespace = "billing" }, namespace.ErrFenced, "a foreign collection"},
 		{func(p *selfservice.Provision) { p.Ref.Namespace = "billing" }, namespace.ErrFenced, "a foreign request"},
 		{func(p *selfservice.Provision) { p.Entry.Namespace = "billing" }, audit.ErrInvalidEntry, "a foreign entry"},
 		{func(p *selfservice.Provision) { p.Entry.Action = "" }, audit.ErrInvalidEntry, "an entry with no action"},
+		{func(p *selfservice.Provision) { p.Entry.Action = "unit:delete" }, audit.ErrInvalidEntry, "another action"},
+		{
+			func(p *selfservice.Provision) { p.Entry.Object = "opentofu:payments/other" },
+			audit.ErrInvalidEntry, "an entry of another unit",
+		},
+		{
+			func(p *selfservice.Provision) { p.Entry.Outcome = audit.OutcomeDenied },
+			audit.ErrInvalidEntry, "an entry of a refusal",
+		},
+		{
+			func(p *selfservice.Provision) { p.Entry.Kind = audit.KindReadAccess },
+			audit.ErrInvalidEntry, "an entry of a read",
+		},
+		{
+			func(p *selfservice.Provision) {
+				p.Entry.Changes = []audit.Change{{Key: "apply-job", Old: nil, New: "job-1", Layer: "", TakesEffect: ""}}
+			},
+			audit.ErrInvalidEntry, "an entry with a fact of an apply",
+		},
 	} {
 		p := *valid
 		tc.change(&p)
+
+		// The entry follows the unit, so that only the case itself is wrong. An
+		// entry with a line feed fails for a reason of its own.
+		if !strings.Contains(p.Unit, "\n") && (p.Tool != valid.Tool || p.Unit != valid.Unit) {
+			p.Entry.Object = p.Tool + ":" + ns.String() + "/" + p.Unit
+		}
 
 		if _, err := provisionIn(t, h, &p); !errors.Is(err, tc.want) {
 			t.Errorf("Provision(%s) = %v, want %v", tc.name, err, tc.want)
@@ -328,6 +356,61 @@ func testChangeProvisions(t *testing.T, h Harness, f fixture) {
 
 	if got := unitCreates(t, h); entries != 1 || got != 1 {
 		t.Fatalf("entries of the create of a unit = %d, then %d, want 1", entries, got)
+	}
+}
+
+// testChangeDeletedUnit deletes the unit of a create in flight. A second run of
+// the start operation makes no other unit. A new submit makes one.
+func testChangeDeletedUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req := unmadeCreate(t, h, f)
+	c := change(&req, selfservice.StateAccepted)
+	c.Provision = provisionOf(f, newWorkspace)
+
+	mustChange(t, h, f, c)
+
+	first := get(t, h)
+	if err := h.Domain.DeleteUnit(t.Context(), f.fence, first.Unit); err != nil {
+		t.Fatalf("DeleteUnit() = %v", err)
+	}
+
+	c.Version = first.Version
+
+	again := []audit.Entry{entry(selfservice.ActionSelfServiceRequest, "payments/postgres")}
+	if _, err := h.Requests.Change(t.Context(), c, f.fence, again); !errors.Is(err, selfservice.ErrUnitDeleted) {
+		t.Fatalf("Change(after a delete of the unit) = %v, want ErrUnitDeleted", err)
+	}
+
+	if _, ok, err := h.Domain.Unit(t.Context(), ns, toolOpenTofu, newWorkspace); err != nil || ok {
+		t.Fatalf("Unit() = %v, %v, want no second unit", ok, err)
+	}
+
+	kept := get(t, h).Unit.UnitID()
+
+	end := change(&first, selfservice.StateFailed)
+	end.Reason = "the unit was deleted"
+	mustChange(t, h, f, end)
+
+	// A person can restore the deleted unit, so only a create drops it.
+	req, rev := submit(t, h, submission(f, get(t, h), selfservice.OperationUpdate, "small"), f)
+	if req.Unit.UnitID() != kept {
+		t.Fatalf("unit ID after an update = %q, want %q", req.Unit.UnitID(), kept)
+	}
+
+	end.Version, end.Number = req.Version, rev.Number
+	mustChange(t, h, f, end)
+
+	next, rev := submit(t, h, submission(f, get(t, h), selfservice.OperationCreate, "small"), f)
+	if next.Unit.IsUnit() {
+		t.Fatalf("unit of the new create = %v, want none", next.Unit)
+	}
+
+	c.Version, c.Number = next.Version, rev.Number
+	mustChange(t, h, f, c)
+
+	if u := get(t, h).Unit; !u.IsUnit() || u.UnitID() == "" {
+		t.Fatalf("unit after the new create = %v, want a unit", u)
 	}
 }
 

@@ -15,8 +15,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // requestDomain is selfservicetest.Domain over a Store. Its units are
@@ -51,6 +53,22 @@ func (d requestDomain) CreateUnit(
 	u, _, err := d.Unit(ctx, fence.Namespace, tool, name)
 
 	return u, err
+}
+
+// DeleteUnit implements selfservicetest.Domain.
+func (d requestDomain) DeleteUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error {
+	d.t.Helper()
+
+	var e audit.Entry
+
+	e.At, e.Namespace, e.Subject = time.UnixMilli(1_700_000_000_000).UTC(), fence.Namespace, "alice"
+	e.Action, e.Object, e.ObjectID = "unit:delete", u.String(), u.UnitID()
+	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
+
+	return workspacetest.ForceDelete(
+		ctx, d.s, workspace.Ref{Namespace: fence.Namespace, Name: workspace.Name(u.UnitName())}, fence,
+		inventory.Deletion{Entry: e, PurgeAfter: time.UnixMilli(4_000_000_000_000).UTC()},
+	)
 }
 
 // Operation implements selfservicetest.Domain.

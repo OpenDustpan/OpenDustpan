@@ -85,11 +85,11 @@ Where the path still costs the person time or surprises them:
 Each fact names its file, line and symbol on main. The change specifies only the difference. The line numbers of `internal/selfservice` are those after task 2.1, which changed these files. It does not add the package `pkg/catalog` or `pkg/quota`. The domain lives in `internal/selfservice` and `internal/quota`.
 
 - The request, the revision and the submission: `internal/selfservice/request.go:22` (`Request`), `:64` (`Revision`), `:120` (`Revision.Key`), `:141` (`Submission`), `:167` (`QuotaWrite`).
-- The job start of a revision: `internal/selfservice/request.go:305` (`StartRequestFor`). The idempotency key of the job is the revision key.
+- The job start of a revision: `StartRequestFor` in `internal/selfservice/request.go`. The idempotency key of the job is the revision key.
 - The start key of the quota operation: `internal/selfservice/request.go:285` (`QuotaKey`). The durable kinds: `:256` (`KindStart`), `:270` (`KindQuota`), `:281` (`KindExpire`).
 - The store port: `internal/selfservice/ports.go:28` (`Store`). `Submit` at `:64` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
 - The service port: `internal/selfservice/ports.go:319` (`Service`). No type on main implements it.
-- The unit ports: `internal/selfservice/ports.go:190` (`UnitTx`) and `:201` (`UnitProvisioner`). No adapter on main implements them.
+- The unit ports: `UnitTx` and `UnitRemover` in `internal/selfservice/ports.go`. No adapter on main implements them. This change adds the adapters of `UnitTx`.
 - The input check: `internal/selfservice/check.go:96` (`CheckAnswers`) gives one `Failure` for each bad input. `:64` (`CheckError`) matches `ErrCheckFailed`.
 - The request document and its limit: `internal/selfservice/document.go:90` (`ParseDocument`) and `:21` (`MaxDocumentBytes`, 64 KiB).
 - The render adapters for each tool: `internal/selfservice/render/pulumi.go` and `internal/selfservice/render/tofu.go`.
@@ -117,7 +117,7 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "The Catalog starts jobs through `job.Service` only. A revision gives one `job.StartRequest`."
 - Quote (decision 6): "The make is idempotent by the request ID."
 - Quote (decision 6): "a second call for one request returns the same unit"
-- Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The store keeps the unit of a request, so a second change of the same create keeps it. Decision 6 gives this rule to the suite of `UnitTx`. Here the suite of the store has it, with the same result for a caller: one request never gets two units (design.md, decision 18). The package is `internal/selfservice`, by ADR 286 and ADR 272.
+- Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The store keeps the unit of a request, so a second change of the same create keeps it. Decision 6 gives this rule to the suite of `UnitTx`. Here the suite of the store has it, with the same result for a caller: one submit never gets two units (design.md, decision 18). The package is `internal/selfservice`, by ADR 286 and ADR 272.
 - Conflict: none.
 
 **ADR 51: Collections: a named set of units in a namespace** (not owner-tagged by the rule of `openspec/project.md`).
@@ -283,7 +283,7 @@ Questions considered and answered:
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.
 - Which status does a failure of the checks get? ADR 117 decision 5: 422 with every failure. The e2e path test on main expects 422 too.
 - Can a request use a blueprint of another namespace? ADR 218 decision 3: no, answered as not found.
-- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:305`).
+- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`).
 - What does the request service leave for later? Check, Options, Render, Cancel and the expire schedule. A reservation still ends at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check (`internal/quota/counter.go:140`).
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the code `runner.pool-required`, which is on main (design.md, "Runner pool required").
 
