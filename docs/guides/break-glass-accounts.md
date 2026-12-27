@@ -237,7 +237,7 @@ To read the entries of a session, read the installation log and look for the
 ID of the session. The notification `break-glass.used` gives this ID:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 

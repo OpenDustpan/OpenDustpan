@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
@@ -62,7 +61,9 @@ func SeedInFlight(t *testing.T, l *Live) InFlight {
 			s.Request.Unit = l.Unit
 		}
 
-		out.flying = append(out.flying, l.fly(t, s, state))
+		saved := l.fly(t, s, state)
+		l.retryReservation(t, &saved.rev, s.Quota)
+		out.flying = append(out.flying, saved)
 	}
 
 	update := create("update")
@@ -114,6 +115,32 @@ func (l *Live) get(t *testing.T, r selfservice.RequestRef) selfservice.Request {
 	}
 
 	return req
+}
+
+// retryReservation uses the ID read from the revision. A second reservation
+// would exceed the new limit, even for the first create.
+func (l *Live) retryReservation(t *testing.T, rev *selfservice.Revision, q *selfservice.QuotaWrite) {
+	t.Helper()
+
+	stored, err := l.Store.Revision(t.Context(), rev.Request, rev.Number)
+	if err != nil || stored.Reservation != q.Reservation.ID {
+		t.Fatalf("read the reservation of revision %d: %v, want the submitted ID", rev.Number, err)
+	}
+
+	retry := reserve(stored.Reservation)
+	retry.Units[0].Max = 1
+
+	err = l.Quota.InTx(t.Context(), l.Fence, func(tx quota.Tx) error {
+		got, reserveErr := tx.Reserve(t.Context(), *retry.Reservation, retry.Units)
+		if reserveErr == nil && !reflect.DeepEqual(got, *q.Reservation) {
+			t.Error("Reserve on retry changed the reservation")
+		}
+
+		return reserveErr
+	})
+	if err != nil {
+		t.Fatalf("Reserve on retry: %v", err)
+	}
 }
 
 // next submits the revision after the last one of req.
@@ -239,7 +266,7 @@ func (f *InFlight) checkApplied(t *testing.T, l *Live) {
 func (*InFlight) checkReserved(t *testing.T, l *Live, creates int) {
 	t.Helper()
 
-	usage, err := l.Quota.Usage(t.Context(), []quota.Check{{Key: unitsKey(Ours), Window: 0, Max: 0}}, time.Now().UTC())
+	usage, err := l.Quota.Usage(t.Context(), []quota.Check{{Key: unitsKey(Ours), Window: 0, Max: 0}}, at())
 	if err != nil || len(usage) != 1 || usage[0].Reserved != creates {
 		t.Errorf("Usage() after the restore = %+v, %v, want %d reserved", usage, err, creates)
 	}
@@ -334,9 +361,11 @@ func (f *flying) checkEntryText(t *testing.T, e *audit.Entry, restore string) {
 
 	wantUnknown(t, "the audit entry of "+f.req.Ref.String(), e.Reason)
 
-	if e.Subject != history.ServerSubject || e.Object != f.req.Ref.String() ||
-		!strings.HasPrefix(e.Reason, "restored: ") || !strings.Contains(e.Reason, restore) ||
-		!strings.Contains(e.Reason, " was "+string(f.rev.State)+" ") ||
+	reason := fmt.Sprintf("restored: revision %d was %s in the backup of the restore %s. %s",
+		f.rev.Number, f.rev.State, restore, selfservice.RestoredMessage)
+
+	if e.Namespace != Ours || e.Subject != history.ServerSubject || e.Object != f.req.Ref.String() ||
+		e.Reason != reason || e.Kind != audit.KindChange || e.Outcome != audit.OutcomeSuccess ||
 		changesOf(e) != fmt.Sprintf("revision=%d state=failed", f.rev.Number) {
 		t.Errorf("audit entry of %s = %+v, want the server, the restore and the revision", f.req.Ref, *e)
 	}
@@ -370,13 +399,28 @@ func wantUnknown(t *testing.T, what, text string) {
 func (l *Live) checkNext(t *testing.T, r selfservice.RequestRef, before map[string]*durable.Operation) {
 	t.Helper()
 
-	rev := l.next(t, new(l.get(t, r)))
+	req := l.get(t, r)
+	rev := l.next(t, &req)
+	stored, err := l.Store.Revision(t.Context(), req.ID, rev.Number)
+	if err != nil || stored.KeyID == "" || stored.Key() != rev.Key() {
+		t.Fatalf("read the next revision of %s: %v, want the same start key", r, err)
+	}
 
 	if _, used := before[rev.Key()]; used {
 		t.Errorf("the start key %s of %s belongs to an earlier operation", rev.Key(), r)
 	}
 
-	if op, ok := l.operations(t)[rev.Key()]; !ok || op.State.Terminal() || op.Kind != selfservice.KindStart {
-		t.Errorf("the operation of the submit of %s = %+v, %v, want one that runs", r, op, ok)
+	op, ok := l.operations(t)[rev.Key()]
+	if !ok || op.State.Terminal() || op.Kind != selfservice.KindStart {
+		t.Fatalf("the operation of the submit of %s = %+v, %v, want one that runs", r, op, ok)
+	}
+
+	// A retry after a lost reply must find this operation, even though
+	// an older operation used the same request ID and revision number.
+	retry, created, err := l.Ops.Start(t.Context(), durable.StartRequest{
+		Key: stored.Key(), Kind: selfservice.KindStart, Version: 1, Input: nil,
+	})
+	if err != nil || created || retry.ID != op.ID {
+		t.Errorf("Start on retry of %s: created %t, error %v, want the same operation", r, created, err)
 	}
 }

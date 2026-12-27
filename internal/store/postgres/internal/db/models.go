@@ -147,38 +147,40 @@ type AuditChainState struct {
 }
 
 type AuditEntry struct {
-	Namespace     string
-	Sequence      int64
-	Subject       string
-	IdpSubject    string
-	TokenID       string
-	Action        string
-	Object        string
-	Version       string
-	ValuePath     string
-	AtMs          int64
-	SourceIp      string
-	UserAgent     string
-	Channel       string
-	AgentRun      string
-	AgentSession  string
-	ArgsDigest    string
-	BreakGlass    bool
-	DelegationID  string
-	SecretStage   string
-	Tool          string
-	Kind          string
-	Outcome       string
-	RequestID     string
-	PrevHash      string
-	Hash          string
-	ValueCount    pgtype.Int8
-	Changes       pgtype.Text
-	ObjectID      string
-	FenceVersion  int64
-	Reason        string
-	PrincipalKind string
-	JobID         string
+	Namespace        string
+	Sequence         int64
+	Subject          string
+	IdpSubject       string
+	TokenID          string
+	Action           string
+	Object           string
+	Version          string
+	ValuePath        string
+	AtMs             int64
+	SourceIp         string
+	UserAgent        string
+	Channel          string
+	AgentRun         string
+	AgentSession     string
+	ArgsDigest       string
+	BreakGlass       bool
+	DelegationID     string
+	SecretStage      string
+	Tool             string
+	Kind             string
+	Outcome          string
+	RequestID        string
+	PrevHash         string
+	Hash             string
+	ValueCount       pgtype.Int8
+	Changes          pgtype.Text
+	ObjectID         string
+	FenceVersion     int64
+	Reason           string
+	PrincipalKind    string
+	JobID            string
+	SubjectName      string
+	SubjectNamespace string
 }
 
 type AuditSigningKey struct {
@@ -1188,8 +1190,6 @@ type PasskeyChallenge struct {
 	PrincipalID string
 	PendingID   string
 	SessionID   string
-	Source      string
-	SourceGroup string
 	CreatedAtMs int64
 	ExpiresAtMs int64
 }
@@ -1221,6 +1221,22 @@ type PlanUploadAttempt struct {
 	CreatedAtMs int64
 }
 
+type PreviewExemption struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string
@@ -1235,6 +1251,7 @@ type Principal struct {
 	LastSignInAtMs pgtype.Int8
 	NamespaceID    pgtype.Text
 	BreakGlass     bool
+	Name           pgtype.Text
 }
 
 type PrincipalGroup struct {
@@ -1267,6 +1284,20 @@ type Profile struct {
 	DeletedAtMs        int64
 	PurgeAfterMs       int64
 	DeletionProtection bool
+}
+
+type ProfileAttachment struct {
+	NamespaceID string
+	ID          string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	Tag         string
+	Position    int64
+	AuthorityID string
+	CreatedBy   string
+	CreatedAtMs int64
+	Version     int64
 }
 
 type ProfileLabel struct {
@@ -1722,26 +1753,34 @@ type SignInFailure struct {
 }
 
 type SignInProvider struct {
-	ProviderID          string
-	Issuer              string
-	DisplayName         string
-	ClientID            string
-	ClientSecret        []byte
-	Scopes              string
-	AutoCreate          bool
-	Enabled             bool
-	CreatedAtMs         int64
-	UpdatedAtMs         int64
-	Version             int64
-	Mode                string
-	AuthorizationUrl    string
-	TokenUrl            string
-	UserinfoUrl         string
-	NameClaim           string
-	UsernameClaim       string
-	EmailClaim          string
-	CasServerUrl        string
-	CasSubjectAttribute string
+	ProviderID           string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	ClientSecret         []byte
+	Scopes               string
+	AutoCreate           bool
+	Enabled              bool
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	Version              int64
+	Mode                 string
+	AuthorizationUrl     string
+	TokenUrl             string
+	UserinfoUrl          string
+	NameClaim            string
+	UsernameClaim        string
+	EmailClaim           string
+	CasServerUrl         string
+	CasSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyUrl         string
+	HeaderSignerArn      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
 }
 
 type SignInRequest struct {

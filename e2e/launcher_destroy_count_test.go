@@ -18,7 +18,7 @@ import (
 )
 
 // destroyShim runs the real OpenTofu CLI. A step "init" first copies the configuration
-// with the key of the state, because the job has no checkout. It also asks the helper for
+// with the key of the state, because it names the server of the test. It also asks the helper for
 // the job token and waits until the test registered the apply claim of the job. The step
 // "plan" plans a destroy. A step gets no variable of the launcher, so the program sets the
 // certificate of the test server. It also gives OpenTofu the token of a person, because
@@ -161,6 +161,7 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, conte
 
 	c := claimAPhaseOf(t, env, func(id string) {
 		env.AddDestroyPhase(t.Context(), t, id)
+		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		ws = env.WorkspaceIDByName(t.Context(), t, jobsUnit)
 		mergeLock(t, env, ws, "lock", env.TokenA())

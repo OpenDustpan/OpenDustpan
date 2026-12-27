@@ -112,9 +112,11 @@ func requireIssuerChangeRefused(t *testing.T, f adminFixture, stored session.Pro
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             nil,
-		Version:             stored.Version,
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    nil,
+		Version:    stored.Version,
 	})
 	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("change of the issuer = %v, want ErrIssuerChanged", err)
@@ -142,9 +144,11 @@ func requireDisableWorks(t *testing.T, f adminFixture, stored session.ProviderCo
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             &off,
-		Version:             stored.Version,
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    &off,
+		Version:    stored.Version,
 	})
 	if err != nil {
 		t.Fatalf("disable: %v", err)
@@ -198,9 +202,11 @@ func TestProviderAdminRefusedRowHostileChanges(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             nil,
-				Version:             stored.Version,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    nil,
+				Version:    stored.Version,
 			}
 			tc.change(&c)
 
@@ -244,9 +250,11 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 			OAuth:               noOAuthChange(),
 			CASServerURL:        nil,
 			CASSubjectAttribute: nil,
-			AutoCreate:          nil,
-			Enabled:             enabled,
-			Version:             version,
+			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+			AutoCreate: nil,
+			Enabled:    enabled,
+			Version:    version,
 		}
 	}
 

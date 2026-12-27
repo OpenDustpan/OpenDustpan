@@ -212,6 +212,7 @@ func TestLateWait(t *testing.T) {
 			Status:     503,
 			Code:       "",
 			RetryAfter: tc.after,
+			Supported:  "",
 		}
 		if got := lateWait(err, 2*time.Second); got != tc.want {
 			t.Errorf("lateWait(%v) = %v, want %v", tc.after, got, tc.want)

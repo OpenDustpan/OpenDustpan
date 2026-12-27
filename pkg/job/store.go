@@ -93,16 +93,22 @@ type OperationEnd struct {
 	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
 	Refusal ReleaseReason
+	// Delay is the time of EndRelease before the next claim, on the clock of
+	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// other kinds, and at most MaxPostpone.
+	Delay time.Duration
 	// Avoid keeps the released operation from some runners for a time. It
 	// replaces an earlier one, and an empty one ends it. Nil is for an end
-	// after which no runner claims the operation again. Only EndRelease with a
+	// after which no runner claims the operation again, and for a release that is no
+	// refusal, which keeps an earlier one. Only EndRelease with a
 	// Refusal accepts it.
 	Avoid *durable.Avoidance
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, or a kind that is unknown, for a Refusal that does not count as a
-// refusal, and for an Avoid on another end than a refused release.
+// no token, or a kind that is unknown, for a delay that its kind cannot have, for a
+// Refusal that does not count as a refusal, and for an Avoid on another end than a
+// refused release.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -112,6 +118,8 @@ func (e *OperationEnd) Validate() error {
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
 	case e.Refusal != "" && !e.Refusal.Counts():
 		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	case e.Delay != 0:
+		return e.validateDelay()
 	case e.Avoid != nil:
 		return e.validateAvoid()
 	default:
@@ -138,6 +146,18 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	}
 
 	return append(out, last)
+}
+
+// validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end
+// cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
+// would get lost.
+func (e *OperationEnd) validateDelay() error {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
+			e.Claim.Operation, e.Delay)
+	}
+
+	return nil
 }
 
 // validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on
@@ -330,8 +350,9 @@ type Store interface {
 	// batch reader skips a damaged row: the server never dispatches, expires
 	// or closes it.
 	List(ctx context.Context, f Filter) (Page, error)
-	// CancelDamaged sets the state of the job id to canceled, with e, and
-	// reads no body: a row that a reader cannot decode can still be
+	// CancelDamaged ends the job id as failed, with e, and
+	// reads no body. The state is not canceled, because that state says that
+	// nothing changed: a row that a reader cannot decode can still be
 	// canceled by its ID, and a damaged row is not dispatched, expired or
 	// closed by any reader. It returns ErrNotFound for an unknown job and
 	// for a job of another namespace, ErrInvalid for a row that is not
@@ -643,9 +664,10 @@ type RedactRequest struct {
 type ResultStore interface {
 	// SetVerification records the result of the verify operation of the
 	// closed job id, with e. It returns ErrNotFound for an unknown job,
-	// ErrInvalid for a job with no closing state version or for v pending,
-	// and changes nothing when the job has v already.
-	SetVerification(ctx context.Context, id ID, v Verification, fence namespace.Fence, e []audit.Entry) error
+	// ErrInvalid for a job with no closing state version or for a result that
+	// VerificationResult.Validate refuses, and ErrConflict for a job with a different
+	// result. It changes nothing when the job has r already.
+	SetVerification(ctx context.Context, id ID, r VerificationResult, fence namespace.Fence, e []audit.Entry) error
 	// SetCleanup records c as the result of the abandon operation of the job
 	// id, with e and the time of the store. It returns ErrNotFound for an
 	// unknown job, and ErrInvalid for a cleanup that fails Validate, for a job

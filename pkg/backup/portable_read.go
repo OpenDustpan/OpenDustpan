@@ -180,6 +180,9 @@ func portableRowValues(table PortableTable, obj map[string]json.RawMessage) ([]a
 		values[i] = clearImportedValue(table.Table, column.Name, value)
 	}
 
+	if invalidPreviewRow(table, values) {
+		return nil, ErrCorrupt
+	}
 	if table.Table == TableOutputSharingRules && producerNS != consumerNS {
 		return nil, fmt.Errorf(
 			"sharing rule consumer outside the producer namespace: %w: %w",

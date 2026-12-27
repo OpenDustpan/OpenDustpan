@@ -181,13 +181,13 @@ Read the job to see the reason and the
 `runAs` of each step:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 Read the refusals in the audit log:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "$SERVER/api/audit/entries?organization=acme&pageSize=50"
 ```

@@ -149,6 +149,28 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyPreferenceTables()...)
 	tables = append(tables, pgCopyForgeLinkTables()...)
 	tables = append(tables, pgCopyFirstAdministratorTables()...)
+	tables = append(
+		tables,
+		pgCopyTable{
+			table: backup.TablePreviewExemptions,
+			columns: []string{
+				"id",
+				"namespace_id",
+				pgColUnitID,
+				pgColRuleID,
+				pgColRevision,
+				"class_id",
+				pgColPrincipalID,
+				pgColCreatorID,
+				pgColReason,
+				pgColCreatedAtMs,
+				"expiry",
+				"end_ms",
+				pgColRevokedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	)
 	tables = append(tables, pgCopyLocalUserTables()...)
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
@@ -472,7 +494,8 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				pgColObject, pgColVersion, "value_path", pgColAtMs, "source_ip", "user_agent",
 				"channel", "agent_run", "agent_session", "args_digest", "break_glass", "delegation_id",
 				"secret_stage", "tool", pgColKind, "outcome", pgColRequestID, "prev_hash", "hash", "value_count",
-				"changes", "object_id", "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"changes", pgColObjectID, "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"subject_name", "subject_namespace",
 			},
 			orderBy: []string{pgColNamespace, pgColSequence},
 		},
@@ -920,7 +943,8 @@ func pgCopySessionTables() []pgCopyTable {
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
 				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
-				"cas_subject_attribute",
+				"cas_subject_attribute", "header_preset", "header_name", "header_issuer", "header_audience",
+				"header_key_url", "header_signer_arn", "header_client_id", "header_trusted_proxies",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -934,7 +958,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
 			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
-			"break_glass",
+			"break_glass", pgColName,
 		},
 		orderBy: []string{"id"},
 	}
@@ -2762,3 +2786,8 @@ func pgProbeUsage() pgCopyTable {
 		orderBy: []string{pgColProbeID, "check_name", pgColAttempt},
 	}
 }
+
+const (
+	pgColCreatorID = "creator_id"
+	pgColRuleID    = "rule_id"
+)

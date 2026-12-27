@@ -136,6 +136,10 @@ func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim, reason job.R
 	return nil
 }
 
+func (*opsClaimer) Postpone(context.Context, job.PhaseClaim, time.Duration, job.WaitReason) error {
+	return errUnused
+}
+
 func (*opsClaimer) Finish(context.Context, job.PhaseClaim, job.Outcome) error { return errUnused }
 
 // releaseReasons returns the reasons of the calls of Release so far.

@@ -23,9 +23,10 @@ import (
 var planSHA256 = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
 // storedPlanShim runs the real OpenTofu CLI. A step "init" first writes the
-// configuration, whose value is the text of the file "value", because the job
-// has no checkout. It also asks the helper for the job token and waits until
-// the test registered the apply claim of the job.
+// configuration, whose value is the text of the file "value": the two phases
+// run on one commit, and the test gives each phase another configuration. It
+// also asks the helper for the job token and waits until the test registered
+// the apply claim of the job.
 const storedPlanShim = `#!/bin/sh
 sync=%SYNC%
 if [ "$1" = init ]; then
@@ -79,6 +80,12 @@ func TestLauncherAppliesTheStoredPlan(t *testing.T) {
 	}
 }
 
+// codeOfTheJob returns the files of the commit of a job. The program tofu of the test
+// writes the configuration beside them.
+func codeOfTheJob() map[string]string {
+	return map[string]string{"README.md": "The code of the job.\n"}
+}
+
 // appliesTheStoredPlan runs both phases of one job and reads their logs.
 func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 	t.Helper()
@@ -94,6 +101,7 @@ func appliesTheStoredPlan(t *testing.T, env *e2e.Env, bin, sync, shim string) {
 	// gets its state before the runner polls.
 	c := claimAPhaseOf(t, env, func(id string) {
 		env.AddApplyPhase(t.Context(), t, id)
+		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		ws, base = seedState(t, env)
 	})

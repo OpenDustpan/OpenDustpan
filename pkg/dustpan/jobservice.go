@@ -93,7 +93,9 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
 		RefProtected: nil,
 		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
-		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		// The reader of review requests: setJobParts sets it.
+		Reviews: nil,
+		Log:     log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
@@ -116,9 +118,17 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 }
 
 // setJobParts sets the ports of c that the server can lack: the source filters,
-// the dispatch at an approval and the store of the job logs.
+// the reader of review requests, the dispatch at an approval and the store of the
+// job logs.
 func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	setJobRefProtected(c, cfg)
+
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	c.Reviews = reviews
 
 	reconciler, err := newJobReconciler(svc, cfg)
 	if err != nil {
@@ -322,7 +332,13 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 	if err != nil {
 		return nil, err
 	}
+	reviews, err := reviewReaderOf(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews:         reviews,
 		Recheck:         recheck,
 		Store:           cfg.jobStore,
 		Principal:       principal.Housekeeping(purpose),

@@ -208,6 +208,26 @@ CREATE TABLE agent_sponsor (
     PRIMARY KEY (principal_id, sponsor_id)
 ) STRICT;
 
+CREATE TABLE preview_exemptions (
+    id             TEXT NOT NULL PRIMARY KEY,
+    namespace_id   TEXT NOT NULL,
+    unit_id        TEXT NOT NULL,
+    rule_id        TEXT NOT NULL,
+    revision       TEXT NOT NULL,
+    class_id       TEXT NOT NULL,
+    principal_id   TEXT NOT NULL,
+    creator_id     TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    created_at_ms  INTEGER NOT NULL,
+    expiry         TEXT NOT NULL,
+    end_ms         INTEGER NOT NULL,
+    revoked_at_ms  INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX preview_exemptions_current ON preview_exemptions
+    (namespace_id, unit_id, rule_id, revision, class_id, principal_id)
+    WHERE revoked_at_ms = 0;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -217,7 +237,14 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1)),
+    name          TEXT,
+    CONSTRAINT principals_name CHECK (CASE
+        WHEN kind = 'service' AND namespace_id IS NOT NULL
+            THEN name IS NOT NULL AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND length(name) = length(CAST(name AS BLOB))
+                AND name GLOB '[A-Za-z0-9]*' AND name NOT GLOB '*[^A-Za-z0-9._@+-]*' AND subject = 'namespace-principal:' || id
+        ELSE name IS NULL AND lower(substr(subject, 1, 20)) <> 'namespace-principal:'
+    END)) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -293,6 +320,7 @@ CREATE TABLE "audit_entries" (
     prev_hash    TEXT    NOT NULL DEFAULT '',
     hash         TEXT    NOT NULL,
     value_count  INTEGER, changes TEXT, object_id TEXT NOT NULL DEFAULT '', fence_version INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', principal_kind TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '',
+    subject_name TEXT NOT NULL DEFAULT '', subject_namespace TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (namespace, sequence)
 ) STRICT;
 
@@ -656,8 +684,8 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '',
-    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,
@@ -953,6 +981,32 @@ CREATE TABLE profiles (
     CHECK (latest >= 1),
     CHECK (deletion_protection IN (0, 1)),
     CHECK ((deleted_at_ms = 0 AND purge_after_ms = 0) OR (deleted_at_ms <> 0 AND purge_after_ms > deleted_at_ms))
+) STRICT;
+
+CREATE TABLE profile_attachments (
+    namespace_id  TEXT    NOT NULL,
+    id            TEXT    NOT NULL,
+    profile_id    TEXT    NOT NULL,
+    object_kind   TEXT    NOT NULL,
+    object_id     TEXT    NOT NULL,
+    tag           TEXT    NOT NULL,
+    position      INTEGER NOT NULL,
+    authority_id  TEXT    NOT NULL,
+    created_by    TEXT    NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    version       INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, id),
+    UNIQUE (namespace_id, object_kind, object_id, position),
+    UNIQUE (namespace_id, object_kind, object_id, profile_id),
+    FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
+    -- length and GLOB stop at a NUL, so instr looks for one.
+    CHECK (id GLOB 'pat-?*' AND id NOT GLOB '*[^a-z0-9-]*' AND length(id) <= 67 AND instr(id, char(0)) = 0),
+    CHECK ((object_kind = 'namespace' AND object_id = '')
+        OR (object_kind IN ('collection', 'unit') AND object_id <> '')),
+    CHECK (length(tag) BETWEEN 1 AND 63),
+    CHECK (position BETWEEN 1 AND 100),
+    CHECK (authority_id <> '' AND created_by <> ''),
+    CHECK (version >= 1)
 ) STRICT;
 
 CREATE TABLE profile_labels (
@@ -2105,17 +2159,12 @@ CREATE TABLE local_user_resets (
 
 CREATE TABLE passkey_challenges (
     digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    kind          TEXT    NOT NULL CHECK (kind IN ('register', 'sign-in', 'second-factor', 'fresh')),
-    principal_id  TEXT    NOT NULL DEFAULT '' CHECK (length(principal_id) <= 128),
+    kind          TEXT    NOT NULL CHECK (kind IN ('register', 'second-factor', 'fresh')),
+    principal_id  TEXT    NOT NULL CHECK (length(principal_id) BETWEEN 1 AND 128),
     pending_id    TEXT    NOT NULL DEFAULT '' CHECK (length(pending_id) <= 128),
     session_id    TEXT    NOT NULL DEFAULT '' CHECK (length(session_id) <= 128),
-    source        TEXT    NOT NULL DEFAULT '' CHECK (length(source) <= 64 AND source NOT GLOB '*[^ -~]*'),
-    source_group  TEXT    NOT NULL DEFAULT '' CHECK (length(source_group) <= 64 AND source_group NOT GLOB '*[^ -~]*'),
     created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000),
-    CHECK ((kind = 'sign-in') = (principal_id = '')),
-    CHECK ((kind = 'sign-in') = (source <> '')),
-    CHECK ((kind = 'sign-in') = (source_group <> ''))
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000)
 ) STRICT;
 
 CREATE TABLE passkeys (
@@ -2468,6 +2517,9 @@ CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
 CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;
 
+CREATE UNIQUE INDEX principals_namespace_name ON principals (namespace_id, COALESCE(name, subject))
+    WHERE deleted_at_ms IS NULL AND namespace_id IS NOT NULL;
+
 CREATE UNIQUE INDEX backups_one_running ON backups ((state = 'running'))
     WHERE state = 'running';
 
@@ -2506,6 +2558,8 @@ CREATE INDEX imports_created ON imports (namespace_id, created_at_ms, id);
 CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, import_unit_id, committed_at_ms, version);
 
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
+
+CREATE INDEX profile_attachments_profile ON profile_attachments (namespace_id, profile_id);
 
 CREATE INDEX profile_labels_key ON profile_labels (namespace_id, label_key, label_value);
 
@@ -2662,9 +2716,6 @@ CREATE INDEX placement_rules_order ON placement_rules (namespace, position);
 CREATE INDEX local_user_resets_expiry ON local_user_resets (expires_at_ms);
 
 CREATE INDEX passkey_challenges_expiry ON passkey_challenges (expires_at_ms);
-CREATE INDEX passkey_challenges_kind_expiry ON passkey_challenges (kind, expires_at_ms);
-CREATE INDEX passkey_challenges_source ON passkey_challenges (source, expires_at_ms);
-CREATE INDEX passkey_challenges_source_group ON passkey_challenges (source_group, expires_at_ms);
 
 CREATE INDEX passkeys_principal ON passkeys (principal_id, created_at_ms, id);
 CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors (person_id) WHERE pending = 0;

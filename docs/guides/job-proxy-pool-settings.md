@@ -61,7 +61,7 @@ An answer has these fields:
 Send the whole settings. A save replaces the stored settings.
 
 ```
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -H 'If-Match: "<version>"' \
   -d '{"allowedRanges":["10.0.0.0/8"],"upstreamProxy":"http://proxy.example.com:3128","upstreamCredential":{"username":"runner","password":"<password>"}}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools/builders/proxy-settings"

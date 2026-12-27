@@ -3905,7 +3905,6 @@
           "mfa.rate-limited",
           "mfa.session-required",
           "mfa.sign-in-failed",
-          "mfa.sign-in-source-limit",
           "mfa.unavailable",
           "mtls.ambiguous-rule",
           "mtls.bundle-disabled",
@@ -4078,10 +4077,13 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.fresh-unsupported",
           "sign-in.other-site",
+          "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
           "sign-in.unavailable",
+          "sign-in.untrusted-proxy",
           "sink.access-token",
           "sink.conflict",
           "sink.delivery-not-found",
@@ -4243,7 +4245,7 @@
           },
           "errorArgs": {
             "additionalProperties": true,
-            "description": "The arguments of the text of the error.",
+            "description": "The arguments of the text of the error. The code job.damaged can have unit (id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.",
             "type": "object"
           },
           "errorCode": {
@@ -5258,6 +5260,12 @@
             "type": "string"
           },
           "verification": {
+            "type": "string"
+          },
+          "verificationReason": {
+            "type": "string"
+          },
+          "verifiedBy": {
             "type": "string"
           },
           "version": {
@@ -7904,6 +7912,9 @@
             "type": "integer"
           },
           "sink": {
+            "type": "string"
+          },
+          "sinkHost": {
             "type": "string"
           },
           "state": {
@@ -22271,7 +22282,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDelivery"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {
