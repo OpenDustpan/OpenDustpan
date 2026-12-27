@@ -42,6 +42,16 @@ A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
 can delete a profile.
 
+The message of a refused write can name a part of a stored document or another
+profile. A caller with no `profile:read` gets the same status and code, but the
+message has no such name. It says that names are left out and that
+`profile:read` shows them. For a restore, this is `profile:read` on the
+namespace. There is one exception: a rollback with a refused import or read
+answers 403, see [Rollback](#rollback). A refused create still names the parts
+of the document that the caller sent. The message of a refused open is the same
+for each caller. It can name a path of the profile, and a profile that it
+imports.
+
 The built-in roles give `profile:read` to each role that holds
 `namespace:read`. The role `admin` holds all the profile actions.
 
@@ -140,6 +150,16 @@ names the limit. For a path, it also gives the line and the start of the path.
 | `read` | `read` | A plan |
 | `write` | `write` | An apply |
 | No key | `read+write (default)` | A plan and an apply |
+
+A value that an expression computes has the access that every secret it reads
+allows, directly or through other expressions. It has no `access` when it reads
+no secret, and it never has a flag. The read of a revision can show two more
+values for it:
+
+| The read of a revision shows | Meaning |
+| --- | --- |
+| `none` | The expression reads a `read` secret and a `write` secret. No job can get the value |
+| `unknown` | The expression reads a value that this document does not hold, for example from an import, or a map with a later expression. The read of a revision resolves no import |
 
 No job opens a profile yet, so today `$access` is a record only. It does not
 limit a person: a person with `profile:open` sees every secret.
@@ -361,6 +381,16 @@ computes from one. An open that asks such a path answers 422 with the code
 `profile.never-store`, and the message names the paths. An open with no `paths` asks
 all paths, so it answers 422 too: list the paths that you want in `paths`.
 
+This also applies to a path when a never-store value decides if the path has a value.
+For example, an expression reads a never-store value and can give null, and an import
+has another value at the same path. The answer is then 422 for each result of the
+expression. A profile that puts a plain value at the path of the expression does not
+get this answer.
+
+An open can stop with another code for one of the results, for example
+`profile.final` when the result replaces a final value. Such an answer can show
+something about the never-store value to a person with `profile:open`.
+
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of
@@ -517,7 +547,7 @@ workspaces as the old one, also when another one has the name now.
 | 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses. For such a document, fix it and save it as a new revision. The message names no part of it |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
 | 400 `profile.invalid` | A block with `use: outputs/opendustpan` that has no stored stack or workspace. Save the text as a new revision |
-| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document. The audit entry has the outcome `denied` |
+| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document, for a caller with `profile:read`. The audit entry has the outcome `denied` |
 | 403 `profile.flag-change-needs-manage` | A change of a flag, and the caller lacks `profile:manage`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |

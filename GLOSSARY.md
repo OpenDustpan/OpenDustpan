@@ -749,7 +749,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider or full sync is on.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -968,7 +968,7 @@ _Avoid_: Notification target, notification channel
 _Copy says_: "notification destination", and for a chat webhook "Slack channel" or the same pattern for another platform. Never write "sink" in copy.
 
 **Signing key**:
-The secret of a webhook sink. The server makes it when a person creates the sink: 32 random bytes, written as 64 hex digits. The server answers it once, in the answer of the create. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
+The secret of a webhook sink. The server makes it when a person creates the sink or adds a second key: 32 random bytes, written as 64 hex digits. The server answers it once, in that answer. A sink has one or two keys, and with two keys each request has one signature of each key. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
 _Avoid_: Webhook secret, signing secret (the code uses "signing secret" for the value of a key)
 
 **Test message**:
@@ -1386,6 +1386,14 @@ _Avoid_: Gate, policy
 **Final gate**:
 A gate with `final: true` (ADR 224 decision 12). A narrower scope cannot save a gate with its ID or an approval rule with the ID that it names. It cannot pass the gate with a break-glass. Each of these fails with `gate.ErrFinal`. The owner of the gate's own scope can make it weaker only with a reason, a fresh authentication and an audit entry. No gate, final or not, can be changed from a narrower scope.
 _Avoid_: Locked gate, mandatory gate
+
+**Gate in error**:
+A gate in `enforce` mode with `onError` `fail` whose condition gave an error at an evaluation. The server does not know its answer, so it refuses the change with `gate.rule-failed`. A break-glass pass can pass it. A gate that matched is not in error, also when its message does not render.
+_Avoid_: Broken gate, failed gate, errored gate
+
+**Break-glass pass**:
+A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
+_Avoid_: Override token, bypass, break-glass token
 
 **Path set**:
 A stored set of glob patterns of a scope, with an ID (ADR 226 decision 13). Go matches the globs against the changed paths, and gives the facts `paths.touches["<set>"]` (at least one changed path matches) and `paths.only["<set>"]` (each changed path matches). Cedar reads the booleans.

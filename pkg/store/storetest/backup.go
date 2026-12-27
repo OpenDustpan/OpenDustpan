@@ -780,7 +780,12 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
 
-	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}); err != nil {
+	routed, err := notifications.Subscriptions(ctx, d.Scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery %s: %v", d.ID, err)
 	}
 
@@ -945,10 +950,26 @@ func seedBackupGate(t *testing.T, s BackupStore, acme namespace.Namespace) {
 // seedGateRecord returns a refusal record of an access limit in ns.
 func seedGateRecord(ns namespace.Name) gate.Record {
 	return gate.Record{
-		ID: gate.NewRecordID(), Point: "", Change: gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""}, Namespace: ns,
-		At: now(), Subject: "agent-1", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
-		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "",
-		Result: gate.ResultDeny, Action: "state.read", Count: 1, LastAt: now(),
+		OnlyGateErrors: false, Access: nil,
+		SubjectID:    "",
+		ID:           gate.NewRecordID(),
+		Point:        "",
+		Change:       gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
+		Namespace:    ns,
+		At:           now(),
+		Subject:      "agent-1",
+		Schema:       gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
+		PathSets:     nil,
+		Units:        nil,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Controls:     nil,
+		BreakGlass:   "",
+		Result:       gate.ResultDeny,
+		Action:       "state.read",
+		Count:        1,
+		LastAt:       now(),
 	}
 }
 

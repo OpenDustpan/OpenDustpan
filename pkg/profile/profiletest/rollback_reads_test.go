@@ -26,7 +26,7 @@ func TestRollbackHidesTheReads(t *testing.T) {
 		back   = "schemaVersion: 1\nimports: [app]\n"
 		hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
 		answer = "the reads of revision 1 do not pass the checks of a save: " +
-			"authorize profile:read: permission denied: profile:read on profile/acme/"
+			"this message leaves out names, because they need the action profile:read"
 	)
 
 	for name, tc := range map[string]struct {
@@ -51,9 +51,8 @@ func TestRollbackHidesTheReads(t *testing.T) {
 				f.createDoc(t, "hidden-base", tc.base)
 			}
 
-			want := answer + string(target.Ref.ID)
-			if got := f.refusedRollback(t, target, "writeonly", tc.outcome); got != want {
-				t.Errorf("rollback with no profile:read = %q, want %q", got, want)
+			if got := f.refusedRollback(t, target, "writeonly", tc.outcome); got != answer {
+				t.Errorf("rollback with no profile:read = %q, want %q", got, answer)
 			}
 
 			if got := f.refusedRollback(t, target, "writer", tc.outcome); !strings.Contains(got, tc.cause) {

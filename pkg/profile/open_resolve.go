@@ -68,6 +68,15 @@ type mergeLeaf struct {
 	value    any
 	secret   bool
 	never    bool
+	// reach says which jobs can get the value. A leaf has no flag: a flag counts
+	// only in the document that holds it.
+	reach reach
+	// computed is true for the result of an expression, so a secret can decide if the
+	// value is null. A literal secret is there for each of its values.
+	computed bool
+	// optional says that a secret decides if the tree has the leaf: a computed value under
+	// its path removes it, and a computed null does not.
+	optional bool
 	final    bool
 	from     ID
 	fromRev  int
@@ -612,7 +621,8 @@ func (r *openResolver) ownLeaves(
 
 		leaf := mergeLeaf{
 			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
-			never: l.entry.NeverStore, final: l.entry.Final, from: p.ID, fromRev: rev, fromName: p.Name,
+			never: l.entry.NeverStore, reach: reachOf(l.entry.Access), computed: false, optional: false,
+			final: l.entry.Final, from: p.ID, fromRev: rev, fromName: p.Name,
 		}
 
 		if l.entry.Secret {
