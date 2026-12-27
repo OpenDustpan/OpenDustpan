@@ -46,7 +46,7 @@ func (f DeliveryDue) CheckClaimWrite(t *testing.T, tx ClaimTx) {
 		TargetUnitID:   targetUnit,
 		RunAsID:        runAsService,
 		Outcome:        deliveryPending,
-		Reason:         "job.limit",
+		Reason:         jobLimit,
 		LimitName:      namespaceName,
 		LimitValue:     limit,
 		JobID:          "",
