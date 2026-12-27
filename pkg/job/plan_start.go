@@ -13,6 +13,8 @@ import (
 )
 
 // ErrPersonNeeded means that a program asked for a step that only a person takes.
+//
+// Code rule: docs/reference/code-rules.md lists it.
 var ErrPersonNeeded = errors.New("only a person can start an apply after a warning of a gate")
 
 // PlanStart is the start of an apply by a person after the gates gave a warn. It
@@ -40,8 +42,8 @@ func (s *PlanStart) answers(d *PlanDecision) bool {
 // production installation a dev subject starts nothing, as it approves nothing.
 //
 // Defense in depth: the service refuses such a start. This check stays so that a
-// start in a restored backup of a dev installation has no effect. It does not
-// rely on the service.
+// start that a dev installation stored has no effect. It does not rely on the
+// service.
 func checkPlanStart(j *Job, policy gate.ApproverPolicy) error {
 	d := j.Phases[j.Current].Decision
 	if d == nil || d.Start == nil || policy.CountsAsSignature(d.Start.Subject) {
