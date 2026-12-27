@@ -31,7 +31,10 @@ func TestStoredGateWithTheWholeContextFails(t *testing.T) {
 			e.putPlannedGate(t, tc.set(aliasGate("plan.destroy")))
 
 			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
-			wantGateInError(t, err, tc.wantErr, e.onlyRecord(t), tc.skipped)
+
+			if pr := gateInError(t, err, tc.wantErr, e.onlyRecord(t)); pr.Skipped != tc.skipped {
+				t.Fatalf("gate = %+v, want skipped = %v", pr, tc.skipped)
+			}
 		})
 
 		// The gate passed the check of the current engine at its save, as a gate from
@@ -44,7 +47,10 @@ func TestStoredGateWithTheWholeContextFails(t *testing.T) {
 
 			sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: ""}
 			_, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc))
-			wantGateInError(t, err, tc.wantErr, e.newestRecord(t), tc.skipped)
+
+			if pr := gateInError(t, err, tc.wantErr, e.newestRecord(t)); pr.Skipped != tc.skipped {
+				t.Fatalf("gate = %+v, want skipped = %v", pr, tc.skipped)
+			}
 		})
 	}
 }
@@ -76,8 +82,9 @@ func aliasGate(count string) swGate {
 	)
 }
 
-// wantGateInError checks the error of an evaluation and the only gate of its record.
-func wantGateInError(t *testing.T, err, want error, rec gate.Record, skipped bool) {
+// gateInError checks the error of an evaluation and returns the only gate of its record,
+// which must have an error that names the rule.
+func gateInError(t *testing.T, err, want error, rec gate.Record) gate.PolicyResult {
 	t.Helper()
 
 	if !errors.Is(err, want) {
@@ -89,7 +96,9 @@ func wantGateInError(t *testing.T, err, want error, rec gate.Record, skipped boo
 	}
 
 	pr := rec.Units[0].Gates[0]
-	if !pr.Error || pr.Matched || pr.Skipped != skipped || !strings.Contains(pr.Diagnostic, "directly after context") {
-		t.Fatalf("gate = %+v, want an error that names the rule, skipped = %v", pr, skipped)
+	if !pr.Error || pr.Matched || !strings.Contains(pr.Diagnostic, "directly after context") {
+		t.Fatalf("gate = %+v, want an error that names the rule", pr)
 	}
+
+	return pr
 }
