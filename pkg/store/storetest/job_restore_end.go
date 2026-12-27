@@ -762,7 +762,7 @@ func decideByWarn(j *job.Job, answer gateAnswer) {
 		return
 	}
 
-	j.Wait, j.WaitsFor = job.WaitPlanGates, string(d.Record)
+	j.Wait, j.WaitsFor = job.WaitPlanGates, string(job.PlanHolderStarter)
 }
 
 // proxied reports whether a runner had the job of c in the backup, so its phase
