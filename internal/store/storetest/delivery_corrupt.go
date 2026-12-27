@@ -30,6 +30,7 @@ const (
 	corruptScope     = "team"
 	corruptNamespace = "ns-one"
 	otherNamespace   = "ns-two"
+	otherScope       = "remote-team"
 	corruptReason    = "trigger.delivery-corrupt"
 )
 
@@ -96,6 +97,27 @@ func (f CorruptDelivery) Check(t *testing.T) {
 	f.checkAudit(t, before)
 }
 
+// CheckNeedsLock calls refuse for a bad row with a transaction that does not hold
+// the audit lock of fence. refuse commits that transaction also after an error,
+// so an unchanged row shows that the check comes before the write.
+func (f CorruptDelivery) CheckNeedsLock(t *testing.T, refuse func(fence, other namespace.Fence, bad DueRow) error) {
+	t.Helper()
+	before := f.Count("SELECT count(*) FROM audit_entries")
+	f.Seed(`INSERT INTO namespaces(name,id,primary_installation,failover_version,created_at_ms)
+ VALUES ('team','ns-one','eu-west',1,1),('remote-team','ns-two','eu-west',1,1)`)
+	bad := corruptCandidate()
+	f.insert(bad)
+	fence := namespace.Fence{Namespace: corruptScope, FailoverVersion: 1}
+	other := namespace.Fence{Namespace: otherScope, FailoverVersion: 1}
+	if err := refuse(fence, other, bad); !errors.Is(err, namespace.ErrUnavailable) {
+		t.Errorf("refusal without the lock = %v, want ErrUnavailable", err)
+	}
+	f.want(t, bad)
+	if n := f.Count("SELECT count(*) FROM audit_entries"); n != before {
+		t.Errorf("refusal without the lock left %d audit entries", n-before)
+	}
+}
+
 func (f CorruptDelivery) rejectStale(t *testing.T, fence namespace.Fence, bad DueRow) {
 	t.Helper()
 	stale := fence
@@ -103,10 +125,11 @@ func (f CorruptDelivery) rejectStale(t *testing.T, fence namespace.Fence, bad Du
 	if err := f.Refuse(stale, stale, nil, DueNow); !errors.Is(err, namespace.ErrFenced) {
 		t.Fatal("a stale fence did not stop the refusal")
 	}
-	// Supply a different namespace or version after taking the correct lock.
+	// Hold the lock of the namespace that the call names, which is not the one of
+	// the row. Then supply a different version after taking the correct lock.
 	other := fence
-	other.Namespace = "remote-team"
-	if err := f.Refuse(fence, other, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+	other.Namespace = otherScope
+	if err := f.Refuse(other, other, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatal("different fence namespace reached the write")
 	}
 	if err := f.Refuse(fence, stale, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {

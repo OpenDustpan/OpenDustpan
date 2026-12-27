@@ -1,6 +1,9 @@
 package postgres
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
@@ -12,9 +15,51 @@ import (
 func TestFollowsDeliveryCorrupt(t *testing.T) {
 	t.Parallel()
 	s := openPlanStore(t)
+	corruptFixture(t, s).Check(t)
+}
+
+// refuseUnlocked refuses the row bad of fence in a transaction that holds
+// the lock of the namespace held, or none when held is empty. It commits the
+// transaction also after a refusal.
+func refuseUnlocked(
+	ctx context.Context, s *Store, held, fence namespace.Fence, bad storetest.DueRow,
+) error {
+	lock := held
+	if held.Namespace == "" {
+		lock = fence
+	}
+	var refused error
+	err := s.inFencedUpdateTx(ctx, lock, func(locked auditlock.Tx) error {
+		if held.Namespace == "" {
+			locked = auditlock.Tx{}
+		}
+		refused = refuseCorruptDelivery(ctx, locked, fence, db.FollowsDelivery(bad), storetest.DueNow)
+		return nil
+	})
+	return errors.Join(err, refused)
+}
+
+func TestFollowsDeliveryRefusalNeedsTheAuditLock(t *testing.T) {
+	t.Parallel()
+	for _, none := range []bool{true, false} {
+		t.Run(fmt.Sprintf("no lock %t", none), func(t *testing.T) {
+			t.Parallel()
+			s := openPlanStore(t)
+			corruptFixture(t, s).CheckNeedsLock(t, func(fence, other namespace.Fence, bad storetest.DueRow) error {
+				if none {
+					other.Namespace = ""
+				}
+				return refuseUnlocked(t.Context(), s, other, fence, bad)
+			})
+		})
+	}
+}
+
+func corruptFixture(t *testing.T, s *Store) storetest.CorruptDelivery {
+	t.Helper()
 	ctx := t.Context()
 	fixture := dueFixture(t, s)
-	test := storetest.CorruptDelivery{
+	return storetest.CorruptDelivery{
 		DeliveryDue: fixture, Audit: s,
 		Count: func(sql string, args ...any) int {
 			t.Helper()
@@ -50,5 +95,4 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 			return func() { fixture.Seed("ALTER TABLE audit_entries DROP CONSTRAINT canary") }
 		},
 	}
-	test.Check(t)
 }
