@@ -350,6 +350,8 @@ type DurableOperation struct {
 	CreatedAtMs         int64
 	UpdatedAtMs         int64
 	RequiredLabels      string
+	AvoidOwners         string
+	AvoidUntilMs        int64
 }
 
 type DurableSchedule struct {
@@ -1818,13 +1820,14 @@ type UnitSetting struct {
 }
 
 type UnitState struct {
-	UnitID         string
-	NamespaceID    string
-	VersionID      string
-	FinalVersionID string
-	FinalCommit    string
-	FinalJob       string
-	FinalAtMs      int64
+	UnitID            string
+	NamespaceID       string
+	VersionID         string
+	RestoredVersionID string
+	FinalVersionID    string
+	FinalCommit       string
+	FinalJob          string
+	FinalAtMs         int64
 }
 
 type UnmanagedScan struct {
