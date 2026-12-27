@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -36,7 +37,12 @@ func TestAppendAuditEntryRefusesServerScope(t *testing.T) {
 
 	t.Cleanup(func() { rollbackTestTx(t, tx) })
 
-	_, err = appendAuditEntry(t.Context(), db.New(tx), serverScopeEntry("server:append"))
+	locked, err := auditlock.Namespace(t.Context(), db.New(tx), audit.ServerScope)
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	_, err = appendAuditEntry(t.Context(), locked, serverScopeEntry("server:append"))
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("appendAuditEntry with an entry of @server: err = %v, want audit.ErrInvalidEntry", err)
 	}
