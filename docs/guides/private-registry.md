@@ -52,9 +52,9 @@ limits.
 
 The name of the provider uses lowercase letters, digits and single dashes. It
 does not start or end with a dash, and it has at most 64 characters. The
-name of a namespace follows the same rule. A namespace whose name is outside
-this rule cannot publish. The registry does not change the case of a name, so
-`Payments` and `payments` are two names, and only the second one can publish.
+namespace can use its name if it follows the same rule. For a name such
+as `Team_A`, use the [ID of the namespace](#use-an-address-that-never-changes) to publish and
+install. The server keeps case, so `Payments` and `payments` stay separate.
 
 ## Step 1: register the public signing key
 
@@ -240,10 +240,11 @@ treats the address with the name and the address with the ID as two providers,
 so use one of them in a configuration and in its state. The ID does not change
 who can read: the token needs `registry:read` on the namespace.
 
-The ID works only in the addresses of OpenTofu: the provider address, the
-module address and the provider mirror. The package lookup of the Pulumi CLI
-and the management API under `/api/dustpan/v1/namespaces/{namespace}/registry`
-accept only the name.
+To publish a provider or module, use the ID in place of the name in
+the PUT path for a version. For example, for `Team_A`, register the key
+and upload the files under `Team_A`. Then use the ID in the PUT path
+and in the source address. The token needs `registry:publish` on
+`Team_A`. Other management paths and the Pulumi CLI still use the name.
 
 A value of `ns-` and 20 lowercase letters and digits is always an ID here,
 never a name. An ID that no namespace has gets 404 with the code

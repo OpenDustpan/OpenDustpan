@@ -196,7 +196,7 @@ func newRegistryHandler(
 		AddressGate: routeAddressGate(cfg),
 		Service:     regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
 		Grants: grants,
-		Audit:  entries, Namespaces: svc.namespaces,
+		Audit:  entries, Namespaces: svc.namespaces, NamespaceIDs: cfg.issuerStore,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,
 	})
