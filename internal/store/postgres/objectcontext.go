@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -476,7 +477,9 @@ func (s *Store) ReplaceOutput(
 		return fmt.Errorf("%w: the object is in another namespace than the fence", objectcontext.ErrInvalidObject)
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		target, found, err := resolveForWrite(ctx, q, unit)
 		if err != nil {
 			return err

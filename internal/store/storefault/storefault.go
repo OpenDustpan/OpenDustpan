@@ -116,6 +116,7 @@ type Inner interface {
 	workspace.StateAtReader
 	workspace.Store
 	workspace.StateStore
+	workspace.StateOwners
 	inventory.Reader
 	inventory.DeletedReader
 	inventory.ExpiredDeleted
@@ -691,14 +692,14 @@ func (s *Store) GetWorkspace(ctx context.Context, ref workspace.Ref) (workspace.
 	return s.inner.GetWorkspace(ctx, ref)
 }
 
-// GetWorkspacesByID returns the workspaces with the given IDs, unless a fault
-// fires first.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if err := s.before(ctx, "GetWorkspacesByID"); err != nil {
+// ListStateOwners returns the owners of state versions with the given IDs,
+// unless a fault fires first.
+func (s *Store) ListStateOwners(ctx context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
+	if err := s.before(ctx, "ListStateOwners"); err != nil {
 		return nil, err
 	}
 
-	return s.inner.GetWorkspacesByID(ctx, ids)
+	return s.inner.ListStateOwners(ctx, ids)
 }
 
 // GetWorkspaceByID returns the workspace with id, unless a fault fires first.

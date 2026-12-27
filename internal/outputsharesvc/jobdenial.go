@@ -37,7 +37,7 @@ func jobKey(p identity.Principal, jobNamespace namespace.Name) denylimit.Key {
 		Principal: p.JobTokenID(),
 		Action:    string(identity.ActionUnitReadOutputs),
 		Kind:      "job",
-		Scope:     jobNamespace.String(),
+		Scope:     jobNamespace,
 	}
 }
 
@@ -105,7 +105,7 @@ func (c *Checker) writeLimited(
 func (c *Checker) flushPending(ctx context.Context, pending []denylimit.Pending) {
 	for i := range pending {
 		p := &pending[i]
-		scope := namespace.Name(p.Key.Scope)
+		scope := p.Key.Scope
 		if p.Overflow || scope == "" || p.Key.Scope == denylimit.AggregateMark {
 			scope = audit.ServerScope
 		}

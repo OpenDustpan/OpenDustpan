@@ -81,6 +81,42 @@ When any route asks for an action on a unit, namespace, collection or installati
 - **WHEN** a limit refuses a call on a namespace
 - **THEN** the call returns 403 gate.limited
 
+### Requirement: No limit locks out the gate configuration
+
+When a caller saves an access limit of the installation or of a namespace, the server SHALL refuse the limit with `gate.invalid` and store nothing when no person with a sign-in of the last 5 minutes could still manage the gates of that scope. The server SHALL decide this with the engine, the stored limits and the persons who hold the action through a stored grant. A break-glass account and a temporary administrator SHALL NOT count. The write SHALL fail with a conflict when the other limits changed after the check. When the server cannot decide, it SHALL store nothing.
+
+#### Scenario: Limit with no exception
+- **WHEN** a caller saves `forbid (principal, action, resource);` at the installation or at a namespace
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
+#### Scenario: Exception that no administrator meets
+- **WHEN** a limit excepts a group that holds no person with the manage action
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
+#### Scenario: Exception that an administrator meets
+- **WHEN** a limit excepts a group that holds a person with the manage action
+- **THEN** the server stores the limit
+
+#### Scenario: Limit on the age of the sign-in
+- **WHEN** a limit refuses every sign-in that is older than one second
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
+#### Scenario: Limit on the age of the sign-in with only an access token
+- **WHEN** the bootstrap administrator saves a limit that needs a recent sign-in, and no person holds the manage action
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
+#### Scenario: Two saves at the same time
+- **WHEN** two callers save two limits that together leave no person, and neither save saw the other
+- **THEN** one save stores its limit and the other one answers 409 `gate.version-conflict`
+
+#### Scenario: Only a temporary administrator
+- **WHEN** a temporary administrator saves a limit and no other person holds the manage action
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
+#### Scenario: Narrow limit that names the installation action
+- **WHEN** a limit of a namespace, a collection or a unit names `installation:manage-gates`
+- **THEN** the save answers 422 `gate.invalid` and stores nothing
+
 ### Requirement: Break-glass
 
 While a break-glass session calls a route, the server SHALL skip the access limits and hold the gates.

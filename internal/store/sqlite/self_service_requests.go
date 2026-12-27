@@ -122,6 +122,28 @@ func (t *selfServiceTx) FinalJob(ctx context.Context, ns namespace.Name, unitID 
 	return job.ID(row.FinalJob), err
 }
 
+// RequestByID implements selfservicestore.RequestTx.
+func (t *selfServiceTx) RequestByID(
+	ctx context.Context, ns namespace.Name, id string,
+) (selfservicestore.RequestRow, bool, error) {
+	var none selfservicestore.RequestRow
+
+	row, err := t.q.GetSelfServiceRequestByID(ctx, db.GetSelfServiceRequestByIDParams{
+		Namespace: ns.String(), ID: id,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select self-service request by its ID: %w", err)
+	}
+
+	one := db.GetSelfServiceRequestRow(row)
+
+	return selfServiceRequestRow(&one), true, nil
+}
+
 // RequestOfUnit implements selfservicestore.RequestTx.
 func (t *selfServiceTx) RequestOfUnit(
 	ctx context.Context, u identity.Object,

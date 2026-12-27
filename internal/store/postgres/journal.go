@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -670,7 +671,13 @@ func (s *Store) PutBuiltCheckpoint(
 			return lockErr
 		}
 
-		_, writeErr := s.writeBuiltCheckpoint(ctx, unitStateTx{q: q, logger: s.logger}, cp, stackID, row)
+		_, writeErr := s.writeBuiltCheckpoint(
+			ctx,
+			unitStateTx{q: q, locked: auditlock.Tx{}, logger: s.logger},
+			cp,
+			stackID,
+			row,
+		)
 		if writeErr != nil {
 			return writeErr
 		}

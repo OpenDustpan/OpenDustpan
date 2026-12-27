@@ -824,7 +824,8 @@ type checkpointSave struct {
 func (s *Updates) SaveCheckpoint(
 	ctx context.Context, ref Ref, id UpdateID, tok token.Token, in CheckpointInput,
 ) error {
-	if err := s.validate(in); err != nil {
+	in, err := s.validate(in)
+	if err != nil {
 		return err
 	}
 
@@ -1070,7 +1071,8 @@ func (s *Updates) AppendJournal(ctx context.Context, ref Ref, id UpdateID, tok t
 // starts, only this call holds its lease, so it is always ended, even when ctx
 // is canceled: otherwise the stack would stay locked until `pulumi cancel`.
 func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in CheckpointInput) (Update, error) {
-	if err := s.validate(in); err != nil {
+	in, err := s.validate(in)
+	if err != nil {
 		return Update{}, err
 	}
 
@@ -1987,19 +1989,35 @@ func (s *Updates) gunzipCheckpoint(raw io.ReadCloser) ([]byte, error) {
 	return gunzipBytes(gave, s.maxCheckpoints)
 }
 
-// validate checks a checkpoint's input without touching any store.
-func (s *Updates) validate(in CheckpointInput) error {
+// validate checks a checkpoint's input without touching any store, and returns
+// it with its features. A sequenced save names them in its envelope, so the row
+// of each save holds them in the same place.
+func (s *Updates) validate(in CheckpointInput) (CheckpointInput, error) {
 	switch {
 	case in.SchemaVersion < 1:
-		return fmt.Errorf("%w: deployment schema version %d", ErrInvalidUpdate, in.SchemaVersion)
+		return in, fmt.Errorf("%w: deployment schema version %d", ErrInvalidUpdate, in.SchemaVersion)
 	case in.Sequence < 0:
-		return fmt.Errorf("%w: checkpoint sequence %d", ErrInvalidUpdate, in.Sequence)
+		return in, fmt.Errorf("%w: checkpoint sequence %d", ErrInvalidUpdate, in.Sequence)
 	case len(in.Deployment) > s.maxCheckpoints:
-		return fmt.Errorf("%w: checkpoint of %d bytes, limit %d", ErrTooLarge, len(in.Deployment), s.maxCheckpoints)
+		return in, fmt.Errorf("%w: checkpoint of %d bytes, limit %d", ErrTooLarge, len(in.Deployment), s.maxCheckpoints)
 	default:
-		// The size is within the limit, so the scan of the shape is bounded.
-		return checkDeploymentShape(in.Deployment, in.Sequence)
 	}
+
+	if err := checkFeatures(in.Features); err != nil {
+		return in, err
+	}
+
+	// The size is within the limit, so the scan of the shape is bounded.
+	features, err := checkDeploymentShape(in.Deployment, in.Sequence)
+	if err != nil {
+		return in, err
+	}
+
+	if in.Sequence > 0 {
+		in.Features = features
+	}
+
+	return in, nil
 }
 
 // restoreInput returns the checkpoint input that restores version of ref: a
@@ -2033,7 +2051,9 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 		Invalid:       inner.Invalid,
 	}
 
-	return in, src.StackID, s.validate(in)
+	in, err = s.validate(in)
+
+	return in, src.StackID, err
 }
 
 // transition applies change to the stored update and saves the result. The
