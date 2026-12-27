@@ -329,7 +329,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	created, err := s.store.Create(ctx, p, r, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...))
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, err)
+		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, s.hideRace(ctx, a, p, err))
 	}
 
 	return created, r, nil
@@ -625,7 +625,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []fl
 	}
 
 	flags, err := s.authorizeChange(ctx, a, documentChange{
-		p: job.p, before: job.before, after: after, arrived: arrived,
+		p: job.p, before: job.before, after: after, arrived: arrived, stored: job.rollback,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -811,9 +811,9 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
-	prev, err := ParseDocument(r.Document)
+	prev, err := s.storedDocument(ctx, a, p, r)
 	if err != nil {
-		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return Profile{}, base{}, err
 	}
 
 	return p, base{doc: prev, reads: r.Reads, units: r.Units}, nil
@@ -849,7 +849,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		append([]audit.Entry{e}, flagEntries(&e, flags)...),
 	)
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, err)
+		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, s.hideRace(ctx, a, p, err))
 	}
 
 	return updated, r, nil

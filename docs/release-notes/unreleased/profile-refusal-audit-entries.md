@@ -6,6 +6,7 @@
 - A denied open now writes its audit entry also when the client closes the connection
   during the request.
 - When the server cannot write the audit entry of a refused profile request, or of a
-  denied purge of a deleted profile, it adds one to `dustpan_audit_append_failures_total`. Earlier builds only logged some of these
+  denied purge of a deleted profile, it adds one to
+  `dustpan_audit_append_failures_total`. Earlier builds only logged some of these
   failures.
 - What to do: nothing. An alert on this metric now covers the profiles too.

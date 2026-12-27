@@ -235,9 +235,10 @@ func profileErrors(err error) (problem.Problem, bool) {
 
 // keepDenied answers the classes of the profile API that wrap a denial and have
 // their own answer: a refused change of a flag, a refused change of the routing
-// of a profile, and a source that the caller cannot read. The text is the text of
-// the refusal alone. The answer for a source has its place in the document and
-// never the name of the stack or workspace, which can be another one now.
+// of a profile, the refused reads of a rollback, and a source that the caller cannot
+// read. The text is the text of the refusal alone. The answer for a source has its
+// place in the document and never the name of the stack or workspace, which can be
+// another one now.
 //
 // Defense in depth: the service joins no fault to a refusal. This function does
 // not rely on that, so a wrap of a refusal never reaches the caller.
@@ -246,8 +247,18 @@ func keepDenied(err error) (problem.Problem, bool) {
 	// needs on the source. The text of the error can name the source, so the answer
 	// never uses it.
 	if source, ok := errors.AsType[*profile.SourceError](err); ok {
+		if source.Path == "" {
+			return problem.Denied(err, source.Error())
+		}
+
 		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
 			" on this stack or workspace")
+	}
+
+	// A denial with a code of its own, and a denial of a job token, keep their answer.
+	if hidden, ok := errors.AsType[*profile.HiddenReadsError](err); ok &&
+		errcode.Forbidden(err) == errcode.AccessDenied && identity.JobTokenRefusalText(err) == "" {
+		return problem.New(http.StatusForbidden, errcode.AccessDenied, hidden.Error()), true
 	}
 
 	if flags, ok := errors.AsType[*profile.FlagError](err); ok {

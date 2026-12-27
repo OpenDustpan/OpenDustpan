@@ -192,7 +192,9 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 	}
 
 	if graphErr := checkReadGraph(ctx, reads, job, targets); graphErr != nil {
-		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, graphErr)
+		// The path names profiles that the caller did not name.
+		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure,
+			s.hideNames(ctx, a, job.ns, job.id, graphErr))
 	}
 
 	ids := make([]ID, 0, len(targets))

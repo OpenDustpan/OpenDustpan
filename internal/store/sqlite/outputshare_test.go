@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/outputshare/outputsharetest"
@@ -49,6 +50,7 @@ func outputShareHarness(t *testing.T) outputsharetest.Harness {
 
 	h := outputsharetest.Harness{
 		Store:        s.OutputSharingStore(),
+		Records:      s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 		Checker:      nil,
 		Attachments:  nil,
 		States:       nil,

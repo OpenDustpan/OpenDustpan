@@ -34,7 +34,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	old, err := s.openable(ctx, p, to)
+	old, err := s.openable(ctx, a, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -92,7 +92,7 @@ func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int
 	}
 
 	// A denial and a check that cannot answer both hide err.
-	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
+	return &HiddenReadsError{Revision: number, err: readErr}
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,
@@ -144,7 +144,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	if len(moving) > 0 {
 		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openable(ctx, p, replacement)
+		_, err = s.openable(ctx, a, p, replacement)
 	}
 
 	if err != nil {
