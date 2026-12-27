@@ -475,8 +475,8 @@ administrator, has no ID: its subject is the ID that a limit names.
 ### A limit must leave a person who can delete it
 
 This version does not check access limits on the routes of the gate
-configuration. The save makes this check now, so that a later version that checks
-them cannot lock you out.
+configuration. The save makes this check now, because a later version may check
+them.
 
 The save refuses a limit that leaves nobody who can manage the gates of its
 scope, with `422` and the code `gate.invalid`. The action is
