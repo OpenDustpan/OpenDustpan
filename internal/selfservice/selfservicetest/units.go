@@ -539,6 +539,23 @@ func testSubmitDeletedUnit(t *testing.T, h Harness, f fixture) {
 	}
 }
 
+// testRecordDeletedUnit records a unit that exists for the next create, in place
+// of the deleted one.
+func testRecordDeletedUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	failed := loseUnit(t, h, f)
+	next, rev := submit(t, h, submission(f, failed, selfservice.OperationCreate, "small"), f)
+
+	c := change(&next, selfservice.StateAccepted)
+	c.Unit, c.Number = f.unit, rev.Number
+	mustChange(t, h, f, c)
+
+	if got := get(t, h); got.Unit != f.unit {
+		t.Fatalf("unit of the new create = %v, want %v", got.Unit, f.unit)
+	}
+}
+
 // testChangeRestoredUnit restores the deleted unit between the next submit and
 // its start. The request keeps that unit, so its name is not in the way.
 func testChangeRestoredUnit(t *testing.T, h Harness, f fixture) {

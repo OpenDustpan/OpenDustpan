@@ -118,6 +118,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a submit of a new create makes a unit in place of a deleted one", testSubmitDeletedUnit},
 		{"a revision that took over a unit gets no other one", testTakenOverUnit},
 		{"an update does not move from a deleted unit to another one", testUpdateDeletedUnit},
+		{"a new create records a unit in place of a deleted one", testRecordDeletedUnit},
 		{"a new create keeps a unit that a person restored", testChangeRestoredUnit},
 		{"a refused change makes no unit", testChangeProvisionRefused},
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
