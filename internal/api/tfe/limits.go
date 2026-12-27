@@ -24,6 +24,31 @@ func (h *Handler) hold(w http.ResponseWriter, r *http.Request, owner string, n i
 	return lease, true
 }
 
+// holdCost reserves n bytes at once for the caller owner, for a request that uses the
+// memory without a large body. hold alone reserves only the bytes of a body that
+// arrived. A cost of 0 needs no room, so it passes also when the budget is full. It
+// answers as hold does. On success the caller calls the returned function once the
+// request is served.
+func (h *Handler) holdCost(w http.ResponseWriter, r *http.Request, owner string, n int64) (func(), bool) {
+	if n == 0 {
+		return func() {}, true
+	}
+
+	lease, ok := h.hold(w, r, owner, n)
+	if !ok {
+		return nil, false
+	}
+
+	if err := lease.Charge(n); err != nil {
+		lease.Release()
+		h.writeBusy(w, r, err)
+
+		return nil, false
+	}
+
+	return lease.Release, true
+}
+
 // refuseLate answers 503 for a body that arrived too slowly, or that found no memory
 // for its next bytes, and reports whether it answered. A body that can never fit gets 413,
 // because another try cannot succeed. A caller asks it before it answers with the error

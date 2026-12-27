@@ -314,8 +314,9 @@ type Store interface {
 	// that job:
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
-	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace. It returns
+	// a *LimitError, which wraps ErrLimit, when the unit has MaxOpenPerUnit
+	// jobs that are not terminal, or the namespace MaxOpenPerNamespace. When
+	// both are full, it names the unit. It returns
 	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
 	// of the namespace of fence. When the store cannot read the unit, the error
 	// also matches ErrCheckUnavailable and holds no text of the driver.

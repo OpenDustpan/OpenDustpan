@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -48,13 +49,15 @@ func (s *Store) inFencedEntriesTx(
 		}
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := fn(q); err != nil {
 			return err
 		}
 
 		for i := range e {
-			if _, err := appendAuditEntry(ctx, q, e[i]); err != nil {
+			if _, err := appendAuditEntry(ctx, locked, e[i]); err != nil {
 				return fmt.Errorf("append audit entry: %w", err)
 			}
 		}
