@@ -170,7 +170,9 @@ func TestReadinessAnswersWhileTheLogHangs(t *testing.T) {
 			answered.Store(true)
 		}()
 
-		// Each goroutine of the test has ended or is blocked after Wait.
+		// A second probe that waits for the mutex of the line never lets Wait return,
+		// so the test then ends at the time limit of the package. For a wait on a
+		// channel, Wait returns, and the check below fails.
 		synctest.Wait()
 
 		if !answered.Load() {
