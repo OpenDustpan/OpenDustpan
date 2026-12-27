@@ -112,6 +112,7 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkGroupTrust(ctx, t, env, dirGroups{ids: ids, client: c})
 	checkFilledGroupKeepsMembers(ctx, t, env, dirGroups{ids: ids, client: c})
 	checkSuspendedMemberComesBack(ctx, t, env, dirGroups{ids: ids, client: c}, dir)
+	checkProtectingGrant(ctx, t, env, dirGroups{ids: ids, client: c})
 }
 
 // groupMember is one member of a group in the API.
@@ -191,15 +192,18 @@ func checkSuspendEntries(ctx context.Context, t *testing.T, env *e2e.Env, group 
 
 // checkFilledGroupKeepsMembers gives a data role on the installation to the
 // open group, which the directory already filled. The group becomes protected
-// and names the grant. The member stays, also after the next sign-in.
+// and names the grant. The decision says that the identity provider gets no
+// trust. The member stays, also after the next sign-in.
 func checkFilledGroupKeepsMembers(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups) {
 	t.Helper()
 
 	var grant e2eGrant
 
 	principalCallWithToken(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/grants",
-		`{"subject":"group:` + g.ids[claimOpen] + `#member","role":"` + access.RoleWriter + `"}`, http.StatusCreated,
+		http.MethodPost,
+		"/api/server/grants",
+		`{"subject":"group:` + g.ids[claimOpen] + `#member","role":"` + access.RoleWriter + `","trustIdentityProvider":false}`,
+		http.StatusCreated,
 	}, &grant)
 
 	var group e2eGroup
