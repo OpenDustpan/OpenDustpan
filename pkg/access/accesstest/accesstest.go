@@ -1063,6 +1063,11 @@ func testEnabledSubjectsOf(t *testing.T, s access.Store) {
 	}
 	want("after the enable", 4)
 
+	if err := ps.RemoveMember(t.Context(), "grp-2", "prn-a", entry()); err != nil {
+		t.Fatalf("remove member: %v", err)
+	}
+	want("after a group leave", 3)
+
 	if err := ps.DeletePrincipal(t.Context(), "prn-a", entry()); err != nil {
 		t.Fatalf("delete principal: %v", err)
 	}

@@ -3,13 +3,16 @@ package dustpan_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -25,6 +28,9 @@ const (
 	followsService   = "svc-plan"
 	followsServiceID = "prn-svc-plan"
 	sharedValue      = "shared-output-value"
+	outputReader     = "paula"
+	outputReaderID   = "prn-paula"
+	outputReadersID  = "grp-readers"
 )
 
 // boundTriggers answers with one follows trigger that matches the job. No
@@ -72,38 +78,81 @@ func TestAutomaticJobReadsNoSharedOutput(t *testing.T) {
 	}
 }
 
-// TestDisabledStarterReadsNoSharedOutput disables the starter of a job after
-// the authentication of its token: the token port of the fixture still answers
-// an enabled starter. The routes of a complete server must refuse the read.
-func TestDisabledStarterReadsNoSharedOutput(t *testing.T) {
+// TestStarterChangesDuringSharedRead changes the starter of a job inside the
+// request: after the route read its groups, and before the check of the output
+// sharing. The routes of a complete server must refuse the read.
+func TestStarterChangesDuringSharedRead(t *testing.T) {
 	t.Parallel()
 
-	for _, route := range []string{"inventory", "tfe"} {
-		t.Run(route, func(t *testing.T) {
-			t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, st *sqlite.Store, entry audit.Entry) error
+	}{
+		{"disabled", func(t *testing.T, st *sqlite.Store, entry audit.Entry) error {
+			t.Helper()
 
-			e, sourceID := setupAutomaticReadWith(t, job.SourceAPI, nil, storedGrants(t))
-			e.grantPlanner(t)
-			e.readShared(t, route, sourceID, http.StatusOK)
+			return st.DisablePrincipal(t.Context(), outputReaderID, entry)
+		}},
+		{"leaves the group", func(t *testing.T, st *sqlite.Store, entry audit.Entry) error {
+			t.Helper()
 
-			entry := storetest.ServerChange(e.now, principal.Ref(followsServiceID))
-			if err := e.f.store.DisablePrincipal(t.Context(), followsServiceID, entry); err != nil {
-				t.Fatalf("disable the starter: %v", err)
-			}
+			return st.RemoveMember(t.Context(), outputReadersID, outputReaderID, entry)
+		}},
+	} {
+		for _, route := range []string{"inventory", "tfe"} {
+			t.Run(tc.name+" "+route, func(t *testing.T) {
+				t.Parallel()
 
-			e.readShared(t, route, sourceID, http.StatusForbidden)
-		})
+				callers := new(changingCallers)
+				e, sourceID := setupAutomaticReadWith(t, job.SourceAPI, nil, callers.option(t))
+				e.startAsReader(t)
+				e.readShared(t, route, sourceID, http.StatusOK)
+
+				entry := storetest.ServerChange(e.now, principal.Ref(outputReaderID))
+				change := func() error { return tc.change(t, e.f.store, entry) }
+				callers.change.Store(&change)
+
+				e.readShared(t, route, sourceID, http.StatusForbidden)
+
+				if callers.change.Load() != nil {
+					t.Error("the route did not read the groups of the starter before the change")
+				}
+			})
+		}
 	}
 }
 
-// storedGrants returns the option that decides with the stored grants of st. The
-// fixture allows every action without it.
-func storedGrants(t *testing.T) func(st *sqlite.Store) []dustpan.Option {
+// changingCallers is the callers port of a store. It runs change one time, after
+// a read of the subjects of the starter.
+type changingCallers struct {
+	*sqlite.Store
+
+	change atomic.Pointer[func() error]
+}
+
+func (c *changingCallers) SubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	subjects, err := c.Store.SubjectsOf(ctx, subject)
+	if subject != outputReader {
+		return subjects, err
+	}
+
+	if change := c.change.Swap(nil); change != nil {
+		return subjects, errors.Join(err, (*change)())
+	}
+
+	return subjects, err
+}
+
+// option returns the option that decides with the stored grants. The fixture
+// allows every action without it.
+func (c *changingCallers) option(t *testing.T) func(st *sqlite.Store) []dustpan.Option {
 	t.Helper()
 
 	return func(st *sqlite.Store) []dustpan.Option {
+		c.Store = st
+
 		authz, err := access.NewAuthorizer(access.AuthorizerConfig{
-			Store: st, Callers: st, Principals: st, Collections: nil, Units: st, Now: nil,
+			Store: st, Callers: c, Principals: st, Collections: nil, Units: st, Now: nil,
 		})
 		if err != nil {
 			t.Fatalf("authorizer: %v", err)
@@ -113,20 +162,65 @@ func storedGrants(t *testing.T) func(st *sqlite.Store) []dustpan.Option {
 	}
 }
 
-// grantPlanner lets the starter of the job read outputs in the namespace.
-func (e gateEnv) grantPlanner(t *testing.T) {
+// startAsReader makes a person the starter of job-1. Only a group gives the
+// person the role that reads outputs in the namespace.
+func (e gateEnv) startAsReader(t *testing.T) {
 	t.Helper()
 
+	ctx, st := t.Context(), e.f.store
+	entry := storetest.ServerChange(e.now, principal.Ref(outputReaderID))
+
+	person := principal.Principal{
+		CreatedAt: e.now, UpdatedAt: e.now, DisabledAt: time.Time{}, ID: outputReaderID, Subject: outputReader,
+		DisplayName: "", Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "",
+		GroupCount: 0, BreakGlass: false,
+	}
+	if err := st.CreatePrincipal(ctx, person, entry); err != nil {
+		t.Fatalf("create the starter: %v", err)
+	}
+
+	group := principal.Group{
+		CreatedAt: e.now, UpdatedAt: e.now, ID: outputReadersID, Name: "readers", Description: "",
+		Source: principal.SourceLocal, MemberCount: 0, ClosedToIdentityProvider: false,
+	}
+	if err := st.CreateGroup(ctx, group, entry); err != nil {
+		t.Fatalf("create the group: %v", err)
+	}
+
+	member := principal.Membership{
+		AddedAt: e.now, SuspendedAt: time.Time{}, GroupID: outputReadersID, PrincipalID: outputReaderID,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	}
+	allow := func(context.Context, principal.GroupReads) error { return nil }
+	if err := st.AddMember(ctx, member, entry, allow, nil); err != nil {
+		t.Fatalf("add the starter to the group: %v", err)
+	}
+
 	fence := e.fence(t)
-	entry := storetest.ServerChange(e.now, principal.Ref(followsServiceID))
 	entry.Namespace, entry.FenceVersion = "acme", fence.FailoverVersion
 	grant := access.Grant{
 		CreatedAt: e.now, Condition: nil, ExpiresAt: nil, Object: identity.NamespaceObject("acme"),
 		ID: "grt-plan", Role: access.RolePlanner, CreatedBy: "prn-alice",
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: followsServiceID},
+		Subject: access.Subject{Kind: access.SubjectGroup, ID: outputReadersID},
 	}
-	if err := e.f.store.CreateGrant(t.Context(), grant, fence, entry, nil); err != nil {
+	if err := st.CreateGrant(ctx, grant, fence, entry, nil); err != nil {
 		t.Fatalf("grant the planner role: %v", err)
+	}
+
+	e.startAs(t, outputReaderID, outputReader, identity.KindPerson)
+}
+
+// startAs makes the principal id the starter of job-1 and of its tokens.
+func (e gateEnv) startAs(t *testing.T, id, subject string, kind identity.Kind) {
+	t.Helper()
+
+	e.jobs.update(t, "job-1", func(j *job.Job) { j.StartedBy, j.StartedByID = subject, id })
+
+	for d := range e.tokens.matches {
+		m := e.tokens.matches[d]
+		m.Token.StarterID, m.Claim.JobStarterID, m.Claim.StarterRecordID = id, id, id
+		m.Claim.Starter.Subject, m.Claim.Starter.Kind = subject, kind
+		e.tokens.matches[d] = m
 	}
 }
 
@@ -231,18 +325,11 @@ func setupAutomaticReadWith(
 	}
 
 	e.jobs.update(t, "job-1", func(j *job.Job) {
-		j.StartedBy, j.StartedByID = followsService, followsServiceID
 		j.Source, j.Trigger = source, ref
 		j.Spec.Operation = job.OperationPlan
 		j.Phases[0].Operation = "op-1"
 	})
-
-	for d := range e.tokens.matches {
-		m := e.tokens.matches[d]
-		m.Token.StarterID, m.Claim.JobStarterID, m.Claim.StarterRecordID = followsServiceID, followsServiceID, followsServiceID
-		m.Claim.Starter.Subject, m.Claim.Starter.Kind = followsService, identity.KindService
-		e.tokens.matches[d] = m
-	}
+	e.startAs(t, followsServiceID, followsService, identity.KindService)
 
 	return e, sourceID
 }

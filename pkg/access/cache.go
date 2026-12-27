@@ -46,8 +46,8 @@ func WithoutRequestCache(ctx context.Context) context.Context {
 // currentCallersKey is the context key of WithCurrentCallers.
 type currentCallersKey struct{}
 
-// WithCurrentCallers returns a context for the last check before a value
-// leaves the server. The decisions made with it use nothing that the request
+// WithCurrentCallers returns a context for a check that decides whether a
+// value leaves the server. The decisions made with it use nothing that the request
 // read before, and they give nothing to a principal that is disabled now. The
 // subject of starter counts only for the principal with the ID of starter, so
 // a new principal with the same subject gets nothing. An empty starter compares
