@@ -14,13 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/policy"
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -32,12 +33,14 @@ type memDB struct {
 	fences     map[namespace.Name]int64
 	audit      map[namespace.Name][]audit.Entry
 	operations map[string]durable.Kind
-	requests   map[selfservice.RequestRef]selfservice.Request
-	revisions  map[string]selfservice.Revision
-	drafts     map[selfservice.BlueprintRef]draft
-	versions   map[selfservice.BlueprintRef][]selfservice.Version
-	units      map[string]ownedUnit
-	quota      quotaState
+	// ended holds the start keys of the operations that ended.
+	ended     map[string]bool
+	requests  map[selfservice.RequestRef]selfservice.Request
+	revisions map[string]selfservice.Revision
+	drafts    map[selfservice.BlueprintRef]draft
+	versions  map[selfservice.BlueprintRef][]selfservice.Version
+	units     map[string]ownedUnit
+	quota     quotaState
 	// newUnitTx is the constructor of selfservice.UnitTx that the wiring gives
 	// the store: it takes the transaction, here the copy of the units that
 	// one write changes.
@@ -76,6 +79,7 @@ func newMemDB() *memDB {
 		fences:     map[namespace.Name]int64{},
 		audit:      map[namespace.Name][]audit.Entry{},
 		operations: map[string]durable.Kind{},
+		ended:      map[string]bool{},
 		requests:   map[selfservice.RequestRef]selfservice.Request{},
 		revisions:  map[string]selfservice.Revision{},
 		drafts:     map[selfservice.BlueprintRef]draft{},
@@ -165,7 +169,13 @@ func (m *memDB) CreateUnit(_ context.Context, fence namespace.Fence, tool, name 
 		return identity.Object{}, fmt.Errorf("create unit: %w", err)
 	}
 
-	return o.WithUnitID("ws-" + name), nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	o = o.WithUnitID("ws-" + name)
+	m.units[unitKey(fence.Namespace, tool, name)] = ownedUnit{unit: o, request: ""}
+
+	return o, nil
 }
 
 // BumpFence implements selfservicetest.Domain.
@@ -196,6 +206,16 @@ func (m *memDB) Operation(_ context.Context, key string) (durable.Kind, bool, er
 	return k, ok, nil
 }
 
+// EndOperation implements selfservicetest.Domain.
+func (m *memDB) EndOperation(_ context.Context, key string, kind durable.Kind) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.operations[key], m.ended[key] = kind, true
+
+	return nil
+}
+
 // QuotaUsage implements selfservicetest.Domain.
 func (m *memDB) QuotaUsage(_ context.Context, checks []quota.Check, when time.Time) ([]quota.Usage, error) {
 	m.mu.Lock()
@@ -224,6 +244,10 @@ func unitKey(ns namespace.Name, tool, name string) string {
 func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence namespace.Fence) (selfservice.Request,
 	selfservice.Revision, error,
 ) {
+	if err := checkNotApplied(fence, s.Audit); err != nil {
+		return selfservice.Request{}, selfservice.Revision{}, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -244,25 +268,26 @@ func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence nam
 		return selfservice.Request{}, selfservice.Revision{}, err
 	}
 
-	if err := writeQuota(ctx, &tx, s, &rows.rev); err != nil {
+	if err := writeQuota(ctx, &tx, s, &rows); err != nil {
 		return selfservice.Request{}, selfservice.Revision{}, err
 	}
 
 	units := maps.Clone(m.units)
 
-	if s.Provision != nil {
-		p := *s.Provision
-		p.Request = m.requestID(&rows.req)
+	if err := m.provision(ctx, s, &rows, units); err != nil {
+		return selfservice.Request{}, selfservice.Revision{}, err
+	}
 
-		u, err := m.newUnitTx(units).Provision(ctx, p)
-		if err != nil {
+	starts := m.startsOf(&rows)
+	for key := range starts {
+		if err := m.checkStart(key); err != nil {
 			return selfservice.Request{}, selfservice.Revision{}, err
 		}
-
-		rows.req.Unit = u
 	}
 
 	m.commit(&rows, units, tx.state)
+	maps.Copy(m.operations, starts)
+
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], s.Audit...)
 
 	return rows.req, rows.rev, nil
@@ -283,7 +308,15 @@ func checkSubmission(s *selfservice.Submission) error {
 	switch {
 	case s.Revision.Deadline.IsZero():
 		return fmt.Errorf("%w: a revision needs a deadline", selfservice.ErrInvalid)
-	case s.Quota != nil && s.Quota.Reservation != nil && !s.Quota.Reservation.EndsAt.Equal(s.Revision.Deadline):
+	case s.Revision.Decision.Effect == policy.EffectDeny:
+		return fmt.Errorf("%w: the policy denied the revision", selfservice.ErrInvalid)
+	case s.Revision.Applied != nil:
+		return fmt.Errorf("%w: a new revision was not applied", selfservice.ErrInvalid)
+	case s.Quota == nil || s.Quota.Reservation == nil:
+		return nil
+	case s.Revision.Operation != selfservice.OperationCreate:
+		return fmt.Errorf("%w: only a create reserves a unit", selfservice.ErrInvalid)
+	case !s.Quota.Reservation.EndsAt.Equal(s.Revision.Deadline):
 		return fmt.Errorf("%w: the reservation does not end at the deadline", selfservice.ErrInvalid)
 	default:
 		return nil
@@ -305,7 +338,7 @@ func checkLast(s *selfservice.Submission, last *selfservice.Revision) error {
 }
 
 // writeQuota reserves, then records, through tx.
-func writeQuota(ctx context.Context, tx *memQuotaTx, s *selfservice.Submission, rev *selfservice.Revision) error {
+func writeQuota(ctx context.Context, tx *memQuotaTx, s *selfservice.Submission, rows *submitRows) error {
 	if s.Quota == nil {
 		return nil
 	}
@@ -317,7 +350,14 @@ func writeQuota(ctx context.Context, tx *memQuotaTx, s *selfservice.Submission, 
 			return fmt.Errorf("reserve: %w", err)
 		}
 
-		rev.Reservation, at = r.ID, r.At
+		// The settled count follows the keys of the request, so they are the
+		// keys that the create reserved.
+		if !sameKeys(r.Keys, s.Request.QuotaKeys) {
+			return fmt.Errorf("%w: the request does not have the quota keys of its reservation", selfservice.ErrInvalid)
+		}
+
+		rows.req.QuotaKeys = s.Request.QuotaKeys
+		rows.rev.Reservation, at = r.ID, r.At
 	}
 
 	if err := tx.Record(ctx, at, s.Quota.Requests); err != nil {
@@ -325,6 +365,19 @@ func writeQuota(ctx context.Context, tx *memQuotaTx, s *selfservice.Submission, 
 	}
 
 	return nil
+}
+
+func sameKeys(a, b []quota.Key) bool {
+	x, y := map[quota.Key]bool{}, map[quota.Key]bool{}
+	for _, k := range a {
+		x[k] = true
+	}
+
+	for _, k := range b {
+		y[k] = true
+	}
+
+	return len(a) == len(b) && maps.Equal(x, y)
 }
 
 // memQuotaTx is the quota.Tx of the reference adapter, on the copy of the
@@ -448,7 +501,12 @@ func (m *memDB) Revision(_ context.Context, id selfservice.RequestID, n int) (se
 }
 
 // ListRequests implements selfservice.Store.
-func (m *memDB) ListRequests(_ context.Context, f selfservice.ListFilter) ([]selfservice.Request, error) {
+func (m *memDB) ListRequests(_ context.Context, given selfservice.ListFilter) ([]selfservice.Request, error) {
+	f, err := given.Checked()
+	if err != nil {
+		return nil, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -474,13 +532,17 @@ func (m *memDB) ListRequests(_ context.Context, f selfservice.ListFilter) ([]sel
 		return compare(a.ID, b.ID)
 	})
 
-	return out, nil
+	return out[:min(len(out), f.Limit)], nil
 }
 
 // Change implements selfservice.Store.
 func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence namespace.Fence,
 	e []audit.Entry,
 ) (selfservice.Revision, error) {
+	if err := checkRequired(fence, e); err != nil {
+		return selfservice.Revision{}, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -508,16 +570,29 @@ func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence na
 		return selfservice.Revision{}, err
 	}
 
-	m.apply(&req, &rev, c)
+	if err := checkApplied(&req, &rev, &c, e); err != nil {
+		return selfservice.Revision{}, err
+	}
+
+	// A terminal revision stays a record: only the entry is new.
+	if !rev.State.Terminal() {
+		if err := m.apply(&req, &rev, c); err != nil {
+			return selfservice.Revision{}, err
+		}
+	}
+
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e...)
 
 	return rev, nil
 }
 
 // Extend implements selfservice.Store.
-func (m *memDB) Extend(ctx context.Context, d selfservice.DeadlineChange, fence namespace.Fence) (selfservice.Revision,
-	error,
-) {
+func (m *memDB) Extend(ctx context.Context, d selfservice.DeadlineChange, fence namespace.Fence, e []audit.Entry,
+) (selfservice.Revision, error) {
+	if err := checkNotApplied(fence, e); err != nil {
+		return noRevision(), err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -542,6 +617,9 @@ func (m *memDB) Extend(ctx context.Context, d selfservice.DeadlineChange, fence 
 	case !d.Deadline.After(rev.Deadline):
 		return noRevision(), fmt.Errorf("%w: the deadline %v is not after %v", selfservice.ErrInvalid, d.Deadline,
 			rev.Deadline)
+	case !rev.ExtendDue(time.Now().UTC()):
+		return noRevision(), fmt.Errorf("%w: the deadline %v is too far to move it", selfservice.ErrInvalid,
+			rev.Deadline)
 	default:
 	}
 
@@ -558,46 +636,10 @@ func (m *memDB) Extend(ctx context.Context, d selfservice.DeadlineChange, fence 
 	req.UpdatedAt = now
 	m.quota = tx.state
 	m.requests[req.Ref] = req
-	m.revisions[rev.Key()] = rev
+	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = rev
+	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e...)
 
 	return rev, nil
-}
-
-// ObserveStateVersion implements selfservice.Store.
-func (m *memDB) ObserveStateVersion(_ context.Context, v job.StateVersion, fence namespace.Fence) (selfservice.Revision,
-	bool, error,
-) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.checkFence(fence); err != nil {
-		return noRevision(), false, err
-	}
-
-	if !v.Final {
-		return noRevision(), false, nil
-	}
-
-	for ref := range m.requests {
-		req := m.requests[ref]
-		rev := m.revisions[selfservice.RevisionKey(req.ID, req.Last)]
-
-		closes := rev.Origin == selfservice.OriginGit && rev.Job == "" && rev.State == selfservice.StateAwaitingState &&
-			req.Unit.UnitID() == v.Unit.UnitID() &&
-			(rev.Commit == v.Commit || (v.Commit == "" && !rev.UpdatedAt.After(v.At)))
-		if !closes {
-			continue
-		}
-
-		m.apply(&req, &rev, selfservice.RevisionChange{
-			Ref: req.Ref, To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-			Unit: identity.Object{}, Number: rev.Number, Version: req.Version,
-		})
-
-		return rev, true, nil
-	}
-
-	return noRevision(), false, nil
 }
 
 // PutDraft implements selfservice.BlueprintStore.
@@ -638,6 +680,25 @@ func (m *memDB) PutDraft(_ context.Context, b selfservice.Blueprint, version int
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e...)
 
 	return version + 1, nil
+}
+
+// checkNotApplied is checkRequired for a write that applies nothing, so its
+// entries must not say that it did.
+func checkNotApplied(fence namespace.Fence, e []audit.Entry) error {
+	if err := checkRequired(fence, e); err != nil {
+		return err
+	}
+
+	return selfservice.CheckAppliedEntry(e, nil)
+}
+
+// checkRequired is checkEntries for a write that needs at least one entry.
+func checkRequired(fence namespace.Fence, e []audit.Entry) error {
+	if len(e) == 0 {
+		return fmt.Errorf("%w: the write has no audit entry", audit.ErrInvalidEntry)
+	}
+
+	return checkEntries(fence, e)
 }
 
 // checkEntries refuses an audit entry that fails its checks or names another
@@ -879,9 +940,37 @@ func (m *memDB) blueprintsIn(ns namespace.Name) int {
 	return n
 }
 
+// checkFixed refuses a submit of another home or another unit name than the
+// request have, and other quota keys with no new reservation.
+func checkFixed(have *selfservice.Request, s *selfservice.Submission) error {
+	given := &s.Request
+	if have.Home != given.Home || have.UnitName != given.UnitName {
+		return fmt.Errorf("%w: a submit cannot change the home or the unit name", selfservice.ErrInvalid)
+	}
+
+	reserves := s.Quota != nil && s.Quota.Reservation != nil
+	if !reserves && len(have.QuotaKeys) > 0 && !sameKeys(have.QuotaKeys, given.QuotaKeys) {
+		return fmt.Errorf("%w: a submit cannot change the quota keys", selfservice.ErrInvalid)
+	}
+
+	return nil
+}
+
+// checkVersion checks that the pinned blueprint version exists.
+func (m *memDB) checkVersion(s *selfservice.Submission) error {
+	ref := selfservice.BlueprintRef{Namespace: s.Request.Ref.Namespace, Name: s.Request.Ref.Blueprint}
+
+	if n := s.Revision.BlueprintVersion; n < 1 || n > len(m.versions[ref]) {
+		return fmt.Errorf("%w: %s has no version %d", selfservice.ErrInvalid, ref, n)
+	}
+
+	return nil
+}
+
 // rowsOf checks s against the stored rows and returns the rows to write.
 func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
 	rows := submitRows{last: nil, req: s.Request, rev: s.Revision, supersedes: s.Supersedes != 0}
+	rows.rev.KeyID = ident.NewID("")
 
 	if err := checkSubmission(s); err != nil {
 		return rows, err
@@ -889,14 +978,22 @@ func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
 
 	have, found := m.requests[rows.req.Ref]
 
-	switch {
-	case found && have.Version != rows.req.Version, !found && rows.req.Version != 0:
+	if found && have.Version != rows.req.Version || !found && rows.req.Version != 0 {
 		return rows, fmt.Errorf("%w: %s", selfservice.ErrConflict, rows.req.Ref)
-	case !found:
+	}
+
+	if err := m.checkVersion(s); err != nil {
+		return rows, err
+	}
+
+	if !found {
 		rows.req.ID = ""
 
 		return rows, nil
-	default:
+	}
+
+	if err := checkFixed(&have, s); err != nil {
+		return rows, err
 	}
 
 	last := m.revisions[selfservice.RevisionKey(have.ID, have.Last)]
@@ -936,6 +1033,96 @@ func (m *memDB) supersede(ctx context.Context, tx *memQuotaTx, s *selfservice.Su
 	return nil
 }
 
+// provision makes the unit of s, or checks the unit that a new request names.
+func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *submitRows,
+	units map[string]ownedUnit,
+) error {
+	if s.Provision == nil {
+		if rows.last != nil || !rows.req.Unit.IsUnit() {
+			return nil
+		}
+
+		u := rows.req.Unit
+		rows.req.Unit = identity.Object{}
+
+		return m.setUnit(&rows.req, u, units)
+	}
+
+	p := *s.Provision
+	p.Request = m.requestID(&rows.req)
+
+	u, err := m.newUnitTx(units).Provision(ctx, p)
+	if err != nil {
+		return err
+	}
+
+	if rows.last == nil {
+		rows.req.Unit = identity.Object{}
+	}
+
+	return m.setUnit(&rows.req, u, units)
+}
+
+// setUnit sets the unit of req to u, which must be one of units. A request
+// keeps its unit while that unit exists.
+func (m *memDB) setUnit(req *selfservice.Request, u identity.Object, units map[string]ownedUnit) error {
+	exists := func(o identity.Object) bool {
+		for key := range units {
+			have := units[key].unit
+			if have.Namespace() == o.Namespace() && have.Tool() == o.Tool() && have.UnitID() == o.UnitID() {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	if !exists(u) {
+		return fmt.Errorf("%w: the unit %s does not exist", selfservice.ErrInvalid, u)
+	}
+
+	for ref := range m.requests {
+		if other := m.requests[ref]; other.Unit.UnitID() == u.UnitID() && other.ID != req.ID {
+			return fmt.Errorf("%w: another request owns the unit %s", selfservice.ErrUnitName, u)
+		}
+	}
+
+	if req.Unit.IsUnit() && req.Unit.UnitID() != u.UnitID() && exists(req.Unit) {
+		return fmt.Errorf("%w: the request owns the unit %s", selfservice.ErrInvalid, req.Unit)
+	}
+
+	req.Unit = u
+
+	return nil
+}
+
+// startsOf returns the operations that the submit of rows starts, by key.
+func (m *memDB) startsOf(rows *submitRows) map[string]durable.Kind {
+	starts := map[string]durable.Kind{}
+
+	if rows.rev.Origin == selfservice.OriginAPI {
+		rev := rows.rev
+		rev.Request, rev.Number = m.requestID(&rows.req), rows.req.Last+1
+		starts[rev.Key()] = selfservice.KindStart
+	}
+
+	if rows.supersedes && rows.last != nil && rows.last.Operation == selfservice.OperationCreate &&
+		rows.rev.Operation != selfservice.OperationCreate {
+		starts[selfservice.QuotaKey(rows.last.Key())] = selfservice.KindQuota
+	}
+
+	return starts
+}
+
+// checkStart refuses the start key of an operation that ended.
+func (m *memDB) checkStart(key string) error {
+	if m.ended[key] {
+		return fmt.Errorf("start %s: %w", key, durable.ErrFinished)
+	}
+
+	return nil
+}
+
 // requestID returns the ID of req, or the ID that commit gives a new one.
 func (m *memDB) requestID(req *selfservice.Request) selfservice.RequestID {
 	if req.ID != "" {
@@ -966,17 +1153,13 @@ func (m *memDB) commit(rows *submitRows, units map[string]ownedUnit, q quotaStat
 
 	if rows.last != nil && rows.supersedes {
 		rows.last.State, rows.last.UpdatedAt = selfservice.StateSuperseded, rev.CreatedAt
-		m.revisions[rows.last.Key()] = *rows.last
+		m.revisions[selfservice.RevisionKey(rows.last.Request, rows.last.Number)] = *rows.last
 	}
 
 	m.units = units
 	m.quota = q
 	m.requests[req.Ref] = *req
-	m.revisions[rev.Key()] = *rev
-
-	if rev.Origin == selfservice.OriginAPI {
-		m.operations[rev.Key()] = selfservice.KindStart
-	}
+	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = *rev
 }
 
 func (m *memDB) changeVersion(ref selfservice.BlueprintRef, n int, fence namespace.Fence, e []audit.Entry,
@@ -1004,17 +1187,49 @@ func (m *memDB) changeVersion(ref selfservice.BlueprintRef, n int, fence namespa
 	return nil
 }
 
+// checkApplied checks how c says that rev was applied.
+func checkApplied(
+	req *selfservice.Request, rev *selfservice.Revision, c *selfservice.RevisionChange, e []audit.Entry,
+) error {
+	if rev.State.Terminal() {
+		return selfservice.CheckRepeatedApply(rev.Applied, c.Applied, e)
+	}
+
+	id := rev.Job
+	if c.Job != "" {
+		id = c.Job
+	}
+
+	if err := selfservice.CheckApplied(c.To, id, c.Applied); err != nil {
+		return err
+	}
+
+	if err := selfservice.CheckAppliedHome(req.Home.Kind, id, c.Applied); err != nil {
+		return err
+	}
+
+	return selfservice.CheckAppliedEntry(e, c.Applied)
+}
+
 // apply writes c to req and rev. The caller holds the mutex and checked the
 // transition.
-func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c selfservice.RevisionChange) {
+func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c selfservice.RevisionChange) error {
 	now := time.Now().UTC()
 
-	if c.To != rev.State && c.To.Terminal() && c.To != selfservice.StateSuperseded &&
-		rev.Operation == selfservice.OperationCreate {
-		m.operations[selfservice.QuotaKey(rev.Key())] = selfservice.KindQuota
+	if c.Unit.IsUnit() {
+		if err := m.setUnit(req, c.Unit, m.units); err != nil {
+			return err
+		}
+	}
+
+	if c.To != rev.State && c.To.Terminal() {
+		if err := m.startQuota(rev); err != nil {
+			return err
+		}
 	}
 
 	rev.State = c.To
+	rev.Applied = c.Applied
 	rev.UpdatedAt = now
 
 	if c.Job != "" {
@@ -1022,11 +1237,7 @@ func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c sel
 	}
 
 	if c.Reason != "" || c.Failures != nil {
-		rev.Reason, rev.Failures = c.Reason, c.Failures
-	}
-
-	if c.Unit.IsUnit() {
-		req.Unit = c.Unit
+		rev.Reason, rev.Failures = selfservice.ClipReason(c.Reason), selfservice.ClipFailures(c.Failures)
 	}
 
 	if c.To == selfservice.StateApplied {
@@ -1041,7 +1252,25 @@ func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c sel
 	req.Version++
 	req.UpdatedAt = now
 	m.requests[req.Ref] = *req
-	m.revisions[rev.Key()] = *rev
+	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = *rev
+
+	return nil
+}
+
+// startQuota starts the quota operation of rev, a create that ended.
+func (m *memDB) startQuota(rev *selfservice.Revision) error {
+	if rev.Operation != selfservice.OperationCreate {
+		return nil
+	}
+
+	key := selfservice.QuotaKey(rev.Key())
+	if err := m.checkStart(key); err != nil {
+		return err
+	}
+
+	m.operations[key] = selfservice.KindQuota
+
+	return nil
 }
 
 func (m *memDB) checkFence(fence namespace.Fence) error {

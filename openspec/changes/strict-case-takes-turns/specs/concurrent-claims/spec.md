@@ -16,6 +16,10 @@ When a runner job registers a claim, the server SHALL read the newest stored pla
 - **WHEN** the saved plan is missing, malformed, too large or belongs to a job of another workspace
 - **THEN** the claim is strict with the case `data-source-unproven`
 
+#### Scenario: Job with no apply phase
+- **WHEN** a job that only plans registers a claim, and its saved plan reads a data source or proves nothing
+- **THEN** the server answers 403, stores no claim and ends no claim
+
 ### Requirement: Claim holds for one plan
 
 When a runner job registers a claim, the server SHALL store the ID of the newest stored plan of the job, also when it cannot read that plan. When the job holds an accepted claim for an older plan, the server SHALL end that claim in the same transaction. When the plan of the registration is not the newest stored plan of the job in that transaction, the server SHALL end no claim, store no claim and answer 503. The server SHALL refuse the apply of a job whose newest stored plan is not the plan of its claim.

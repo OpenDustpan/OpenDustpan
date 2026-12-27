@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -109,6 +110,63 @@ func TestRegisterTriesAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStrictClaimNeedsAnApplyPhase proves that a job with no apply phase registers no
+// strict claim, neither when only the handler refuses the job nor when only the
+// registry does. The answer is 403 and not a refusal behind another claim, no claim is
+// stored, and the refusal has one denied entry.
+func TestStrictClaimNeedsAnApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	const planJob = "job-2"
+
+	for layer, handler := range map[string]bool{"handler": true, "registry": false} {
+		for plan, set := range map[string]func(p *worldPlans){
+			"data source": func(p *worldPlans) { p.data[planJob] = true },
+			"unproven":    func(p *worldPlans) { p.gone[planJob] = true },
+		} {
+			t.Run(layer+"/"+plan, func(t *testing.T) {
+				t.Parallel()
+
+				log := newTestAudit()
+				w := newClaimWorldWith(t, allowAllAuthorizer{},
+					func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+					func(cfg *runnerapi.Config) {
+						cfg.Audit = log
+						if handler {
+							cfg.Jobs = planOnlyJobs{JobReader: cfg.Jobs}
+						}
+					})
+				w.applies.refuse.Store(!handler)
+				set(w.plans)
+
+				w.wantNoApply(t, log, planJob)
+			})
+		}
+	}
+}
+
+// wantNoApply registers a claim of the job planJob, and fails the test unless the
+// server refuses it for its missing apply phase, stores no claim and writes one denied
+// entry.
+func (w *claimWorld) wantNoApply(t *testing.T, log *testAudit, planJob string) {
+	t.Helper()
+
+	const reason = "the job has no apply phase"
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(planJob),
+		registerBody(w, planJob, "aws_instance.a"))
+	if status != http.StatusForbidden || !strings.Contains(string(raw), reason) {
+		t.Fatalf("register = %d %s, want 403 that says why", status, raw)
+	}
+
+	claims, err := w.registry.List(t.Context(), workspace.ID(w.wsID))
+	if err != nil || len(claims) != 0 {
+		t.Errorf("claims = %+v, %v, want none", claims, err)
+	}
+
+	checkClaimDenial(t, w, log, reason)
 }
 
 // TestRegisterCannotNameACase proves that a caller cannot set the case of its

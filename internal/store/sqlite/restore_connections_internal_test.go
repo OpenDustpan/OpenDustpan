@@ -23,10 +23,10 @@ type openRestoreFile func(ctx context.Context, path string) (*sql.DB, error)
 func stagedConnections() map[string]openRestoreFile {
 	return map[string]openRestoreFile{
 		"fence": func(_ context.Context, path string) (*sql.DB, error) {
-			return openFencedStaged(path)
+			return openFencedStaged(path, refuseWide)
 		},
 		"first pass": func(_ context.Context, path string) (*sql.DB, error) {
-			return openStagedFirstPass(path)
+			return openStagedFirstPass(path, refuseWide)
 		},
 		"access tables": openStagedAccess,
 	}

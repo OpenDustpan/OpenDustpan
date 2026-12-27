@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -189,13 +190,62 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 	return string(out)
 }
 
+// AddApplyPhaseToJob makes the stored plan job id an apply job: it adds an apply
+// phase after the plan phase, with direct SQL in the database of the server. The
+// job stays in its plan phase, so it keeps its stored plan and writes no state.
+// Only a job with an apply phase registers a claim, and the claim names the plan
+// of the plan phase.
+//
+// The server starts only plan jobs on a runner. A test of a claim of a job that
+// plans and then applies calls this helper before the claim.
+func (e *Env) AddApplyPhaseToJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	const phase = `{"kind":"apply"}`
+
+	var (
+		changed int64
+		err     error
+	)
+
+	switch e.store {
+	case StoreSQLite:
+		var res sql.Result
+
+		res, err = e.openSQLite(tb).ExecContext(ctx,
+			`UPDATE jobs SET body = json_set(body, '$.phases[#]', json(?), '$.spec.operation', ?)
+WHERE id = ? AND json_array_length(body, '$.phases') = 1 AND json_extract(body, '$.phases[0].kind') = 'plan'`,
+			phase, string(job.OperationApply), id)
+		if err == nil {
+			changed, err = res.RowsAffected()
+		}
+	case StorePostgres:
+		var tag pgconn.CommandTag
+
+		tag, err = e.openPostgres(ctx, tb).Exec(ctx,
+			`UPDATE jobs SET body = jsonb_set(
+	jsonb_set(body::jsonb, '{phases}', (body::jsonb -> 'phases') || jsonb_build_array($1::text::jsonb)),
+	'{spec,operation}', to_jsonb($2::text))::text
+WHERE id = $3 AND jsonb_array_length(body::jsonb -> 'phases') = 1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`,
+			phase, string(job.OperationApply), id)
+		changed = tag.RowsAffected()
+	default:
+		tb.Fatalf("unknown store: %s", e.store)
+	}
+
+	if err != nil || changed != 1 {
+		tb.Fatalf("add an apply phase to job %s: %d rows, %v", id, changed, err)
+	}
+}
+
 // PassApplyOfJob makes the stored job id a refresh job in its apply phase, with
 // direct SQL in the database of the in-process server. It changes the operation
 // of the spec, the kind of the first phase and the phase of each plan step in the
-// body, and marks the steps as steps that can change resources. It changes nothing
-// else. A success of an apply phase needs such a step. The
-// column current_changes keeps the value of the plan, so two jobs of one unit
-// can be in this state at the same time.
+// body, and marks the steps as steps that can change resources: a success of an
+// apply phase needs such a step. The job then has this one phase, so the phase of
+// AddApplyPhaseToJob goes away. It changes nothing else. The column
+// current_changes keeps the value of the plan, so two jobs of one unit can be in
+// this state at the same time.
 //
 // The server starts plan jobs only on a runner, and a job token writes state
 // only after its job passed the apply decision. A test of a state write with a
@@ -245,7 +295,8 @@ func stepChanges(colon string, kind job.PhaseKind) string {
 	return fmt.Sprintf(`"changesResources"%s%t`, colon, kind == job.PhaseApply)
 }
 
-// moveJobPhase makes the change m in the stored job id.
+// moveJobPhase makes the change m in the stored job id, and removes the phase that
+// AddApplyPhaseToJob added.
 func (e *Env) moveJobPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) {
 	tb.Helper()
 
@@ -289,7 +340,7 @@ func (e *Env) moveSQLitePhase(ctx context.Context, tb testing.TB, id string, m p
 	}()
 
 	res, err := conn.ExecContext(ctx,
-		`UPDATE jobs SET body = json_set(replace(replace(body, ?, ?), ?, ?),
+		`UPDATE jobs SET body = json_set(json_remove(replace(replace(body, ?, ?), ?, ?), '$.phases[1]'),
 	'$.spec.operation', ?, '$.phases[0].kind', ?)
 WHERE id = ? AND json_extract(body, '$.phases[0].kind') = ?`,
 		stepPhase(":", m.from), stepPhase(":", m.to), stepChanges(":", m.from), stepChanges(":", m.to),
@@ -323,7 +374,7 @@ func (e *Env) movePostgresPhase(ctx context.Context, tb testing.TB, id string, m
 
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
-	jsonb_set(replace(replace(body::jsonb::text, $1::text, $2::text), $3::text, $4::text)::jsonb,
+	jsonb_set(replace(replace(body::jsonb::text, $1::text, $2::text), $3::text, $4::text)::jsonb #- '{phases,1}',
 		'{spec,operation}', to_jsonb($5::text)), '{phases,0,kind}', to_jsonb($6::text))::text
 WHERE id = $7 AND body::jsonb #>> '{phases,0,kind}' = $8`,
 		stepPhase(": ", m.from), stepPhase(": ", m.to), stepChanges(": ", m.from), stepChanges(": ", m.to),
