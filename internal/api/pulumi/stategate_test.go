@@ -605,7 +605,7 @@ func TestJobTokenStartFailsClosedOnAFailedRead(t *testing.T) {
 	guard := newStateGuard(gate.ResultAllow, nil)
 	f := jobFixture(t, guard)
 
-	u, err := f.updates.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.updates.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
 	if err != nil {

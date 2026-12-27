@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -211,14 +212,24 @@ type logWrite struct {
 	item    secret.ItemRef
 }
 
-// chunkSet is what writeChunks wrote: the chunk rows, the references of the
-// blobs, the SHA-256 of the plaintext and its size. whole is the running hash.
+// chunkSet is what writeChunks wrote: the chunk rows, the size and the MD5 of
+// the sealed bytes of each chunk, the references of the blobs, the SHA-256 of
+// the plaintext and its size. whole is the running hash.
 type chunkSet struct {
-	rows  []ChunkRow
-	refs  []LogChunkRef
-	whole hash.Hash
-	sum   string
-	size  int64
+	rows   []ChunkRow
+	stored []blob.Digest
+	refs   []LogChunkRef
+	whole  hash.Hash
+	sum    string
+	size   int64
+}
+
+// writtenChunk is one chunk that putChunk wrote: its row, the size and the MD5
+// of its sealed bytes and the reference of its blob.
+type writtenChunk struct {
+	row    ChunkRow
+	stored blob.Digest
+	ref    LogChunkRef
 }
 
 // resolve reads the namespace ns and checks that fence is its current fence.
@@ -292,7 +303,7 @@ func (a *ArtifactStores) writeAndCommit(
 			SHA256: set.sum, Size: set.size, CreatedAt: now, ClosedAt: now, ExpiresAt: w.rec.Log.ExpiresAt,
 			RedactedAt: time.Time{}, ReplacedBy: r.By, Matches: 0, Replaces: r.From,
 		},
-		Chunks: set.rows,
+		Chunks: set.rows, Stored: set.stored,
 	})
 	if err != nil {
 		// An error that does not prove a rollback can follow a commit: the rows may
@@ -346,7 +357,7 @@ func (a *ArtifactStores) appendChunk(
 		return fmt.Errorf("%w: a log has at most %d chunks", ErrInvalid, MaxLogChunks)
 	}
 
-	row, ref, err := a.putChunk(ctx, w, seq, data)
+	chunk, err := a.putChunk(ctx, w, seq, data)
 	if err != nil {
 		return err
 	}
@@ -354,7 +365,9 @@ func (a *ArtifactStores) appendChunk(
 	_, _ = set.whole.Write(data)
 
 	set.size += int64(len(data))
-	set.rows, set.refs = append(set.rows, row), append(set.refs, ref)
+	set.rows = append(set.rows, chunk.row)
+	set.stored = append(set.stored, chunk.stored)
+	set.refs = append(set.refs, chunk.ref)
 
 	return nil
 }
@@ -363,28 +376,30 @@ func (a *ArtifactStores) appendChunk(
 // blob. The key of the blob belongs to this attempt alone.
 func (a *ArtifactStores) putChunk(
 	ctx context.Context, w *logWrite, seq int, data []byte,
-) (ChunkRow, LogChunkRef, error) {
+) (writtenChunk, error) {
 	key, err := LogChunkAttemptKey(w.rec.Job, w.version, seq, ident.NewID(LogAttemptIDPrefix))
 	if err != nil {
-		return ChunkRow{}, LogChunkRef{}, err
+		return writtenChunk{}, err
 	}
 
 	ref := LogChunkRef{Namespace: w.ns, Job: w.rec.Job, Version: w.version, Seq: seq, BlobKey: key.String()}
 
 	binding, err := chunkBinding(w.rec.Job, w.version, seq, ref.BlobKey)
 	if err != nil {
-		return ChunkRow{}, LogChunkRef{}, err
+		return writtenChunk{}, err
 	}
 
 	sealed, err := a.sealer.SealContent(ctx, w.item, binding, bytes.NewReader(data))
 	if err != nil {
-		return ChunkRow{}, LogChunkRef{}, fmt.Errorf("seal log chunk %d: %w", seq, err)
+		return writtenChunk{}, fmt.Errorf("seal log chunk %d: %w", seq, err)
 	}
 
-	err = a.blobs.PutLogChunk(ctx, ref, sealed)
+	measured := blob.NewDigestReader(sealed)
+
+	err = a.blobs.PutLogChunk(ctx, ref, measured)
 	if err != nil {
 		// The write may have stored a part of the blob. No row names it.
-		return ChunkRow{}, LogChunkRef{}, errors.Join(
+		return writtenChunk{}, errors.Join(
 			fmt.Errorf("store log chunk %d: %w", seq, err), a.deleteChunks(ctx, []LogChunkRef{ref}),
 		)
 	}
@@ -393,7 +408,7 @@ func (a *ArtifactStores) putChunk(
 
 	row := ChunkRow{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Confirmed: true, BlobKey: ref.BlobKey}
 
-	return row, ref, nil
+	return writtenChunk{row: row, stored: measured.Digest(), ref: ref}, nil
 }
 
 // deleteChunks deletes the blobs of refs, which no row names. It does not stop
