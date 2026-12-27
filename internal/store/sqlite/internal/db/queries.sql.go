@@ -5563,22 +5563,6 @@ func (q *Queries) DeleteProfileRevisionUnits(ctx context.Context, arg DeleteProf
 	return err
 }
 
-const deleteProfileRevisionUnits = `-- name: DeleteProfileRevisionUnits :exec
-DELETE FROM profile_revision_units
-WHERE namespace_id = ?1 AND profile_id = ?2
-`
-
-type DeleteProfileRevisionUnitsParams struct {
-	NamespaceID string
-	ProfileID   string
-}
-
-// The final delete of the sources of each revision of a profile.
-func (q *Queries) DeleteProfileRevisionUnits(ctx context.Context, arg DeleteProfileRevisionUnitsParams) error {
-	_, err := q.db.ExecContext(ctx, deleteProfileRevisionUnits, arg.NamespaceID, arg.ProfileID)
-	return err
-}
-
 const deleteProfileRevisions = `-- name: DeleteProfileRevisions :exec
 DELETE FROM profile_revisions
 WHERE namespace_id = ?1 AND profile_id = ?2
