@@ -151,8 +151,11 @@ Each subscription stays active during the rotation.
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys
    ```
 
-4. Give your receiver the new key and delete the old key from it. Then send a
-   test message. When the receiver accepts it, the receiver uses the new key. A
+4. Give your receiver the new key. Wait 30 seconds, and then delete the old key
+   from the receiver. A message that the server sends at the moment of step 3
+   can have only the signature of the old key, and such a request ends within
+   10 seconds. If the receiver refuses it, the server does not send it again.
+   Then send a test message. When the receiver accepts it, the receiver uses the new key. A
    receiver that still has the old key accepts the test too, so check that you
    deleted it.
 
