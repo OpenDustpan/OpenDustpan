@@ -14,11 +14,11 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 )
 
-// The work budget of one run. Every call of a string function, and every
-// operator that reads a string, adds the bytes that it reads to the work of
-// the run. A call that would pass the budget fails before it reads, so one
-// call is never the cause of a long run, and a run that passed the time limit
-// ends at its next call.
+// The work budget of one run. Each operation whose work grows with its values
+// adds the bytes and the items that it reads to the work of the run, and each
+// turn of a loop adds one unit. An operation that would pass the budget fails
+// before it reads, so one operation is never the cause of a long run, and a run
+// that passed the time limit ends at its next count.
 const (
 	// MaxWorkUnits is the work budget of one run.
 	MaxWorkUnits = 1 << 22
@@ -205,8 +205,9 @@ func (m *meter) matches(args ...any) (any, error) {
 	return re.MatchString(subject), nil
 }
 
-// rewriter replaces the operators that read a string with calls of the
-// functions of the meter. It runs after refusals, in the same pass.
+// rewriter replaces each operation whose work grows with its values with a call
+// of a function of the meter, and counts each turn of a loop. It runs after
+// refusals.
 type rewriter struct {
 	regexps map[string]*regexp.Regexp
 	failed  []string
@@ -234,13 +235,22 @@ func operatorFunction(op string) (string, bool) {
 
 // Visit implements ast.Visitor.
 func (r *rewriter) Visit(node nodeRef) {
-	n, ok := (*node).(*ast.BinaryNode)
-	if !ok {
-		return
+	switch n := (*node).(type) {
+	case *ast.BinaryNode:
+		r.visitBinary(node, n)
+	case *ast.BuiltinNode:
+		countArgument(n)
+	case *ast.PredicateNode:
+		n.Node = countCall(stepName, n.Node)
+	default:
 	}
+}
 
+func (r *rewriter) visitBinary(node nodeRef, n *ast.BinaryNode) {
 	name, ok := operatorFunction(n.Operator)
 	if !ok {
+		countOperator(node, n)
+
 		return
 	}
 
