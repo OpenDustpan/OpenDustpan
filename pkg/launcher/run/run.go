@@ -169,8 +169,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		lost:            false,
 		canceled:        false,
 		logStateStopped: false,
-		signalErr:       nil,
-		renewSent:       time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
+		signalErr:       nil, resourcesLeft: nil,
+		renewSent: time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
 		changed:         nil,
 		checkout:        "",
 		home:            "",
@@ -456,6 +456,9 @@ type phaseRun struct {
 	// sandboxErr is the first failure that ends the launcher with
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
+	// resourcesLeft is the count of the resources that a destroy left in the state,
+	// or nil when the launcher did not count them. Only the goroutine of the phase uses it.
+	resourcesLeft *protocol.ResourcesLeft
 }
 
 // runWithIdentity checks the step user, runs the phase and removes the step root.
@@ -661,7 +664,11 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	if reason, code := unsupported(r.sess.AssignmentVersion, a); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
-		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason, LeaseLost: false}, code)
+		return r.finish(
+			ctx,
+			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: false},
+			code,
+		)
 	}
 
 	r.endLeftSteps(ctx)
@@ -1003,25 +1010,27 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		switch {
 		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost", LeaseLost: false}
+			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false}
 		case res.reason != "":
 			return protocol.Finish{
-				Succeeded: false,
-				Message:   fmt.Sprintf("step %s: %s", step.Name, res.reason),
-				LeaseLost: false,
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}
 		case res.exitCode != 0 && !step.AllowFailure:
 			return protocol.Finish{
-				Succeeded: false,
-				Message:   fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
-				LeaseLost: false,
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}
 		default:
 			// The step succeeded, or its failure is allowed: the next step runs.
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: "", LeaseLost: false}
+	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the
@@ -1032,9 +1041,10 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 	r.setSandboxErr(err)
 
 	return protocol.Finish{
-		Succeeded: false,
-		Message:   fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
-		LeaseLost: false,
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
+		ResourcesLeft: nil,
+		LeaseLost:     false,
 	}
 }
 
@@ -1056,9 +1066,10 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 	r.refuseUnstarted(ctx, next, reason)
 
 	return protocol.Finish{
-		Succeeded: false,
-		Message:   fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
-		LeaseLost: false,
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
+		ResourcesLeft: nil,
+		LeaseLost:     false,
 	}
 }
 

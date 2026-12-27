@@ -129,7 +129,7 @@ func endsThePhase(ctx context.Context, t *testing.T, run *launched) {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
 		)
 	})
 }

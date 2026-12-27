@@ -476,7 +476,7 @@ runner key cannot call them.
 | `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded`, a reason, and `leaseLost` when the launcher ended its steps because its lease ended | 204 |
+| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost` | 204 |
 
 This version of the server does not use `leaseLost`. While the claim is live, it takes the result
 as a normal one, and the apply claims of the job end. A state lock that the step still holds stays.
@@ -493,6 +493,16 @@ that a signal ended has 128 plus the signal number. Otherwise the answer is 400
 others in the next entry. The refusal does not end the phase and does not release
 the claim. If the claim then ends and a step that changes resources began, the job
 fails, and its reason tells the user to read the state of the unit first.
+
+A step of the assignment with `countResources: true` is the last step of a destroy that
+changes resources. When it ends with the exit code 0, the launcher counts the managed
+resources in the state and sends `resourcesLeft` with the finish. `count` is the number.
+`state` names the state that the launcher counted: the SHA-256 of its serial, a slash and
+its lineage, in lower case hexadecimal. The server uses the count only for a state that
+the client encrypted, and only when `state` names the current state. A launcher that
+cannot count leaves `resourcesLeft` out. No `count`, a `count` below 0 or another form of `state`
+gets 400 `invalid`. The [jobs reference](jobs-api.md#the-end-of-a-destroy) has the end of the
+job for each case.
 
 The exchange has no proof of an existing key. The handoff token and the
 signature of the new key authenticate it. Its `Dustpan-Proof` subject is the

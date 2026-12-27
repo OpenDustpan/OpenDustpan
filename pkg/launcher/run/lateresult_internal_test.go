@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -127,7 +128,7 @@ func TestLateResultWhenTheFirstRenewalIsRefused(t *testing.T) {
 		t.Errorf("exit code = %d, want %d", code, launcher.ExitClaimLost)
 	}
 
-	want := protocol.Finish{Succeeded: true, Message: "", LeaseLost: true}
+	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
 	if len(tr.finishes) != 1 || tr.finishes[0] != want || tr.begins != 0 {
 		t.Errorf("finishes = %+v, begins = %d, want one %+v and no begin", tr.finishes, tr.begins, want)
 	}
@@ -231,6 +232,33 @@ func doneRun(t *testing.T) (*phaseRun, *guardTransport, *hookTransport) {
 	return r, tr, hook
 }
 
+// TestLateFinishHasTheCount checks that a late result has the count of the resources
+// that ended before the claim was lost, and that a result of a failure has none.
+func TestLateFinishHasTheCount(t *testing.T) {
+	t.Parallel()
+
+	n := int64(3)
+	left := &protocol.ResourcesLeft{Count: &n, State: strings.Repeat("a", 64)}
+
+	r, _, _ := doneRun(t)
+	r.resourcesLeft = left
+
+	if f := r.lateFinish(); !f.Succeeded || !f.LeaseLost || f.ResourcesLeft != left {
+		t.Errorf("late finish = %+v, want a success with the count", f)
+	}
+
+	failed := newStartingState("one", guardClock())
+	failed.State, failed.ExitCode = stepDone, 1
+
+	if err := r.store.Store("one", failed); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+
+	if f := r.lateFinish(); f.Succeeded || f.ResourcesLeft != nil {
+		t.Errorf("late finish of a failed step = %+v, want a failure with no count", f)
+	}
+}
+
 // TestNoLateResultAfterATakenFinish checks that a claim that ends while the answer
 // to the finish is on its way sends no second result: the server has the first.
 // As the real transport, the fake loses the answer when the context ends.
@@ -260,7 +288,7 @@ func TestNoLateResultAfterATakenFinish(t *testing.T) {
 			t.Errorf("exit code = %d, lost = %t; want 0 after a lost claim", code, r.isLost())
 		}
 
-		want := protocol.Finish{Succeeded: true, Message: "", LeaseLost: false}
+		want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false}
 		if len(tr.finishes) != 1 || tr.finishes[0] != want {
 			t.Errorf("finishes = %+v, want one %+v", tr.finishes, want)
 		}

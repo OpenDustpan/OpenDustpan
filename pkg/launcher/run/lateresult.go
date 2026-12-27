@@ -85,9 +85,10 @@ func (r *phaseRun) changeBegan() bool {
 // lateFinish returns the result of a phase whose claim is lost. The phase
 // succeeded only when each step of it ended with success before the loss. A log
 // that is not complete does not change the result of its step: the server was
-// not there to take the log.
+// not there to take the log. A success has the count of the resources when the
+// launcher has one. No count starts after the loss.
 func (r *phaseRun) lateFinish() protocol.Finish {
-	f := protocol.Finish{Succeeded: false, Message: "", LeaseLost: true}
+	f := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true}
 
 	if r.sandboxFailed() {
 		f.Message = "the sandbox of a step failed"
@@ -117,6 +118,7 @@ func (r *phaseRun) lateFinish() protocol.Finish {
 	}
 
 	f.Succeeded = true
+	f.ResourcesLeft = r.resourcesLeft
 
 	return f
 }

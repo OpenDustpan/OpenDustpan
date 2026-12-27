@@ -146,7 +146,7 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: "stop", LeaseLost: false},
+			protocol.Finish{Succeeded: false, Message: "stop", ResourcesLeft: nil, LeaseLost: false},
 		)
 	})
 

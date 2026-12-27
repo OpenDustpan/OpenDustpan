@@ -125,6 +125,26 @@ once, closes the pipe, and never writes the token to its output or to a log.
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
 
+After the last step of a destroy of OpenTofu that changes resources, the launcher runs
+`tofu state pull` with the environment and the credentials of the step, in the time that
+the step has left and for at most 5 minutes. It counts the managed resources and sends the
+count with the finish. The state can hold secret values in plain text. It stays in a file
+with no name in the work directory, and the log gets only the number:
+
+```text
+dustpan-launcher: runs ["tofu" "state" "pull"], and does not show its output
+dustpan-launcher: the launcher counted 0 managed resources in the state
+```
+
+The largest state is 32 MiB. When the launcher cannot count, the log says why, the step
+keeps its result and the finish has no count. When a process that `tofu state pull`
+started does not end, the step fails, as for a process of the step itself.
+
+The program runs in the `dir` of the step and with its `env`. It does not follow a step
+that reads the state in another place, for example with `tofu -chdir`, or with a script
+that changes the directory or sets `TF_WORKSPACE`. Such a destroy of an encrypted state
+ends `failed`. Set `dir` and `env` of the step in place of it.
+
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
@@ -268,6 +288,9 @@ the phase`. The exit code is 69 in both cases.
 
 The result is a success only when each step ended with success. A step that the
 launcher killed makes the result a failure, also with `allowFailure`.
+
+After a destroy, a success also has the count of the resources when the launcher has one. No count
+starts after the claim is lost.
 
 While the claim is live, the launcher sends the normal finish of such a phase again until the server
 answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.

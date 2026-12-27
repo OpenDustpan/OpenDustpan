@@ -64,7 +64,7 @@ func sessionAnswer(t *testing.T, job string) string {
 			ServerURL: "https://dustpan.example.com", Source: nil, Plan: nil, GitCredentials: "none", GitHelper: "",
 			Profile: "", Steps: []protocol.Step{{
 				Name: "tool", Role: "tool", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-				ChangesResources: false, Outputs: nil,
+				ChangesResources: false, CountResources: false, Outputs: nil,
 			}},
 		},
 	})

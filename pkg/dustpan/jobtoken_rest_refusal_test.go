@@ -547,7 +547,7 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 	resp, err := sess.Post(
 		t.Context(),
 		protocol.PathSessionFinish,
-		protocol.Finish{Succeeded: false, Message: "", LeaseLost: false},
+		protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false},
 	)
 	if err != nil || resp.Status != http.StatusNoContent {
 		t.Fatalf("finish = %+v, %v; want 204", resp, err)

@@ -129,7 +129,7 @@ func (r *launched) endsAsDestroy(t *testing.T, state, reason string) {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
 		)
 	})
 

@@ -220,7 +220,7 @@ func TestLateResult(t *testing.T) {
 			cfg, n := lostConfig(t, tc.cutAt, taken, tc.steps...)
 			wantExit(t, cfg, launcher.ExitClaimLost)
 
-			want := protocol.Finish{Succeeded: tc.succeeded, Message: tc.message, LeaseLost: true}
+			want := protocol.Finish{Succeeded: tc.succeeded, Message: tc.message, ResourcesLeft: nil, LeaseLost: true}
 			if len(n.late) != 1 || n.late[0] != want {
 				t.Errorf("late results = %+v, want one %+v", n.late, want)
 			}
@@ -507,7 +507,7 @@ func TestLateResultOfALostBegin(t *testing.T) {
 	wantExit(t, cfg, launcher.ExitClaimLost)
 
 	want := protocol.Finish{
-		Succeeded: false, Message: "step apply did not run: the claim is lost", LeaseLost: true,
+		Succeeded: false, Message: "step apply did not run: the claim is lost", ResourcesLeft: nil, LeaseLost: true,
 	}
 	if len(n.late) != 1 || n.late[0] != want {
 		t.Errorf("late results = %+v, want one %+v", n.late, want)

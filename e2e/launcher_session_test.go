@@ -209,7 +209,7 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
 		)
 	})
 	wantInvalid(t, "store a chunk for a step that never began", func() (int, []byte) {
@@ -293,7 +293,7 @@ func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason strin
 
 	r.endsTheOtherSteps(ctx, t)
 
-	finish := protocol.Finish{Succeeded: true, Message: reason, LeaseLost: false}
+	finish := protocol.Finish{Succeeded: true, Message: reason, ResourcesLeft: nil, LeaseLost: false}
 
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, finish)

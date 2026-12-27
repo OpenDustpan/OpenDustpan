@@ -1036,11 +1036,14 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	}
 
 	started := time.Now()
-	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log, nil))
+	res = r.execStarted(ctx, step, cmd, log, nil)
 
-	// A program of an output is a part of this step, so it gets only the time
-	// that the step has left.
+	// A program that lists the resources or writes an output is a part of this step, so
+	// it gets only the time that the step has left. The list needs the credentials of
+	// the step, so it runs before the helper closes.
 	ended := *step
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+	res = r.closeToolHelper(ctx, step, tool, r.countAfter(ctx, &ended, cmd, log, res))
 	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
 
 	return r.storePlan(ctx, &ended, log, res)
@@ -1602,6 +1605,9 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 	}
 }
 
+// timeoutReason starts the reason of a step that did not end in its time.
+const timeoutReason = "the step did not end in"
+
 // result returns the end of a step from the error of its wait.
 func result(err error, why stopKind, timeout time.Duration) stepResult {
 	code := 0
@@ -1620,7 +1626,7 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 
 	switch why {
 	case stopTimeout:
-		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
+		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout)}
 	case stopCanceled:
 		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
@@ -1690,6 +1696,15 @@ func (r *phaseRun) takeSweepFailure() protocol.SweepFailure {
 	r.sweepFailure = protocol.SweepFailureNone
 
 	return f
+}
+
+// sweepFailed reports whether a sweep of the running step failed. It keeps the reason
+// for the step end.
+func (r *phaseRun) sweepFailed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.sweepFailure != protocol.SweepFailureNone
 }
 
 // noteSweepFailure keeps the reason of a failed sweep for the step end.

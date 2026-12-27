@@ -440,7 +440,8 @@ func testPlanFinishCancel(t *testing.T, h RecorderHarness) {
 	cancelJob(t, h.Harness, f, j.ID)
 	putPlan(t, h, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish during a cancel = %v", err)
 	}
 
@@ -762,7 +763,7 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -915,7 +916,7 @@ func planOnce(t *testing.T, h RecorderHarness, owner string, j *job.Job) *job.As
 	mustEnd(t, h, a, stepPrepare, 0)
 	putPlan(t, h, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
