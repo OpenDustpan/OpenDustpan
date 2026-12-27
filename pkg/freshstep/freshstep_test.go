@@ -55,14 +55,16 @@ func freshCallSites() []freshSite {
 		{"internal/api/tfe/freshness.go", "Handler.freshCheck", "Fresh"},
 
 		// The proof of a person, which the setting does not turn off: the
-		// first administrator, a passkey change, a local-user reset and a
-		// password change with no current password.
+		// first administrator, a passkey change, a local-user reset, a
+		// password change with no current password, and the issue of a
+		// break-glass pass for a gate in error.
 		{"internal/api/server/firstadmin.go", "Handler.checkRedeemFreshness", "Fresh"},
 		{"internal/api/server/freshness.go", "Handler.requireAlwaysFresh", "checkSignInFreshness"},
 		{"internal/api/server/freshness.go", "Handler.freshAlways", "requireAlwaysFresh"},
 		{"internal/api/server/passkeys.go", "Handler.passkeyActor", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassFresh", "requireAlwaysFresh"},
 		{"internal/mfasvc/service.go", "Service.checkFreshSignIn", "Fresh"},
+		{"internal/gatepasssvc/gatepasssvc.go", "Service.checkFresh", "Fresh"},
 		{"internal/api/server/localusers.go", "Handler.changeOwnPassword", "checkSignInFreshness"},
 
 		// The verdict guard checks the session window for required approvals

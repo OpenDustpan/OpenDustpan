@@ -436,10 +436,25 @@ func (s *Store) endRecord(ctx context.Context, e audit.Entry, subject access.Sub
 	return s.inAuditedTx(ctx, e, s.endRecordTx(ctx, e, subject, end))
 }
 
-// endRecordTx returns the body of the transaction of endRecord.
+// endRecordTx returns the body of the transaction of endRecord. It locks the
+// namespaces of the grants of subject before the row of the subject.
 func (s *Store) endRecordTx(
 	ctx context.Context, e audit.Entry, subject access.Subject, end ending,
 ) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
+		locks, err := lockGrantNamespaces(ctx, q, subject, e)
+		if err != nil {
+			return err
+		}
+
+		return s.endLockedRecord(ctx, q, e, locks, end)
+	}
+}
+
+// endLockedRecord ends the subject of locks as endRecord does.
+func (s *Store) endLockedRecord(
+	ctx context.Context, q *db.Queries, e audit.Entry, locks subjectGrantLocks, end ending,
+) error {
 	at := codec.Millis(e.At)
 
 	return guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
@@ -456,8 +471,8 @@ func (s *Store) endRecordTx(
 			return fmt.Errorf("end memberships: %w", err)
 		}
 
-		return revokeGrantsOf(ctx, q, subject, e)
-	})
+		return revokeGrantsOf(ctx, q, locks, e)
+	})(q)
 }
 
 // CreateGroup implements principal.Store.
