@@ -95,8 +95,8 @@ func gitHelperSteps(t *testing.T, store e2e.Store, bin string) {
 	// the worker of the server.
 	fake.Events().AddGitRepo(t, "acme-org/infra").Commit(t, map[string]string{"net/main.tf": "# net\n"})
 
-	if _, err := fake.Events().
-		AddRepo("acme-org/other", map[string][]byte{"net/main.tf": []byte("# net\n")}); err != nil {
+	_, err := fake.Events().AddRepo("acme-org/other", map[string][]byte{"net/main.tf": []byte("# net\n")})
+	if err != nil {
 		t.Fatalf("add the other repository: %v", err)
 	}
 
