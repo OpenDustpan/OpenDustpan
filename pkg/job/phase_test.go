@@ -61,8 +61,8 @@ func TestPhaseKindChanges(t *testing.T) {
 func TestFinishEvent(t *testing.T) {
 	t.Parallel()
 
-	ok := job.Outcome{Succeeded: true, Message: ""}
-	failed := job.Outcome{Succeeded: false, Message: "exit code 1"}
+	ok := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	failed := job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil}
 
 	tests := []struct {
 		name string
