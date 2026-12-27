@@ -103,11 +103,19 @@ discovery document of the provider names in
 | a list with `client_secret_post` and without `client_secret_basic` | `client_secret_post` |
 | a list with neither | none: the start of a sign-in answers 502 |
 
-The server sends the code of a sign-in one time and tries no second method.
+For a list with neither, the log line `identity provider not available` names
+the methods of the document.
+
+The server sends the code of a sign-in one time. It tries no second method and
+follows no redirect of the token endpoint.
 Some providers let you choose one method for each client, for example the
 setting "Token endpoint authentication method". Choose `client_secret_basic`
 there when the document names it. Else the sign-in fails, and the log line
-`sign-in refused` holds `invalid_client`.
+`sign-in refused` holds the error of the provider, for example
+`invalid_client`.
+
+A provider whose document names no method, but that takes the client secret only
+in the body of the request, does not work.
 
 ## Set providers through the API
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,20 +35,31 @@ func (answerLostError) Timeout() bool { return true }
 // Temporary implements net.Error.
 func (answerLostError) Temporary() bool { return true }
 
+// loss says when the client loses the answer of the token endpoint. The provider
+// handled the request in each case.
+type loss int
+
+const (
+	loseNothing loss = iota
+	// loseAnswer loses the whole answer.
+	loseAnswer
+	// loseBody loses the answer after its first bytes.
+	loseBody
+)
+
 // tokenTransport records how the client authenticates at the token endpoint.
-// When lose is true, the provider handles each token request, and the client
-// gets answerLostError.
+// It loses the answers as lose says, with answerLostError.
 type tokenTransport struct {
 	next http.RoundTripper
 	mu   sync.Mutex
 	// methods holds the authentication method of each token request.
 	methods []string
-	lose    bool
+	lose    loss
 }
 
 func (tr *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method != http.MethodPost {
-		return tr.next.RoundTrip(r) //nolint:wrapcheck // A RoundTripper returns the error of the transport as it is.
+		return tr.pass(r)
 	}
 
 	method := postAuth
@@ -59,9 +71,15 @@ func (tr *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	tr.methods = append(tr.methods, method)
 	tr.mu.Unlock()
 
-	resp, err := tr.next.RoundTrip(r)
-	if err != nil || !tr.lose {
-		return resp, err //nolint:wrapcheck // A RoundTripper returns the error of the transport as it is.
+	resp, err := tr.pass(r)
+	if err != nil || tr.lose == loseNothing {
+		return resp, err
+	}
+
+	if tr.lose == loseBody {
+		resp.Body = lostBody{ReadCloser: resp.Body, start: strings.NewReader(`{"access`)}
+
+		return resp, nil
 	}
 
 	if err := resp.Body.Close(); err != nil {
@@ -69,6 +87,32 @@ func (tr *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	return nil, answerLostError{}
+}
+
+// pass sends r to the provider.
+func (tr *tokenTransport) pass(r *http.Request) (*http.Response, error) {
+	resp, err := tr.next.RoundTrip(r)
+	if err != nil {
+		return nil, fmt.Errorf("request to the provider: %w", err)
+	}
+
+	return resp, nil
+}
+
+// lostBody is a body that gives start and then answerLostError.
+type lostBody struct {
+	io.ReadCloser
+
+	start *strings.Reader
+}
+
+func (b lostBody) Read(p []byte) (int, error) {
+	n, err := b.start.Read(p)
+	if err != nil {
+		return n, answerLostError{}
+	}
+
+	return n, nil
 }
 
 // sent returns the recorded values.
@@ -87,8 +131,8 @@ type exchangeSetup struct {
 }
 
 // newExchangeSetup starts a provider of mode with the faults f. The client of
-// it loses each token answer when lose is true.
-func newExchangeSetup(t *testing.T, mode oauthtest.Mode, f oauthtest.Faults, lose bool) exchangeSetup {
+// it loses each token answer as lose says.
+func newExchangeSetup(t *testing.T, mode oauthtest.Mode, f oauthtest.Faults, lose loss) exchangeSetup {
 	t.Helper()
 
 	clk := newClock()
@@ -185,7 +229,7 @@ func TestFinishUsesTheMethodOfTheProvider(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newExchangeSetup(t, tc.mode, tc.faults, false)
+			s := newExchangeSetup(t, tc.mode, tc.faults, loseNothing)
 			if _, _, err := s.finish(t); err != nil {
 				t.Fatalf("Finish: %v", err)
 			}
@@ -201,13 +245,20 @@ func TestFinishUsesTheMethodOfTheProvider(t *testing.T) {
 func TestFinishSendsTheCodeOnce(t *testing.T) {
 	t.Parallel()
 
-	for name, mode := range map[string]oauthtest.Mode{
-		"OpenID Connect": oauthtest.ModeOIDC, "plain OAuth 2.0": oauthtest.ModeOAuth,
+	for _, tc := range []struct {
+		name string
+		mode oauthtest.Mode
+		lose loss
+	}{
+		{name: "OpenID Connect", mode: oauthtest.ModeOIDC, lose: loseAnswer},
+		{name: "OpenID Connect, body", mode: oauthtest.ModeOIDC, lose: loseBody},
+		{name: "plain OAuth 2.0", mode: oauthtest.ModeOAuth, lose: loseAnswer},
+		{name: "plain OAuth 2.0, body", mode: oauthtest.ModeOAuth, lose: loseBody},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newExchangeSetup(t, mode, noFaults(), true)
+			s := newExchangeSetup(t, tc.mode, noFaults(), tc.lose)
 			code, pending, err := s.finish(t)
 
 			s.wantOneRequest(t, basicAuth)
@@ -232,16 +283,54 @@ func TestFinishSendsTheCodeOnce(t *testing.T) {
 func TestMethodReportsALostAnswer(t *testing.T) {
 	t.Parallel()
 
-	s := newExchangeSetup(t, oauthtest.ModeOIDC, noFaults(), true)
+	for name, lose := range map[string]loss{"answer": loseAnswer, "body": loseBody} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	_, _, cause := s.finish(t)
+			s := newExchangeSetup(t, oauthtest.ModeOIDC, noFaults(), lose)
 
-	var c stubClient
-	c.authURL, c.finish = "https://idp.example/authorize", cause
+			_, _, cause := s.finish(t)
 
-	if _, err := stubFinish(t, c, false); !errors.Is(err, session.ErrMethodUnavailable) ||
-		errors.Is(err, session.ErrMethodRejected) {
-		t.Fatalf("Finish error = %v, want ErrMethodUnavailable", err)
+			var c stubClient
+			c.authURL, c.finish = "https://idp.example/authorize", cause
+
+			if _, err := stubFinish(t, c, false); !errors.Is(err, session.ErrMethodUnavailable) ||
+				errors.Is(err, session.ErrMethodRejected) || errors.Is(err, session.ErrMethodAnswer) {
+				t.Fatalf("Finish error = %v, want ErrMethodUnavailable only", err)
+			}
+		})
+	}
+}
+
+// TestFinishFollowsNoTokenRedirect gives a token endpoint that redirects to
+// another host. The code and the client secret must not go there.
+func TestFinishFollowsNoTokenRedirect(t *testing.T) {
+	t.Parallel()
+
+	for name, mode := range map[string]oauthtest.Mode{
+		"OpenID Connect": oauthtest.ModeOIDC, "plain OAuth 2.0": oauthtest.ModeOAuth,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			other := newExchangeSetup(t, oauthtest.ModeOAuth, noFaults(), loseNothing)
+			s := newExchangeSetup(t, mode, fault(func(f *oauthtest.Faults) {
+				f.TokenRedirect = other.provider.TokenEndpoint()
+			}), loseNothing)
+
+			code, pending, err := s.finish(t)
+			if !errors.Is(err, oauth.ErrProvider) || !strings.Contains(err.Error(), "status 307") {
+				t.Fatalf("Finish error = %v, want ErrProvider with the status 307", err)
+			}
+
+			s.wantOneRequest(t, basicAuth)
+
+			if n := other.provider.TokenRequests(); n != 0 {
+				t.Errorf("requests of the other token endpoint = %d, want 0", n)
+			}
+
+			checkNoSecret(t, err, code, pending)
+		})
 	}
 }
 
@@ -251,11 +340,15 @@ func TestFinishSendsARefusedClientOnce(t *testing.T) {
 	t.Parallel()
 
 	s := newExchangeSetup(t, oauthtest.ModeOAuth,
-		fault(func(f *oauthtest.Faults) { f.AuthMethods = []string{postAuth} }), false)
+		fault(func(f *oauthtest.Faults) { f.AuthMethods = []string{postAuth} }), loseNothing)
 
 	code, pending, err := s.finish(t)
 	if !errors.Is(err, oauth.ErrProvider) || !strings.Contains(err.Error(), `"invalid_client"`) {
 		t.Fatalf("Finish error = %v, want ErrProvider with invalid_client", err)
+	}
+
+	if !strings.Contains(err.Error(), "docs/guides/console-sign-in.md") {
+		t.Errorf("Finish error = %v, want the guide in it", err)
 	}
 
 	s.wantOneRequest(t, basicAuth)
@@ -272,7 +365,7 @@ func TestNewRefusesAProviderWithNoSupportedMethod(t *testing.T) {
 			t.Parallel()
 
 			s := newExchangeSetup(t, oauthtest.ModeOIDC,
-				fault(func(f *oauthtest.Faults) { f.AuthMethods = methods }), false)
+				fault(func(f *oauthtest.Faults) { f.AuthMethods = methods }), loseNothing)
 
 			_, _, err := s.client.Begin(context.WithoutCancel(t.Context()),
 				oauth.Options{State: "", MaxAge: 0, HasMaxAge: false})
