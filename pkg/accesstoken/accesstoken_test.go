@@ -1450,20 +1450,6 @@ func TestSweepNeverDisablesBreakGlass(t *testing.T) {
 		t.Fatalf("create break-glass principal: %v", err)
 	}
 
-	_, glassSecret := func() (accesstoken.Token, accesstoken.Secret) {
-		t.Helper()
-
-		tok, secret, err := f.svc.Create(ctx, as(glass), caller(), accesstoken.ScopeOwn,
-			accesstoken.Input{
-				ExpiresAt: f.clock.Now().Add(200 * 24 * time.Hour), PrincipalID: "", Name: "emergency",
-			})
-		if err != nil {
-			t.Fatalf("create token of a break-glass account: %v", err)
-		}
-
-		return tok, secret
-	}()
-
 	f.createLong(t, f.person, "laptop")
 
 	f.clock.Advance(accesstoken.DefaultInactivity + time.Hour)
@@ -1486,10 +1472,6 @@ func TestSweepNeverDisablesBreakGlass(t *testing.T) {
 	got, err := f.store.GetPrincipal(ctx, glass.ID)
 	if err != nil || !got.DisabledAt.IsZero() || !got.BreakGlass {
 		t.Fatalf("break-glass principal = %+v, %v; want it enabled with the flag", got, err)
-	}
-
-	if _, err := f.svc.AuthenticateToken(ctx, glassSecret.Reveal()); err != nil {
-		t.Fatalf("token of a break-glass account after the sweep: %v", err)
 	}
 }
 

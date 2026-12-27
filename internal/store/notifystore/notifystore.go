@@ -320,6 +320,25 @@ type DeliveryRow struct {
 	Version        int64
 }
 
+// RedeliveryEntry returns e, the audit entry of a redelivery of d, with the
+// change "sink": the stable ID of the sink that d goes to, from the stored
+// delivery. It returns notify.ErrInvalid for a result that fails
+// audit.Entry.Validate, which refuses a key that is there two times.
+//
+// Defense in depth: the service sets no change. This check stays, so that no
+// caller can write another sink into the audit log.
+func RedeliveryEntry(e audit.Entry, d notify.Delivery) (audit.Entry, error) {
+	e.Changes = append(slices.Clone(e.Changes), audit.Change{
+		Key: "sink", Old: nil, New: d.Sink, Layer: "", TakesEffect: "",
+	})
+
+	if err := e.Validate(); err != nil {
+		return audit.Entry{}, fmt.Errorf("%w: audit entry of a redelivery: %w", notify.ErrInvalid, err)
+	}
+
+	return e, nil
+}
+
 // FenceDenial returns the denial entry of a write in scope that the store
 // refused because the fence names another ID than the scope of the row. The
 // entry names the actor, the action and the object of e, the audit entry of

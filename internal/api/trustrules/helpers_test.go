@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
 const (
@@ -274,11 +275,11 @@ func (e *env) storePrincipal(id, subject string, ns namespace.Name, kind princip
 	e.t.Helper()
 
 	at := time.UnixMilli(1_700_000_000_000).UTC()
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: subject,
 		DisplayName: subject, Kind: kind, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0,
 		BreakGlass: false,
-	}
+	})
 
 	scope := ns
 	if scope == "" {

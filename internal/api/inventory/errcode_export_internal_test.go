@@ -54,7 +54,7 @@ var (
 // codes.
 var (
 	ErrViewBody           = errViewBody
-	ErrViewIdempotencyKey = errViewIdempotencyKey
+	ErrViewIdempotencyKey = errIdempotencyKeyOff
 )
 
 // ReadAtQuery reads the at query value of r, for the tests of the refusal of

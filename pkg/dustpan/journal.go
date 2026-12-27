@@ -9,8 +9,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
-// cliVersionReplayer presents the replayer of dustpan as the optional CLI
-// version port. The journal package cannot name
+// cliVersionReplayer presents the replayer of dustpan as the optional ports for
+// the CLI version and for the features of the base. The journal package cannot name
 // the stack port in its method results, so the composition root wraps the
 // replayer that NewReplayer built with the empty version: the version comes
 // from the update row at the build, not from the constructor at the start.
@@ -34,6 +34,14 @@ func (r cliVersionReplayer) Replay(
 // not change the receiver.
 func (r cliVersionReplayer) WithCLIVersion(version string) struct{ stack.JournalReplayer } {
 	return struct{ stack.JournalReplayer }{JournalReplayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
+}
+
+// WithBaseFeatures returns the replay of a wrapped copy of the replayer for a
+// base with these features. It does not change the receiver.
+func (r cliVersionReplayer) WithBaseFeatures(features []string) struct{ stack.JournalReplayer } {
+	return struct{ stack.JournalReplayer }{
+		JournalReplayer: cliVersionReplayer{inner: r.inner.WithBaseFeatures(features)},
+	}
 }
 
 // journalWriter returns the journal writer. It checks each batch with the

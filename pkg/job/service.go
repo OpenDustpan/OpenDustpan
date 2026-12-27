@@ -31,10 +31,16 @@ type UnitResolver interface {
 	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
 	// UnitByID returns the live unit with the stable ID unitID of the
 	// namespace ns, as Unit does. It returns ErrNotFound for an unknown
-	// unit and for a unit of another namespace. The service uses it for a
-	// damaged job row, which holds no unit reference that can be read.
+	// unit and for a unit of another namespace. When no live unit of the
+	// installation has the ID, the error wraps ErrUnitGone too: the unit is
+	// deleted, and possibly purged. The service uses the method for a damaged
+	// job row, which holds no unit reference that can be read.
 	UnitByID(ctx context.Context, ns namespace.Name, unitID string) (identity.Object, error)
 }
+
+// ErrLimitsUnknown is the refusal of an action on a purged unit: an access limit
+// exists, and the facts that it can read are gone. It is an identity.ErrDenied.
+var ErrLimitsUnknown = fmt.Errorf("%w: the access limits cannot be checked", identity.ErrDenied)
 
 // Planner completes a start request into the spec of a job. It reads the
 // settings of the unit and the defaults of its tool, and it is the only
@@ -199,6 +205,16 @@ type ServiceConfig struct {
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
+	// DeletedLimits checks the access limits of the unit unitID of ns that is not
+	// live, which Authorizer cannot see. The service calls it after the grants on
+	// the namespace allowed the action. It returns nil when no access limit forbids
+	// p to do action. A refusal wraps identity.ErrDenied. A purged unit has no facts
+	// left, so any limit that could hold for it refuses with ErrLimitsUnknown. A unit
+	// that is live again is ErrConflict. Any other error is a failure to read, and
+	// refuses too. Nil refuses each action on a deleted unit.
+	DeletedLimits func(
+		ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
+	) error
 	// Gates tells which enforced gates cover a unit. It is required: a
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
@@ -235,6 +251,12 @@ type ServiceConfig struct {
 	Owners UnitOwnerReader
 	// GroupNames is required when a unit owner names a group.
 	GroupNames GroupNames
+	// Reviews reads the review request of a job that waits for it (Job.WaitsForReview)
+	// before a cancel, and returns the change that it makes: ReviewMerged or
+	// ReviewRejected. It returns false for an open one. Each error means that the
+	// state is not known. Nil reads none, so a cancel does not see a merge
+	// that no event reported.
+	Reviews func(ctx context.Context, j *Job) (Change, bool, error)
 	// MaxPlanAge is the oldest plan that Approve accepts. Zero takes
 	// DefaultMaxPlanAge. The state version of the plan is checked against the
 	// plan itself at approval: a state change after the plan is caught by the
@@ -285,6 +307,7 @@ type service struct {
 	executors      map[ExecutorKind]Executor
 	decider        Decider
 	authorizer     identity.Authorizer
+	deleted        func(context.Context, identity.Principal, identity.Action, namespace.Name, string) error
 	gates          GateGuard
 	fences         FenceSource
 	denials        DenialAuditor
@@ -300,6 +323,7 @@ type service struct {
 	groupNames     GroupNames
 	maxPlanAge     time.Duration
 	artifacts      ArtifactStore
+	reviews        func(ctx context.Context, j *Job) (Change, bool, error)
 	fresh          freshstep.Guard
 	dispatchQueued func(id ID) error
 }
@@ -336,6 +360,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
+		deleted:      cfg.DeletedLimits,
 		gates:        cfg.Gates,
 		fences:       cfg.Fences,
 		denials:      cfg.Denials,
@@ -353,6 +378,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		maxPlanAge:     DefaultMaxPlanAge,
 		artifacts:      cfg.Artifacts,
 		fresh:          cfg.FreshGuard,
+		reviews:        cfg.Reviews,
 		dispatchQueued: cfg.DispatchQueued,
 	}
 

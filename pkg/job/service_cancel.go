@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The keys of the changes of a cancel entry.
@@ -16,6 +17,9 @@ const (
 	changeKeyJob       = "job"
 	changeKeyOperation = "operation"
 	changeKeyAgent     = "agent"
+	// changeKeyDeletedUnit holds the stable ID of the unit of a damaged job
+	// when the unit is deleted.
+	changeKeyDeletedUnit = "deletedUnit"
 )
 
 // Cancel implements Service. Each check fails closed, and the order is the
@@ -26,6 +30,9 @@ const (
 //     job:cancel on the unit of the job (a denial, or a failure of the
 //     authorizer, is a *DeniedError).
 //  3. The state: CheckCancel gives ErrFinished and ErrDelivered.
+//  4. The review request, for a job that waits for one. A merge is recorded and
+//     gives ErrDelivered. A close, or a merge that is not the one of the job, ends
+//     the job as rejected.
 //
 // A job that is canceling already changes nothing: the call returns the job and
 // writes no entry. Any other job gets EventCancel, which the store applies in
@@ -35,6 +42,13 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 	err := ctx.Err()
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
+	}
+
+	// Defense in depth: no phase gives a job token this action, and the API
+	// refuses it too. This check stays so that a role with too many actions never
+	// lets a job stop itself or another job.
+	if a.Principal.ClaimsJob() {
+		return Job{}, fmt.Errorf("%w: a job token cannot cancel a job", ErrPolicyDenied)
 	}
 
 	err = audit.ValidateReason(reason)
@@ -66,13 +80,16 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
 	}
 
-	c := Change{
-		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: reason, Dispatch: nil,
-		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
-		End: nil,
+	// A merge puts the change in git for good, so the cancel must not hide it.
+	seen := reviewFirst(ctx, s.reviews, s.log, &j, s.now)
+	if seen.change != nil {
+		return s.reviewed(ctx, &j, seen.change, fence, s.cancelEntry(ctx, &j, a, seen.change.Event, reason))
 	}
 
-	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{s.cancelEntry(ctx, &j, a, reason)})
+	c := cancelOf(&j, &a, s.now(), reason)
+	entry := withUnread(s.cancelEntry(ctx, &j, a, EventCancel, reason), seen.err)
+
+	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{entry})
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
 	}
@@ -80,31 +97,123 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 	return stored, nil
 }
 
+// cancelOf returns the change that cancels j for the reason that a gave at the time at.
+func cancelOf(j *Job, a *Actor, at time.Time, reason string) Change {
+	// The cancel of a phase that waits for its next claim ends the job here, with
+	// no executor that can tell of the push. The audit entry keeps the reason of
+	// the caller.
+	ended := cancelReason(a.Principal.Subject, at, reason)
+	if unknown := j.deliveryUnknown(); j.State == StateDispatched && unknown != "" {
+		// The text to search for comes first, so a long reason cannot cut it.
+		ended = cutRunes(unknown+" The job was "+ended, audit.MaxReasonLen)
+	}
+
+	return Change{
+		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: ended, Dispatch: nil,
+		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
+		End: nil,
+	}
+}
+
+// withUnread returns e, and says in it that the cancel did not know the state of the
+// review request when unread is not nil.
+func withUnread(e audit.Entry, unread error) audit.Entry {
+	if unread != nil {
+		e.Changes = append(e.Changes, audit.Change{
+			Key: "reviewRequest", Old: nil, New: unread.Error(), Layer: "", TakesEffect: "",
+		})
+	}
+
+	return e
+}
+
+// reviewed applies the change c that a cancel found on the review request of j. The
+// caller gets ErrDelivered after a merge. Else the job ended as rejected, and the
+// caller gets it. entry is the audit entry of the cancel, with the event of c.
+func (s *service) reviewed(
+	ctx context.Context, j *Job, c *Change, fence namespace.Fence, entry audit.Entry,
+) (Job, error) {
+	if c.Event == EventMerged {
+		entry.Outcome = audit.OutcomeDenied
+	}
+
+	stored, err := s.store.Apply(ctx, *c, fence, []audit.Entry{entry})
+	if err != nil {
+		return Job{}, fmt.Errorf("cancel job: %w", err)
+	}
+
+	if c.Event == EventMerged {
+		return Job{}, fmt.Errorf("%w: job %s", ErrDelivered, j.ID)
+	}
+
+	return stored, nil
+}
+
+// maxCancelSubject is the count of characters of the subject that cancelReason keeps.
+// The audit entry of the cancel has the full subject.
+const maxCancelSubject = 128
+
+// cancelReason returns the reason of a job that the principal subject canceled at the time
+// at, with the reason reason, which can be empty. It names the person and the time, so a reader of
+// the job knows who stopped it. It is display text only: no code parses it. It has at
+// most audit.MaxReasonLen characters.
+func cancelReason(subject string, at time.Time, reason string) string {
+	// Defense in depth: the authenticator and the check of the reason refuse a control
+	// character too. This text does not rely on them.
+	out := "canceled by " + cutRunes(logText(subject), maxCancelSubject) + " at " + at.UTC().Format(time.RFC3339)
+	if reason != "" {
+		out += ": " + logText(reason)
+	}
+
+	return cutRunes(out, audit.MaxReasonLen)
+}
+
+// cutRunes returns the first limit characters of s.
+func cutRunes(s string, limit int) string {
+	if r := []rune(s); len(r) > limit {
+		return string(r[:limit])
+	}
+
+	return s
+}
+
 // cancelDamaged cancels the job id, whose stored body does not decode, so that
 // an operator can clear it. It checks job:read and job:cancel on the unit of
 // the row, which it finds from the unit ID column of the row and not from the
-// body, as Cancel does for a job that decodes. A row whose unit it cannot find
-// is ErrNotFound, and no caller learns more. The store ends no durable
-// operation for such a row: the job stays stopped and holds no body to read.
-// It returns a Job that holds only what the row proves: the ID, the unit, the
-// state canceled, and the version and the times that the store wrote.
+// body, as Cancel does for a job that decodes. For a deleted unit it checks
+// both actions on the namespace of the row, so a grant on the unit alone never
+// counts, and then the access limits of the deleted unit. A row with an
+// invalid unit ID, or with a unit of another namespace, is ErrNotFound, and no
+// caller learns more. The store ends no durable operation for such a row: the
+// job stays stopped and holds no body to read.
+// It returns a Job that holds only what the row proves: the ID, the unit (or
+// the namespace when the unit is deleted), the state canceled, and the version
+// and the times that the store wrote.
 func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason string) (Job, error) {
 	row, unit, err := s.damagedUnit(ctx, id)
 	if err != nil {
 		return Job{}, err
 	}
 
-	err = s.authorizer.Authorize(ctx, a.Principal, ActionJobRead, unit)
+	err = s.authorizeDamaged(ctx, a.Principal, ActionJobRead, unit, row.UnitID)
 
 	switch {
 	case err == nil:
+	case errors.Is(err, ErrLimitsUnknown):
+		// The grants let the caller read the job, and no limit is known to hide
+		// it. So the answer is the refusal of the cancel and not an unknown job.
+		return Job{}, &DeniedError{Action: ActionJobCancel, Object: unit, Err: err}
 	case errors.Is(err, identity.ErrDenied):
 		return Job{}, ErrNotFound
 	default:
 		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobRead, err)
 	}
 
-	err = s.authorizer.Authorize(ctx, a.Principal, ActionJobCancel, unit)
+	err = s.authorizeDamaged(ctx, a.Principal, ActionJobCancel, unit, row.UnitID)
+	if errors.Is(err, ErrConflict) {
+		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobCancel, err)
+	}
+
 	if err != nil {
 		// Fail closed: a failure of the authorizer allows no one.
 		return Job{}, &DeniedError{
@@ -124,10 +233,18 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	// old value of the audit entry.
 	j.ID, j.Spec.Unit, j.State = id, unit, row.State
 
-	entry := s.cancelEntry(ctx, &j, a, reason)
+	entry := s.cancelEntry(ctx, &j, a, EventCancel, reason)
 	entry.Changes = append(entry.Changes, audit.Change{
 		Key: "damaged", Old: nil, New: row.Reason, Layer: "", TakesEffect: "",
 	})
+
+	// The entry names the namespace as its object when the unit is deleted, so
+	// it holds the ID of the unit as a change.
+	if !unit.IsUnit() {
+		entry.Changes = append(entry.Changes, audit.Change{
+			Key: changeKeyDeletedUnit, Old: nil, New: row.UnitID, Layer: "", TakesEffect: "",
+		})
+	}
 
 	stored, err := s.store.CancelDamaged(ctx, id, fence, []audit.Entry{entry})
 	if errors.Is(err, ErrInvalid) {
@@ -142,6 +259,33 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	j.CreatedAt, j.UpdatedAt, j.StateChangedAt = stored.CreatedAt, stored.ChangedAt, stored.ChangedAt
 
 	return j, nil
+}
+
+// authorizeDamaged authorizes action on the object of a damaged row: its live
+// unit, or the namespace when the unit unitID is deleted. The access limits are
+// conditions on a unit, so the authorizer does not check them for a namespace:
+// the limits of the deleted unit are a check of their own.
+func (s *service) authorizeDamaged(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, unitID string,
+) error {
+	if err := s.authorizer.Authorize(ctx, p, action, obj); err != nil {
+		return fmt.Errorf("grants: %w", err)
+	}
+
+	if obj.IsUnit() {
+		return nil
+	}
+
+	if s.deleted == nil {
+		// Fail closed: a limit that nobody can check refuses.
+		return fmt.Errorf("%w: the server cannot check the access limits of a deleted unit", identity.ErrDenied)
+	}
+
+	if err := s.deleted(ctx, p, action, obj.Namespace(), unitID); err != nil {
+		return fmt.Errorf("access limits of deleted unit: %w", err)
+	}
+
+	return nil
 }
 
 // authorizedFor returns the job id for a principal that may read it and do
@@ -200,15 +344,15 @@ func (s *service) authorizedBy(
 	}
 }
 
-// cancelEntry returns the audit entry of a cancel: who, on which unit, the job,
+// cancelEntry returns the audit entry of a cancel that applies the event ev: who, on which unit, the job,
 // the state that the cancel found (the old value of the event), and the agent when there is one. The reason
 // is the reason of the entry.
-func (s *service) cancelEntry(ctx context.Context, j *Job, a Actor, reason string) audit.Entry {
+func (s *service) cancelEntry(ctx context.Context, j *Job, a Actor, ev Event, reason string) audit.Entry {
 	was := string(j.State)
 
 	changes := []audit.Change{
 		{Key: changeKeyJob, Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
-		{Key: "event", Old: &was, New: string(EventCancel), Layer: "", TakesEffect: ""},
+		{Key: "event", Old: &was, New: string(ev), Layer: "", TakesEffect: ""},
 		{Key: changeKeyOperation, Old: nil, New: string(j.Spec.Operation), Layer: "", TakesEffect: ""},
 	}
 
@@ -245,7 +389,8 @@ func (s *service) changeEntry(
 // damagedUnit reads the damaged row id and finds the unit that the row names.
 // It returns the damaged row and the unit.
 // It checks that the unit is the one that the row names, in the namespace of
-// the row.
+// the row. For a deleted unit it returns the namespace of the row in place of
+// the unit: a grant on the whole namespace is then the only one that counts.
 func (s *service) damagedUnit(ctx context.Context, id ID) (DamagedRow, identity.Object, error) {
 	row, ns, err := s.store.GetDamaged(ctx, id)
 
@@ -259,6 +404,12 @@ func (s *service) damagedUnit(ctx context.Context, id ID) (DamagedRow, identity.
 	}
 
 	unit, err := s.units.UnitByID(ctx, ns, row.UnitID)
+	// Defense in depth: the resolver refuses an empty ID too. This check stays
+	// so that a row with no unit ID never counts as a row of a deleted unit.
+	if errors.Is(err, ErrUnitGone) && row.UnitID != "" {
+		return row, identity.NamespaceObject(ns), nil
+	}
+
 	if err != nil {
 		return DamagedRow{}, identity.Object{}, fmt.Errorf("get unit of damaged job: %w", err)
 	}

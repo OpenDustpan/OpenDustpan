@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -47,9 +48,12 @@ func newSweepWorld(t *testing.T, claims int) *sweepWorld {
 	clock.Store(1_700_000_000_000)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: b, Versions: b, Deleted: nil, Manual: nil, Store: b,
-		Now:   func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
-		Lease: 0,
+		Workspaces: b, Versions: b, Deleted: nil, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         b,
+		Now:           func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

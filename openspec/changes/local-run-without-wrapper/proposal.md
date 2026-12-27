@@ -1,4 +1,4 @@
-Roadmap: `docs/roadmap.md:665` (A local run without the wrapper).
+Roadmap: `docs/roadmap.md:675` (A local run without the wrapper).
 
 ## Why
 
@@ -18,7 +18,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Runner job starts while a plain run holds the lock | Server holds the runner job in the FIFO whole-unit lock queue behind the named plain holder, and the job starts after release, expiry, or force-unlock. | `tofu apply -lock-timeout=10m` |
 | Second plain run tries to lock the same workspace | Server refuses with the TFE lock-held error naming the holder identity and lock ID and the wrapper as the claim path, and changes nothing. Wait with lock-timeout or retry after release. | `tofu apply -lock-timeout=10m` |
-| Plain run tries to lock while a runner claim is active | Server refuses with the claim-conflict error naming the active claim and changes nothing. | `tofu plan -lock-timeout=10m` |
+| Plain run tries to lock while a runner claim is active | Server refuses with the claim-conflict error identifying only the conflict details the caller may see and changes nothing. | `tofu plan -lock-timeout=10m` |
 
 Evidence for the claims above:
 
@@ -56,13 +56,13 @@ Where the path still costs the person time or surprises them:
 
 ## What main already does
 
-Each fact names its file, line and function on main. The change specifies only the difference.
+Baseline 78ae500435ff, for M8 item 6 and #4120.
 
-- Server reports workspace.locked for a held lock. (`internal/errcode/catalog_workspace.go:15`)
-- Server reports workspace.lock-mismatch for a holder mismatch. (`internal/errcode/catalog_workspace.go:12`)
-- Server reports workspace.not-locked when no lock is held. (`internal/errcode/catalog_workspace.go:20`)
-- Server reports workspace.changed-concurrently for a concurrent change. (`internal/errcode/catalog_workspace.go:22`)
-- Runner claim test covers an operation started with its claim. (`pkg/durable/runner_claimed_test.go:16`)
+- internal/api/tfe/routes.go:267 registers workspace actions. POST /api/v2/workspaces/{id}/actions/lock and unlock require unit:write. Force-unlock requires unit:write-forced.
+- internal/api/tfe/locks.go:185 lockWorkspace takes the request reason. At line 275 lockOnce checks the gates and passes the subject, token binding and job mark to the service.
+- pkg/workspace/service.go:859 LockForJobInCollection uses the collection check and workspace revision. pkg/workspace/workspace.go:327 lock mints the ID.
+- internal/api/tfe/workspaces.go:818 renders the live lock. The 409 in locks.go:60 lockConflictDetail carries the holder only.
+- docs/guides/long-held-locks.md describes notification without removal. Expiry still needs implementation.
 
 ## ADR check
 
@@ -71,8 +71,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 26: OpenTofu state** (not owner-tagged).
 
 - Decisions that apply: 3 (changed), 6 (extended).
-- Changed by: ADR 31 changes; ADR 44 changes decision 3; ADR 44 extends decision 6; ADR 45 changes decisions 4 and 5; ADR 220 changes decision 2. Chain to the end: ADR 31, ADR 44, ADR 45, ADR 220, ADR 35, ADR 221, ADR 281, ADR 239, ADR 335, ADR 62, ADR 273, ADR 286, ADR 363, ADR 272, ADR 340, ADR 364.
-- Current rule: this ADR, with ADR 31, 44, 45, 220.
+- Changed by: ADR 31 changes; ADR 44 changes decision 3; ADR 44 extends decision 6; ADR 45 changes decisions 4 and 5; ADR 220 changes decision 2, ADR 281 changes decision 2 and ADR 368 changes decision 3. Chain to the end: ADR 31, ADR 44, ADR 45, ADR 220, ADR 35, ADR 221, ADR 281, ADR 239, ADR 335, ADR 62, ADR 273, ADR 286, ADR 363, ADR 272, ADR 340, ADR 364, ADR 368, ADR 376.
+- Current rule: this ADR, with ADR 31, 44, 45, 220, 281, 368.
 - Quote: "A new state version needs the lock of the caller."
 - Quote: "The server mints a lock ID for each acquisition."
 - Effect: Plain run keeps the caller lock check, the server-minted lock ID, and the holder check on unlock and upload.
@@ -84,7 +84,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 239 extends decisions 4 and 6; ADR 335 extends decision 5. Chain to the end: ADR 239, ADR 335.
 - Current rule: this ADR, with ADR 239, 335.
 - Quote: "Every later upload of the stale job carries the old lineage, so the server refuses it with the lineage error of ADR 26 (422)."
-- Effect: A stale or fenced plain holder fails a later upload with the lineage error.
+- Effect: Check the current binding first. A stale lineage cannot pass the fence.
 - Conflict: none.
 
 **ADR 239: A force-unlock needs `unit:write-forced` on every OpenTofu route** (not owner-tagged).
@@ -93,14 +93,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "A client-encrypted state also needs the switch, as on `main`."
-- Effect: The forced-write switch applies only to a lock release on a client-encrypted state; every force-unlock needs holder check and audit entry.
+- Effect: The forced-write switch applies only to a lock release on a client-encrypted state; every force-unlock needs unit:write-forced and audit.
 - Conflict: none.
 
 **ADR 302: Milestone 8: concurrent applies on one state** (owner-tagged (all decisions)).
 
 - Decisions that apply: 2 (current), 4 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
+- Changed by: ADR 368 and ADR 369 extend decision 6. Chain to the end: ADR 368, ADR 369.
+- Current rule: this ADR, with ADR 368, 369.
 - Quote: "Work that the server cannot prove disjoint takes turns."
 - Quote: "The `dustpan` CLI wraps the real `tofu` or `pulumi` CLI on the machine of the user, in the same way as the runner wrapper does."
 - Effect: A plain local run without the wrapper keeps the whole-unit lock and takes turns with runner jobs; the wrapper path that takes part in claims comes from the claim model and the later wrapper protocol.
@@ -108,16 +108,10 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-1. Who builds the FIFO whole-unit lock queue, or does a runner job end as blocked behind a plain holder? No change builds the queue. `strict-case-takes-turns` refuses the claim and ends the job as blocked, because the accepted requirement "Blocked status is final" of `concurrent-claims` leaves no job to queue. The lead decides.
+none
 
-Questions considered and answered:
+Questions considered and answered by the agent for this slice (no new owner approval):
 
-- Does a plain local run take part in claims or take the whole-unit lock? ADR 302 decision 2 lists a local CLI run without the wrapper as one of the six cases that keep the whole-unit lock, so a plain run takes the whole-unit lock and never registers a claim.
-- How does the server tell a plain run from a wrapper run? No handshake marker exists. ADR 302 decision 6 leaves the wrapper protocol to the later RFC. A plain run is a TFE-compatible lock with no associated claim record from the claim model; a run with an associated claim follows the claim path.
-- When is the whole-unit lock acquired for a plain run? ADR 26 decisions 3 and 6 require the caller lock and a server-minted lock ID with holder check, so the plain lock is acquired at the OpenTofu lock call before plan or apply and released at unlock.
-- What happens when a plain lock expires while the apply still runs? The plain lock reuses the existing workspace lock lifetime and expiry with no new TTL and no new renewal rule; an expired or fenced holder fails later uploads per ADR 26 decision 3 and ADR 44 decision 2.
-- What releases the lock when a plain run crashes or never uploads? ADR 26 decision 6 needs unit:manage for force-unlock; ADR 239 decision 4 needs the forced-write switch only for a lock on a client-encrypted state. A crashed plain run releases only by existing expiry or by that force-unlock with fence version and audit entry.
-- Who retries when a plain run and a runner job overlap? The plain holder and runner jobs take turns in a FIFO whole-unit lock queue that no change builds yet; blocked stays only for a refused overlapping claim between claims.
-- What holder facts does history show and where are they stored? Live holder and reason sit on the workspace lock record while held; holder principal, lock interval, end cause, and reason are written to history and audit when the lock ends for any cause; the queued runner job wait record names the holder.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
+- Who waits? Per M8 item 6 and #4120 this change owns durable FIFO admission before a runner takes a claim. A refused claim that already ended a job belongs to strict-case-takes-turns. See tasks 2 and 3.
+- What identifies the local path? Use the authenticated stored access token on the TFE lock route as a proxy for the documented laptop path. See design.md for limits. ADR 368 decision 7 keeps whole-unit cases and ADR 369 decision 1 preserves the actor.
+- What ends a wait? Release, expiry or force-unlock must each trigger automatic continuation. Notification alone cannot release a lock. Task 3 requires a safe expiry policy before enabling expiry.

@@ -133,7 +133,7 @@ no change. The server does not evaluate gates at `change.planned` for a job yet,
 so the gate of the pack `change-plan` writes no decision record in this version.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/gate-packs/change-plan/install"
 ```
 
@@ -240,7 +240,7 @@ approval default has no installation row.
 A gate:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/gates"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/gates"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"decisionPoint":"state.write","condition":"context.operation.kind == \"unlock\"","outcome":"deny","message":"Unlocks are denied"}' \
@@ -250,7 +250,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 An access limit:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/access-limits"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/access-limits"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"policy":"forbid (principal, action == OpenDustpan::Action::\"unit:write\", resource);"}' \
@@ -261,7 +261,7 @@ An approval rule. The group `platform` must exist, with at least one member (see
 [Principals and groups](../guides/principals-and-groups.md)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-rules"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]}}' \
@@ -271,7 +271,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 An approval default, for a namespace, a collection or a unit:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-default"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]}}' \
@@ -281,7 +281,7 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
 A path set. The first `PUT` makes it:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/path-sets"
 curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"globs":["modules/net/**"]}' \
@@ -292,8 +292,8 @@ An ownership rule. The group `platform` must exist, with at least one member. Th
 first `PUT` makes the rule, and an access token can send it:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/ownership-rules?pageSize=50"
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/ownership-rules?pageSize=50"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"count":1,"approvers":{"groups":["platform"]},"paths":["modules/net/**"]}' \
   "$SCOPE/ownership-rules/network"
 ```
@@ -350,6 +350,9 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
   gets the first answer, with the header `Idempotent-Replayed: true`.
 - Where a write needs a fresh sign-in, a second request needs one too. The
   exception is an ownership rule: its second request needs none.
+- A second request for a [break-glass pass](../guides/gate-break-glass.md#get-a-pass)
+  never gets the pass again. It answers 409 with
+  `request.idempotency-key-replayed-secret`.
 - The server checks the action of the caller again before it sends a stored
   answer. A caller who lost the action gets 403.
 - The body, the query, the `If-Match` header and the `If-None-Match` header are
@@ -389,6 +392,27 @@ of the decision point before it stores the gate. A gate that does not parse, tha
 names an unknown fact, or that has a type error fails with 422. A gate at
 `change.propose`, `change.planned` or `change.apply` can read a path set (see
 [A gate that reads a path set](#a-gate-that-reads-a-path-set)).
+
+Write the name of a fact or a group directly after `context`, for example
+`context.plan.available`. The server refuses a clause that uses `context` alone,
+for example in an `if`, a record, a set or a comparison. Such a clause can hide
+which fact it reads. An unknown count then has the value 0 and looks like a known
+count. The server also refuses `context.paths` with no field directly after it. The
+same rules apply to the `if` of an ownership rule.
+
+A stored gate can fail a check that a later version of the server added. The server
+does not delete or change that gate. Each evaluation of the gate gives an error, and
+the decision record names the gate and the reason:
+
+- With `mode` `enforce` and `onError` `fail`, the server refuses the change.
+- With `onError` `skip`, the gate counts as no match, and the change can go on. At
+  `state.write`, the server refuses the write when the read of the state also
+  fails.
+- With `mode` `evaluate`, the error has no effect on the change.
+
+To fix the gate, save it again with a clause that the server accepts. A `final` gate
+needs a `reason` for that. A `GET` does not show that a stored gate fails the check:
+the field `checkedWith` names the check at the last save.
 
 This gate body denies an unlock:
 
@@ -440,7 +464,16 @@ now was taken under the gates of that time. A new gate does not change it: the
 holder can write state under the lock until it ends. The new gate applies at
 the next lock.
 
-So the save of a gate at `state.write` checks the tool locks that are held on
+For a Pulumi update, the gate runs when the CLI creates the update. The update
+holds the lock from its start to its end. An update that a client created before
+the save, and did not start, holds no lock, so the save does not list it. Such an
+update can still start and write state.
+
+The save of a gate at `state.write` that compares `context.operation.kind` with
+`import` is refused, because no write has that kind there. `pulumi import` has the
+kind `apply`.
+
+The save of a gate at `state.write` checks the tool locks that are held on
 the stacks and workspaces in its scope. When a lock is held, the save answers
 409 with the code `gate.held-locks` and stores nothing. The field `heldLocks` of
 the answer lists each lock: the unit (`unitID`, `tool`, `namespace`, `name`),
@@ -471,7 +504,9 @@ no lock.
 
 An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
-an action that the server does not know also fails with 422.
+an action that the server does not know also fails with 422. A policy that
+leaves no person who can manage the gates of the scope also fails with 422: see
+[A limit must leave a person who can delete it](../guides/state-write-gates.md#a-limit-must-leave-a-person-who-can-delete-it).
 
 A policy can name one stack or workspace as the resource, for example
 `OpenDustpan::Object::"pulumi:acme/web/prod"`. The server compares the current
@@ -715,25 +750,25 @@ Each answer holds the field `errorCode`.
 | Status | `errorCode` | Cause | The command that helps |
 | --- | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send no `id` and no `scope`. See [the gate document](#the-gate-document), [the access limit document](#the-access-limit-document), [the path set document](#the-path-set-document) or [the ownership rule document](#the-ownership-rule-document) |
-| 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
+| 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `GET $SERVER/api/dustpan/v1/namespaces/acme/collections` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 400 | `request.if-none-match-invalid` | The `If-None-Match` header is not `*`, or the request has an `If-Match` header too | Send `-H 'If-None-Match: *'` to only make an object, or `-H 'If-Match: "1"'` to replace one |
 | 400 | `request.invalid-query` | A query parameter of the list of ownership rules is not valid | Send the request again without `pageToken`, with a `pageSize` from 1 to 256 |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key | Send one key of 1 to 255 printable ASCII characters |
 | 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records | Send the request without the header |
-| 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
+| 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `GET $SERVER/api/dustpan/v1/me/grants` |
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token. For an ownership rule, see [the changes that an access token can make](#changes-that-an-access-token-can-make). | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
-| 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
+| 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `GET $SCOPE/approval-rules` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
-| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
+| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match`. For an access limit: also when another limit of the installation or of the namespace changed during the save. | Read the version with `GET $SCOPE/approval-default`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
-| 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
-| 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then choose another ID or replace it with `If-Match` |
+| 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `GET $SERVER/api/dustpan/v1/namespaces/acme/approval-rules`, then choose another ID |
+| 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `GET $SCOPE/approval-rules`, then choose another ID or replace it with `If-Match` |
 | 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended | Send the same request again later |
 | 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key` before this request ended. The server stores nothing. | Send the same request again later |
 | 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request | Send a new key for a new request |
-| 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
+| 428 | `request.precondition-required` | A replace or a delete of a path set or of an ownership rule has no `If-Match` header | Read the version with `GET $SCOPE/path-sets/network`, then repeat the change with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
-| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set, or the `paths` of an ownership rule, are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
+| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set, or the `paths` of an ownership rule, are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64, and for ownership rules it is 256. | List the scope with `GET $SCOPE/approval-rules`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
 | 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

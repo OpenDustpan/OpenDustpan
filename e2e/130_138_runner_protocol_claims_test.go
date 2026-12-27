@@ -248,7 +248,7 @@ func (target loopJoinTarget) send(t *testing.T, token, name string) (*session.Re
 	}
 
 	resp, err := joinClient.Send(t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil {
 		t.Fatalf("send join: %v", err)

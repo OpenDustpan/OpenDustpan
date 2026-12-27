@@ -567,6 +567,7 @@ func chainMarker(scope namespace.Name, action string, change ChainChange) Entry 
 		JobID:         "",
 		Reason:        "",
 		Origin:        nil,
+		label:         nil,
 	}
 }
 

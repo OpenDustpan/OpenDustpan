@@ -223,6 +223,52 @@ func TestAllowanceNeedsBothSwitchesAndTheAction(t *testing.T) {
 	}
 }
 
+// TestAllowanceWithALostStore checks that an outage in the check of each
+// override action gives an error and no override, and that the audit entry
+// names the action and the outage. A denial that wraps an outage stays a denial.
+func TestAllowanceWithALostStore(t *testing.T) {
+	t.Parallel()
+
+	on := namespace.Overrides{Forced: true, Unlocked: true}
+	lost := fmt.Errorf("read the grants: %w", namespace.ErrUnavailable)
+
+	for _, tc := range []struct {
+		allow map[identity.Action]bool
+		want  identity.Action
+	}{
+		{nil, identity.ActionUnitWriteForced},
+		{map[identity.Action]bool{identity.ActionUnitWriteForced: true}, identity.ActionUnitWriteUnlocked},
+	} {
+		w, obj, p := fixture(t)
+		w.Overrides = on
+		st := newStore(nil)
+		u := rules(newNamespaces(on, nil), newAuthorizer(tc.allow, lost), st)
+
+		got, err := u.Allowance(t.Context(), p, w, obj)
+		if !errors.Is(err, namespace.ErrUnavailable) || got.Forced || got.Unlocked {
+			t.Fatalf("Allowance = %+v, %v, want no override and the outage", got, err)
+		}
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", http.NoBody)
+		u.RecordOverrideRefusal(t.Context(), req, p, obj, err)
+
+		entries := st.all()
+		if len(entries) != 1 || entries[0].Action != string(tc.want) ||
+			!strings.HasPrefix(entries[0].Reason, refusal.ReasonStoreLost) {
+			t.Fatalf("entries = %+v, want one for %s with the reason %q", entries, tc.want, refusal.ReasonStoreLost)
+		}
+	}
+
+	w, obj, p := fixture(t)
+	w.Overrides = on
+	denied := newAuthorizer(nil, fmt.Errorf("%w: %w", identity.ErrDenied, lost))
+
+	got, err := rules(newNamespaces(on, nil), denied, nil).Allowance(t.Context(), p, w, obj)
+	if err != nil || got.Forced || got.Unlocked {
+		t.Fatalf("Allowance of a denial = %+v, %v, want no override and no error", got, err)
+	}
+}
+
 // TestAllowanceNamespaceErrorRefuses checks that a failed namespace read
 // returns its error and allows no override.
 func TestAllowanceNamespaceErrorRefuses(t *testing.T) {
@@ -316,6 +362,32 @@ func TestRecordOverrideRefusal(t *testing.T) {
 				t.Fatalf("entries = %+v, want one with the action %q", entries, tc.want)
 			}
 		})
+	}
+}
+
+// TestRecordJobUnlockRefusal checks that a refusal of the workspace service because
+// of the job writes one denied entry of the forced write, and another error none.
+// The rules of the adapters refuse such a call first, so no route test gets here.
+func TestRecordJobUnlockRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{{errAppend, 0}, {fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite), 1}} {
+		_, obj, p := fixture(t)
+		st := newStore(nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", http.NoBody)
+
+		rules(
+			newNamespaces(namespace.Overrides{Forced: false, Unlocked: false}, nil), newAuthorizer(nil, nil), st,
+		).RecordJobUnlockRefusal(t.Context(), r, p, obj, tc.err)
+
+		entries := st.all()
+		if len(entries) != tc.want || tc.want == 1 && (entries[0].Outcome != audit.OutcomeDenied ||
+			entries[0].Action != string(identity.ActionUnitWriteForced)) {
+			t.Errorf("%v: entries = %+v, want %d denied entries of the forced write", tc.err, entries, tc.want)
+		}
 	}
 }
 

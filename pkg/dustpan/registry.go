@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/refusal"
 	registryapi "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
@@ -19,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -49,25 +49,35 @@ type registrySettings struct {
 	keys     registry.KeyStore
 }
 
-// newRegistryService builds the registry service, or returns nil when no
-// registry store is set. onFailure counts a refused publish whose audit entry
-// could not be written.
-func newRegistryService(
-	cfg *settings, grants refusal.GrantHolders, ring *sessionkeysvc.Ring, onFailure func(),
-) (*service.Service, error) {
+// checkPluginSpools refuses a negative bound of the plugin spools.
+func checkPluginSpools(cfg *settings) error {
 	// Defense in depth: the start check of the binary and service.New refuse a
 	// negative bound too. This check stays so that a program that embeds the
 	// server gets an error that names the option, also with no registry store.
 	if cfg.maxPluginSpools < 0 {
-		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
+		return fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
 	}
 
 	if cfg.maxPluginSpoolsPerPrincipal < 0 {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
 			ErrInvalidOption,
 			cfg.maxPluginSpoolsPerPrincipal,
 		)
+	}
+
+	return nil
+}
+
+// newRegistryService builds the registry service, or returns nil when no
+// registry store is set. onFailure counts a refused publish whose audit entry
+// could not be written. grants selects the log of a refusal and names the grants
+// in the entries of the signed plugin URLs.
+func newRegistryService(
+	cfg *settings, grants grantHolders, ring *sessionkeysvc.Ring, onFailure func(),
+) (*service.Service, error) {
+	if err := checkPluginSpools(cfg); err != nil {
+		return nil, err
 	}
 
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
@@ -100,7 +110,13 @@ func newRegistryService(
 		return nil, fmt.Errorf("namespace store keeps no installation audit entries: %w", ErrMissingOption)
 	}
 
-	svc, err := service.New(service.Config{
+	// A nil *access.Authorizer must not become a non-nil interface.
+	var namer service.GrantNamer
+	if grants.access != nil {
+		namer = grants.access.Authorizer()
+	}
+
+	config := service.Config{
 		Store:                       cfg.registry.releases,
 		Keys:                        cfg.registry.keys,
 		Verifier:                    verifier,
@@ -109,6 +125,7 @@ func newRegistryService(
 		Namespaces:                  cfg.namespaceStore,
 		Authorizer:                  cfg.authorizer,
 		Grants:                      grants,
+		GrantNames:                  namer,
 		Audit:                       entries,
 		ServerAudit:                 serverEntries,
 		DenialLimiter:               cfg.denialLimiter,
@@ -121,7 +138,13 @@ func newRegistryService(
 		MaxPluginSpools:             cfg.maxPluginSpools,
 		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 		PluginURLs:                  signer,
-	})
+		// bindPluginIssuers sets these two.
+		Principals: nil,
+		TempAdmins: nil,
+	}
+	bindPluginIssuers(cfg, &config)
+
+	svc, err := service.New(config)
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)
 	}
@@ -198,7 +221,7 @@ var errRegistryNoSessionKeys = errors.New("the registry protocol needs the sessi
 // without one every request would fail. The file URLs are signed with a
 // purpose key of ring, so each instance of the installation verifies them.
 func newRegistryProtocol(
-	cfg *settings, grants refusal.GrantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
+	cfg *settings, grants grantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*tfe.RegistryConfig, error) {
 	regSvc, err := newRegistryService(cfg, grants, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
@@ -241,14 +264,34 @@ func newRegistryProtocol(
 	}, nil
 }
 
+// bindPluginIssuers sets the readers of the records of the principals that a
+// plugin download URL is bound to. pluginSignerOf returns no signer when the
+// store keeps no principals. A store that keeps no temporary administrators
+// gives no reader of them: there is no end to check.
+func bindPluginIssuers(cfg *settings, config *service.Config) {
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok {
+		return
+	}
+
+	config.Principals = principals
+
+	if tempAdmins, keeps := cfg.namespaceStore.(service.TempAdminReader); keeps {
+		config.TempAdmins = tempAdmins
+	}
+}
+
 // pluginSignerOf returns the signer of the plugin download URLs over the
 // purpose keys of ring. With no ring it returns no signer: the lookup and the
 // signed download then answer 503. A ring whose versions retire before a URL
 // ends stops the start.
+//
+// A URL is bound to the ID of the principal record of its issuer. A store with
+// no principals has no such ID, so it gets no signer either.
 func pluginSignerOf(cfg *settings, ring *sessionkeysvc.Ring) (*pluginurl.Signer, error) {
 	var none *pluginurl.Signer
 
-	if ring == nil {
+	if _, ok := cfg.namespaceStore.(principal.Store); !ok || ring == nil {
 		return none, nil
 	}
 

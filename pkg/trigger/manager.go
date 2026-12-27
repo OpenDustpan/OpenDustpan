@@ -162,8 +162,9 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 //   - ErrInvalid for a value that fails validation;
 //   - ErrCycle (a *CycleError with the names of the units) for a loop;
 //   - a *LimitError when the save would exceed a trigger limit;
-//   - runner.ErrPoolRequired for a trigger without a jobs pool in its namespace;
-//   - the errors of Store.Put.
+//   - runner.ErrPoolRequired for a trigger that is on, without a jobs pool in its
+//     namespace. A trigger that is off needs no pool;
+//   - the errors of Store.PutWithPool.
 func (m *Manager) Create(ctx context.Context, caller identity.Principal, info RequestInfo, in SaveInput,
 ) (Trigger, error) {
 	return m.save(ctx, &saveCall{
@@ -178,12 +179,16 @@ func (m *Manager) SaverOK(ctx context.Context, t *Trigger) bool {
 	return m.savers.CheckStart(ctx, *t) == nil
 }
 
-// CanRead reports whether caller holds unit:read on unit. A refusal, a unit
-// that is gone and a failed check all report false.
-func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) bool {
+// CanRead reports whether caller holds unit:read on unit. A refusal and a unit
+// that is gone report false with no error. A failed check reports false with its
+// error, so that the caller of CanRead can log it.
+func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) (bool, error) {
 	_, err := m.readable(ctx, caller, unit)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
 
-	return err == nil
+	return err == nil, err
 }
 
 // Replace saves the trigger id of the namespace in.Namespace again. The unit
