@@ -77,12 +77,15 @@ type Service struct {
 	// returns ErrFreshRequired, so a refusal of the guard means that the
 	// reveal needs the check of the caller.
 	freshGuard freshstep.Guard
+	// onLostRefusal counts the entry of a refusal that was not written. It may be nil.
+	onLostRefusal func()
 }
 
 // options holds the values that the options of NewService set.
 type options struct {
-	freshPolicy freshstep.Policy
-	units       unitResolver
+	freshPolicy   freshstep.Policy
+	units         unitResolver
+	onLostRefusal func()
 }
 
 // Option changes a Service that NewService makes.
@@ -94,15 +97,16 @@ func WithFreshPolicy(p freshstep.Policy) Option {
 	return func(o *options) { o.freshPolicy = p }
 }
 
-// refuseFresh is the check of the fresh step guard. The check of the caller
-// needs the options of the read, so the guard only says that a step is needed.
-func refuseFresh(context.Context, string) error {
-	return ErrFreshRequired
+// WithLostRefusalCount sets the function that runs once for each refusal whose audit
+// entry was not written. The server counts them, so that an operator gets an alert.
+// With no function, or a nil one, only the log has the lost entry.
+func WithLostRefusalCount(count func()) Option {
+	return func(o *options) { o.onLostRefusal = count }
 }
 
 // optionsOf runs opts and returns the values that they set.
 func optionsOf(opts []Option) options {
-	o := options{freshPolicy: nil, units: nil}
+	o := options{freshPolicy: nil, units: nil, onLostRefusal: nil}
 
 	for _, opt := range opts {
 		if opt != nil {
@@ -111,6 +115,12 @@ func optionsOf(opts []Option) options {
 	}
 
 	return o
+}
+
+// refuseFresh is the check of the fresh step guard. The check of the caller
+// needs the options of the read, so the guard only says that a step is needed.
+func refuseFresh(context.Context, string) error {
+	return ErrFreshRequired
 }
 
 // newFreshGuard returns the fresh step guard of policy. A nil policy requires
@@ -242,6 +252,8 @@ func NewService(cfg Config, opts ...Option) (*Service, error) {
 		logger:     logger,
 		units:      o.units,
 		freshGuard: guard,
+
+		onLostRefusal: o.onLostRefusal,
 	}
 
 	return s, nil
@@ -317,7 +329,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	created, err := s.store.Create(ctx, p, r, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...))
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, err)
+		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, s.hideRace(ctx, a, p, err))
 	}
 
 	return created, r, nil
@@ -395,6 +407,13 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	}
 
 	v := View{Profile: p, Revision: r, Entries: doc.Entries(), Blocks: doc.LoginBlocks(), Secrets: nil}
+
+	computed := doc.computedAccess(s.evaluator.Reads)
+	for i := range v.Entries {
+		if access, ok := computed[v.Entries[i].Path]; ok {
+			v.Entries[i].Access = access
+		}
+	}
 
 	if !o.Reveal {
 		return v, nil
@@ -613,7 +632,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []fl
 	}
 
 	flags, err := s.authorizeChange(ctx, a, documentChange{
-		p: job.p, before: job.before, after: after, arrived: arrived,
+		p: job.p, before: job.before, after: after, arrived: arrived, stored: job.rollback,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -799,9 +818,9 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
-	prev, err := ParseDocument(r.Document)
+	prev, err := s.storedDocument(ctx, a, p, r)
 	if err != nil {
-		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return Profile{}, base{}, err
 	}
 
 	return p, base{doc: prev, reads: r.Reads, units: r.Units}, nil
@@ -837,7 +856,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		append([]audit.Entry{e}, flagEntries(&e, flags)...),
 	)
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, err)
+		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, s.hideRace(ctx, a, p, err))
 	}
 
 	return updated, r, nil

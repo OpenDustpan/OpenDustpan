@@ -67,6 +67,7 @@ func emptyAnswers() []string {
 		"deleteInstallationOwnershipRule",
 		"deleteInstallationPathSet",
 		"deleteNotificationSink",
+		"deleteNotificationSinkSigningKey",
 		"deleteNotificationSubscription",
 		"deleteOwnToken",
 		"deleteOwnershipRule",
@@ -168,9 +169,11 @@ func fullAnswers() []string {
 // value that names something private.
 func objectIDAnswers() []string {
 	return []string{
+		"addNotificationSinkSigningKey",
 		"createNotificationSink",
 		"createOwnToken",
 		"createView",
+		"issueBreakGlassPass",
 		"openProfile",
 		"rotateOwnToken",
 	}

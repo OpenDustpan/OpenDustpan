@@ -486,6 +486,21 @@
         ],
         "type": "object"
       },
+      "AddedNotificationSinkSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "signingKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "signingKey"
+        ],
+        "type": "object"
+      },
       "AgentConnection": {
         "properties": {
           "document": {
@@ -1205,6 +1220,55 @@
           "subject",
           "testDue",
           "testDueAt"
+        ],
+        "type": "object"
+      },
+      "BreakGlassPass": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "finalGates": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operationKind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "unansweredGates": {
+            "type": "boolean"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "finalGates",
+          "id",
+          "issuedAt",
+          "operationKind",
+          "reason",
+          "record",
+          "unansweredGates",
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },
@@ -2526,6 +2590,12 @@
           "signingKey": {
             "type": "string"
           },
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSinkSigningKey"
+            },
+            "type": "array"
+          },
           "target": {
             "type": "string"
           },
@@ -2667,6 +2737,16 @@
       },
       "DecisionRecord": {
         "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionRecordAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "action": {
             "type": "string"
           },
@@ -2706,11 +2786,17 @@
           "namespace": {
             "type": "string"
           },
+          "onlyGateErrors": {
+            "type": "boolean"
+          },
           "pathSets": {
             "items": {
               "$ref": "#/components/schemas/DecisionRecordPathSet"
             },
             "type": "array"
+          },
+          "principalID": {
+            "type": "string"
           },
           "requirements": {
             "items": {
@@ -2741,6 +2827,7 @@
           }
         },
         "required": [
+          "access",
           "action",
           "at",
           "autoApply",
@@ -2752,13 +2839,37 @@
           "id",
           "lastAt",
           "namespace",
+          "onlyGateErrors",
           "pathSets",
+          "principalID",
           "requirements",
           "result",
           "schema",
           "subject",
           "units",
           "warnings"
+        ],
+        "type": "object"
+      },
+      "DecisionRecordAccess": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRecordPolicy"
+            },
+            "type": "array"
+          },
+          "object": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "object"
         ],
         "type": "object"
       },
@@ -2891,6 +3002,9 @@
           "error": {
             "type": "boolean"
           },
+          "final": {
+            "type": "boolean"
+          },
           "matched": {
             "type": "boolean"
           },
@@ -2909,6 +3023,9 @@
           "skipped": {
             "type": "boolean"
           },
+          "unanswered": {
+            "type": "boolean"
+          },
           "version": {
             "format": "int64",
             "type": "integer"
@@ -2918,12 +3035,14 @@
           "brokenBy",
           "diagnostic",
           "error",
+          "final",
           "matched",
           "message",
           "mode",
           "outcome",
           "policy",
           "skipped",
+          "unanswered",
           "version"
         ],
         "type": "object"
@@ -3030,6 +3149,9 @@
           },
           "unit": {
             "type": "string"
+          },
+          "unitID": {
+            "type": "string"
           }
         },
         "required": [
@@ -3037,7 +3159,8 @@
           "digest",
           "gates",
           "result",
-          "unit"
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },
@@ -3583,6 +3706,7 @@
           "access.ip-not-allowed",
           "access.last-site-administrator",
           "access.no-action",
+          "access.trust-decision-required",
           "agent-connection.allowlist-invalid",
           "agent-connection.not-connected",
           "agent-connection.secret-in-use",
@@ -3608,6 +3732,7 @@
           "backup.still-running",
           "backup.too-many-unverified",
           "break-glass.limit-unavailable",
+          "break-glass.no-access-token",
           "break-glass.not-found",
           "break-glass.request-unrecorded",
           "break-glass.self-review",
@@ -3657,6 +3782,7 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.not-in-error",
           "gate.object-exists",
           "gate.rule-failed",
           "gate.unavailable",
@@ -3966,9 +4092,13 @@
           "sink.delivery-too-soon",
           "sink.invalid",
           "sink.no-sender",
+          "sink.no-signing-keys",
           "sink.no-url",
           "sink.not-found",
           "sink.platform-host",
+          "sink.signing-key-last",
+          "sink.signing-key-limit",
+          "sink.signing-key-not-found",
           "sink.subscription-conflict",
           "sink.subscription-invalid",
           "sink.subscription-not-found",
@@ -4856,6 +4986,17 @@
         "required": [
           "gate",
           "pack"
+        ],
+        "type": "object"
+      },
+      "IssueBreakGlassPassRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
         ],
         "type": "object"
       },
@@ -7869,6 +8010,12 @@
           "platform": {
             "type": "string"
           },
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSinkSigningKey"
+            },
+            "type": "array"
+          },
           "target": {
             "type": "string"
           },
@@ -7889,6 +8036,17 @@
           "target",
           "urlSet",
           "version"
+        ],
+        "type": "object"
+      },
+      "NotificationSinkSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -8855,7 +9013,7 @@
       "ProfileEntry": {
         "properties": {
           "access": {
-            "description": "Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.",
+            "description": "Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.",
             "type": "string"
           },
           "allowReviewUnitApplies": {
@@ -21857,6 +22015,77 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}/break-glass": {
+      "post": {
+        "operationId": "issueBreakGlassPass",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueBreakGlassPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreakGlassPass"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "namespace:break-gate-error",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/deleted-profiles": {
       "get": {
         "operationId": "listDeletedProfiles",
@@ -29855,6 +30084,121 @@
                 }
               }
             },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "notification-sinks"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-notifications",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/sinks/{sink_id}/signing-keys": {
+      "post": {
+        "operationId": "addNotificationSinkSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sink_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedNotificationSinkSigningKey"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "notification-sinks"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-notifications",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/sinks/{sink_id}/signing-keys/{key_id}": {
+      "delete": {
+        "operationId": "deleteNotificationSinkSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sink_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
             "description": "The request succeeded."
           },
           "default": {

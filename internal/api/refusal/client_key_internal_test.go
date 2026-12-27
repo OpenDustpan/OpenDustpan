@@ -21,13 +21,13 @@ func TestClientKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := clientKey(tc.addr); got != tc.want {
-				t.Fatalf("clientKey(%q) = %q, want %q", tc.addr, got, tc.want)
+			if got := ClientKey(tc.addr); got != tc.want {
+				t.Fatalf("ClientKey(%q) = %q, want %q", tc.addr, got, tc.want)
 			}
 		})
 	}
 
-	if clientKey("::ffff:198.51.100.7") == clientKey("::ffff:203.0.113.9") {
+	if ClientKey("::ffff:198.51.100.7") == ClientKey("::ffff:203.0.113.9") {
 		t.Fatal("two mapped IPv4 clients share one key")
 	}
 }
