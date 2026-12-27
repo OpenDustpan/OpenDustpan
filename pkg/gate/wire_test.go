@@ -133,14 +133,16 @@ func fullRecord(t *testing.T) gate.Record {
 	acme := gate.NamespaceScope("acme")
 
 	return gate.Record{
-		ID: "gdr-abcdefghij0123456789", Point: gate.PointChangePlanned,
+		SubjectID: "",
+		ID:        "gdr-abcdefghij0123456789", Point: gate.PointChangePlanned,
 		Change: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"}, Namespace: "acme", At: at, Subject: "alice",
 		Schema:   gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
 		PathSets: []gate.PathSetVersion{{Scope: acme, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
-			Unit: unitRef(t), Facts: plannedFacts(), Digest: "5e1f",
+			UnitID: "",
+			Unit:   unitRef(t), Facts: plannedFacts(), Digest: "5e1f",
 			Gates: []gate.PolicyResult{{
-				Policy: gate.PolicyID{Scope: unit, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEnforce,
+				Final: false, Policy: gate.PolicyID{Scope: unit, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEnforce,
 				Outcome: gate.ApprovalOutcome("finance"), Matched: true, Error: false, Diagnostic: "",
 				Skipped: false, BrokenBy: "", Message: "cost rises by 15000 cents",
 			}},
@@ -182,7 +184,7 @@ func fullRecord(t *testing.T) gate.Record {
 		Warnings:   []string{"budget at 82 percent"},
 		AutoApply:  false,
 		Controls:   []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: ""}},
-		BreakGlass: "", Result: gate.ResultAwaitingApproval, Action: "", Count: 1, LastAt: at,
+		BreakGlass: "", Result: gate.ResultAwaitingApproval, OnlyGateErrors: false, Action: "", Count: 1, LastAt: at,
 	}
 }
 

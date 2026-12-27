@@ -315,24 +315,24 @@ func FailureReason(err error) string {
 // holder. Reason says why, in a short sentence. The limiter, the cleaning of
 // the text and the handling of a failed append are the same as for Authorize.
 // Record never returns an error: the caller returns its own refusal.
-// A denial with the reason ReasonStoreLost has its own key in the limiter, so
-// an outage never hides a refusal, and a refusal never hides an outage.
 func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Principal, d Denial) {
-	code := ""
-	if d.Reason == ReasonStoreLost {
-		code = storeLostCode
-	}
-
-	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: code, ByClient: false})
+	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: "", ByClient: false})
 }
 
 // RecordKeyed is Record with a hint for the key of the limiter. The limit is
 // per key, so a caller whose refusals have several causes, or whose subject is
 // the same for every client, gives the hint that keeps one cause or one client
 // from using up the entry of another.
+// With no code in the hint, a denial with the reason ReasonStoreLost has its own
+// key in the limiter, so an outage never hides a refusal, and a refusal never
+// hides an outage.
 func (r *Recorder) RecordKeyed(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint,
 ) {
+	if hint.Code == "" && d.Reason == ReasonStoreLost {
+		hint.Code = storeLostCode
+	}
+
 	r.RecordVersion(ctx, req, p, d, VersionKey{Hint: hint, Version: ""})
 }
 

@@ -97,6 +97,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 
 	if ns == audit.ServerScope {
 		return gate.Record{
+			SubjectID: "", OnlyGateErrors: false,
 			ID: gate.RecordID(id), Point: "",
 			Change:       gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
 			Namespace:    audit.ServerScope,
@@ -118,6 +119,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 	}
 
 	return gate.Record{
+		SubjectID: "", OnlyGateErrors: false,
 		ID:        gate.RecordID(id),
 		Point:     gate.PointChangeApply,
 		Change:    gate.ChangeRef{Kind: gate.ChangeChangeOrder, ID: "co-1"},
@@ -127,7 +129,8 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
 		PathSets:  []gate.PathSetVersion{{Scope: gate.NamespaceScope(ns), ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
-			Unit: mustUnitRef("opentofu", ns, "web"),
+			UnitID: "",
+			Unit:   mustUnitRef("opentofu", ns, "web"),
 			Facts: gate.Facts{
 				Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
 				Principal: gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession},

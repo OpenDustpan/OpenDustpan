@@ -145,6 +145,7 @@ func newJobGate(t *testing.T, subjects gate.SubjectSource) *gate.Service {
 		KindReader: kindStub{},
 		IsDev:      func(string) bool { return false },
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})

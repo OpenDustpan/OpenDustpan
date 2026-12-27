@@ -322,6 +322,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		KindReader: kinds,
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: passes,
+		Authorizer: bgAuthz{Authorizer: nil},
 		Now:        setup.now,
 		Log:        setup.log,
 	})
@@ -354,12 +355,14 @@ func swEntry() audit.Entry {
 	}
 }
 
-// Where a test gate sits: on the unit under test, on its namespace, or on a
+// Where a test gate sits: on the unit under test, on its namespace, on the
+// installation, or on a
 // unit that is not under test.
 const (
 	atUnit      = "unit"
 	atNamespace = "namespace"
 	atOtherUnit = "other-unit"
+	atInstall   = "installation"
 )
 
 // swGate is a gate at state.write with the given behavior.
@@ -371,13 +374,14 @@ type swGate struct {
 	message   string
 	mode      gate.Mode
 	onError   gate.OnError
+	final     bool
 }
 
 // newSWGate returns a gate in enforce mode that fails on an error.
 func newSWGate(at, id, condition string, outcome gate.Outcome, message string) swGate {
 	return swGate{
 		at: at, id: id, condition: condition, outcome: outcome, message: message, mode: gate.ModeEnforce,
-		onError: gate.OnErrorFail,
+		onError: gate.OnErrorFail, final: false,
 	}
 }
 
@@ -404,6 +408,8 @@ func scopeAt(t *testing.T, at string) gate.Scope {
 		return gate.NamespaceScope("acme")
 	case atOtherUnit:
 		return swUnitScope(t, "other")
+	case atInstall:
+		return gate.InstallationScope()
 	default:
 		return swUnitScope(t, "web")
 	}
@@ -438,7 +444,7 @@ func (e swEnv) putGateOf(t *testing.T, g swGate, unless, engine string) {
 		Message:       g.message,
 		Mode:          g.mode,
 		OnError:       g.onError,
-		Final:         false,
+		Final:         g.final,
 		CheckedWith: gate.CheckedWith{
 			Engine: engine, Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
 		},
@@ -446,7 +452,13 @@ func (e swEnv) putGateOf(t *testing.T, g swGate, unless, engine string) {
 		Reads: nil,
 	}
 
-	if _, err := e.store.Gates().Put(t.Context(), obj, 0, e.fence, swEntry()); err != nil {
+	fence, entry := e.fence, swEntry()
+	if g.at == atInstall {
+		fence, entry.Namespace = namespace.Fence{Namespace: "", FailoverVersion: 0}, audit.ServerScope
+		entry.Action, entry.Object = "installation:manage-gates", "@server"
+	}
+
+	if _, err := e.store.Gates().Put(t.Context(), obj, 0, fence, entry); err != nil {
 		t.Fatalf("put gate %s: %v", g.id, err)
 	}
 }
@@ -1001,6 +1013,7 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 		Holders:    nil,
 		PlanLock:   false,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      fence,
 		State:      nil,
 		PathSets:   nil,
@@ -1813,8 +1826,8 @@ func (u swOtherUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, err
 func TestGuardRefusesAnotherUnitOfTheSource(t *testing.T) {
 	t.Parallel()
 
-	object := func(tool, ns string) identity.Object {
-		obj, err := identity.UnitObject(tool, namespace.Name(ns), "web")
+	object := func(tool, ns, name string) identity.Object {
+		obj, err := identity.UnitObject(tool, namespace.Name(ns), name)
 		if err != nil {
 			t.Fatalf("unit object: %v", err)
 		}
@@ -1822,19 +1835,29 @@ func TestGuardRefusesAnotherUnitOfTheSource(t *testing.T) {
 		return obj.WithUnitID("unt-a")
 	}
 
-	for name, current := range map[string]identity.Object{
-		"no reference":      {},
-		"no unit":           identity.NamespaceObject("acme"),
-		"another tool":      object("pulumi", "acme"),
-		"another namespace": object("opentofu", "other"),
-		"another ID":        object("opentofu", "acme").WithUnitID("unt-b"),
+	// byName is a write whose reference has no stable ID.
+	for name, tc := range map[string]struct {
+		current identity.Object
+		byName  bool
+	}{
+		"no reference":                    {identity.Object{}, false},
+		"no unit":                         {identity.NamespaceObject("acme"), false},
+		"another tool":                    {object("pulumi", "acme", "web"), false},
+		"another namespace":               {object("opentofu", "other", "web"), false},
+		"another ID":                      {object("opentofu", "acme", "web").WithUnitID("unt-b"), false},
+		"no ID":                           {object("opentofu", "acme", "web").WithUnitID(""), false},
+		"no ID for a unit by name":        {object("opentofu", "acme", "web").WithUnitID(""), true},
+		"another name for a unit by name": {object("opentofu", "acme", "db"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swOtherUnits{current: current}, nil)
+			e := newSWEnv(t, swOtherUnits{current: tc.current}, nil)
 			w := swWrite(t, "alice", "web", gate.OperationLock)
-			w.Unit = w.Unit.WithUnitID("unt-a")
+
+			if !tc.byName {
+				w.Unit = w.Unit.WithUnitID("unt-a")
+			}
 
 			_, err := e.svc.GuardStateWrite(t.Context(), w)
 			if !errors.Is(err, gate.ErrUnavailable) ||

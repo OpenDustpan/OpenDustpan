@@ -39,6 +39,7 @@ func RunBreakGlassStore(t *testing.T, newHarness Factory) {
 		{"a bad record of the use rolls the use back", bgBadUseRecord},
 		{"a bad entry of the issue stores no pass", bgBadIssueEntry},
 		{"a stale fence stores and uses nothing", bgStaleFence},
+		{"a pass for final gates stays one", bgFinalGates},
 		{"a used pass ID is ErrConflict", bgUsedID},
 		{"a pass that no constructor made is refused", bgZeroPass},
 		{"a pass ID that is not valid is refused", bgBadID},
@@ -123,11 +124,11 @@ func (e *bgEnv) key(ns namespace.Name) gate.BreakGlassKey {
 	return k
 }
 
-// pass returns a new pass of ns for bgHolder and the kind apply.
-func (e *bgEnv) pass(ns namespace.Name) gate.BreakGlassPass {
+// pass returns a new pass of acme for bgHolder and the kind apply.
+func (e *bgEnv) pass() gate.BreakGlassPass {
 	e.t.Helper()
 
-	p, err := gate.NewBreakGlassPass("incident 42: the gate text is broken", e.key(ns), gate.NewRecordID(), bgT0())
+	p, err := gate.NewBreakGlassPass("incident 42: the gate text is broken", e.key("acme"), gate.NewRecordID(), bgT0())
 	if err != nil {
 		e.t.Fatalf("NewBreakGlassPass = %v", err)
 	}
@@ -160,7 +161,7 @@ func bgEntry(ns namespace.Name) audit.Entry {
 func (e *bgEnv) issue() gate.BreakGlassPass {
 	e.t.Helper()
 
-	p := e.pass("acme")
+	p := e.pass()
 	if err := e.passes.IssueBreakGlassPass(e.t.Context(), p, e.acme, bgEntry("acme")); err != nil {
 		e.t.Fatalf("IssueBreakGlassPass = %v", err)
 	}
@@ -264,6 +265,46 @@ func bgIssueStores(t *testing.T, e *bgEnv) {
 	if found.ID() != p.ID() || found.Key() != p.Key() || found.Reason() != p.Reason() ||
 		found.Record() != p.Record() || !found.IssuedAt().Equal(p.IssuedAt()) {
 		t.Errorf("the check got %+v, want the issued pass %+v", found, p)
+	}
+}
+
+// bgFinalGates checks that the store keeps if a pass also passes a final gate
+// of the installation, in both directions. A store that loses the value gives
+// a pass more or less than the person got.
+func bgFinalGates(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	plain := e.pass()
+	if plain.FinalGates() {
+		t.Fatal("a new pass passes a final gate, want no")
+	}
+
+	passes := []gate.BreakGlassPass{plain, e.pass().WithFinalGates()}
+	for i := range passes {
+		p := &passes[i]
+		if err := e.passes.IssueBreakGlassPass(t.Context(), *p, e.acme, bgEntry("acme")); err != nil {
+			t.Fatalf("IssueBreakGlassPass = %v", err)
+		}
+
+		var found gate.BreakGlassPass
+
+		check := func(got gate.BreakGlassPass) error {
+			found = got
+
+			return nil
+		}
+
+		used, err := e.passes.UseBreakGlassPass(
+			t.Context(), p.Key(), e.record("acme", p.ID(), bgT0().Add(time.Minute)), e.acme, check,
+		)
+		if err != nil {
+			t.Fatalf("UseBreakGlassPass = %v", err)
+		}
+
+		if found.FinalGates() != p.FinalGates() || used.FinalGates() != p.FinalGates() {
+			t.Errorf("final gates of the check = %v and of the use = %v, want %v",
+				found.FinalGates(), used.FinalGates(), p.FinalGates())
+		}
 	}
 }
 
@@ -502,7 +543,7 @@ func bgBadUseRecord(t *testing.T, e *bgEnv) {
 func bgBadIssueEntry(t *testing.T, e *bgEnv) {
 	t.Helper()
 
-	p := e.pass("acme")
+	p := e.pass()
 	bad := bgEntry("acme")
 	bad.Subject = ""
 
@@ -534,7 +575,7 @@ func bgStaleFence(t *testing.T, e *bgEnv) {
 		t.Fatalf("BumpFence = %v", err)
 	}
 
-	p := e.pass("acme")
+	p := e.pass()
 	err = e.passes.IssueBreakGlassPass(t.Context(), p, stale, bgEntry("acme"))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Errorf("issue with a stale fence = %v, want namespace.ErrFenced", err)

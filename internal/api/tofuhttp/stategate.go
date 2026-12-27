@@ -71,10 +71,10 @@ func (h *Handler) guardJobWrite(ctx context.Context, w http.ResponseWriter, c ca
 
 // refusalRecorder returns the recorder of the denied entry of action on obj.
 func (h *Handler) refusalRecorder(c call, obj identity.Object, action identity.Action) stategate.Recorder {
-	return func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, c.request, c.principal, refusal.Denial{
+	return func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, c.request, c.principal, refusal.Denial{
 			Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	}
 }
 

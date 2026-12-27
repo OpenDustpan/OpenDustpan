@@ -151,8 +151,17 @@ func (lc *limitCheck) verdict() limitVerdict {
 
 	for _, l := range lc.limits {
 		pr := PolicyResult{
-			Policy: l.PolicyID(), Version: l.Version, Mode: ModeEnforce, Outcome: OutcomeDeny, Matched: false,
-			Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+			Policy:     l.PolicyID(),
+			Version:    l.Version,
+			Mode:       ModeEnforce,
+			Outcome:    OutcomeDeny,
+			Final:      false,
+			Matched:    false,
+			Error:      false,
+			Diagnostic: "",
+			Skipped:    false,
+			BrokenBy:   "",
+			Message:    "",
 		}
 
 		for _, d := range lc.answer.Diagnostics {
@@ -222,13 +231,15 @@ func (s *Service) noteLimitRefusal(
 	at := s.now()
 	rec := Record{
 		ID: NewRecordID(), Point: "", Change: ChangeRef{Kind: ChangeAccess, ID: ""},
-		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID, Schema: accessSchema(), PathSets: nil,
+		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID,
+		SubjectID: lc.subject.PrincipalID, Schema: accessSchema(), PathSets: nil,
 		Units: []UnitResult{{
-			Unit: UnitRef{Object: lc.resource}, Facts: empty, Digest: digest, Gates: v.results, Cause: "",
-			Result: result,
+			Unit: UnitRef{Object: lc.resource}, UnitID: lc.resource.UnitID(), Facts: empty, Digest: digest,
+			Gates: v.results, Cause: "", Result: result,
 		}},
 		Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "", Result: result,
-		Action: string(lc.call.Action), Count: 1, LastAt: at,
+		OnlyGateErrors: false,
+		Action:         string(lc.call.Action), Count: 1, LastAt: at,
 	}
 
 	fence, err := s.fences.Fence(ctx, rec.Namespace)
@@ -392,14 +403,23 @@ func memoKey(unit identity.Object) string {
 }
 
 // answersFor reports whether current, the current reference that a source gave,
-// can be the unit that the caller named: the same namespace and tool, and the same
-// stable ID when the caller has one. The name can differ.
+// is the unit that the caller named: the same namespace and tool, and the same
+// stable ID. The name can then differ, because the unit can have a new name. A
+// caller with no stable ID named the unit by its name, so the name must be the
+// same. A current reference with no stable ID is no unit.
 //
 // Defense in depth: the source finds the unit by the same values. This check stays
 // so that a source that gives no reference or another unit refuses the call.
 func answersFor(current, unit identity.Object) bool {
-	return current.Namespace() == unit.Namespace() && current.Tool() == unit.Tool() &&
-		(unit.UnitID() == "" || current.UnitID() == unit.UnitID())
+	if current.UnitID() == "" || current.Namespace() != unit.Namespace() || current.Tool() != unit.Tool() {
+		return false
+	}
+
+	if unit.UnitID() == "" {
+		return current.UnitName() == unit.UnitName()
+	}
+
+	return current.UnitID() == unit.UnitID()
 }
 
 // currentUnit returns unit with its current name. An access limit can name a unit,
@@ -460,6 +480,34 @@ func (s *Service) labelsOfKnown(ctx context.Context, unit identity.Object) ([]st
 	}
 
 	return read.info.Labels, nil
+}
+
+// stableIDOf returns the stable ID of unit: the ID that the source keeps for
+// it, or the ID of the reference when the source gives none. It is empty when
+// neither has one. A reference with the ID of another unit fails closed with
+// ErrUnavailable.
+func (s *Service) stableIDOf(ctx context.Context, unit identity.Object) (string, error) {
+	read, err := s.unitOf(ctx, unit)
+	if err != nil {
+		return "", fmt.Errorf("stable ID of %s: %w", unit, err)
+	}
+
+	return oneStableID(read.info.Current, unit)
+}
+
+// oneStableID returns the stable ID of current, the reference that the source
+// gave for unit, or the ID of unit when current has none.
+//
+// Defense in depth: answersFor refuses another ID at the read, and the source
+// looks a unit up by its ID. This check relies on neither, so that no caller can
+// bind a decision record or a pass to another unit.
+func oneStableID(current, unit identity.Object) (string, error) {
+	known, named := current.UnitID(), unit.UnitID()
+	if known != "" && named != "" && known != named {
+		return "", fmt.Errorf("%w: the source gave another unit for %s", ErrUnavailable, unit)
+	}
+
+	return firstNonEmpty(known, named), nil
 }
 
 // digestOf returns the SHA-256 of the JSON form of doc, in lowercase hex.

@@ -133,6 +133,7 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		// No pass store is wired here, so a break-glass fails closed with
 		// ErrUnavailable.
 		BreakGlass: nil,
+		Authorizer: nil,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
