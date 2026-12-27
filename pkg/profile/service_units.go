@@ -216,15 +216,8 @@ func (s *Service) refuseUnit(ctx context.Context, a *Actor, job unitsJob, u *Uni
 
 // refuseUnits writes the audit entry of a write that a check of the sources
 // refused, and returns err. The entry names the source u as the profile names
-// it, or no source for a nil u, and never an output. If the entry cannot be
-// written, the error is that of the write of the entry. It holds err as text
-// only, so the fault never answers as a refusal.
+// it, or no source for a nil u, and never an output.
 func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *UnitRead, err error) error {
-	fence, fenceErr := s.fence(ctx, job.ns)
-	if fenceErr != nil {
-		return fmt.Errorf("record refused write of %s (%s): %w", job.name, err.Error(), fenceErr)
-	}
-
 	e := s.entry(a, record{
 		ns: job.ns, action: identity.ActionUnitReadOutputs, id: job.id, name: job.name, rev: 0,
 		kind: audit.KindChange, reason: "",
@@ -240,9 +233,7 @@ func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *Un
 		e.Outcome = audit.OutcomeDenied
 	}
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return fmt.Errorf("record refused write of %s (%s): %w", job.name, err.Error(), appendErr)
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
 }

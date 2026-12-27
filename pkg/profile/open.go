@@ -73,7 +73,7 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 		return Opened{}, err
 	}
 
-	if authErr := resolver.authorize(ctx, obj); authErr != nil {
+	if authErr := resolver.authorize(ctx, obj, rootRef); authErr != nil {
 		return Opened{}, authErr
 	}
 
@@ -424,6 +424,7 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 
 	if err != nil {
 		s.warnSessionStays(ctx, "read the session")
+		s.lostRefusal(ctx, identity.ActionProfileOpen, audit.OutcomeDenied)
 
 		return
 	}
@@ -438,7 +439,7 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		s.warnSessionStays(ctx, "read the namespace")
-		s.warnNoRefusalEntry(ctx, identity.ActionProfileOpen, audit.OutcomeDenied)
+		s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
 
 		return
 	}
@@ -454,13 +455,13 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	switch {
 	case delErr == nil:
 	case errors.Is(delErr, ErrNotFound):
-		s.appendRefused(ctx, fence, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionGone))
+		s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionGone))
 	default:
 		// The delete and its entry share one transaction, so a failed delete
 		// wrote no entry. The denial still needs its record: write it alone, with
 		// the reason that the session stays.
 		s.warnSessionStays(ctx, "delete the session")
-		s.appendRefused(ctx, fence, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
+		s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, p, audit.OutcomeDenied, reasonSessionNotEnded))
 	}
 }
 
