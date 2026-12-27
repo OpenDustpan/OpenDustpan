@@ -155,6 +155,9 @@ func testUnitsRefused(t *testing.T, s Store) {
 	deleted := s.NewUnit(t, "other", opentofu, "deleted")
 	s.DeleteUnit(t, deleted)
 
+	deletedStack := s.NewUnit(t, "other", pulumi, "app/deleted")
+	s.DeleteUnit(t, deletedStack)
+
 	stack := s.NewUnit(t, "acme", pulumi, "app/dev")
 	// The name is of the other namespace, and the ID is of this one.
 	renamed := foreign.WithUnitID(unit.UnitID())
@@ -172,8 +175,11 @@ func testUnitsRefused(t *testing.T, s Store) {
 		"the ID of a unit of another namespace": {unitRead("net", "core", stolen)},
 		"the ID of a unit under another namespace":      {unitRead("net", "core", renamed)},
 		"the ID of a deleted unit of another namespace": {unitRead("net", "core", unit.WithUnitID(deleted.UnitID()))},
-		"the ID of a stack under a workspace":           {unitRead("net", "core", unit.WithUnitID(stack.UnitID()))},
-		"the ID of a workspace under a stack":           {unitRead("net", "core", stack.WithUnitID(unit.UnitID()))},
+		"the ID of a deleted stack of another namespace": {
+			unitRead("net", "core", stack.WithUnitID(deletedStack.UnitID())),
+		},
+		"the ID of a stack under a workspace": {unitRead("net", "core", unit.WithUnitID(stack.UnitID()))},
+		"the ID of a workspace under a stack": {unitRead("net", "core", stack.WithUnitID(unit.UnitID()))},
 		"one ID under two tools": {
 			unitRead("net", "a", stack.WithUnitID(unit.UnitID())), unitRead("net", "b", unit),
 		},

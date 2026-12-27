@@ -180,7 +180,7 @@ func TestStateBlobReadsRefuseOtherNamespaces(t *testing.T) {
 		{"OpenStateBlob, key of another namespace", func(t *testing.T, e *scopeEnv) error {
 			t.Helper()
 
-			_, err := e.svc.OpenStateBlob(t.Context(), e.foreign())
+			_, err := e.states(t).OpenStateBlob(t.Context(), e.foreign())
 
 			return err
 		}},
@@ -404,7 +404,7 @@ func TestOpenStateBlobRefusesTheOldLayout(t *testing.T) {
 	old := blob.Key("tofu/" + strings.TrimPrefix(e.sv.Content.String(), "namespaces/"+e.acme.ID.String()+"/tofu/"))
 	before := e.spy.total()
 
-	if _, err := e.svc.OpenStateBlob(t.Context(), old); !errors.Is(err, workspace.ErrStateVersionNotFound) {
+	if _, err := e.states(t).OpenStateBlob(t.Context(), old); !errors.Is(err, workspace.ErrStateVersionNotFound) {
 		t.Fatalf("open the old layout: err = %v, want ErrStateVersionNotFound", err)
 	}
 
@@ -412,7 +412,7 @@ func TestOpenStateBlobRefusesTheOldLayout(t *testing.T) {
 		t.Errorf("calls that reached the blob store = %d, want 0", calls)
 	}
 
-	r, err := e.svc.OpenStateBlob(t.Context(), e.sv.Content)
+	r, err := e.states(t).OpenStateBlob(t.Context(), e.sv.Content)
 	if err != nil {
 		t.Fatalf("open the key of the version: %v", err)
 	}
@@ -444,7 +444,7 @@ func TestOpenStateBlobRecordsAKeyOfAnotherWorkspace(t *testing.T) {
 			key := blob.Key(strings.Replace(e.sv.Content.String(), own, "/tofu/"+prefix+e.ws.ID.String()+"/", 1))
 			before := e.spy.total()
 
-			_, err := e.svc.OpenStateBlob(t.Context(), key)
+			_, err := e.states(t).OpenStateBlob(t.Context(), key)
 			if !errors.Is(err, workspace.ErrStateVersionNotFound) {
 				t.Fatalf("err = %v, want ErrStateVersionNotFound", err)
 			}
@@ -521,7 +521,7 @@ func TestOpenStateBlobErrorsHideTheKey(t *testing.T) {
 			e := newScopeEnv(t)
 			key := tc.key(e)
 
-			_, err := e.svc.OpenStateBlob(t.Context(), key)
+			_, err := e.states(t).OpenStateBlob(t.Context(), key)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
@@ -550,7 +550,7 @@ func TestRefusalRecordFailureStillRefuses(t *testing.T) {
 	e := newScopeEnv(t)
 	e.refusals.Err = errRecordDown
 
-	_, err := e.svc.OpenStateBlob(t.Context(), e.foreign())
+	_, err := e.states(t).OpenStateBlob(t.Context(), e.foreign())
 	if !errors.Is(err, blob.ErrOutOfScope) || !errors.Is(err, errRecordDown) {
 		t.Fatalf("err = %v, want blob.ErrOutOfScope joined with the record failure", err)
 	}

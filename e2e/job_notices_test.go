@@ -38,6 +38,8 @@ type signedReceiver struct {
 	bodies []jobNoticeDoc
 	raw    []string
 	bad    []string
+	// signatures is the number of signatures of each accepted request.
+	signatures []int
 	// arrived gets one value for each request, so that a test waits for the
 	// next one.
 	arrived chan struct{}
@@ -94,6 +96,7 @@ func (r *signedReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	r.bodies = append(r.bodies, doc)
 	r.raw = append(r.raw, string(body))
+	r.signatures = append(r.signatures, strings.Count(h.Signature, "v1="))
 }
 
 // waitFor returns the first verified body of the type kind for the job id.
@@ -154,11 +157,11 @@ func TestJobNotices(t *testing.T) {
 			t.Parallel()
 
 			recv := &signedReceiver{
-				mu:      sync.Mutex{},
-				key:     nil,
-				bodies:  nil,
-				raw:     nil,
-				bad:     nil,
+				mu:     sync.Mutex{},
+				key:    nil,
+				bodies: nil,
+				raw:    nil,
+				bad:    nil, signatures: nil,
 				arrived: make(chan struct{}, maxNotices),
 			}
 			srv := httptest.NewTLSServer(recv)
@@ -200,7 +203,12 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 	pool := makeLoopPool(t, env)
 	runner := env.JoinFakeRunner(ctx, t, e2e.Namespace, pool, "builder")
 
-	passed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: true, Message: ""})
+	passed := runLoopJob(
+		t,
+		env,
+		runner,
+		protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+	)
 	started := recv.waitFor(t, passed, "job.started")
 
 	if started.Scope != e2e.Namespace || started.Object != "opentofu:"+e2e.Namespace+"/"+loopUnit ||
@@ -212,16 +220,18 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		t.Fatalf("job.succeeded has the sequence %d, want more than %d", ended.Sequence, started.Sequence)
 	}
 
-	failed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker})
+	failed := runLoopJob(
+		t,
+		env,
+		runner,
+		protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker, ResourcesLeft: nil, LeaseLost: false},
+	)
 	recv.waitFor(t, failed, "job.failed")
+	// The server does not order its sends, so job.started can arrive after job.failed.
+	// It has only the signature of the first key, and the receiver gives that key up next.
+	recv.waitFor(t, failed, "job.started")
 
-	canceled := startLoopJob(t, env)
-	env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobsAgent, Name: "cancel the job of the notice", Method: http.MethodPost,
-		Path: jobPath(e2e.Namespace, canceled) + "/cancel", Body: `{"reason":"wrong branch"}`, Want: http.StatusOK,
-		Scheme: "token", Check: claimedJobState(canceled, "canceled"),
-	})
-	recv.waitFor(t, canceled, "job.canceled")
+	rotateTheSigningKey(t, env, member, recv, sink.ID)
 
 	recv.mu.Lock()
 	defer recv.mu.Unlock()
@@ -230,6 +240,71 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		strings.Contains(all, "wrong branch") {
 		t.Fatalf("a webhook body holds the reason of a job: %s", all)
 	}
+}
+
+// rotateTheSigningKey adds a second signing key, moves the receiver to it and
+// deletes the first key. The receiver knows only the new key, and it gets a
+// notification that it can check before and after the delete.
+func rotateTheSigningKey(t *testing.T, env *e2e.Env, member string, recv *signedReceiver, sinkID string) {
+	t.Helper()
+
+	var before, added sinkKeysDoc
+
+	path := sinksBase + "/" + sinkID
+
+	sinkStepAs(t, env, member, sinkCase("read the signing keys of the webhook", http.MethodGet, path, http.StatusOK).
+		checking(func(answer string) error { return json.Unmarshal([]byte(answer), &before) }))
+
+	if len(before.SigningKeys) != 1 {
+		t.Fatalf("the webhook lists %d signing keys, want 1", len(before.SigningKeys))
+	}
+
+	sinkStepAs(t, env, member, sinkCase("add a second signing key", http.MethodPost, path+"/signing-keys",
+		http.StatusCreated).
+		checking(func(answer string) error { return json.Unmarshal([]byte(answer), &added) }))
+
+	recv.mu.Lock()
+	recv.key = []byte(added.SigningKey)
+	recv.mu.Unlock()
+
+	recv.waitFor(t, cancelLoopJob(t, env), "job.canceled")
+
+	sinkStepAs(t, env, member, sinkCase("delete the old signing key", http.MethodDelete,
+		path+"/signing-keys/"+before.SigningKeys[0].ID, http.StatusNoContent))
+	recv.waitFor(t, cancelLoopJob(t, env), "job.canceled")
+
+	recv.mu.Lock()
+	defer recv.mu.Unlock()
+
+	if n := len(recv.signatures); n < 2 || recv.signatures[n-2] != 2 || recv.signatures[n-1] != 1 {
+		t.Fatalf("signatures of each request = %v, want two during the rotation and one after it", recv.signatures)
+	}
+}
+
+// sinkKeysDoc is the part of an answer that the rotation reads.
+type sinkKeysDoc struct {
+	ID          string        `json:"id"`
+	SigningKey  string        `json:"signingKey"`
+	SigningKeys []sinkKeysRef `json:"signingKeys"`
+}
+
+// sinkKeysRef is one signing key of a read.
+type sinkKeysRef struct {
+	ID string `json:"id"`
+}
+
+// cancelLoopJob starts a plan job and cancels it. It returns the ID of the job.
+func cancelLoopJob(t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	id := startLoopJob(t, env)
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "cancel the job of the notice", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/cancel", Body: `{"reason":"wrong branch"}`, Want: http.StatusOK,
+		Scheme: "token", Check: claimedJobState(id, "canceled"),
+	})
+
+	return id
 }
 
 // runLoopJob starts a plan job, runs its steps as runner and ends it with end.

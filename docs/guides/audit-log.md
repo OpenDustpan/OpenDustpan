@@ -59,8 +59,9 @@ entry for each state download, and a `terraform_remote_state` read of
 another workspace writes one more, so one plan can write more than one. To
 keep CI reads as `tool-operation`, run CI with a service token or a workload
 identity.
-A failed append on a route that answers a secret value answers 500 with no
-secret value, so a value without its entry never reaches the client.
+A failed append on a route that answers a secret value answers no secret
+value, so a value without its entry never reaches the client. The status is
+503 with `Retry-After` when the database did not answer, else 500.
 The two `log-decryption` routes answer no secret value, so they keep
 answering 204 when the append fails.
 
@@ -386,7 +387,16 @@ Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatib
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
 
-A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log. A download with a signed file URL names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log.
+
+There are two kinds of signed download URL:
+
+- The file URL of a provider or a module (OpenTofu) names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+- The download URL of a plugin (Pulumi) names the principal that asked for it. A bad signature, an expired URL or a wrong file name writes its entry in the installation log and names no principal. A refusal after these checks names the principal:
+  - When the principal has no read access, the rule above applies. The entry is in the log of the namespace only when the principal holds a grant that applies there. Else it is in the installation log.
+  - When the version is not available, for example a revoked version, the entry is in the log of the namespace.
+  - When an administrator deleted or disabled the principal, the entry is in the installation log. The same applies when the namespace of the URL is gone, also when a new one has its name.
+
 A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
@@ -412,8 +422,9 @@ These refusals write an entry:
 - A grant, a role or a membership add that gives more than the principal who makes it holds. The `action` is the action of the route. A refusal that names the missing actions writes `outside the reach of the caller: ` and then each missing action with its object, for example `outside the reach of the caller: server:backup on the installation`. A refusal with no missing action keeps `grant gives more than the granter holds`.
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
 - A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
+- A `tofu workspace delete` by a caller without `unit:delete-forced`, when the workspace still holds resources or the server cannot read its state. This applies with and without `-force`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
-- A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`.
+- A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`. When the database does not answer the check of the action, the client gets 503 and the `reason` is `the store did not answer`.
 
 The `reason` says which refusal it was.
 A manual lock that is already held answers 409. A manual lock that does not exist answers 404. Neither writes an entry, because they report the state of the object.
@@ -440,7 +451,11 @@ Each namespace that does not exist counts as the same namespace, so a principal 
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
 A new key of a principal that has 64 keys goes to the aggregate key of that principal.
-The entry of this aggregate names the principal, and its flush entry has the action `*` and is in the installation log (`@server`).
+The refusals of a job token do not count in the limit of its principal.
+Each job has its own limit of 64 keys, and all jobs of one principal have a limit of 256 keys.
+A new key of a job that has 64 keys goes to the aggregate key of that job.
+When all jobs of a principal hold 256 keys, a new key of a job goes to the aggregate key of the principal.
+The entry of such an aggregate names the principal, and the job for the aggregate of a job. Its flush entry has the action `*` and is in the installation log (`@server`).
 A denial of a new key beyond the 4096 keys adds to one aggregate for all principals.
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 
@@ -481,6 +496,7 @@ An entry never holds the value, its digest or a part of it.
 | `principal deleted` | The principal of the token was deleted. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
+| `break-glass account` | The token belongs to a break-glass account, which acts only through its console session. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
 | `account inactive` | The account of the person was not used for longer than the inactivity period. |
 | `unknown kind` | The token has a kind that this version does not know. |
@@ -513,6 +529,11 @@ To find the refusals of one token, read the entries of `@server` and look for th
 curl -s -H "Authorization: Bearer $TOKEN" \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
+
+### Requests of a break-glass session
+
+Each request of a break-glass session writes an entry with the action `session:break-glass-request` in the installation log (`@server`).
+See [The audit of each request](break-glass-accounts.md#the-audit-of-each-request).
 
 ### Refused dev sign-ins
 
@@ -798,6 +819,9 @@ Approve a waiting change in the console.
 While a change waits or migrates, every server process answers 503 on most routes.
 The probes, GET of the metrics route, GET and POST of the audit chain route, the maintenance routes and the console files stay available.
 The server refuses a restore while a change waits, and refuses an approval while a restore runs.
+The server refuses to leave maintenance mode while a change waits.
+When a restore ends while a change waits, the restore keeps maintenance mode.
+An administrator then leaves maintenance mode after the change ends.
 A server process whose setting differs from the stored state also answers 503 on most routes, also after another server process approved the change.
 The maintenance routes stay available, so an operator can clear stale active work on a server process whose setting differs.
 Restart each server process with the stored setting.
@@ -983,11 +1007,32 @@ No sweep of the server deletes a key under `audit-checkpoints/`: each copy is ev
 ### Change the signing key
 
 A checkpoint or an epoch object that a key signed passes the check only while the server knows that key.
-Before you change the signing key, put the old public key in a file and name the file with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
+The database holds a record of each public key that signed.
+A start that does not know a recorded key stops, and the error ends with the public key to add.
+A single server refuses in the same way.
+
+With one server, do these steps:
+
+1. Make a new key file with the command above.
+2. Put the public key of the old key in the file that `--audit-verify-keys-file` names.
+   The start log line `audit checkpoints are on` holds it, and so does `GET /api/dustpan/v1/audit-signing-keys`.
+3. Name the new key file in `--audit-signing-key-file`, and restart the server.
+
+With several server processes, each process must know the new public key before the first process signs with it.
+[Run several instances](several-instances.md#the-audit-signing-key) gives the order.
+This command writes the public key of a new key file, with OpenSSL 3:
+
+```sh
+{ printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040'; base64 -d < audit-signing.key; } |
+  openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+```
+
+Name the file of the old public keys with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
 The file holds one public key in base64 on each line.
 The server ignores empty lines and lines that start with `#`.
 The server uses these keys only to check checkpoints and never signs with them.
 The server does not start when the file holds a line that is not a 32-byte Ed25519 public key in base64.
+Keep each old public key in the file, because the old checkpoints need it.
 
 ### Clear the alarm
 
@@ -1041,7 +1086,8 @@ A failed append writes a log line with no secret and no value and counts
 `dustpan_audit_append_failures_total`.
 On the two `log-decryption` routes the call still answers, so the counter is
 the only record of the lost entry besides the log line.
-On a route that answers a secret value the call answers 500 with no value.
+On a route that answers a secret value the call answers 500 with no value, or
+503 when the database did not answer.
 Alert when the counter is above zero.
 We designed this alert against NIST SP 800-53 AU-5 and PCI DSS v4.0.1
 requirement 10.7, which ask for an alert when audit logging fails. This is not

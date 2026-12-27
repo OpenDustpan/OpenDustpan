@@ -2,10 +2,12 @@ package tofuplan_test
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -377,6 +379,42 @@ func TestSummaryUnknownSensitive(t *testing.T) {
 
 		if got.Before.JSON() != nil || got.After.JSON() != nil || got.Before.HiddenPart() {
 			t.Errorf("%s: a side shows its content: %s, %s", name, got.Before.JSON(), got.After.JSON())
+		}
+	}
+}
+
+// TestUnknownPartWithNoMask checks a text that becomes an object with an unknown
+// part, in the summary and in the reveal. Nothing is masked, so both show the
+// text. Both say that the plan holds a part of the object, and do not show it.
+func TestUnknownPartWithNoMask(t *testing.T) {
+	t.Parallel()
+
+	body := planWith(`{"actions":["update"],"before":{"a":"zq-old"},"before_sensitive":{},` +
+		`"after":{"a":{"user":"zq-user"}},"after_unknown":{"a":{"id":true}},"after_sensitive":{"a":{}}}`)
+
+	for reader, read := range map[string]func(context.Context, io.Reader) (plansummary.UnitSummary, error){
+		"summary": tofuplan.SummaryReader{}.Summarize, "reveal": tofuplan.SummaryRevealer{}.Reveal,
+	} {
+		summary, err := read(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Fatalf("%s: %+v, %v; want one value", reader, summary, err)
+		}
+
+		got := summary.Changes[0].Values[0]
+		if string(got.Before.JSON()) != `"zq-old"` {
+			t.Errorf("%s: before = %s, want the old text", reader, got.Before.JSON())
+		}
+
+		if got.After.State() != plansummary.ValueUnknown || got.After.Reason() != "" || !got.After.HiddenPart() ||
+			got.After.JSON() != nil {
+			t.Errorf(
+				"%s: after = %s %q, hidden part %t, content %s; want unknown, no reason, a hidden part, no content",
+				reader,
+				got.After.State(),
+				got.After.Reason(),
+				got.After.HiddenPart(),
+				got.After.JSON(),
+			)
 		}
 	}
 }

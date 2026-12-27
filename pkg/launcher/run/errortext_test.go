@@ -93,7 +93,11 @@ func TestTheLogMasksEachToken(t *testing.T) {
 		return answer(200, &protocol.CredentialsResponse{
 			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
 			Git: &protocol.GitCredential{
-				Host: "git.example.com", Username: "x", Token: gitToken, ExpiresAt: credentialExpiry(),
+				Host:       "git.example.com",
+				Repository: "acme/infra",
+				Username:   "x",
+				Token:      gitToken,
+				ExpiresAt:  credentialExpiry(),
 			},
 		})
 	}
@@ -207,7 +211,7 @@ func TestAShortTokenIsRefused(t *testing.T) {
 		"job token": {Token: short, ExpiresAt: credentialExpiry(), Files: nil, Git: nil},
 		"git token": {
 			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil, Git: &protocol.GitCredential{
-				Host: "git.example.com", Username: "x", Token: short, ExpiresAt: credentialExpiry(),
+				Host: "git.example.com", Repository: "acme/infra", Username: "x", Token: short, ExpiresAt: credentialExpiry(),
 			},
 		},
 	} {

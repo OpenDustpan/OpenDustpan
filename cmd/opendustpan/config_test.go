@@ -125,18 +125,26 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 }
 
 // A fresh installation records one grant per installation purpose, one
-// settings entry and one entry for each of the two keys.
+// settings entry, one entry for each of the two keys and one entry of the
+// recorded admin tokens.
 func checkFirstStartAudit(t *testing.T, entries []audit.Entry) {
 	t.Helper()
 
 	grants := firstStartGrants()
-	if want := len(grants) + 3; len(entries) != want {
+	if want := len(grants) + 4; len(entries) != want {
 		t.Fatalf("server scope holds %d entries, want %d", len(entries), want)
 	}
 
 	counts := make(map[string]int)
 	for i := range entries {
 		e := &entries[i]
+		if e.Object == "bootstrap-tokens" {
+			checkTokensEntry(t, e)
+			counts[e.Object]++
+
+			continue
+		}
+
 		checkStartupScope(t, e)
 		counts[e.Action]++
 		switch e.Action {
@@ -152,8 +160,14 @@ func checkFirstStartAudit(t *testing.T, entries []audit.Entry) {
 			}
 		}
 	}
-	if len(grants) != 0 || counts["session:key-added"] != 1 || counts["agent:hmac-key:create"] != 1 {
-		t.Fatal("want each installation grant and one entry per key")
+	if len(grants) != 0 {
+		t.Fatal("want each installation grant")
+	}
+
+	for _, once := range []string{"session:key-added", "agent:hmac-key:create", "bootstrap-tokens"} {
+		if counts[once] != 1 {
+			t.Fatalf("entries of %s = %d, want 1", once, counts[once])
+		}
 	}
 }
 
@@ -165,6 +179,15 @@ func firstStartGrants() map[string]bool {
 		}
 	}
 	return grants
+}
+
+func checkTokensEntry(t *testing.T, e *audit.Entry) {
+	t.Helper()
+
+	if e.Namespace != audit.ServerScope || e.Channel != audit.ChannelStartup || e.Kind != audit.KindSecurity ||
+		e.Outcome != audit.OutcomeSuccess || e.Action != string(identity.ActionServerManageSettings) {
+		t.Fatal("unexpected entry of the recorded admin tokens")
+	}
 }
 
 func checkSessionKeyEntry(t *testing.T, e *audit.Entry) {
@@ -204,7 +227,8 @@ func checkAgentKeyEntry(t *testing.T, e *audit.Entry) {
 }
 
 // startEntryOf returns the one entry of entries with the channel startup and
-// the action of the settings.
+// the action of the settings that is a change. The entry of the recorded admin
+// tokens has the same action and is a security entry.
 func startEntryOf(t *testing.T, entries []audit.Entry) audit.Entry {
 	t.Helper()
 
@@ -212,7 +236,7 @@ func startEntryOf(t *testing.T, entries []audit.Entry) audit.Entry {
 
 	for i := range entries {
 		if entries[i].Channel == audit.ChannelStartup &&
-			entries[i].Action == string(identity.ActionServerManageSettings) {
+			entries[i].Action == string(identity.ActionServerManageSettings) && entries[i].Kind == audit.KindChange {
 			found = append(found, entries[i])
 		}
 	}

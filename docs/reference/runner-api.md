@@ -256,7 +256,10 @@ these checks, writes the
 entry `handoff-refused`. The server limits the entries for each client address
 (an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
 and each window, so a flood of one reason from one address does
-not hide a refusal of another reason. It writes one count entry for the refusals
+not hide a refusal of another reason. For a runner that the server authenticated, the
+limit is for the runner and not for the address. When too many addresses
+send refusals, the clients of one network (an IPv4 /24, an IPv6 /48) share one
+entry. The entry `handoff-refused` then has the change `network`. It writes one count entry for the refusals
 that it holds back. The refusal stands when the limit or a failed write stops an
 entry.
 
@@ -443,7 +446,19 @@ Each release with a refusal reason, all rows of the table except the last, adds 
 to the count of refusals of the phase. The third one fails the phase, and the
 change `release` is `phase-failed`. The reason of the job names the last refusal,
 for example `the runner refused this phase 3 times. The last reason is
-image-pull-failed.` Another reason does not count. Use it when the runner itself
+image-pull-failed.` The job names the runner, the reason and the time of each
+refusal in the field `refusals` of the phase. When the plan is stale and the plan
+phase runs again, the count starts at zero and the list is empty.
+
+After the first and the second refusal, the phase goes to another runner first.
+For 2 minutes, the runners that refused the phase do not get it. This applies
+only when another runner of the pool is online, is not draining and has the
+labels that the job requires. When there is no such runner, each runner can get
+the phase at once. The server does not look at the work of the other runners, so
+the phase can wait for a busy runner until the end of the 2 minutes. A give-back
+of another runner does not end that time.
+
+Another reason does not count. Use it when the runner itself
 stops, for example `runner-stopping`.
 
 ## The job session
@@ -464,7 +479,11 @@ runner key cannot call them.
 | `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded` and a reason | 204 |
+| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost` | 204 |
+
+This version of the server does not use `leaseLost`. While the claim is live, it takes the result
+as a normal one, and the apply claims of the job end. A state lock that the step still holds stays.
+After the lease, it answers `claim-lost`.
 
 The server does not take the word of a runner for a success. `succeeded: true`
 needs an end record under the current claim for each step of the phase, with the
@@ -477,6 +496,16 @@ that a signal ended has 128 plus the signal number. Otherwise the answer is 400
 others in the next entry. The refusal does not end the phase and does not release
 the claim. If the claim then ends and a step that changes resources began, the job
 fails, and its reason tells the user to read the state of the unit first.
+
+A step of the assignment with `countResources: true` is the last step of a destroy that
+changes resources. When it ends with the exit code 0, the launcher counts the managed
+resources in the state and sends `resourcesLeft` with the finish. `count` is the number.
+`state` names the state that the launcher counted: the SHA-256 of its serial, a slash and
+its lineage, in lower case hexadecimal. The server uses the count only for a state that
+the client encrypted, and only when `state` names the current state. A launcher that
+cannot count leaves `resourcesLeft` out. No `count`, a `count` below 0 or another form of `state`
+gets 400 `invalid`. The [jobs reference](jobs-api.md#the-end-of-a-destroy) has the end of the
+job for each case.
 
 The exchange has no proof of an existing key. The handoff token and the
 signature of the new key authenticate it. Its `Dustpan-Proof` subject is the
@@ -535,13 +564,20 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
 and the finish (2 minutes). After that, a renewal gets `claim-lost` and does not
 move the expiry. The claim then expires, and the job ends as canceled. A launcher
 that ignores a cancel cannot keep its claim longer than this.
+
+After a cancel of the job, the server refuses a new step with 409 `canceled`. It
+writes one denied entry with the action `runner.step.refused`, which names the
+claim, the job and the step. The step that runs can still end.
 
 A log chunk has a number from 0. If the launcher sends a chunk again with the same
 number and the same body, the server stores it once. A known number with another body
@@ -618,13 +654,58 @@ the outcome `denied`, before it answers 204. The entry names each reason and
 its count. When the server cannot write the entry, it answers 503 with the
 code `unavailable`, and the launcher sends the end again.
 
+A step end can also carry `gitRefusals`: a list of the git requests that the
+launcher refused because of their repository. Each entry has these fields:
+
+| Field | Content |
+| --- | --- |
+| `reason` | `git-other-repository`: the path names another repository. `git-no-path`: git sent no path. `git-path-invalid`: the path is not a repository path. `git-more-refusals`: the refusals that have no entry of their own. |
+| `repository` | The repository of the request, at most 1024 bytes. Only the reason `git-other-repository` has this field. |
+| `count` | The number of requests with this reason and this repository, from 1 to 2147483647. |
+
+The list has at most 16 entries, and no two entries have the same reason and
+repository. The server answers 400 with the code `invalid` for a list that
+breaks a rule, and writes one `runner.step.end-refused` entry.
+
+For each entry of the list, the server writes one audit entry before it answers
+204. The audit entry has the action `source:fetch`, the event
+`git-request-refused` and the outcome `denied`. It names the step, the reason,
+the repository, the count and the connection. The job, the namespace and the
+stack or workspace come from the claim of the session. When the server cannot
+write an entry, it answers 503 with the code `unavailable`, and the launcher
+sends the end again.
+
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
 namespace of the pool, before it answers 204. The reason is
 `sweep failed: reason <reason>; claim <operation> token <n>; job <job>; step <step>`.
 When the server cannot write the entry, it answers 503 with the code
 `unavailable`. The launcher sends the end again, and the server writes the entry
-on the retry. The step end holds no process name. Read the entries with:
+on the retry. The step end holds no process name.
+
+The server writes the entries for `helperDenials`, `gitRefusals` and
+`sweepFailure` one time in each minute for each step, also when the launcher
+sends the step end again. The next entry has the number of step ends that wrote
+no entry. For `helperDenials` and `sweepFailure`, the reason then ends with
+`; <n> further reports since the last entry`. For `gitRefusals`, the entry has the
+change `suppressed`. When the launcher sends no more step ends, the number goes
+to one entry in the installation log, as
+[each other limited refusal does](../guides/audit-log.md). That entry has the
+outcome `denied`, also for a failed sweep. Its subject is the session, its
+object names the step, and it has the ID of the job. For the reports above the
+limit of keys below, the action and the object are `*`. The number is the number of
+step ends, not of the git requests or the connections that they report.
+
+A later step end in the same minute can have other reasons. Its reasons get no
+entry, only the number does. A session has a limit of 64 keys, one for each
+report of each step. The reports above the limit share one key, so they get one
+report in each minute. When the server has no room for a new key, the report can
+get no entry of its own: the entry with the action `denials:suppressed` then has
+the number of such reports and refusals. Clients that the server did not
+authenticate cannot cause this alone, because the keys of their addresses have
+one quarter of the room at most.
+
+Read the entries of a failed sweep with:
 
 ```sh
 curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
@@ -696,6 +777,21 @@ comes, the answer is `source-failed`, and `message` has the reason. A job that
 waited during a restore gets it too, because a backup has no code: start the job
 again. A job that names no commit, and a sweep, get `not-found`.
 
+The launcher does not get this code from the Git host. The server gets it, with
+these rules:
+
+- The server checks the resolved address of each connection. It refuses an
+  address that is not public, unless `--git-host-allowed-ranges` allows its
+  range. See [Connect GitHub](../guides/connect-github.md).
+- The server sends the credential of the connection only to the Git host of that
+  connection. It does not follow a redirect.
+
+After a redirect, the answer is `source-failed`. After a refused
+resolved address, the server tries again, because the name can get another
+address. After the last try, the answer is `source-failed`. For each refusal,
+the server writes an audit entry with the action `source:fetch`, the outcome
+`denied` and the reason `redirect` or `address-refused`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
@@ -717,7 +813,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -727,7 +825,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -741,15 +839,22 @@ object `git`, the git credential of the step:
 | Field | Content |
 | --- | --- |
 | `git.host` | The host of the git address of the repository, with its port when the address has one. |
+| `git.repository` | The path of the repository on `git.host`, for example `acme/infra`. It has no `/` at the start and no `.git` at the end. |
 | `git.username` | The user name that the Git host expects with the token. |
 | `git.token` | The token. The server shows it in this answer only. |
 | `git.expiresAt` | The time after which the Git host refuses the token. |
 
 The token reads only the repository of the code location of the job, on the
 connection of that code location. It expires within one hour. The launcher
-gives it to git only for `git.host`, only over HTTPS and only until
-`git.expiresAt`. A git request for another host, for another port of the host
-or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
+gives it to git only for `git.repository` on `git.host`, only over HTTPS and
+only until `git.expiresAt`. A git request for another host, for another port of the host
+or for a name under the host gets no credential. A job that ends or is canceled
+does not end the token at the Git host: the token works until `git.expiresAt`. A
+pool with the mode `none` or `custom` gets no `git` object.
+
+When the Git host or the budget of the app asks the server to wait, the answer
+is 503 with the error code `unavailable` and the time to wait in `Retry-After`,
+in seconds.
 
 The server writes one audit entry with the event `git-credential-issued` for
 each git credential. The entry names the job, the step, the host, the
@@ -765,15 +870,20 @@ outcome `denied` and one of these reasons:
 | `git-not-a-connection-repository` | The repository of the code location is not a repository path of the connection, for example an address of another host. |
 | `git-connection-refused` | The connection does not exist, or the server may not use it for the namespace. |
 | `git-token-not-scoped` | The connection cannot give a token for one repository that expires within one hour. A connection that authenticates with its own token is such a connection. |
-| `git-address-invalid` | The git address of the repository is not an `https` address with a host and no user. |
+| `git-address-invalid` | The git address of the repository is not an `https` address with a host, no user and the path of the repository. |
 | `git-token-refused` | The Git host refused the token, for example because the repository does not exist. |
 
 When the Git host does not answer, the server issues no job token, writes an
 audit entry with the outcome `failure`, and answers 5xx. The launcher asks
 again.
 
+The launcher refuses a git request for another repository of `git.host`, and a
+request with no path. Git then gets no credential, and the end of the step
+reports the refusal in `gitRefusals`.
+
 This release does not yet configure git in a step to use the credential helper
-of the launcher.
+of the launcher. To configure it in the image of the step, see
+[Read the repository of the job with git](../guides/runner-pools.md#read-the-repository-of-the-job-with-git).
 
 A route of the tool, for example the state of another unit, answers 403 with the
 text `job token is for one unit only. Read the job to see its unit.` A job token
@@ -862,7 +972,8 @@ for the settings that the assignment carries.
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
 
 The open of a proxy session also opens the proxy log of the claim. If the server
 cannot store that log, it opens no session.

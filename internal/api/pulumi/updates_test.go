@@ -84,6 +84,8 @@ type memUpdateStore struct {
 	mu        sync.Mutex
 	// restores holds the audit entry of each restore, in the order written.
 	restores []audit.Entry
+	// readAt is the time of the database that each read of an update gives.
+	readAt time.Time
 	// failNextGet makes the next GetUpdate fail.
 	failNextGet atomic.Bool
 	// jobEnded ends the job of every update.
@@ -117,6 +119,7 @@ func newMemUpdateStore() *memUpdateStore {
 		placement:    nil,
 		mu:           sync.Mutex{},
 		restores:     nil,
+		readAt:       time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC),
 		failNextGet:  atomic.Bool{},
 		jobEnded:     atomic.Bool{},
 	}
@@ -164,6 +167,8 @@ func (m *memUpdateStore) GetUpdate(_ context.Context, ref stack.Ref, id stack.Up
 	if !ok || u.Ref != ref {
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
+
+	u.ReadAt = m.readAt
 
 	return u, nil
 }
@@ -919,6 +924,10 @@ func (f updateFixture) doUpdate(t *testing.T, req updateRequest) (int, string) {
 	} else {
 		httpReq = httptest.NewRequestWithContext(t.Context(), req.Method, req.Target, strings.NewReader(req.Body))
 	}
+
+	// Each request presents a pass, so that the tests of the state guard see
+	// that a route gives it to the guard. No other code reads it.
+	httpReq.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	if req.UserAgent != "" {
 		httpReq.Header.Set("User-Agent", req.UserAgent)

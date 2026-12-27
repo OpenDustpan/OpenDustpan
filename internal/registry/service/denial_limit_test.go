@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func checkNamespaceFlush(t *testing.T) {
 
 	key := denylimit.Key{
 		Principal: "other", Action: string(identity.ActionRegistryRead), Kind: "http:plugin", Scope: "acme",
-	}
+	}.ForJob("job-1")
 	for range 3 {
 		limiter.Allow(key)
 	}
@@ -199,8 +200,57 @@ func checkNamespaceFlush(t *testing.T) {
 
 	flush := inNS[0]
 	if flush.Subject != "other" || flush.Reason != flushReason || flush.Channel != audit.ChannelAPI ||
-		flush.Namespace != acme ||
-		flush.Object != "http:plugin" {
-		t.Fatalf("flush entry = %+v, want the count of other in %s with the reason %q", flush, acme, flushReason)
+		flush.Namespace != acme || flush.Object != "http:plugin" || flush.JobID != "job-1" {
+		t.Fatalf(
+			"flush entry = %+v, want the count of job-1 of other in %s with the reason %q",
+			flush,
+			acme,
+			flushReason,
+		)
+	}
+}
+
+// TestEachJobHasItsOwnDenialEntry refuses the same read of a person, of two jobs
+// that this person started and of the first job again. Each caller has an entry
+// that names its job, so one job cannot hide the refusals of the person or of
+// another job. The count of the held refusal names the job too.
+//
+// Removal test: make the key with no job, and only the first refusal has an entry.
+func TestEachJobHasItsOwnDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow()
+	svc, aud, _ := limiterEnv(t, &clock, 0)
+
+	refuse := func(job string) {
+		repeatRefusal(t, svc, func(ctx context.Context, svc *service.Service) error {
+			c := callerOf(subject)
+			c.Principal.JobID, c.By.JobID = job, job
+
+			_, err := svc.ResolvePluginArchive(ctx, c, dlRequest("nowhere"))
+
+			return err
+		}, 1)
+	}
+
+	for _, job := range []string{"", "job-1", "job-2", "job-1"} {
+		refuse(job)
+	}
+
+	clock = clock.Add(2 * time.Minute)
+
+	refuse("job-3")
+
+	entries := aud.serverEntries()
+
+	jobs := make([]string, 0, len(entries))
+	for i := range entries {
+		jobs = append(jobs, entries[i].JobID)
+	}
+
+	slices.Sort(jobs)
+
+	if want := []string{"", "job-1", "job-1", "job-2", "job-3"}; !slices.Equal(jobs, want) {
+		t.Fatalf("jobs of the entries = %q, want %q", jobs, want)
 	}
 }

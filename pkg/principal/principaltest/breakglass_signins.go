@@ -151,7 +151,7 @@ func mustSignIn(t *testing.T, s breakGlassSignInStore, id, principalID string, c
 
 	ss := session.Session{
 		CreatedAt: created, LastSeenAt: created, AuthTime: created.Add(-time.Minute), EndedAt: time.Time{},
-		ID: id, PrincipalID: principalID, Provider: session.LocalProviderID, EndReason: "",
+		ID: id, PrincipalID: principalID, Provider: session.LocalProviderID, EndReason: "", SignInReason: "",
 		SourceIP: "192.0.2.10", UserAgent: "principaltest", Generation: 0,
 	}
 

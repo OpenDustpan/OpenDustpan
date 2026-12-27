@@ -259,7 +259,7 @@ func New(
 func (r *Recorder) Authorize(
 	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	err := r.authz.Authorize(ctx, p, action, obj)
+	err := r.Decide(ctx, p, action, obj)
 	if err == nil {
 		return nil
 	}
@@ -278,6 +278,13 @@ func (r *Recorder) Authorize(
 func (r *Recorder) Decide(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	// Defense in depth: the rule of job tokens in the Authorizer refuses an
+	// access change of a job too, and so do the services of these changes. This
+	// check stays so that each route of each adapter refuses it alone.
+	if err := identity.RefuseJobAction(&p, action, obj); err != nil {
+		return fmt.Errorf("refuse the job token: %w", err)
+	}
+
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
@@ -308,24 +315,24 @@ func FailureReason(err error) string {
 // holder. Reason says why, in a short sentence. The limiter, the cleaning of
 // the text and the handling of a failed append are the same as for Authorize.
 // Record never returns an error: the caller returns its own refusal.
-// A denial with the reason ReasonStoreLost has its own key in the limiter, so
-// an outage never hides a refusal, and a refusal never hides an outage.
 func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Principal, d Denial) {
-	code := ""
-	if d.Reason == ReasonStoreLost {
-		code = storeLostCode
-	}
-
-	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: code, ByClient: false})
+	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: "", ByClient: false})
 }
 
 // RecordKeyed is Record with a hint for the key of the limiter. The limit is
 // per key, so a caller whose refusals have several causes, or whose subject is
 // the same for every client, gives the hint that keeps one cause or one client
 // from using up the entry of another.
+// With no code in the hint, a denial with the reason ReasonStoreLost has its own
+// key in the limiter, so an outage never hides a refusal, and a refusal never
+// hides an outage.
 func (r *Recorder) RecordKeyed(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint,
 ) {
+	if hint.Code == "" && d.Reason == ReasonStoreLost {
+		hint.Code = storeLostCode
+	}
+
 	r.RecordVersion(ctx, req, p, d, VersionKey{Hint: hint, Version: ""})
 }
 
@@ -363,7 +370,7 @@ func (r *Recorder) RecordVersion(
 
 	var decision denylimit.Decision
 	if hint.ByClient {
-		decision = r.limiter.AllowClient(key, clientNetwork(clientip.String(req)), d.Window)
+		decision = r.limiter.AllowClient(key, ClientNetwork(clientip.String(req)), d.Window)
 	} else {
 		decision = r.limiter.AllowWindow(key, d.Window)
 	}
@@ -405,10 +412,10 @@ func (r *Recorder) RecordVersion(
 // text of such an address is request text, so all of them count as one network.
 const unparsedNetwork = "@unparsed"
 
-// clientKey returns the text of the client of the key: an IPv4 address in full,
+// ClientKey returns the text of the client of the key: an IPv4 address in full,
 // an IPv6 address as its /64 prefix, and for an address that does not parse the
 // cleaned and bounded text. addr is the answer of clientip.String.
-func clientKey(addr string) string {
+func ClientKey(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return Clean(addr, maxSubjectBytes)
@@ -417,10 +424,10 @@ func clientKey(addr string) string {
 	return clientip.Client(parsed)
 }
 
-// clientNetwork returns the network of the client for the aggregate key: an IPv4
+// ClientNetwork returns the network of the client for the aggregate key: an IPv4
 // /24 or an IPv6 /48. An address that does not parse gives unparsedNetwork. addr
 // is the answer of clientip.String.
-func clientNetwork(addr string) string {
+func ClientNetwork(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return unparsedNetwork
@@ -486,13 +493,16 @@ func (r *Recorder) holdsGrant(
 	return held
 }
 
+// jobOf returns the job of a job token as an audit entry names it.
+func jobOf(p identity.Principal) string { return Clean(p.JobID, audit.MaxJobIDLen) }
+
 // limiterKey returns the key of the limiter for one refusal.
 func (r *Recorder) limiterKey(
 	req *http.Request, p identity.Principal, d Denial, hint KeyHint, t target,
 ) denylimit.Key {
 	principal := Clean(p.Subject, maxSubjectBytes)
 	if hint.ByClient {
-		principal = clientKey(clientip.String(req))
+		principal = ClientKey(clientip.String(req))
 	}
 
 	kind := r.keyKind(d.Object)
@@ -507,7 +517,14 @@ func (r *Recorder) limiterKey(
 		kind += " in " + t.about.String()
 	}
 
-	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+	key := denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+
+	// A key by client has no verified principal, so it names no job either.
+	if hint.ByClient {
+		return key
+	}
+
+	return key.ForJob(jobOf(p))
 }
 
 // flushAfter writes the entries that carry the counts of pending, with a
@@ -543,7 +560,7 @@ func (r *Recorder) writeAll(ctx context.Context, pending []denylimit.Pending) {
 // target is the scope of one refusal: the key for the limiter, and the
 // namespace when the scope is one that exists.
 type target struct {
-	key string
+	key namespace.Name
 	// ns is set when the scope is a namespace that exists.
 	ns *namespace.Namespace
 	// unknown is true when the namespace does not exist.
@@ -557,7 +574,7 @@ type target struct {
 // not exist is one fixed value, so the names that a caller makes up do not make
 // keys.
 func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
-	t := target{key: scope.String(), ns: nil, unknown: false, about: ""}
+	t := target{key: scope, ns: nil, unknown: false, about: ""}
 
 	if scope == audit.ServerScope || r.namespaces == nil {
 		return t
@@ -573,7 +590,7 @@ func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
 	default:
 		// Another error: the append reads the namespace again and reports it.
 		// The raw scope is request text, so the key holds a cleaned, bounded copy.
-		t.key = Clean(scope.String(), maxSubjectBytes)
+		t.key = namespace.Name(Clean(scope.String(), maxSubjectBytes))
 	}
 
 	return t
@@ -800,13 +817,14 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 		return overflowEntry(pending.Suppressed)
 	}
 
-	scope := namespace.Name(pending.Key.Scope)
+	scope := pending.Key.Scope
 	if pending.Key.Scope == unknownScope || pending.Key.Scope == denylimit.AggregateMark {
 		scope = audit.ServerScope
 	}
 
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
+	e.JobID = pending.Key.Job()
 	pending.Network = Clean(pending.Network, maxSubjectBytes)
 	pending.First = Clean(pending.First, maxSubjectBytes)
 	e.Reason = pending.Reason()
@@ -899,7 +917,7 @@ func deniedEntry(
 		FenceVersion:  0,
 		Reason:        "",
 		PrincipalKind: principalKind(p.Kind),
-		JobID:         Clean(p.JobID, audit.MaxJobIDLen),
+		JobID:         jobOf(p),
 		Origin:        nil,
 	}
 }

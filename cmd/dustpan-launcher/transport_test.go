@@ -124,21 +124,35 @@ func TestStreamGivesSafeErrors(t *testing.T) {
 	}
 }
 
-// TestAnUploadNamesTheLocalFault checks an upload whose file cannot be read: the
-// text does not blame the server or a proxy.
+// TestAnUploadNamesTheLocalFault checks an upload whose file cannot be read, or is
+// shorter than its size: the text does not blame the server or a proxy.
 func TestAnUploadNamesTheLocalFault(t *testing.T) {
 	t.Parallel()
 
-	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
-		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
-		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
-	})
-	if err == nil {
-		t.Fatalf("Stream = %+v, want an error", resp)
-	}
+	const want = "the client could not read the content to send"
 
-	if want := "the client could not read the content to send"; err.Error() != want || !errors.Is(err, errFile) {
-		t.Errorf("Stream = %v, want %q with its cause", err, want)
+	tr := streamTransport(t)
+
+	for name, tc := range map[string]struct {
+		content io.Reader
+		cause   error
+	}{
+		"unreadable": {iotest.ErrReader(errFile), errFile},
+		"short":      {strings.NewReader("plan"), io.ErrUnexpectedEOF},
+	} {
+		resp, err := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
+			Body:    tc.content, Size: 6, Sink: nil, SinkMax: 0,
+		})
+		if err == nil {
+			t.Errorf("%s: Stream = %+v, want an error", name, resp)
+
+			continue
+		}
+
+		if err.Error() != want || !errors.Is(err, tc.cause) {
+			t.Errorf("%s: Stream = %v, want %q with its cause", name, err, want)
+		}
 	}
 }
 
@@ -170,6 +184,50 @@ func TestStreamQuotesNoBrokenAnswer(t *testing.T) {
 
 		return err.Error()
 	})
+}
+
+// TestTheTransportQuotesNoProxyStatus checks that the transport of the launcher
+// keeps only the number of a proxy that refuses a call. The proxy sends the text of
+// a TLS version failure, which must not select the advice to allow TLS 1.2.
+//
+// Guard under test: the hook of the transport. Without it, the error has the text
+// for an unknown failure.
+func TestTheTransportQuotesNoProxyStatus(t *testing.T) {
+	t.Parallel()
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("take the connection: %v", err)
+
+			return
+		}
+
+		_, err = io.WriteString(conn, "HTTP/1.1 407 tls: protocol version not supported\r\n\r\n")
+		if err = errors.Join(err, conn.Close()); err != nil {
+			t.Errorf("answer the CONNECT: %v", err)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+
+	tr, err := newTransport("https://server.example", tlspolicy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "the proxy refused the connection with the status 407: check the user and the password of the proxy"
+
+	// The second transport sends each request on a new connection.
+	for i, transport := range []*http.Transport{tr.tr, tr.onceTr} {
+		transport.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
+
+		_, err = tr.Do(t.Context(), &session.Request{
+			Method: http.MethodGet, Path: "/", Body: nil, Header: nil, NewConn: i == 1,
+		})
+		if err == nil || err.Error() != want {
+			t.Errorf("Do with a new connection %t = %v, want %q", i == 1, err, want)
+		}
+	}
 }
 
 // TestRetryAfterCap checks the wait that the transport reads from a
@@ -590,7 +648,7 @@ func checkConnSettings(t *testing.T, name string, ht *http.Transport) {
 	}
 }
 
-// TestTransportLimits checks that each client of the transport has a time limit, pings a
+// TestTransportLimits checks that each client of the transport has its time limit, pings a
 // silent connection, and asks for the TLS version of the policy also for the connection to
 // the server after a CONNECT.
 func TestTransportLimits(t *testing.T) {
@@ -619,6 +677,11 @@ func TestTransportLimits(t *testing.T) {
 
 			return err
 		}
+		download := func() error {
+			_, err := tr.Download(t.Context(), getFrom("/x"), io.Discard, 1)
+
+			return err
+		}
 
 		for name, tc := range map[string]struct {
 			ht   *http.Transport
@@ -628,6 +691,8 @@ func TestTransportLimits(t *testing.T) {
 			"client": {tr.tr, do(false), callTimeout},
 			"once":   {tr.onceTr, do(true), callTimeout},
 			"stream": {tr.tr, stream, streamTimeout},
+			// Only the context ends a download: a large source needs more time than a call.
+			"download": {tr.tr, download, 0},
 		} {
 			if got, err := timeLimit(tc.ht, tc.call); got != tc.want || err == nil {
 				t.Errorf("%s: time limit = %s, %v, want %s and the error of the test", name, got, err, tc.want)

@@ -177,7 +177,7 @@ func (w *world) Start(_ context.Context, e audit.Entry, in session.Start) (sessi
 
 	return session.Session{
 		CreatedAt: testNow(), LastSeenAt: testNow(), AuthTime: in.AuthTime, EndedAt: time.Time{}, ID: "ses-1",
-		PrincipalID: in.PrincipalID, Provider: in.Provider, EndReason: "", SourceIP: in.SourceIP,
+		PrincipalID: in.PrincipalID, Provider: in.Provider, EndReason: "", SignInReason: "", SourceIP: in.SourceIP,
 		UserAgent: in.UserAgent, Generation: in.Generation,
 	}, secret, nil
 }
