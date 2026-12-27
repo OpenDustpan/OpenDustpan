@@ -1330,6 +1330,7 @@ CREATE TABLE unit_state (
     unit_id          TEXT    NOT NULL PRIMARY KEY,
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     version_id       TEXT    NOT NULL DEFAULT '',
+    restored_version_id TEXT NOT NULL DEFAULT '',
     final_version_id TEXT    NOT NULL DEFAULT '',
     final_commit     TEXT    NOT NULL DEFAULT '',
     final_job        TEXT    NOT NULL DEFAULT '',
