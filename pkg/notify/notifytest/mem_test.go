@@ -697,6 +697,18 @@ func (m *memStore) CountBefore(
 }
 
 func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry) error {
+	for i := range e.Changes {
+		if e.Changes[i].Key == "sink" {
+			return fmt.Errorf("redeliver %s: %w: the entry names a sink", id, notify.ErrInvalid)
+		}
+	}
+
+	m.Read(func() {
+		e.Changes = append(slices.Clone(e.Changes), audit.Change{
+			Key: "sink", Old: nil, New: m.deliveries[id].Sink, Layer: "", TakesEffect: "",
+		})
+	})
+
 	return scopedID(m.writeEntry(fence, m.deliveryScope(id), e, func() error {
 		d := m.deliveries[id]
 		if d.State == notify.DeliveryPending {

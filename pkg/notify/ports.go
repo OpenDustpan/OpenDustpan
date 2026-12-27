@@ -461,7 +461,9 @@ type Deliveries interface {
 	// another scope, as History does.
 	CountBefore(ctx context.Context, scope Scope, id string, after *DeliveryCursor, maxCount int) (int, error)
 	// Redeliver makes the delivery id pending again with no attempts and
-	// no claim, and appends e. Only a stopped delivery (delivered,
+	// no claim, and appends e. It adds the change "sink" to e, with the ID of
+	// the sink of the stored delivery, so the audit log tells where the
+	// delivery goes. It returns ErrInvalid for an e that has this change already. Only a stopped delivery (delivered,
 	// abandoned or skipped) can be sent again. now is the time of the
 	// call. A delivery of a subscription can be sent again only while the
 	// subscription exists, is active, sends to the sink of the delivery,

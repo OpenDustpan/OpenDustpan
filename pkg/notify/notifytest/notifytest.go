@@ -94,6 +94,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a claim from before a new URL reads nothing", testReadClaimAfterSinkChange},
 		{"a read of a claim during a rotation has one version", testReadClaimDuringRotation},
 		{"redeliver makes a delivery pending again", testRedeliver},
+		{"redeliver takes the sink of the audit entry from the store", testRedeliverEntry},
 		{"redeliver waits after a delivery stops", testRedeliverWait},
 		{"redeliver waits after a delivery is abandoned", testRedeliverWaitAbandoned},
 		{"record refuses a stopped delivery with no delivered time", testRecordNeedsDeliveredAt},
@@ -779,6 +780,13 @@ func testRedeliver(t *testing.T, h Harness) {
 		t.Fatalf("Redeliver: %v", err)
 	}
 
+	entries := entriesOf(t, h)
+	last := entries[len(entries)-1]
+
+	if len(last.Changes) != 1 || last.Changes[0].Key != "sink" || last.Changes[0].New != "snk-1" {
+		t.Fatalf("changes of the entry of Redeliver = %+v, want the sink snk-1", last.Changes)
+	}
+
 	got := claim(t, h, fence, now().Add(time.Minute), 10)
 	if len(got) != 1 || got[0].Attempts != 0 || got[0].State != notify.DeliveryPending {
 		t.Fatalf("Claim after Redeliver = %+v, want one pending with no attempts", got)
@@ -787,6 +795,49 @@ func testRedeliver(t *testing.T, h Harness) {
 	err = h.Deliveries.Redeliver(t.Context(), "dlv-none", now(), fence, manage())
 	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("Redeliver unknown: err = %v, want ErrNotFound", err)
+	}
+}
+
+// testRedeliverEntry checks that a caller cannot name the sink in the audit
+// entry of a redelivery, and that the other changes of the caller stay.
+func testRedeliverEntry(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
+	abandon(t, h, fence, shop)
+
+	change := func(key, value string) audit.Change {
+		return audit.Change{Key: key, Old: nil, New: value, Layer: "", TakesEffect: ""}
+	}
+
+	at, before := now().Add(notify.RetryWait(1)), len(entriesOf(t, h))
+
+	forged := manage()
+	forged.Changes = []audit.Change{change("cause", "test"), change("sink", "snk-forged")}
+
+	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, forged)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("Redeliver with a forged sink: err = %v, want ErrInvalid", err)
+	}
+
+	if got := len(entriesOf(t, h)); got != before || mustDelivery(t, h, "dlv-1").State != notify.DeliveryAbandoned {
+		t.Fatalf("a refused Redeliver changed the store: %d entries, want %d", got, before)
+	}
+
+	e := manage()
+	e.Changes = []audit.Change{change("cause", "test")}
+
+	if err = h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, e); err != nil {
+		t.Fatalf("Redeliver: %v", err)
+	}
+
+	entries := entriesOf(t, h)
+
+	got := entries[len(entries)-1].Changes
+	if len(got) != 2 || got[0] != change("cause", "test") || got[1] != change("sink", "snk-1") {
+		t.Fatalf("changes = %+v, want the cause of the caller and the sink snk-1", got)
 	}
 }
 
