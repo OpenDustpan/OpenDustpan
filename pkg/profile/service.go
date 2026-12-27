@@ -695,7 +695,9 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 
 	if _, err = s.sealer.Decrypt(ctx, sc, sealed); err != nil {
 		// A server with no key, or with another key, cannot open a good value either. That
-		// is a fault of the server, and not of the document.
+		// is a fault of the server, and not of the document. A caller cannot cause it with
+		// a hostile text: the ID of the key comes only from the key row that the server
+		// stored for the profile, and a $sealed value holds no ID.
 		fault := errors.Is(err, secret.ErrKeyNotConfigured) || errors.Is(err, secret.ErrWrapperMismatch)
 		if errors.Is(err, secret.ErrDecrypt) && !fault {
 			return fmt.Errorf("%w: a $sealed value does not belong to this profile: send $secret to set a value",

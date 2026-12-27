@@ -135,7 +135,13 @@ type refusalFixture struct {
 func newRefusalFixture(t *testing.T) refusalFixture {
 	t.Helper()
 
-	parts := newFixtureParts(t)
+	return newRefusalFixtureOn(t, newFixtureParts(t))
+}
+
+// newRefusalFixtureOn is newRefusalFixture over the store and the secrets of parts.
+func newRefusalFixtureOn(t *testing.T, parts fixtureParts) refusalFixture {
+	t.Helper()
+
 	parts.authz = holderAuth{}
 
 	edited := &editedStore{Store: parts.store.Profiles(), edit: nil, race: nil, noReferrers: false}
