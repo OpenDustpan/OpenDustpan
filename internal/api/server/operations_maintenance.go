@@ -27,7 +27,7 @@ func maintenanceStateBody() apidesc.Body {
 	return apidesc.Typed[maintenanceStateResponse](
 		"MaintenanceState",
 		apidesc.DescribeField[uncheckedRestoreJSON]("id", uncheckedIDDescription),
-		apidesc.DescribeField[uncheckedRestoreJSON]("code", uncheckedCodeDescription),
+		apidesc.DescribeField[uncheckedRestoreJSON]("failureCode", uncheckedCodeDescription),
 		apidesc.DescribeField[uncheckedRestoreJSON]("message", uncheckedMessageDescription),
 	)
 }

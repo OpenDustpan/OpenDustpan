@@ -69,12 +69,12 @@ type maintenanceStateResponse struct {
 }
 
 // uncheckedRestoreJSON names a restore whose live data did not pass its
-// checks. Code is an error code of the catalog, and Message a fixed text of the
+// checks. FailureCode is an error code of the catalog, and Message a fixed text of the
 // server. The error text of the restore is only in the restore answer.
 type uncheckedRestoreJSON struct {
-	ID      string `json:"id"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	ID          string `json:"id"`
+	FailureCode string `json:"failureCode"`
+	Message     string `json:"message"`
 }
 
 // enterMaintenanceRequest asks to enter maintenance mode. Force cancels the
@@ -126,7 +126,9 @@ func (h *Handler) getMaintenance(
 
 		if found {
 			doc.UncheckedRestore = &uncheckedRestoreJSON{
-				ID: restore.String(), Code: errcode.RestoreDataUnchecked, Message: backup.UncheckedRestoreMessage,
+				ID:          restore.String(),
+				FailureCode: errcode.RestoreDataUnchecked,
+				Message:     backup.UncheckedRestoreMessage,
 			}
 		}
 	}

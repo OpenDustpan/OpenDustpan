@@ -115,8 +115,6 @@ func notBodies() map[string]map[string]string {
 				"stored when it ended, and a test checks that each such code is in the catalog",
 			"restoreSummaryJSON": "a 200 row of the list of restores; errorCode repeats the stored catalog code " +
 				"of the restore, as getRestoreResponse does",
-			"uncheckedRestoreJSON": "a part of the 200 maintenance state; code is the catalog code of the restore that keeps " +
-				"the mode, as in getRestoreResponse",
 		},
 		"tfe": {
 			"jsonAPIDocument": "the JSON:API document around jsonAPIError, which is gated",

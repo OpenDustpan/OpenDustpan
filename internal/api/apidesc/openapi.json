@@ -12913,7 +12913,7 @@
       },
       "UncheckedRestoreJSON": {
         "properties": {
-          "code": {
+          "failureCode": {
             "description": "The error code of the restore. It starts with a lowercase letter, has at most 64 characters, and holds lowercase letters, digits, . and - only.",
             "type": "string"
           },
@@ -12927,7 +12927,7 @@
           }
         },
         "required": [
-          "code",
+          "failureCode",
           "id",
           "message"
         ],

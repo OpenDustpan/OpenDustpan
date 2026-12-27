@@ -67,7 +67,7 @@ func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 // uncheckedAnswer is the unchecked restore of the maintenance answer.
 type uncheckedAnswer struct {
 	ID      string `json:"id"`
-	Code    string `json:"code"`
+	Code    string `json:"failureCode"`
 	Message string `json:"message"`
 }
 

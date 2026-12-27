@@ -166,7 +166,7 @@ func TestMaintenanceNamesTheUncheckedRestore(t *testing.T) {
 	}
 
 	got := doc.UncheckedRestore
-	if len(got) != 3 || got["id"] != id || got["code"] != errcode.RestoreDataUnchecked ||
+	if len(got) != 3 || got["id"] != id || got["failureCode"] != errcode.RestoreDataUnchecked ||
 		got["message"] != backup.UncheckedRestoreMessage {
 		t.Fatalf("uncheckedRestore = %v, want the ID %s, the code and the fixed text", got, id)
 	}
@@ -496,9 +496,9 @@ func TestUncheckedRestoreIsInsideTheLimits(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct{ value, limit string }{
-		"id":      {value: backup.MintRestoreID().String(), limit: `^[A-Za-z0-9_.:-]{1,128}$`},
-		"code":    {value: errcode.RestoreDataUnchecked, limit: `^[a-z][a-z0-9.-]{0,63}$`},
-		"message": {value: backup.UncheckedRestoreMessage, limit: `^.{1,1000}$`},
+		"id":          {value: backup.MintRestoreID().String(), limit: `^[A-Za-z0-9_.:-]{1,128}$`},
+		"failureCode": {value: errcode.RestoreDataUnchecked, limit: `^[a-z][a-z0-9.-]{0,63}$`},
+		"message":     {value: backup.UncheckedRestoreMessage, limit: `^.{1,1000}$`},
 	} {
 		if !regexp.MustCompile(tc.limit).MatchString(tc.value) {
 			t.Errorf("%s %q is outside the limit %s", name, tc.value, tc.limit)
