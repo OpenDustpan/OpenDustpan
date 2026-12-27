@@ -81,21 +81,22 @@ func TestAccessLimitHoldsForATrustDecisionInAGrant(t *testing.T) {
 				t.Errorf("a failed read of the limits = %v, want no refused decision", err)
 			}
 
-			trusted, granted := tc.trusted, false
+			want := trustAndGrant{trusted: tc.trusted, granted: false}
 			if tc.want == nil {
-				trusted, granted = tc.decide, true
+				want = trustAndGrant{trusted: tc.decide, granted: true}
 			}
 
-			if got := isTrusted(t, f, g.ID); got != trusted {
-				t.Errorf("trusted = %t, want %t", got, trusted)
-			}
-
-			if got := f.holds(t, g, access.RoleInstallationOperator); got != granted {
-				t.Errorf("granted = %t, want %t", got, granted)
+			got := trustAndGrant{trusted: isTrusted(t, f, g.ID), granted: f.holds(t, g, in.Role)}
+			if got != want {
+				t.Errorf("group = %+v, want %+v", got, want)
 			}
 		})
 	}
 }
+
+// trustAndGrant is the trust of a group, and whether the grant of the test is
+// stored.
+type trustAndGrant struct{ trusted, granted bool }
 
 // TestAccessLimitHoldsForTheOpenOfAProtectedGroup proves that a caller whom an
 // access limit refuses server:manage-sign-in cannot open a protected group to the

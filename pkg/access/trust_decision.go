@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -136,11 +137,7 @@ func (s *Service) trustDecisionCheck(
 
 	// The route asks for server:manage-access only, so no other layer asks the
 	// limits for the action of the decision.
-	var limit error
-
-	if decision != nil {
-		limit = s.installationLimit(ctx, granter, identity.ActionServerManageSignIn)
-	}
+	limit := s.decisionLimit(ctx, granter, decision)
 
 	return func(ctx context.Context, r GrantReads) error {
 		reads, ok := r.(ReachReads)
@@ -165,12 +162,22 @@ func (s *Service) trustDecisionCheck(
 			return nil
 		}
 
-		if limit != nil {
-			return trustDecisionRefusal(g.Subject.ID, limit)
-		}
+		after := grantedReads{ReachReads: reads, grant: g}
 
-		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g}, decisionTarget(decision))
+		return cmp.Or(
+			trustDecisionRefusal(g.Subject.ID, limit), s.mayDecide(ctx, granter, after, decisionTarget(decision)),
+		)
 	}
+}
+
+// decisionLimit returns the refusal of the access limits for a decision on the
+// trust of a group, or nil. No decision asks for nothing.
+func (s *Service) decisionLimit(ctx context.Context, granter identity.Principal, decision *bool) error {
+	if decision == nil {
+		return nil
+	}
+
+	return s.installationLimit(ctx, granter, identity.ActionServerManageSignIn)
 }
 
 // decisionTarget returns how the check of decision reads the reach of the group.
