@@ -272,18 +272,18 @@ const refusalEntryTime = 10 * time.Second
 
 // writeRefusal writes the entry e of a refused request, and answers the fault of
 // the write. The end of the request does not stop the write, so a caller cannot
-// hide a refusal with a closed connection.
+// hide a refusal with a closed connection. The caller logs the fault.
 func (s *Service) writeRefusal(ctx context.Context, e audit.Entry) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
 	defer cancel()
 
 	fence, err := s.fence(ctx, e.Namespace)
-	if err != nil {
-		return err
+	if err == nil {
+		_, err = s.audit.Append(ctx, fence, e)
 	}
 
-	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("append the entry of a refusal: %w", err)
+	if err != nil {
+		return fmt.Errorf("write the entry of a refusal: %w", err)
 	}
 
 	return nil

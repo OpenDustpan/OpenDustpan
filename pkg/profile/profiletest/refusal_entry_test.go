@@ -193,6 +193,43 @@ func TestRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	}
 }
 
+// TestRefusedReadLogsItsMissingEntry saves an import cycle while the audit store
+// or the namespace store is down. The caller gets the fault, and the log holds the
+// warning of the missing entry, because the answer does not name the refusal.
+func TestRefusedReadLogsItsMissingEntry(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]error{"entry": errAppend, "namespace": errNamespaceDown} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newGuardFixture(t)
+			chain(t, fx, "a", "b")
+
+			logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+			down := &atomic.Bool{}
+			fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
+				c.Namespaces = downNamespaces{m: fx.m, down: down}
+				c.Logger = slog.New(slog.NewTextHandler(logs, nil))
+			})
+
+			fx.m.failAppend = name == "entry"
+			down.Store(name == "namespace")
+
+			_, err := saveAs(t, fx, "admin", "b", importDoc("a"))
+			if !errors.Is(err, want) || errors.Is(err, profile.ErrImportCycle) {
+				t.Errorf("save = %v, want only the fault %v", err, want)
+			}
+
+			checkWarning(t, logs.String())
+
+			if !strings.Contains(logs.String(), "action="+string(write)+" outcome="+string(audit.OutcomeFailure)) {
+				t.Errorf("log = %q, want the action and the outcome of the refusal", logs.String())
+			}
+		})
+	}
+}
+
 // openRootDenied opens root as a caller with no profile:open.
 func openRootDenied(t *testing.T, fx openFixture) error {
 	t.Helper()

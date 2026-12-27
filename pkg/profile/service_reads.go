@@ -426,6 +426,10 @@ func (s *Service) refuseReads(
 	e.Outcome = outcome
 
 	if fault := s.writeRefusal(ctx, e); fault != nil {
+		// The API answers a fault with a text that does not name the refusal, so
+		// the log names it.
+		s.warnNoRefusalEntry(ctx, action, outcome)
+
 		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fault)
 	}
 
