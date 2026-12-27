@@ -387,7 +387,16 @@ Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatib
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
 
-A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log. A download with a signed file URL names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log.
+
+There are two kinds of signed download URL:
+
+- The file URL of a provider or a module (OpenTofu) names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+- The download URL of a plugin (Pulumi) names the principal that asked for it. A bad signature, an expired URL or a wrong file name writes its entry in the installation log and names no principal. A refusal after these checks names the principal:
+  - When the principal has no read access, the rule above applies. The entry is in the log of the namespace only when the principal holds a grant that applies there. Else it is in the installation log.
+  - When the version is not available, for example a revoked version, the entry is in the log of the namespace.
+  - When an administrator deleted or disabled the principal, the entry is in the installation log. The same applies when the namespace of the URL is gone, also when a new one has its name.
+
 A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
@@ -997,11 +1006,32 @@ No sweep of the server deletes a key under `audit-checkpoints/`: each copy is ev
 ### Change the signing key
 
 A checkpoint or an epoch object that a key signed passes the check only while the server knows that key.
-Before you change the signing key, put the old public key in a file and name the file with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
+The database holds a record of each public key that signed.
+A start that does not know a recorded key stops, and the error ends with the public key to add.
+A single server refuses in the same way.
+
+With one server, do these steps:
+
+1. Make a new key file with the command above.
+2. Put the public key of the old key in the file that `--audit-verify-keys-file` names.
+   The start log line `audit checkpoints are on` holds it, and so does `GET /api/dustpan/v1/audit-signing-keys`.
+3. Name the new key file in `--audit-signing-key-file`, and restart the server.
+
+With several server processes, each process must know the new public key before the first process signs with it.
+[Run several instances](several-instances.md#the-audit-signing-key) gives the order.
+This command writes the public key of a new key file, with OpenSSL 3:
+
+```sh
+{ printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040'; base64 -d < audit-signing.key; } |
+  openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+```
+
+Name the file of the old public keys with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
 The file holds one public key in base64 on each line.
 The server ignores empty lines and lines that start with `#`.
 The server uses these keys only to check checkpoints and never signs with them.
 The server does not start when the file holds a line that is not a 32-byte Ed25519 public key in base64.
+Keep each old public key in the file, because the old checkpoints need it.
 
 ### Clear the alarm
 
