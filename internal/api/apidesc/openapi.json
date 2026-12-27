@@ -1167,6 +1167,13 @@
           "message": {
             "type": "string"
           },
+          "positions": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "reauthenticate": {
             "type": "string"
           },
@@ -3345,6 +3352,7 @@
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
             "context.field-from-code": "#/components/schemas/ContextFieldFromCodeError",
             "gate.approvers-count-above": "#/components/schemas/GateApproversCountAboveError",
+            "job.log-match-not-found": "#/components/schemas/JobLogMatchNotFoundError",
             "lock.locked": "#/components/schemas/LockLockedError",
             "maintenance.active-work": "#/components/schemas/MaintenanceActiveWorkError",
             "mfa.passkey-limit": "#/components/schemas/MfaPasskeyLimitError",
@@ -3399,6 +3407,9 @@
           },
           {
             "$ref": "#/components/schemas/GateApproversCountAboveError"
+          },
+          {
+            "$ref": "#/components/schemas/JobLogMatchNotFoundError"
           },
           {
             "$ref": "#/components/schemas/LockLockedError"
@@ -3612,7 +3623,9 @@
           "job.invalid",
           "job.limit",
           "job.log-gone",
+          "job.log-match-not-found",
           "job.log-not-available",
+          "job.log-other-redaction",
           "job.no-requirement",
           "job.not-awaiting-approval",
           "job.not-found",
@@ -3761,6 +3774,7 @@
           "profile.limit",
           "profile.never-store",
           "profile.not-found",
+          "profile.object-not-found",
           "profile.provider",
           "profile.reference",
           "profile.routing-change-needs-open",
@@ -5400,6 +5414,51 @@
         ],
         "type": "object"
       },
+      "JobLogMatchNotFoundError": {
+        "description": "The error answer with the code job.log-match-not-found.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/JobLogMatchNotFoundErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "job.log-match-not-found"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "JobLogMatchNotFoundErrorArgs": {
+        "description": "The arguments of the text of the error with the code job.log-match-not-found.",
+        "properties": {
+          "sentCount": {
+            "type": "integer"
+          },
+          "unmatchedCount": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sentCount",
+          "unmatchedCount"
+        ],
+        "type": "object"
+      },
       "JobLogSubstitution": {
         "properties": {
           "match": {
@@ -5446,6 +5505,12 @@
           "proxyRecords": {
             "$ref": "#/components/schemas/RecordsCompleteness"
           },
+          "refusals": {
+            "items": {
+              "$ref": "#/components/schemas/JobRefusal"
+            },
+            "type": "array"
+          },
           "startedAt": {
             "format": "date-time",
             "type": "string"
@@ -5465,6 +5530,7 @@
           "claims",
           "gates",
           "kind",
+          "refusals",
           "steps"
         ],
         "type": "object"
@@ -5892,6 +5958,30 @@
           "records",
           "refused",
           "rulesDigest"
+        ],
+        "type": "object"
+      },
+      "JobRefusal": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "othersFirstUntil": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "runner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason",
+          "runner"
         ],
         "type": "object"
       },
@@ -12435,6 +12525,76 @@
       },
       "Trigger": {
         "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/TriggerFrequencyAnswer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerKind"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "lastSaver": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "needsNewSave": {
+            "type": "boolean"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "runAsPrincipal": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/TriggerUnit"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/TriggerUnit"
+          }
+        },
+        "required": [
+          "enabled",
+          "id",
+          "kind",
+          "lastSaver",
+          "namespace",
+          "needsNewSave",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "TriggerDetail": {
+        "properties": {
+          "deliveryHidden": {
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -30257,6 +30417,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -30313,6 +30476,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -33566,7 +33732,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerDetail"
                 }
               }
             },
