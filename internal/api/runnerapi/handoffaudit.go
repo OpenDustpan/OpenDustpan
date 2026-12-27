@@ -333,12 +333,12 @@ func (h *Handler) appendHandoffRefusal(
 var errNoServerAudit = errors.New("audit store has no installation scope")
 
 // handoffScope returns the scope part of the limiter key of ns.
-func handoffScope(ns namespace.Name) string {
+func handoffScope(ns namespace.Name) namespace.Name {
 	if ns == "" {
-		return audit.ServerScope.String()
+		return audit.ServerScope
 	}
 
-	return ns.String()
+	return ns
 }
 
 // handoffRefusalEntry returns the entry of ref in the scope. Its outcome is

@@ -212,7 +212,7 @@ func TestCanceledJobEndsItsStep(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				}), http.StatusNoContent, "")
 		})
 	}

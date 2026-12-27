@@ -517,7 +517,7 @@ func TestHeldCountsNameTheInstallationScope(t *testing.T) {
 	// Another adapter that shares the limiter writes these counts. It takes the
 	// scope of the key as the name of a namespace.
 	held := e.limiter.Drain()
-	if len(held) != 1 || held[0].Suppressed != 2 || held[0].Key.Scope != audit.ServerScope.String() {
+	if len(held) != 1 || held[0].Suppressed != 2 || held[0].Key.Scope != audit.ServerScope {
 		t.Fatalf("held counts = %+v, want 2 refusals in the scope %s", held, audit.ServerScope)
 	}
 }
