@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -204,7 +204,7 @@ func TestLimiterEntriesPassTheStores(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
 
-		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}

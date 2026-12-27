@@ -29,6 +29,10 @@ type listTarget struct {
 func (s *Service) SetOwnIPAllowlist(
 	ctx context.Context, caller identity.Principal, e audit.Entry, id string, items []string,
 ) (Token, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Token{}, err
+	}
+
 	return s.setIPAllowlist(ctx, caller, e, listTarget{scope: ScopeOwn, id: id}, items)
 }
 
@@ -38,6 +42,10 @@ func (s *Service) SetOwnIPAllowlist(
 func (s *Service) SetServiceIPAllowlist(
 	ctx context.Context, caller identity.Principal, e audit.Entry, id string, items []string,
 ) (Token, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Token{}, err
+	}
+
 	return s.setIPAllowlist(ctx, caller, e, listTarget{scope: ScopeService, id: id}, items)
 }
 
@@ -48,6 +56,10 @@ func (s *Service) SetServiceIPAllowlist(
 func (s *Service) ClearOwnIPAllowlist(
 	ctx context.Context, caller identity.Principal, e audit.Entry, id string,
 ) (Token, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Token{}, err
+	}
+
 	return s.clearIPAllowlist(ctx, caller, e, listTarget{scope: ScopeOwn, id: id})
 }
 
@@ -56,6 +68,10 @@ func (s *Service) ClearOwnIPAllowlist(
 func (s *Service) ClearServiceIPAllowlist(
 	ctx context.Context, caller identity.Principal, e audit.Entry, id string,
 ) (Token, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Token{}, err
+	}
+
 	return s.clearIPAllowlist(ctx, caller, e, listTarget{scope: ScopeService, id: id})
 }
 

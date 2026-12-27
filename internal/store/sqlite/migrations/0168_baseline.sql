@@ -1958,6 +1958,15 @@ CREATE TABLE plan_upload_attempts (
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0)
 ) STRICT;
 
+CREATE TABLE plan_upload_attempts (
+    attempt_id   TEXT NOT NULL PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    display_key  TEXT NOT NULL UNIQUE,
+    apply_key    TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0)
+) STRICT;
+
 CREATE TABLE local_users (
     id                 TEXT    NOT NULL PRIMARY KEY,
     principal_id       TEXT    NOT NULL UNIQUE REFERENCES principals (id),
