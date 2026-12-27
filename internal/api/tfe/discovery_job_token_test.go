@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
@@ -17,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var errStartupRead = errors.New("startup read failed")
@@ -175,5 +178,83 @@ func TestOneJobMarkIsNoPerson(t *testing.T) {
 				t.Errorf("%s reads %s: %d with %d denied entries, want 404 and 1", caller, route, rec.Code, got)
 			}
 		}
+	}
+}
+
+// TestJobTokenListsNoFenceWriter lists state versions with one that a person wrote
+// from an old fence. The list for a job token does not name the person.
+func TestJobTokenListsNoFenceWriter(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	newListStateHandlerFor(t, jobAuthenticator{}).ServeHTTP(rec, stateRequest(t, listTarget("")))
+
+	doc := decodeStateList(t, rec)
+
+	for _, item := range doc.Data {
+		if item.ID == "sv-2" && item.Attributes.FenceBy == "another-principal" {
+			return
+		}
+	}
+
+	t.Errorf("list = %+v, want sv-2 with fence-by another-principal", doc.Data)
+}
+
+// TestJobTokenRestoreNamesNoHolder restores a version while a person takes and
+// releases the lock, as if the route and the service allowed a restore by a job. The
+// refusal has no login, also when only the text of the error names the holder.
+func TestJobTokenRestoreNamesNoHolder(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			"the lock of the refusal", &workspace.LockRefusedError{
+				Lock: workspace.Lock{
+					LockedAt: time.Unix(1, 0), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: "",
+				},
+				Err: fmt.Errorf("%w by bob", workspace.ErrLocked),
+			}, "held by another-principal",
+		},
+		{
+			"the text only", fmt.Errorf("%w: held by bob", workspace.ErrLockedByOther),
+			workspace.ErrLockedByOther.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			authz := allowAll()
+
+			handler, err := tfe.NewHandler(tfe.Config{
+				Registry: nil, Authenticator: jobAuthenticator{}, Authorizer: authz, AddressGate: nil,
+				Logger: slog.New(slog.DiscardHandler), Namespaces: newTestNamespaces(t),
+				Workspaces:    stubWorkspaces{},
+				OutputChecker: newTestOutputChecker(t, authz, stubWorkspaces{}), BaseURL: baseurl.Resolver{},
+				Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
+				Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"),
+				Placer: testPlacer(), Pools: nil,
+			})
+			if err != nil {
+				t.Fatalf("handler: %v", err)
+			}
+
+			rec := httptest.NewRecorder()
+
+			p, err := jobAuthenticator{}.AuthenticateToken(t.Context(), "token")
+			if err != nil {
+				t.Fatalf("job principal: %v", err)
+			}
+
+			tfe.WriteRestoreError(holdername.WithCaller(t.Context(), p), handler, rec, "ws-test123", tc.err)
+
+			body := rec.Body.String()
+			if rec.Code != http.StatusConflict || !strings.Contains(body, tc.want) || strings.Contains(body, "bob") {
+				t.Errorf("restore = %d %s, want 409 with %q and no login", rec.Code, body, tc.want)
+			}
+		})
 	}
 }
