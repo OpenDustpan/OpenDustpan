@@ -1372,7 +1372,17 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.RequiredLabels,
 	)
 	return i, err
-<<<<<<< LEFT
+}
+
+const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
+UPDATE audit_chain_state SET entered_maintenance = false WHERE id = 1 AND entered_maintenance
+`
+
+// Clears the note that the chain entered maintenance mode, at the start and at
+// the end of a stay in maintenance mode.
+func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearAuditChainMaintenanceNote)
+	return err
 }
 
 const clearExternalClassification = `-- name: ClearExternalClassification :execrows
@@ -1388,20 +1398,6 @@ func (q *Queries) ClearExternalClassification(ctx context.Context, id string) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-||||||| BASE
-=======
-}
-
-const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
-UPDATE audit_chain_state SET entered_maintenance = false WHERE id = 1 AND entered_maintenance
-`
-
-// Clears the note that the chain entered maintenance mode, at the start and at
-// the end of a stay in maintenance mode.
-func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, clearAuditChainMaintenanceNote)
-	return err
->>>>>>> RIGHT
 }
 
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows
@@ -15046,32 +15042,6 @@ func (q *Queries) GetUploadAttempt(ctx context.Context, arg GetUploadAttemptPara
 	return i, err
 }
 
-const getUploadAttempt = `-- name: GetUploadAttempt :one
-SELECT attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms FROM plan_upload_attempts
-WHERE attempt_id = $1 AND namespace_id = $2
-  AND workspace_id = $3
-`
-
-type GetUploadAttemptParams struct {
-	AttemptID   string
-	NamespaceID string
-	WorkspaceID string
-}
-
-func (q *Queries) GetUploadAttempt(ctx context.Context, arg GetUploadAttemptParams) (PlanUploadAttempt, error) {
-	row := q.db.QueryRow(ctx, getUploadAttempt, arg.AttemptID, arg.NamespaceID, arg.WorkspaceID)
-	var i PlanUploadAttempt
-	err := row.Scan(
-		&i.AttemptID,
-		&i.NamespaceID,
-		&i.WorkspaceID,
-		&i.DisplayKey,
-		&i.ApplyKey,
-		&i.CreatedAtMs,
-	)
-	return i, err
-}
-
 const getUploadVersion = `-- name: GetUploadVersion :one
 SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
 FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
@@ -25253,64 +25223,6 @@ func (q *Queries) ListProfileRetractions(ctx context.Context, arg ListProfileRet
 			&i.Reason,
 			&i.RetractedBy,
 			&i.RetractedAtMs,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listProfileRevisionUnits = `-- name: ListProfileRevisionUnits :many
-SELECT number, block, unit_key, tool, unit_id, unit_name
-FROM profile_revision_units
-WHERE namespace_id = $1 AND profile_id = $2
-  AND number >= $3 AND number <= $4
-ORDER BY number, block COLLATE "C", unit_key COLLATE "C"
-`
-
-type ListProfileRevisionUnitsParams struct {
-	NamespaceID string
-	ProfileID   string
-	First       int64
-	Last        int64
-}
-
-type ListProfileRevisionUnitsRow struct {
-	Number   int64
-	Block    string
-	UnitKey  string
-	Tool     string
-	UnitID   string
-	UnitName string
-}
-
-// The sources of the revisions from first to last, in the order of the
-// revision, then in the byte order of the block and the key.
-func (q *Queries) ListProfileRevisionUnits(ctx context.Context, arg ListProfileRevisionUnitsParams) ([]ListProfileRevisionUnitsRow, error) {
-	rows, err := q.db.Query(ctx, listProfileRevisionUnits,
-		arg.NamespaceID,
-		arg.ProfileID,
-		arg.First,
-		arg.Last,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListProfileRevisionUnitsRow
-	for rows.Next() {
-		var i ListProfileRevisionUnitsRow
-		if err := rows.Scan(
-			&i.Number,
-			&i.Block,
-			&i.UnitKey,
-			&i.Tool,
-			&i.UnitID,
-			&i.UnitName,
 		); err != nil {
 			return nil, err
 		}
