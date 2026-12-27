@@ -343,7 +343,13 @@ func TestOutputStates(t *testing.T) {
 			reader, rig, source := newReaderRig(t)
 			rig.states.state, rig.states.err = tt.state, tt.stateErr
 			source.outputs = []outputshare.Output{
-				{Name: "a", Secret: false, Value: json.RawMessage(`1`)}, {Name: "b", Secret: true, Value: nil},
+				{
+					Name:        "a",
+					Secret:      false,
+					Value:       json.RawMessage(`1`),
+					HoldsSecret: false,
+				},
+				{Name: "b", Secret: true, Value: nil, HoldsSecret: false},
 			}
 
 			states, err := ruleService(
