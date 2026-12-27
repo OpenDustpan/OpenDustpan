@@ -71,21 +71,6 @@ func (s *Service) ForBackup(owners StateOwners) (*BackupStates, error) {
 	return &BackupStates{svc: s, owners: owners}, nil
 }
 
-// owner returns the owner id, or ErrNotFound when no workspace, live or
-// deleted, has the ID.
-func (b *BackupStates) owner(ctx context.Context, id ID) (StateOwner, error) {
-	owners, err := b.owners.ListStateOwners(ctx, []ID{id})
-	if err != nil {
-		return StateOwner{}, fmt.Errorf("read the workspace %s of the state: %w", id, err)
-	}
-
-	if len(owners) == 0 {
-		return StateOwner{}, fmt.Errorf("read the workspace %s of the state: %w", id, ErrNotFound)
-	}
-
-	return owners[0], nil
-}
-
 // OpenStateBlob returns the plain content of the sealed blob under key, for
 // the backup copy check. The key names one state version attempt as
 // "namespaces/<namespace id>/tofu/<workspace id>/<state version id>/<attempt>".
@@ -194,6 +179,21 @@ func (b *BackupStates) PrepareStateBlobs(ctx context.Context, keys []blob.Key) (
 	}
 
 	return page, nil
+}
+
+// owner returns the owner id, or ErrNotFound when no workspace, live or
+// deleted, has the ID.
+func (b *BackupStates) owner(ctx context.Context, id ID) (StateOwner, error) {
+	owners, err := b.owners.ListStateOwners(ctx, []ID{id})
+	if err != nil {
+		return StateOwner{}, fmt.Errorf("read the workspace %s of the state: %w", id, err)
+	}
+
+	if len(owners) == 0 {
+		return StateOwner{}, fmt.Errorf("read the workspace %s of the state: %w", id, ErrNotFound)
+	}
+
+	return owners[0], nil
 }
 
 // OpenStateBlob returns the plain content of the sealed blob under key, as

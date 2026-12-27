@@ -422,18 +422,6 @@ func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspa
 	return w, nil
 }
 
-// states returns the opener that the backup uses over the fixture.
-func (f fixture) states(t *testing.T) *workspace.BackupStates {
-	t.Helper()
-
-	states, err := f.svc.ForBackup(f.store)
-	if err != nil {
-		t.Fatalf("backup states: %v", err)
-	}
-
-	return states
-}
-
 // ListStateOwners implements workspace.StateOwners: it also returns the deleted
 // workspaces.
 func (m *memStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
@@ -1391,6 +1379,18 @@ type fixture struct {
 	ws         workspace.Workspace
 	sealKEK    []byte
 	sealKeyID  string
+}
+
+// states returns the opener that the backup uses over the fixture.
+func (f fixture) states(t *testing.T) *workspace.BackupStates {
+	t.Helper()
+
+	states, err := f.svc.ForBackup(f.store)
+	if err != nil {
+		t.Fatalf("backup states: %v", err)
+	}
+
+	return states
 }
 
 // setNamespaceOverrides sets the override switches of the namespace of the

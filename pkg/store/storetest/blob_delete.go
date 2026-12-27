@@ -776,27 +776,29 @@ func testBackupDeletedWorkspace(t *testing.T, r *blobDeleteRig) {
 	r.softDeleteWorkspace(t, w)
 	r.finish(t, r.startHeldBackup(t), keys)
 
-	if _, err := r.workspaces.RestoreDeleted(
+	_, err := r.workspaces.RestoreDeleted(
 		ctx, r.ns.Name, w.ID, "", r.blobDeleteEntry("unit:restore", "opentofu:acme/network"),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("bring the workspace back: %v", err)
 	}
 
-	r.fullBackupHolds(t, keys, true)
+	r.requireInFullBackup(t, keys, len(keys))
 	r.softDeleteWorkspace(t, w)
 
-	if _, err := r.workspaces.PurgeDeleted(
+	_, err = r.workspaces.PurgeDeleted(
 		ctx, r.ns.Name, w.ID, r.blobDeleteEntry("unit:purge", "opentofu:acme/network"),
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("purge the workspace: %v", err)
 	}
 
-	r.fullBackupHolds(t, keys, false)
+	r.requireInFullBackup(t, keys, 0)
 }
 
-// fullBackupHolds takes a backup, requires that it succeeds, and checks that its
-// manifest names each of keys, or none of them when held is false.
-func (r *blobDeleteRig) fullBackupHolds(t *testing.T, keys []blob.Key, held bool) {
+// requireInFullBackup takes a backup, requires that it succeeds, and checks that
+// its manifest names want of keys.
+func (r *blobDeleteRig) requireInFullBackup(t *testing.T, keys []blob.Key, want int) {
 	t.Helper()
 
 	id := backup.ID(ident.NewID("bkp-"))
@@ -813,11 +815,16 @@ func (r *blobDeleteRig) fullBackupHolds(t *testing.T, keys []blob.Key, held bool
 		t.Fatalf("read manifest of backup %s: %v", id, err)
 	}
 
-	for _, key := range keys {
-		named := slices.ContainsFunc(manifest.Blobs, func(m backup.ManifestBlob) bool { return m.Key == key.String() })
-		if named != held {
-			t.Errorf("manifest of backup %s names blob %q = %t, want %t", id, key, named, held)
+	named := 0
+
+	for i := range manifest.Blobs {
+		if slices.Contains(keys, blob.Key(manifest.Blobs[i].Key)) {
+			named++
 		}
+	}
+
+	if named != want {
+		t.Errorf("manifest of backup %s names %d of the %d blobs %q, want %d", id, named, len(keys), keys, want)
 	}
 }
 

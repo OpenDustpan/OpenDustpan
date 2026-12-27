@@ -1,8 +1,8 @@
 package storetest
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5" //nolint:gosec // The TFE protocol names state by MD5 for integrity, not security.
 	"encoding/hex"
@@ -4410,11 +4410,11 @@ func testListStateOwners(t *testing.T, s WorkspaceStore) {
 	purged := createTestWorkspace(t, s, ns, "purged")
 	_ = createTestWorkspace(t, s, ns, "unnamed")
 
-	for _, w := range []workspace.Workspace{gone, purged} {
-		err := workspacetest.ForceDelete(ctx, s, w.Ref, ns.Fence(),
+	for _, ref := range []workspace.Ref{gone.Ref, purged.Ref} {
+		err := workspacetest.ForceDelete(ctx, s, ref, ns.Fence(),
 			inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()})
 		if err != nil {
-			t.Fatalf("delete workspace %s: %v", w.Ref, err)
+			t.Fatalf("delete workspace %s: %v", ref, err)
 		}
 	}
 
