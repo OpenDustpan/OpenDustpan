@@ -826,8 +826,8 @@ func (s *Service) Lock(ctx context.Context, id ID, holder, reason string) (Works
 }
 
 // LockForJob is Lock for a request that carries the job token of the job
-// jobID, or no job token when jobID is empty. A job whose phase started before
-// a manual lock passes that lock.
+// jobID, or no job token when jobID is empty. The lock stores the job.
+// A job whose phase started before a manual lock passes that lock.
 func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID string) (Workspace, error) {
 	if holder == "" {
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
@@ -846,7 +846,7 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		return w.lock(now, holder, reason)
+		return w.lockBound(now, holder, reason, "", jobID)
 	})
 }
 

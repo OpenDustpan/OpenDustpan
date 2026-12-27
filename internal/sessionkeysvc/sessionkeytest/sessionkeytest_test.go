@@ -5,6 +5,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // TestKeySuites runs the suites of the session key ring. The sealers, the
@@ -35,6 +36,17 @@ func TestKeySuites(t *testing.T) {
 				Store:            s,
 				Entries:          func(*testing.T) []audit.Entry { return s.Entries() },
 				EnterMaintenance: func(*testing.T) { s.SetMaintenance(true) },
+			}
+		})
+	})
+	t.Run("FirstKey", func(t *testing.T) {
+		t.Parallel()
+		sessionkeytest.RunFirstKey(t, func(*testing.T) sessionkeytest.FirstKeyHarness {
+			s := sessionkeytest.NewMemKeyStore()
+
+			return sessionkeytest.FirstKeyHarness{
+				Stores:  [2]session.KeyStore{s, s},
+				Entries: func(*testing.T) []audit.Entry { return s.Entries() },
 			}
 		})
 	})

@@ -41,18 +41,51 @@ func NewMemKeyStore() *MemKeyStore {
 
 // AddKey implements session.KeyStore.
 func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
-	return s.insert(k, e, func(int) error { return nil })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.writable(); err != nil {
+		return err
+	}
+
+	return s.addLocked(k, e)
 }
 
 // AddFirstKey implements session.KeyStore.
-func (s *MemKeyStore) AddFirstKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
-	return s.insert(k, e, func(open int) error {
-		if open > 0 {
-			return fmt.Errorf("%w: the ring has a session key", session.ErrAlreadyExists)
-		}
+func (s *MemKeyStore) AddFirstKey(_ context.Context, k session.WrappedKey, e audit.Entry) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-		return nil
-	})
+	if err := validAdd(k, e); err != nil {
+		return false, err
+	}
+
+	if err := s.writable(); err != nil {
+		return false, err
+	}
+
+	if len(s.openSorted()) > 0 {
+		return false, nil
+	}
+
+	if err := s.addLocked(k, e); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// validAdd returns the error of a version or an entry that fails validation.
+func validAdd(k session.WrappedKey, e audit.Entry) error {
+	if err := k.Validate(); err != nil {
+		return err
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", audit.ErrInvalidEntry, err)
+	}
+
+	return nil
 }
 
 // ListKeys implements session.KeyStore.
@@ -262,24 +295,9 @@ func (s *MemKeyStore) writable() error {
 	return nil
 }
 
-// insert stores k with e when admit accepts the count of the listed versions.
-func (s *MemKeyStore) insert(k session.WrappedKey, e audit.Entry, admit func(open int) error) error {
-	if err := k.Validate(); err != nil {
-		return err
-	}
-
-	if err := e.Validate(); err != nil {
-		return fmt.Errorf("%w: %w", audit.ErrInvalidEntry, err)
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := s.writable(); err != nil {
-		return err
-	}
-
-	if err := admit(len(s.openSorted())); err != nil {
+// addLocked adds k and e. The caller holds the mutex of s.
+func (s *MemKeyStore) addLocked(k session.WrappedKey, e audit.Entry) error {
+	if err := validAdd(k, e); err != nil {
 		return err
 	}
 

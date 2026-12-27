@@ -113,21 +113,6 @@ func listSessionKeys(ctx context.Context, q *db.Queries) ([]session.WrappedKey, 
 // AddKey implements session.KeyStore. The insert, the end of the seal of
 // each version and the append of e run in one transaction.
 func (s *Store) AddKey(ctx context.Context, k session.WrappedKey, e audit.Entry) error {
-	return s.addSessionKey(ctx, k, e, sessionkeystore.Add)
-}
-
-// AddFirstKey implements session.KeyStore. The check that the store lists no
-// version runs in the transaction of the insert, and SQLite has one writer.
-func (s *Store) AddFirstKey(ctx context.Context, k session.WrappedKey, e audit.Entry) error {
-	return s.addSessionKey(ctx, k, e, sessionkeystore.AddFirst)
-}
-
-// addSessionKey runs add in one write transaction, which maintenance mode
-// refuses.
-func (s *Store) addSessionKey(
-	ctx context.Context, k session.WrappedKey, e audit.Entry,
-	add func(ctx context.Context, tx sessionkeystore.Tx, k session.WrappedKey, e audit.Entry) error,
-) error {
 	// Defense in depth: sessionkeystore.Add checks k and e again in the
 	// transaction. These checks stay so that the adapter refuses before it
 	// opens a transaction, and they do not rely on the shared write.
@@ -143,8 +128,42 @@ func (s *Store) addSessionKey(
 	defer s.mu.RUnlock()
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		return add(ctx, sessionKeyTx{q: q}, k, e)
+		return sessionkeystore.Add(ctx, sessionKeyTx{q: q}, k, e)
 	})
+}
+
+// AddFirstKey implements session.KeyStore. Each transaction of the store
+// takes the write lock of the database when it begins, so a call that waited
+// lists the version of the call before it.
+func (s *Store) AddFirstKey(ctx context.Context, k session.WrappedKey, e audit.Entry) (bool, error) {
+	// Defense in depth: sessionkeystore.Add checks k and e again in the
+	// transaction. These checks stay so that the adapter refuses before it
+	// opens a transaction, and they do not rely on the shared write.
+	if err := k.Validate(); err != nil {
+		return false, err
+	}
+
+	if err := sessionkeystore.ValidEntry(e); err != nil {
+		return false, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var stored bool
+
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		var addErr error
+
+		stored, addErr = sessionkeystore.AddFirst(ctx, sessionKeyTx{q: q}, k, e)
+
+		return addErr
+	})
+	if err != nil {
+		return false, err
+	}
+
+	return stored, nil
 }
 
 // ListKeys implements session.KeyStore.

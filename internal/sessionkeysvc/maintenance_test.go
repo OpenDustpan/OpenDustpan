@@ -383,8 +383,8 @@ type unavailableStore struct {
 	*sessionkeytest.MemKeyStore
 }
 
-func (unavailableStore) AddFirstKey(context.Context, session.WrappedKey, audit.Entry) error {
-	return maintenance.ErrUnavailable
+func (unavailableStore) AddFirstKey(context.Context, session.WrappedKey, audit.Entry) (bool, error) {
+	return false, maintenance.ErrUnavailable
 }
 
 // TestAnotherErrorOfTheFirstVersionStopsTheStart proves that only the refusal

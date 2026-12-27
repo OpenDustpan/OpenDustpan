@@ -507,7 +507,9 @@ type RotateRequest struct {
 // session:key-retired, so each cookie and each purpose value of an earlier
 // version stops at once on this replica and within one reload interval on
 // each other replica. It returns ErrInvalid for a reason that
-// ValidRotationReason refuses.
+// ValidRotationReason refuses. It returns ErrKeyUnwrap, and stores nothing,
+// when the store holds a version that the key-encryption key does not open: a
+// new version would then leave no key-encryption key that opens all of them.
 func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (RingStatus, error) {
 	retireAll := req.RetireAll
 	var none RingStatus
@@ -520,11 +522,11 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 
 	now := r.clock()
 
-	stored, err := r.store.ListKeys(ctx)
+	stored, err := r.listOwn(ctx)
 	if err != nil {
 		r.reloadMu.Unlock()
 
-		return none, fmt.Errorf("list the session keys: %w", err)
+		return none, err
 	}
 
 	earlier := make([]string, 0, len(stored))
@@ -567,6 +569,20 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 	return r.Status(ctx)
 }
 
+// listOwn lists the store and returns an error when a version does not unwrap.
+func (r *Ring) listOwn(ctx context.Context) ([]session.WrappedKey, error) {
+	stored, err := r.store.ListKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if _, err := r.unwrapAll(ctx, stored); err != nil {
+		return nil, err
+	}
+
+	return stored, nil
+}
+
 // reloadWith is Reload with the cause of an add to an empty store.
 func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	r.reloadMu.Lock()
@@ -587,6 +603,9 @@ func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 
 	return nil
 }
+
+// errRingEmptied reports a store that lost its versions during a load.
+var errRingEmptied = errors.New("the store lost its session keys during the load")
 
 // holdNone drops each version of r, because the store lists none and
 // maintenance mode refuses the first one. The read of the store succeeded, so
@@ -628,6 +647,10 @@ func (r *Ring) listStored(ctx context.Context, emptyCause KeyCause) ([]session.W
 
 	if stored, err = r.store.ListKeys(ctx); err != nil {
 		return nil, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if len(stored) == 0 {
+		return nil, errRingEmptied
 	}
 
 	return stored, nil
@@ -750,51 +773,63 @@ func (r *Ring) unwrap(ctx context.Context, w *session.WrappedKey) (*ringKey, err
 	return &ringKey{createdAt: w.CreatedAt, sealsFrom: w.SealsFrom, aead: aead, id: w.ID, key: key}, nil
 }
 
-// addFirstKey stores a version that seals at once when the store still lists
-// none. Another instance can store the first version after the list of this
-// one: the store then keeps that version only, and the caller lists it.
-func (r *Ring) addFirstKey(ctx context.Context, cause KeyCause) error {
-	now := createdAfter(r.clock(), time.Time{})
-
-	_, err := r.storeKey(ctx, newKey{at: now, delay: 0, cause: cause, entry: r.serverEntry(now)}, r.store.AddFirstKey)
-	if errors.Is(err, session.ErrAlreadyExists) {
-		return nil
-	}
-
-	return err
-}
-
 // addKey makes a random version created at now that seals delay after now,
 // wraps it, and stores it with e. It returns the key ID.
 func (r *Ring) addKey(
 	ctx context.Context, now time.Time, delay time.Duration, cause KeyCause, e audit.Entry,
 ) (string, error) {
-	return r.storeKey(ctx, newKey{at: now, delay: delay, cause: cause, entry: e}, r.store.AddKey)
+	w, e, err := r.newKey(ctx, now, delay, cause, e)
+	if err != nil {
+		return "", err
+	}
+
+	if err := r.store.AddKey(ctx, w, e); err != nil {
+		return "", fmt.Errorf("store the session key %s: %w", w.ID, err)
+	}
+
+	return w.ID, nil
 }
 
-// newKey is a version to make: its creation time, the delay until it seals, the
-// cause of the add and the template of its audit entry.
-type newKey struct {
-	at    time.Time
-	cause KeyCause
-	entry audit.Entry
-	delay time.Duration
+// addFirstKey adds a version that seals at once, only while the store holds
+// none. When another instance added its version first, it changes nothing and
+// returns no error: the caller lists the store again.
+func (r *Ring) addFirstKey(ctx context.Context, cause KeyCause) error {
+	now := createdAfter(r.clock(), time.Time{})
+
+	w, e, err := r.newKey(ctx, now, 0, cause, r.serverEntry(now))
+	if err != nil {
+		return err
+	}
+
+	stored, err := r.store.AddFirstKey(ctx, w, e)
+	if err != nil {
+		return fmt.Errorf("store the session key %s: %w", w.ID, err)
+	}
+
+	if !stored {
+		r.logger.InfoContext(
+			ctx, "another instance stored the first session key: this instance uses that key",
+			slog.String("cause", string(cause)),
+		)
+	}
+
+	return nil
 }
 
-// storeKey is addKey with the write of the store.
-func (r *Ring) storeKey(
-	ctx context.Context, k newKey, store func(ctx context.Context, k session.WrappedKey, e audit.Entry) error,
-) (string, error) {
+// newKey returns a new wrapped version and its audit entry. It stores
+// nothing.
+func (r *Ring) newKey(
+	ctx context.Context, now time.Time, delay time.Duration, cause KeyCause, e audit.Entry,
+) (session.WrappedKey, audit.Entry, error) {
 	id := ident.NewID(session.KeyIDPrefix)
-	now, cause, e := k.at, k.cause, k.entry
-	sealsFrom := now.Add(k.delay)
+	sealsFrom := now.Add(delay)
 
 	key := make([]byte, keyBytes)
 	_, _ = rand.Read(key)
 
 	wrapped, err := r.wrapper.Wrap(ctx, key, wrapAAD(id))
 	if err != nil {
-		return "", fmt.Errorf("wrap the session key %s: %w", id, err)
+		return session.WrappedKey{}, audit.Entry{}, fmt.Errorf("wrap the session key %s: %w", id, err)
 	}
 
 	if e.Action == "" {
@@ -820,11 +855,7 @@ func (r *Ring) storeKey(
 		WrapperID: r.wrapper.ID(), Ciphertext: wrapped,
 	}
 
-	if err := store(ctx, w, e); err != nil {
-		return "", fmt.Errorf("store the session key %s: %w", id, err)
-	}
-
-	return id, nil
+	return w, e, nil
 }
 
 // serverEntry returns the template of an entry that the ring writes by
