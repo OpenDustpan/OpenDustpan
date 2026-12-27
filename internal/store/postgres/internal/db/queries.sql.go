@@ -10611,6 +10611,78 @@ func (q *Queries) GetItemKey(ctx context.Context, arg GetItemKeyParams) (GetItem
 	return i, err
 }
 
+const getItemKeyNow = `-- name: GetItemKeyNow :one
+SELECT
+    FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms,
+    COALESCE(k.id, '')::text AS id,
+    COALESCE(k.scope_id, '')::text AS scope_id,
+    COALESCE(k.kind, '')::text AS kind,
+    COALESCE(k.item, '')::text AS item,
+    COALESCE(k.wrapper_id, '')::text AS wrapper_id,
+    COALESCE(k.created_at_ms, 0)::bigint AS created_at_ms,
+    COALESCE(k.shredded_at_ms, 0)::bigint AS shredded_at_ms,
+    COALESCE(k.blob_version, 0)::bigint AS blob_version,
+    COALESCE(k.blob_size, 0)::bigint AS blob_size,
+    COALESCE(k.blob_md5, '')::bytea AS blob_md5,
+    COALESCE(k.blob_attempt, '')::text AS blob_attempt
+FROM (SELECT 1 AS one) AS always
+LEFT JOIN item_keys AS k
+    ON k.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+    AND k.scope_id = $2 AND k.kind = $3 AND k.item = $4
+`
+
+type GetItemKeyNowParams struct {
+	Namespace string
+	ScopeID   string
+	Kind      string
+	Item      string
+}
+
+type GetItemKeyNowRow struct {
+	NowMs        int64
+	ID           string
+	ScopeID      string
+	Kind         string
+	Item         string
+	WrapperID    string
+	CreatedAtMs  int64
+	ShreddedAtMs int64
+	BlobVersion  int64
+	BlobSize     int64
+	BlobMd5      []byte
+	BlobAttempt  string
+}
+
+// The clock of the database, and the record of the item with it. There is always one
+// row: without a record its id is empty. One statement reads both, so a writer
+// gets the start of its attempt with no second round trip.
+// The time is clock_timestamp(), the time of the read. now() is the start of the
+// transaction, which can be earlier.
+func (q *Queries) GetItemKeyNow(ctx context.Context, arg GetItemKeyNowParams) (GetItemKeyNowRow, error) {
+	row := q.db.QueryRow(ctx, getItemKeyNow,
+		arg.Namespace,
+		arg.ScopeID,
+		arg.Kind,
+		arg.Item,
+	)
+	var i GetItemKeyNowRow
+	err := row.Scan(
+		&i.NowMs,
+		&i.ID,
+		&i.ScopeID,
+		&i.Kind,
+		&i.Item,
+		&i.WrapperID,
+		&i.CreatedAtMs,
+		&i.ShreddedAtMs,
+		&i.BlobVersion,
+		&i.BlobSize,
+		&i.BlobMd5,
+		&i.BlobAttempt,
+	)
+	return i, err
+}
+
 const getJob = `-- name: GetJob :one
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -17489,7 +17561,7 @@ func (q *Queries) InsertIssuerKey(ctx context.Context, arg InsertIssuerKeyParams
 	return err
 }
 
-const insertItemKey = `-- name: InsertItemKey :execrows
+const insertItemKey = `-- name: InsertItemKey :one
 INSERT INTO item_keys (
     id, namespace_id, scope_id, kind, item, wrapper_id, created_at_ms, shredded_at_ms, blob_version, blob_size, blob_md5,
     blob_attempt
@@ -17500,6 +17572,7 @@ VALUES (
     $8, $9, $10, $11
 )
 ON CONFLICT (namespace_id, scope_id, kind, item) DO NOTHING
+RETURNING FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 `
 
 type InsertItemKeyParams struct {
@@ -17517,9 +17590,13 @@ type InsertItemKeyParams struct {
 }
 
 // The caller checks the fence in the same transaction. A record for the same
-// item is not written: the caller reads the stored record.
+// item is not written, and the statement returns no row: the caller reads the
+// stored record. The row holds the clock of the database, which the caller
+// compares with the start of the attempt. It is clock_timestamp() and not now():
+// now() is the start of the transaction, so a transaction that waited for a lock
+// would look younger than it is.
 func (q *Queries) InsertItemKey(ctx context.Context, arg InsertItemKeyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertItemKey,
+	row := q.db.QueryRow(ctx, insertItemKey,
 		arg.ID,
 		arg.Namespace,
 		arg.ScopeID,
@@ -17532,10 +17609,9 @@ func (q *Queries) InsertItemKey(ctx context.Context, arg InsertItemKeyParams) (i
 		arg.BlobMd5,
 		arg.BlobAttempt,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var now_ms int64
+	err := row.Scan(&now_ms)
+	return now_ms, err
 }
 
 const insertJob = `-- name: InsertJob :exec

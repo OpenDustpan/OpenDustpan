@@ -337,6 +337,7 @@ func testRestoreStagingKeepsCheckpointBlobs(t *testing.T, newStore RestoreFactor
 	u := f.run(t, f.ref, "u1", mutating())
 
 	st := mustGetStack(t, ps.src, f.ref)
+	seedBackupKey(t, ps.src, mustGetNamespace(t, ps.src, f.ref.Namespace), st, updateKeyWrapper)
 
 	key, err := blob.ParseKey(
 		stackBlobPrefix(t, ps.src, f.ref.Namespace) + st.ID.String() + "/" + u.ID.String() + "/0-" + defaultAttempt,
@@ -355,7 +356,9 @@ func testRestoreStagingKeepsCheckpointBlobs(t *testing.T, newStore RestoreFactor
 
 	sink, sum, files := exportPortable(t, ps.src)
 
-	wantBlobs := []backup.BlobRef{{MD5: want.BlobMD5, Key: key.String(), Size: want.BlobSize, Sealed: false}}
+	wantBlobs := []backup.BlobRef{
+		updateKeyBlobRef(t, ps.src, u), {MD5: want.BlobMD5, Key: key.String(), Size: want.BlobSize, Sealed: false},
+	}
 	if !slices.EqualFunc(sum.Blobs, wantBlobs, sameBlobRef) {
 		t.Fatalf("export blobs = %+v, want %+v", sum.Blobs, wantBlobs)
 	}
