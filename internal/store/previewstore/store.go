@@ -32,7 +32,8 @@ type Store struct {
 var _ pe.Store = Store{Run: nil}
 
 func allowed(ctx context.Context, tx Tx, a pe.Access, s pe.Scope) bool {
-	return s.WellFormed() && pe.Instant(a.At) && principal.ValidID(a.ActorID) && a.Check != nil && a.Check(ctx) == nil &&
+	return s.WellFormed() && pe.Instant(a.At) && principal.ValidID(a.ActorID) && a.Check != nil &&
+		a.Check(ctx) == nil &&
 		tx.Bound(ctx, a.Fence.Namespace, s) &&
 		tx.Active(ctx, a.ActorID, s.NamespaceID)
 }

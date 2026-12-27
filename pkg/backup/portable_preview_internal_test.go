@@ -2,6 +2,7 @@ package backup
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -15,14 +16,15 @@ func TestPreviewExemptionPortable(t *testing.T) {
 			continue
 		}
 		var row map[string]json.RawMessage
-		if err := json.Unmarshal(
+		err := json.Unmarshal(
 			[]byte(
 				`{"id":"pex-abcdefghijklmnopqrst","namespace_id":"`+string(
 					namespace.NewID(),
 				)+`","unit_id":"ws-net","rule_id":"Rule","class_id":"Class","revision":"v1","principal_id":"prn-Reader","creator_id":"prn-Writer","reason":"protected Canary","expiry":"dated","created_at_ms":100,"end_ms":200,"revoked_at_ms":150}`,
 			),
 			&row,
-		); err != nil {
+		)
+		if err != nil {
 			t.Fatal("fixture")
 		}
 		if _, err := portableRowValues(table, row); err != nil {
@@ -31,7 +33,7 @@ func TestPreviewExemptionPortable(t *testing.T) {
 		for field, raw := range map[string]string{"reason": "null", "principal_id": `"Canary"`, "expiry": `"NO_EXPIRY"`, "revoked_at_ms": "99", "end_ms": "100"} {
 			original := row[field]
 			row[field] = json.RawMessage(raw)
-			if values, err := portableRowValues(table, row); err != ErrCorrupt || values != nil {
+			if values, err := portableRowValues(table, row); !errors.Is(err, ErrCorrupt) || values != nil {
 				t.Fatal("bad snapshot accepted or disclosed", field)
 			}
 			row[field] = original

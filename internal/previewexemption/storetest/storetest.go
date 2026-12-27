@@ -21,10 +21,7 @@ type Harness struct {
 	Audit func() []audit.Entry
 }
 
-var (
-	errCanary = errors.New("secret Canary")
-	zero      pe.Grant
-)
+var errCanary = errors.New("secret Canary")
 
 func refused(err error) bool {
 	return errors.Is(err, pe.ErrUnavailable) && err.Error() == pe.ErrUnavailable.Error()
@@ -122,6 +119,7 @@ func empty(t *testing.T, h Harness, a pe.Access, s pe.Scope) {
 
 func deniedCreate(t *testing.T, h Harness, a pe.Access, r pe.Record) {
 	t.Helper()
+	var zero pe.Grant
 	if g, err := h.Store.Create(t.Context(), a, r); !refused(err) || g != zero {
 		t.Fatal("create did not fail closed")
 	}

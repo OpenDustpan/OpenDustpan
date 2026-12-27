@@ -27,9 +27,9 @@ func Instant(t time.Time) bool {
 // Encode converts a grant to storage columns.
 func Encode(g Grant) Row {
 	r := g.Record
-	var end int64
+	var endMs int64
 	if !r.End.IsZero() {
-		end = r.End.UnixMilli()
+		endMs = r.End.UnixMilli()
 	}
 	return Row{
 		ID:          g.ID,
@@ -43,7 +43,7 @@ func Encode(g Grant) Row {
 		Reason:      r.Reason,
 		CreatedAtMs: r.Created.UnixMilli(),
 		Expiry:      string(r.Expiry),
-		EndMs:       end,
+		EndMs:       endMs,
 		RevokedAtMs: 0,
 	}
 }
