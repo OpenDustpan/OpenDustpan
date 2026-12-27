@@ -2,9 +2,7 @@ package decisionrecord
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -101,22 +99,23 @@ func (h *Handler) issueBreakGlass(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
-	answer, err := passAnswer(issued.Pass.WithUnitName(issued.Unit.String()))
-	if err != nil {
-		h.writePassError(ctx, w, err)
+	pass := issued.Pass
+	key := pass.Key()
 
-		return
-	}
-
-	idempotent.Write(w, answer)
+	w.Header().Set("Cache-Control", "no-store")
+	h.writeJSON(ctx, w, http.StatusCreated, breakGlassPass{
+		ID: pass.ID(), Record: pass.Record(), Unit: issued.Unit.String(), UnitID: key.UnitID,
+		OperationKind: string(key.Kind), Reason: pass.Reason(), FinalGates: pass.FinalGates(),
+		UnansweredGates: pass.UnansweredGates(),
+		IssuedAt:        pass.IssuedAt(), ExpiresAt: pass.ExpiresAt(),
+	})
 }
 
 // issueBreakGlassKeyed serves the issue of a pass for a request that may have the
-// Idempotency-Key header. The wrapper checked the namespace action first, so a
-// replay never skips that check. A replay answers the pass that the first request
-// made: the pass is for the same person, works one time and keeps its end. It does
-// not check the age of the sign-in or the action for a final gate again. The use of
-// the pass checks both actions again.
+// Idempotency-Key header. The wrapper checked the namespace action first. The
+// record of the key never holds the pass: a pass is a credential, and a replay does
+// not check the sign-in, the use or the end of the pass. So a replay makes no second
+// pass and answers 409, and the caller sends a new key to get another pass.
 func (h *Handler) issueBreakGlassKeyed(w http.ResponseWriter, r *http.Request, p identity.Principal, t target) {
 	if !idempotent.Present(r) {
 		h.issueBreakGlass(w, r, p, t)
@@ -124,14 +123,12 @@ func (h *Handler) issueBreakGlassKeyed(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	// A replay does not reach the service, and a person's access token has the
-	// same subject as the session of that person. Without this check, a token
-	// would get the pass that a session made. The mark of the context and the
-	// credential of the principal come from different code, and both must say
-	// session.
-	//
-	// Defense in depth: the service refuses such a caller too, but only for a
-	// request that is not a replay. This check does not rely on it.
+	// Defense in depth: the service refuses a caller with no console session too,
+	// but a replay does not reach it. A person's access token has the same subject
+	// as the session of that person, so without this check a token would learn that
+	// the session got a pass. This check does not rely on the service or on the
+	// record of the key. The mark of the context and the credential of the principal
+	// come from different code, and both must say session.
 	if p.Credential != identity.CredentialSession || !sessionauth.FromSession(r.Context()) {
 		h.recordPassRefusal(r, p, t, gatepasssvc.ErrSignInRequired)
 		h.writePassError(r.Context(), w, gatepasssvc.ErrSignInRequired)
@@ -147,15 +144,24 @@ func (h *Handler) issueBreakGlassKeyed(w http.ResponseWriter, r *http.Request, p
 
 	err := h.idem.Handle(w, r, idempotent.Call{
 		Principal:    p.Subject,
-		Build:        passAnswer,
-		SecretAnswer: nil,
+		Build:        issuedAnswer,
+		SecretAnswer: recordOfPass,
 		Required:     false,
 		Serve:        func(w http.ResponseWriter, r *http.Request) { h.issueBreakGlass(w, r, p, t) },
 	})
+	if refused, ok := errors.AsType[*idempotent.Error](err); ok && refused != nil &&
+		refused.Answer.Code() == idempotent.CodeReplayedSecret {
+		refused.Message = replayedPassText
+	}
+
 	if err != nil {
 		h.writePassError(r.Context(), w, err)
 	}
 }
+
+// replayedPassText is the message of the refusal of a replay.
+const replayedPassText = "the first request with this Idempotency-Key got a break-glass pass, and the server " +
+	"never answers a pass again: send a new key to get another pass"
 
 // errNoKeyStore is the answer to a key on a server that keeps no key records.
 var errNoKeyStore = problem.BadRequest(
@@ -166,31 +172,24 @@ var errNoKeyStore = problem.BadRequest(
 // errPassResult reports a store that passed another result than the stored pass.
 var errPassResult = errors.New("the store passed no break-glass pass for the answer")
 
-// passAnswer makes the answer for a stored pass. The stored answer of a keyed
-// request and the sent answer both come from it.
-func passAnswer(result any) (idempotency.Answer, error) {
-	pass, ok := result.(gate.BreakGlassPass)
-	if !ok {
+// issuedAnswer makes the answer to store for an issue. It holds no pass.
+func issuedAnswer(result any) (idempotency.Answer, error) {
+	if _, ok := result.(gate.BreakGlassPass); !ok {
 		return idempotency.Answer{}, errPassResult
 	}
 
-	key := pass.Key()
+	return idempotency.Answer{Status: http.StatusCreated, Headers: nil, Body: nil}, nil
+}
 
-	body, err := json.Marshal(breakGlassPass{
-		ID: pass.ID(), Record: pass.Record(), Unit: pass.UnitName(), UnitID: key.UnitID,
-		OperationKind: string(key.Kind), Reason: pass.Reason(), FinalGates: pass.FinalGates(),
-		UnansweredGates: pass.UnansweredGates(),
-		IssuedAt:        pass.IssuedAt(), ExpiresAt: pass.ExpiresAt(),
-	})
-	if err != nil {
-		return idempotency.Answer{}, fmt.Errorf("encode the break-glass pass: %w", err)
+// recordOfPass returns the ID of the decision record of an issued pass. The record
+// of the key keeps this ID and never the ID of the pass, which is the credential.
+func recordOfPass(result any) string {
+	pass, ok := result.(gate.BreakGlassPass)
+	if !ok {
+		return ""
 	}
 
-	return idempotency.Answer{
-		Status:  http.StatusCreated,
-		Headers: map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"},
-		Body:    append(body, '\n'),
-	}, nil
+	return string(pass.Record())
 }
 
 // passEntry returns the audit entry of the issue with the facts of the
