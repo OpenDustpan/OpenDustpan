@@ -711,6 +711,12 @@ func (r cliVersionReplayer) WithCLIVersion(version string) struct{ stack.Journal
 	return struct{ stack.JournalReplayer }{JournalReplayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
 }
 
+func (r cliVersionReplayer) WithBaseFeatures(features []string) struct{ stack.JournalReplayer } {
+	return struct{ stack.JournalReplayer }{
+		JournalReplayer: cliVersionReplayer{inner: r.inner.WithBaseFeatures(features)},
+	}
+}
+
 // TestJournalBuildNamesTheCLIVersion checks that the build gives the CLI
 // version of the update to a replayer that takes it, so the manifest of the
 // built checkpoint names the CLI that ran the update. A replayer without the

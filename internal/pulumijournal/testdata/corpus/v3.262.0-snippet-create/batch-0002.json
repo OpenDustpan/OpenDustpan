@@ -1,1 +1,1 @@
-{"entries":[{"version":1,"kind":9,"sequenceID":2,"operationID":0,"removeOld":null,"removeNew":null,"snippets":[{"uuid":"c605249d-6f81-48e5-8896-853bbbed6046","name":"s","type":"corpus:index:Thing","code":"value = \"one\"\n","descriptor":{"name":"corpus"}}]}]}
+{"entries":[{"version":1,"kind":9,"sequenceID":2,"operationID":0,"removeOld":null,"removeNew":null,"snippets":[{"uuid":"88400d79-f6ab-484f-9c3f-975c9a554a7f","name":"s","type":"corpus:index:Thing","code":"value = \"one\"\n","descriptor":{"name":"corpus"}}]}]}
