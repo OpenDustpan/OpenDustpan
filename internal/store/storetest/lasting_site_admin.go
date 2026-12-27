@@ -58,7 +58,9 @@ type lastingCase struct {
 
 // lastingCases returns the states of the second site administrator.
 func lastingCases() []lastingCase {
-	return slices.Concat(lastingPersonCases(), lastingBreakGlassCases(), lastingGrantCases(), lastingLocalCases())
+	return slices.Concat(
+		lastingPersonCases(), lastingModeCases(), lastingBreakGlassCases(), lastingGrantCases(), lastingLocalCases(),
+	)
 }
 
 // lastingPersonCases are the cases of a person of an identity provider and of a
@@ -129,6 +131,21 @@ func lastingPersonCases() []lastingCase {
 			seed: seeds(zoe, seedGroupRole, seedExec(
 				`UPDATE grants SET expires_at_ms = 9000000000000 WHERE subject_kind = 'group'`,
 			)),
+		},
+	}
+}
+
+// lastingModeCases are the cases of a person of a stored provider that is not in
+// the OIDC mode.
+func lastingModeCases() []lastingCase {
+	return []lastingCase{
+		{
+			name: "a person of an enabled CAS server", refused: false,
+			seed: seeds(seedOther("corp:zoe", false), seedCASProvider(true)),
+		},
+		{
+			name: "a person of a disabled CAS server", refused: true,
+			seed: seeds(seedOther("corp:zoe", false), seedCASProvider(false)),
 		},
 	}
 }
@@ -782,8 +799,24 @@ func seedPasswordSignIn(value string) func(*testing.T, LastingAdministratorHarne
 		VALUES ('@server', 'signIn.localPassword.enabled', '` + value + `', 1)`)
 }
 
-// seedProvider stores the identity provider corp.
+// seedProvider stores the identity provider corp in the OIDC mode.
 func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
+	return seedProviderIn(enabled, func(*session.ProviderConfig) {})
+}
+
+// seedCASProvider stores the identity provider corp in the CAS mode.
+func seedCASProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
+	return seedProviderIn(enabled, func(p *session.ProviderConfig) {
+		p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeCAS, "", "", nil, nil
+		p.CASServerURL, p.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
+	})
+}
+
+// seedProviderIn stores the identity provider corp with the settings of its
+// mode, which set makes.
+func seedProviderIn(
+	enabled bool, set func(p *session.ProviderConfig),
+) func(*testing.T, LastingAdministratorHarness) {
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
 
@@ -803,9 +836,16 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			},
-			Version:    1,
-			AutoCreate: true,
-			Enabled:    enabled,
+			CASServerURL:        "",
+			CASSubjectAttribute: "",
+			Version:             1,
+			AutoCreate:          true,
+			Enabled:             enabled,
+		}
+		set(&p)
+
+		if err := p.Validate(); err != nil {
+			t.Fatalf("the provider %q: %v", id, err)
 		}
 
 		err := h.Providers.CreateProviderConfig(

@@ -2675,6 +2675,20 @@ func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsPara
 	return count, err
 }
 
+const countProviderMembersOfGroup = `-- name: CountProviderMembersOfGroup :one
+SELECT COUNT(*) FROM group_members
+WHERE group_id = $1 AND source <> 'local' AND removed_at_ms IS NULL
+`
+
+// The current memberships of one group that an identity provider manages,
+// active or suspended: each source except local.
+func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countProviderMembersOfGroup, groupID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -4189,30 +4203,32 @@ const createSignInProvider = `-- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 ON CONFLICT DO NOTHING
 `
 
 type CreateSignInProviderParams struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       bool
-	Enabled          bool
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
+	ProviderID          string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          bool
+	Enabled             bool
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	Mode                string
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
 }
 
 func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProviderParams) (int64, error) {
@@ -4235,6 +4251,8 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
+		arg.CasServerUrl,
+		arg.CasSubjectAttribute,
 	)
 	if err != nil {
 		return 0, err
@@ -11872,6 +11890,27 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 	return i, err
 }
 
+const getNotificationSubscriptionVersionForShare = `-- name: GetNotificationSubscriptionVersionForShare :one
+SELECT scope, version
+FROM notification_subscriptions
+WHERE id = $1
+FOR SHARE
+`
+
+type GetNotificationSubscriptionVersionForShareRow struct {
+	Scope   string
+	Version int64
+}
+
+// Locks the row, so a write of the subscription waits for the transaction that
+// stores a delivery of it.
+func (q *Queries) GetNotificationSubscriptionVersionForShare(ctx context.Context, id string) (GetNotificationSubscriptionVersionForShareRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationSubscriptionVersionForShare, id)
+	var i GetNotificationSubscriptionVersionForShareRow
+	err := row.Scan(&i.Scope, &i.Version)
+	return i, err
+}
+
 const getOIDCProviderIssuer = `-- name: GetOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = $1
 `
@@ -14063,7 +14102,7 @@ func (q *Queries) GetSettingsState(ctx context.Context, scopeID string) (GetSett
 const getSignInProvider = `-- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 WHERE provider_id = $1
 `
@@ -14090,6 +14129,8 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.NameClaim,
 		&i.UsernameClaim,
 		&i.EmailClaim,
+		&i.CasServerUrl,
+		&i.CasSubjectAttribute,
 	)
 	return i, err
 }
@@ -16490,21 +16531,24 @@ func (q *Queries) InsertForgeLinkRequest(ctx context.Context, arg InsertForgeLin
 
 const insertGateBreakGlassPass = `-- name: InsertGateBreakGlassPass :exec
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
-                                     issued_at_ms, expires_at_ms)
+                                     issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9)
+        $6, $7, $8, $9,
+        $10, $11)
 `
 
 type InsertGateBreakGlassPassParams struct {
-	ID            string
-	NamespaceID   string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	ExpiresAtMs   int64
+	ID              string
+	NamespaceID     string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	ExpiresAtMs     int64
+	FinalGates      bool
+	UnansweredGates bool
 }
 
 // The issue of a break-glass pass. A pass ends 15 minutes after its issue.
@@ -16519,6 +16563,8 @@ func (q *Queries) InsertGateBreakGlassPass(ctx context.Context, arg InsertGateBr
 		arg.Reason,
 		arg.IssuedAtMs,
 		arg.ExpiresAtMs,
+		arg.FinalGates,
+		arg.UnansweredGates,
 	)
 	return err
 }
@@ -27018,7 +27064,7 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 ORDER BY provider_id COLLATE "C"
 `
@@ -27051,6 +27097,8 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.NameClaim,
 			&i.UsernameClaim,
 			&i.EmailClaim,
+			&i.CasServerUrl,
+			&i.CasSubjectAttribute,
 		); err != nil {
 			return nil, err
 		}
@@ -27381,6 +27429,52 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 			return nil, err
 		}
 		items = append(items, content_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStateOwners = `-- name: ListStateOwners :many
+SELECT w.id, w.namespace, n.id AS namespace_id, CAST(COALESCE(w.deleted_name, w.name) AS TEXT) AS name,
+       (w.deleted_at_ms IS NOT NULL)::bool AS deleted
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id = ANY($1::text[])
+`
+
+type ListStateOwnersRow struct {
+	ID          string
+	Namespace   string
+	NamespaceID string
+	Name        string
+	Deleted     bool
+}
+
+// The workspaces of state versions for the backup, live and deleted: a backup
+// holds the state of a deleted workspace until its retention period ends. No
+// other read may use this query, because each other read hides a deleted
+// workspace.
+func (q *Queries) ListStateOwners(ctx context.Context, ids []string) ([]ListStateOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listStateOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStateOwnersRow
+	for rows.Next() {
+		var i ListStateOwnersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.NamespaceID,
+			&i.Name,
+			&i.Deleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -31054,67 +31148,6 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 	return items, nil
 }
 
-const readWorkspacesByID = `-- name: ReadWorkspacesByID :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
-       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
-FROM workspaces AS w
-JOIN namespaces AS n ON n.name = w.namespace
-WHERE w.id = ANY($1::text[]) AND num_nulls(w.deleted_at_ms) = 1
-`
-
-type ReadWorkspacesByIDRow struct {
-	Workspace    Workspace
-	NamespaceID  string
-	InCollection bool
-}
-
-// The live check is num_nulls(deleted_at_ms) = 1, as in ReadWorkspaceByID.
-func (q *Queries) ReadWorkspacesByID(ctx context.Context, ids []string) ([]ReadWorkspacesByIDRow, error) {
-	rows, err := q.db.Query(ctx, readWorkspacesByID, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ReadWorkspacesByIDRow
-	for rows.Next() {
-		var i ReadWorkspacesByIDRow
-		if err := rows.Scan(
-			&i.Workspace.ID,
-			&i.Workspace.Namespace,
-			&i.Workspace.Name,
-			&i.Workspace.Revision,
-			&i.Workspace.LockID,
-			&i.Workspace.LockHolder,
-			&i.Workspace.LockReason,
-			&i.Workspace.LockTokenID,
-			&i.Workspace.LockJobID,
-			&i.Workspace.LockedAtMs,
-			&i.Workspace.CurrentStateVersionID,
-			&i.Workspace.StateGeneration,
-			&i.Workspace.CreatedAtMs,
-			&i.Workspace.UpdatedAtMs,
-			&i.Workspace.AllowForcedWrites,
-			&i.Workspace.AllowUnlockedWrites,
-			&i.Workspace.DeletedAtMs,
-			&i.Workspace.DeletedName,
-			&i.Workspace.LastReleaseLockID,
-			&i.Workspace.LastReleaseHolder,
-			&i.Workspace.LastReleaseBy,
-			&i.Workspace.LastReleaseKind,
-			&i.Workspace.LastReleaseAtMs,
-			&i.NamespaceID,
-			&i.InCollection,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const recordBackupAttempt = `-- name: RecordBackupAttempt :execrows
 UPDATE backups
 SET attempt = $1
@@ -33943,21 +33976,23 @@ func (q *Queries) ShredItemKey(ctx context.Context, arg ShredItemKeyParams) (int
 	return result.RowsAffected(), nil
 }
 
-const skipPendingNotificationDeliveriesOfSubscription = `-- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+const skipPendingNotificationDeliveriesOfSink = `-- name: SkipPendingNotificationDeliveriesOfSink :exec
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = $1, owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = $2 AND subscription_id = $3 AND state = 'pending'
+WHERE scope = $2 AND sink_id = $3 AND state = 'pending'
 `
 
-type SkipPendingNotificationDeliveriesOfSubscriptionParams struct {
-	DeliveredAtMs  int64
-	Scope          string
-	SubscriptionID string
+type SkipPendingNotificationDeliveriesOfSinkParams struct {
+	DeliveredAtMs int64
+	Scope         string
+	SinkID        string
 }
 
-func (q *Queries) SkipPendingNotificationDeliveriesOfSubscription(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSubscription, arg.DeliveredAtMs, arg.Scope, arg.SubscriptionID)
+// The sink of the delivery decides, not its subscription: the subscription can
+// send to another sink now and come back later.
+func (q *Queries) SkipPendingNotificationDeliveriesOfSink(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSinkParams) error {
+	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSink, arg.DeliveredAtMs, arg.Scope, arg.SinkID)
 	return err
 }
 
@@ -35636,27 +35671,30 @@ SET issuer = $1, display_name = $2, client_id = $3,
     authorization_url = $8, token_url = $9,
     userinfo_url = $10, name_claim = $11,
     username_claim = $12, email_claim = $13,
-    updated_at_ms = $14, version = $15
-WHERE provider_id = $16 AND version = $15 - 1
+    cas_server_url = $14, cas_subject_attribute = $15,
+    updated_at_ms = $16, version = $17
+WHERE provider_id = $18 AND version = $17 - 1
 `
 
 type UpdateSignInProviderParams struct {
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       bool
-	Enabled          bool
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
-	UpdatedAtMs      int64
-	Version          int64
-	ProviderID       string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          bool
+	Enabled             bool
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
+	UpdatedAtMs         int64
+	Version             int64
+	ProviderID          string
 }
 
 // The update applies only to the version that the change read. The mode
@@ -35676,6 +35714,8 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
+		arg.CasServerUrl,
+		arg.CasSubjectAttribute,
 		arg.UpdatedAtMs,
 		arg.Version,
 		arg.ProviderID,
@@ -36332,7 +36372,7 @@ WHERE id = $3
   AND used_at_ms = 0
   AND issued_at_ms <= $8
   AND expires_at_ms > $9
-RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates, unanswered_gates
 `
 
 type UseGateBreakGlassPassParams struct {
@@ -36348,13 +36388,15 @@ type UseGateBreakGlassPassParams struct {
 }
 
 type UseGateBreakGlassPassRow struct {
-	ID            string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
+	ID              string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	FinalGates      bool
+	UnansweredGates bool
 }
 
 // The use of a break-glass pass, in one conditional statement: it marks the
@@ -36382,6 +36424,8 @@ func (q *Queries) UseGateBreakGlassPass(ctx context.Context, arg UseGateBreakGla
 		&i.RecordID,
 		&i.Reason,
 		&i.IssuedAtMs,
+		&i.FinalGates,
+		&i.UnansweredGates,
 	)
 	return i, err
 }

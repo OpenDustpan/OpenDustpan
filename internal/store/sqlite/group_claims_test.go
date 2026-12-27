@@ -170,9 +170,10 @@ func TestGroupClaimsConformance(t *testing.T) {
 		}
 
 		return principaltest.GroupClaimsFixture{
-			Applier: s.GroupClaimApplier(nil, notProtected, allowCover),
-			Store:   s,
-			Mapping: groupMapperFixture(s, path),
+			Applier:  s.GroupClaimApplier(nil, notProtected, allowCover),
+			Store:    s,
+			Settings: s.SettingStore(),
+			Mapping:  groupMapperFixture(s, path),
 			WithMapper: func(m principal.GroupMapper) principal.GroupClaimApplier {
 				return s.GroupClaimApplier(m, notProtected, allowCover)
 			},

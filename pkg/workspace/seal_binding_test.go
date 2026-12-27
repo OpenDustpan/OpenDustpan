@@ -47,7 +47,7 @@ func TestOpenStateBlobRefusesSwappedVersionBlob(t *testing.T) {
 		t.Fatalf("put planted blob: %v", putErr)
 	}
 
-	swapped, openErr := f.svc.OpenStateBlob(ctx, planted)
+	swapped, openErr := f.states(t).OpenStateBlob(ctx, planted)
 	if openErr != nil {
 		t.Fatalf("open planted key: %v", openErr)
 	}

@@ -728,7 +728,7 @@ func pgBreakGlassPassTables() []pgCopyTable {
 			table: backup.TableGateBreakGlassPasses,
 			columns: []string{
 				"id", pgColNamespaceID, pgColHolder, pgColUnitID, "operation_kind", "record_id", pgColReason,
-				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id",
+				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id", "final_gates", "unanswered_gates",
 			},
 			orderBy: []string{"id"},
 		},
@@ -919,7 +919,8 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
+				"cas_subject_attribute",
 			},
 			orderBy: []string{pgColProviderID},
 		},
