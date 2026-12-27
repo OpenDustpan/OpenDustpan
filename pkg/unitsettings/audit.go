@@ -49,7 +49,7 @@ func ResetEntry(e audit.Entry, old *Settings) audit.Entry {
 }
 
 // DefaultsEntry returns e with the action AuditActionDefaultsChanged and a
-// change for the pool when it differs.
+// change for each value that differs.
 func DefaultsEntry(e audit.Entry, old, next NamespaceDefaults) audit.Entry {
 	out := e
 	out.Action = AuditActionDefaultsChanged
@@ -59,7 +59,22 @@ func DefaultsEntry(e audit.Entry, old, next NamespaceDefaults) audit.Entry {
 		out.Changes = append(out.Changes, change("pool", old.Pool, next.Pool))
 	}
 
+	if old.ApplyTiming != next.ApplyTiming {
+		out.Changes = append(out.Changes, change("applyTiming", string(old.ApplyTiming), string(next.ApplyTiming)))
+	}
+
+	if old.ForbidTimingOverride != next.ForbidTimingOverride {
+		out.Changes = append(out.Changes, change("applyTiming.allowOverride",
+			strconv.FormatBool(!old.ForbidTimingOverride), strconv.FormatBool(!next.ForbidTimingOverride)))
+	}
+
 	return out
+}
+
+// SameDefaults reports whether a and b hold the same values. It ignores the
+// namespace, the version and the time.
+func SameDefaults(a, b NamespaceDefaults) bool {
+	return a.Pool == b.Pool && a.ApplyTiming == b.ApplyTiming && a.ForbidTimingOverride == b.ForbidTimingOverride
 }
 
 // Equal reports whether a and b hold the same fields. It ignores the unit, the
@@ -92,6 +107,7 @@ func auditFields(a, b *Settings) []audit.Change {
 		strconv.FormatBool(a.ReviewRequests.Enabled),
 		strconv.FormatBool(b.ReviewRequests.Enabled),
 	)
+	add("applyTiming", string(a.ApplyTiming), string(b.ApplyTiming))
 	add("steps", stepsDigest(a.Steps), stepsDigest(b.Steps))
 
 	return out
