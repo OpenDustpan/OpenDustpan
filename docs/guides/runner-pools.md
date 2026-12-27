@@ -270,7 +270,7 @@ The audit log of the namespace then holds an entry with the action
 | --- | --- |
 | `git-other-repository` | The entry names the repository. To read more than the repository of the job, set `gitCredentials.mode` to `custom` and use your own helper. |
 | `git-no-path` | Set `credential.https://<host>.useHttpPath` to `true` in the image. |
-| `git-path-invalid` | Use an address such as `https://github.com/acme/infra.git`. The entry also has this reason, and no repository, when the address holds a token or a run variable of the job. |
+| `git-path-invalid` | Use an address such as `https://github.com/acme/infra.git`. The entry also has this reason, and no repository, when the path of the address holds a token or the whole value of a run variable. When a variable holds the full address, the entry can name its repository. |
 | `git-more-refusals` | The step asked for more than 15 different repositories. The entry counts the other requests. |
 
 The entries arrive at the end of the step. To read them, see
