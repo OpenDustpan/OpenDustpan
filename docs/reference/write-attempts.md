@@ -53,9 +53,9 @@ the log. This write has the same deadline of 30 minutes, with these differences:
   no skew is allowed, and a start time in the future is refused.
 - The server instance also measures the 30 minutes itself, and the blob write
   must end in this time.
-- When the database refuses the write for sure, the server deletes the blob of
-  the key. When the server cannot know whether the commit happened, the blob
-  stays. No sweep deletes it.
+- When the answer of the database proves that the write did not happen, the
+  server tries to delete the blob of the key. In all other cases, and when the
+  delete fails, the blob stays. No sweep deletes it.
 
 ## The sweeps
 
@@ -150,4 +150,6 @@ in the server log and in the metrics of the database.
 
 Keep the clocks of the server instances and of the database in sync, for
 example with NTP. An instance with a clock more than 2 minutes ahead of the
-database gets the same refusal for each write.
+database gets the same refusal for each write in the table of the writes with
+an attempt deadline. The key of an update, a plan or a log does not use the
+clock of the instance for its start time.
