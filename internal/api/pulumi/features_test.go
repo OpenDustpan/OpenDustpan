@@ -78,6 +78,11 @@ func TestExportNamesTheFeaturesOfAFullSave(t *testing.T) {
 	sendOK(t, f, leaseRequest(http.MethodPatch, paths.Checkpoint, lease,
 		`{"isInvalid":false,"version":3,"deployment":{"resources":[],"metadata":{}}}`))
 	checkFeatures(t, f, featuresExportPath, 3)
+
+	// The last member wins, as in a sequenced save.
+	sendOK(t, f, leaseRequest(http.MethodPatch, paths.Checkpoint, lease,
+		`{"version":4,"features":["taint"],"Features":["views"],"deployment":{"resources":[]}}`))
+	checkFeatures(t, f, featuresExportPath, 4, "views")
 }
 
 // TestExportNamesTheFeaturesOfAnEnvelope checks a save with the delta
