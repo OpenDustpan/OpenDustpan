@@ -7287,11 +7287,13 @@ WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscription
 DELETE FROM notification_deliveries
 WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
 
--- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+-- name: SkipPendingNotificationDeliveriesOfSink :exec
+-- The sink of the delivery decides, not its subscription: the subscription can
+-- send to another sink now and come back later.
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = sqlc.arg(delivered_at_ms), owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
+WHERE scope = sqlc.arg(scope) AND sink_id = sqlc.arg(sink_id) AND state = 'pending';
 
 -- name: GetNotificationDelivery :one
 SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,

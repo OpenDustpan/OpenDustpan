@@ -157,7 +157,9 @@ func checkTamperedSink(t *testing.T, tc sinkTampering) {
 		t.Fatalf("Sinks of a bad row = %+v, %v; want none", got, err)
 	}
 
-	// The warning names the row, and shows no value of it.
+	logs.WriteString(claimedSinkRefusal(t, s))
+
+	// The warning and the error name the row, and show no value of it.
 	if !strings.Contains(logs.String(), "left out") || !strings.Contains(logs.String(), "acme") {
 		t.Errorf("log = %q, want a warning that names the namespace", logs.String())
 	}
@@ -167,6 +169,21 @@ func checkTamperedSink(t *testing.T, tc sinkTampering) {
 			t.Errorf("log = %q, must not show %q", logs.String(), value)
 		}
 	}
+}
+
+// claimedSinkRefusal checks that the read before a send does not serve the bad
+// row of the seeded sink, and returns the text of its error.
+func claimedSinkRefusal(t *testing.T, s *Store) string {
+	t.Helper()
+
+	sink, sealed, err := s.Notifications().claimedSink(
+		t.Context(), db.New(s.pool), notify.NewNamespaceScope("ns-acme", "acme"), "snk-aaaaaaaa",
+	)
+	if !errors.Is(err, notify.ErrPermanent) || sink.ID != "" || sealed != nil {
+		t.Fatalf("claimedSink of a bad row = %+v, %v; want nothing and ErrPermanent", sink, err)
+	}
+
+	return err.Error()
 }
 
 // legacyHostSinks lists the stored rows whose host was valid before the host

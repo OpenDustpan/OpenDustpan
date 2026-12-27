@@ -53,7 +53,8 @@ var (
 	// receiver that does not answer. The dispatcher tries it again.
 	ErrTemporary = errors.New("delivery failed for now")
 	// ErrNoAccess reports a delivery whose principal can no longer read
-	// the notification, or whose contact is gone. The dispatcher skips it.
+	// the notification, whose contact is gone, or whose subscription no longer
+	// sends it. The dispatcher skips it.
 	ErrNoAccess = errors.New("the principal of the delivery can no longer read the notification")
 	// ErrTooSoon reports a redeliver of a delivery that stopped less than
 	// the retry schedule waits.

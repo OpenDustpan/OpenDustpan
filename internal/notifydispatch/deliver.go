@@ -202,14 +202,31 @@ func (r *run) refused(ctx context.Context, err error) string {
 	return ""
 }
 
-// send opens the destination of the sink of the delivery and sends n.
+// send reads the claim of the delivery with its sink and sends n to that sink.
+//
+// The one read decides the place. A change of the URL after it does not change
+// this send, and a change before it ends the claim, so a pending delivery never
+// goes to the new URL. A change of only the signing keys keeps the
+// claim, and the send then signs with the new keys.
 func (r *run) send(ctx context.Context, n notify.Notification) string {
-	sink, err := r.d.findSink(ctx, r.scope, r.dlv.Sink)
-	if err != nil {
-		if errors.Is(err, notify.ErrNotFound) {
-			return r.abandoned(ctx, notify.ClassPermanent)
-		}
+	sink, sealed, err := r.d.cfg.Deliveries.ReadClaim(ctx, r.scope, r.dlv, r.d.cfg.Now().UTC())
 
+	switch {
+	case errors.Is(err, notify.ErrConflict), errors.Is(err, notify.ErrNotFound):
+		// Another write ended the claim, for example a change of the sink, which
+		// skips the delivery. There is nothing to record.
+		r.d.warn(ctx, "read claim", r.dlv.ID, err)
+
+		return ""
+	case errors.Is(err, notify.ErrNoAccess):
+		// The subscription stopped or changed after BeforeAttempt.
+		r.skipped(ctx)
+
+		return ""
+	case errors.Is(err, notify.ErrPermanent):
+		// The sink is gone, or its stored row is not valid.
+		return r.abandoned(ctx, notify.ClassPermanent)
+	case err != nil:
 		return r.temporary(ctx, err)
 	}
 
@@ -218,30 +235,8 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 		return r.abandoned(ctx, notify.ClassPermanent)
 	}
 
-	sealed, err := r.d.cfg.Subscriptions.SinkSecrets(ctx, r.scope, sink.ID)
-	if err != nil {
-		return r.temporary(ctx, err)
-	}
-
 	dest, err := r.d.cfg.Sealer.OpenDestination(ctx, sink, sealed)
 	if err != nil {
-		// The sink and its secrets are two reads. A change of the sink between
-		// them, for example a rotation of the signing keys, says nothing about
-		// the receiver, so the next attempt reads both again, and the attempt
-		// does not count as a failure that suspends the subscription. A read
-		// that fails decides nothing. The limit on the attempts ends the
-		// retries in both cases.
-		changed, readErr := r.changedSince(ctx, sink)
-		if readErr != nil {
-			return r.temporary(ctx, readErr)
-		}
-
-		if changed {
-			r.temporary(ctx, err)
-
-			return ""
-		}
-
 		r.abandoned(ctx, notify.ClassPermanent)
 		if errors.Is(err, notify.ErrNoURL) {
 			return notify.ClassPermanent
@@ -268,21 +263,6 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 	return r.deliver(ctx, sender, notify.Message{
 		Notification: n, Sink: sink, Secrets: secretsOf(dest), To: dest.URL, Actions: nil,
 	})
-}
-
-// changedSince reports whether the stored sink has another version than sink.
-// A deleted sink reports false.
-func (r *run) changedSince(ctx context.Context, sink notify.Sink) (bool, error) {
-	now, err := r.d.findSink(ctx, r.scope, sink.ID)
-	if errors.Is(err, notify.ErrNotFound) {
-		return false, nil
-	}
-
-	if err != nil {
-		return false, err
-	}
-
-	return now.Version != sink.Version, nil
 }
 
 // secretsOf returns the secrets that a sender needs: the access token of a
@@ -352,20 +332,4 @@ func (d *Dispatcher) storedSubscription(
 	}
 
 	return none, nil
-}
-
-func (d *Dispatcher) findSink(ctx context.Context, scope notify.Scope, id string) (notify.Sink, error) {
-	var none notify.Sink
-	list, err := d.cfg.Subscriptions.Sinks(ctx, scope)
-	if err != nil {
-		return none, fmt.Errorf("read sinks: %w", err)
-	}
-
-	for i := range list {
-		if list[i].ID == id {
-			return list[i], nil
-		}
-	}
-
-	return none, fmt.Errorf("sink %s: %w", id, notify.ErrNotFound)
 }

@@ -31,10 +31,12 @@ import (
 
 // Harness is one fresh, empty database for one case. Objects and Units are
 // for RunFilterObjects only: Run does not read them, and they can be nil.
-// Units makes the units and the collections in the database of Objects.
+// Units makes the units and the collections in the database of Objects. Sinks
+// reads the sealed secret items of the sinks that Subscriptions writes.
 type Harness struct {
 	Outbox        notify.Outbox
 	Subscriptions notify.Subscriptions
+	Sinks         notify.SinkStore
 	Deliveries    notify.Deliveries
 	Domain        Domain
 	Objects       notify.FilterObjects
@@ -82,6 +84,15 @@ func Run(t *testing.T, newHarness Factory) {
 		{"enqueue skips a delivery that exists", testEnqueueOnce},
 		{"claim takes due deliveries once until the lease passes", testClaim},
 		{"record after a later claim is ErrConflict", testRecordConflict},
+		{"the holder of a claim reads its sink", testReadClaim},
+		{"read claim refuses all but the live claim of the scope", testReadClaimRefuses},
+		{"a claim reads nothing when its subscription no longer sends it", testReadClaimStopped},
+		{"a claim whose sink is gone is ErrPermanent", testReadClaimNoSink},
+		{"the stored delivery names the sink of a claim", testReadClaimStoredSink},
+		{"a new URL skips a delivery whose subscription moved away and back", testSinkChangeSkipsMoved},
+		{"a recorded delivery has no claim to read", testReadClaimAfterRecord},
+		{"a claim from before a new URL reads nothing", testReadClaimAfterSinkChange},
+		{"a read of a claim during a rotation has one version", testReadClaimDuringRotation},
 		{"redeliver makes a delivery pending again", testRedeliver},
 		{"redeliver waits after a delivery stops", testRedeliverWait},
 		{"redeliver waits after a delivery is abandoned", testRedeliverWaitAbandoned},
@@ -2216,7 +2227,7 @@ func testRemadeNamespaceHasNoSinkRefs(t *testing.T, h Harness) {
 	// The rows of the old namespace are found by its ID, whatever name the
 	// caller holds. A store that keys them by the name finds none.
 	oldIDWithOtherName := notify.NewNamespaceScope(scopeOfShop().ID(), other)
-	got, err := h.Subscriptions.SinkSecrets(t.Context(), oldIDWithOtherName, old.ID)
+	got, err := h.Sinks.SinkSecrets(t.Context(), oldIDWithOtherName, old.ID)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("SinkSecrets with the old ID and another name = %d items (%v), want 2", len(got), err)
 	}

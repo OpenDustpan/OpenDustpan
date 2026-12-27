@@ -997,8 +997,8 @@ func BeforeAttempt(ctx context.Context, d Delivery, sub Subscription, n Notifica
 
 // SendsFor reports whether the subscription sub still sends the delivery
 // d: sub is the subscription of d, is active, sends to the sink of d, and
-// has the principal of d as its CreatedBy. BeforeAttempt and
-// Deliveries.Redeliver apply it.
+// has the principal of d as its CreatedBy. BeforeAttempt,
+// Deliveries.ReadClaim and Deliveries.Redeliver apply it.
 func SendsFor(sub Subscription, d Delivery) bool {
 	// Defense in depth: the store keys each delivery by the scope ID and
 	// checks this before each attempt. This check stays so that a delivery of

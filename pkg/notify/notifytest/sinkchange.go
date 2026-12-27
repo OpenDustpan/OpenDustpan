@@ -370,7 +370,7 @@ func testSinkSecretRefs(t *testing.T, h Harness) {
 	}
 
 	for _, scope := range []namespace.Name{shop, other} {
-		_, secretsErr := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(scope), "snk-1")
+		_, secretsErr := h.Sinks.SinkSecrets(t.Context(), scopeFor(scope), "snk-1")
 		if !errors.Is(secretsErr, notify.ErrNotFound) {
 			t.Fatalf("SinkSecrets of a deleted sink in %s: err = %v, want ErrNotFound", scope, secretsErr)
 		}
@@ -390,7 +390,7 @@ func withRefs(s notify.Sink, refs ...string) notify.Sink {
 func checkSecrets(t *testing.T, h Harness, want string) {
 	t.Helper()
 
-	got, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
+	got, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
 	if err != nil {
 		t.Fatalf("SinkSecrets: %v", err)
 	}
@@ -409,7 +409,7 @@ func checkSecrets(t *testing.T, h Harness, want string) {
 		t.Fatalf("SinkSecrets = %s, want %s", values, want)
 	}
 
-	_, otherErr := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(other), "snk-1")
+	_, otherErr := h.Sinks.SinkSecrets(t.Context(), scopeFor(other), "snk-1")
 	if !errors.Is(otherErr, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets of another scope: err = %v, want ErrNotFound", otherErr)
 	}
@@ -458,7 +458,7 @@ func testKeyRotationKeepsSending(t *testing.T, h Harness) {
 			t.Fatalf("subscription after a sink %s = %+v, want active at version 1", step.name, got)
 		}
 
-		sealed, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), s.ID)
+		sealed, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), s.ID)
 		if err != nil || !slices.Equal(refsOf(sealed), step.refs) {
 			t.Fatalf("secrets of a sink %s = %v (%v), want %v", step.name, refsOf(sealed), err, step.refs)
 		}
