@@ -2757,7 +2757,7 @@ func (e *Env) runCLI(ctx context.Context, call cliCall) (Result, error) {
 	// The CLI configuration of OpenTofu takes its providers from the mirror
 	// only, so the mirror must hold them before init.
 	if call.cli.Tool == ToolTofu && len(call.args) > 0 && call.args[0] == "init" {
-		if err := fillProviderMirror(ctx); err != nil {
+		if err := fillProviderMirror(ctx, call.cli.fetcher); err != nil {
 			return Result{}, err
 		}
 	}
