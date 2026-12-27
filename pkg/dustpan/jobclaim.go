@@ -166,6 +166,31 @@ func (w jobStackWrites) CheckStateWrite(ctx context.Context, jobID string, id st
 	return w.claims.checkStateWrite(ctx, jobID, stack.InventoryTool, id.String())
 }
 
+// CheckEncrypt implements the job port of the stack services. It reads the job one time, so
+// that the cancel and the step are of one version of the job.
+func (w jobStackWrites) CheckEncrypt(ctx context.Context, jobID string, id stack.ID) error {
+	j, err := w.claims.read(ctx, jobID)
+	if err != nil {
+		return err
+	}
+
+	claim, err := jobClaimOf(j)
+	if err != nil {
+		return err
+	}
+
+	err = writesState(claim, stack.InventoryTool, id.String())
+	if err != nil {
+		return err
+	}
+
+	if j.State == job.StateCanceling && !j.ApplyStepRuns() {
+		return fmt.Errorf("%w: job %s is canceling and no step of its apply phase runs", identity.ErrDenied, claim.Job)
+	}
+
+	return nil
+}
+
 // checkStateWrite returns nil when the job jobID holds the unit of tool with
 // the stable ID unitID and its current phase passed the apply decision.
 func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unitID string) error {
@@ -174,8 +199,14 @@ func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unit
 		return err
 	}
 
-	if holdErr := holdsUnit(claim, tool, unitID); holdErr != nil {
-		return holdErr
+	return writesState(claim, tool, unitID)
+}
+
+// writesState returns nil when claim holds the unit of tool with the stable ID unitID and its
+// phase passed the apply decision.
+func writesState(claim *gate.JobClaim, tool, unitID string) error {
+	if err := holdsUnit(claim, tool, unitID); err != nil {
+		return err
 	}
 
 	if !claim.PassedApply {

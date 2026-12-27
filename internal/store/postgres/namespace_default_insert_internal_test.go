@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -60,7 +61,12 @@ func TestInsertNamespaceDefaultRefusesAnotherNamespace(t *testing.T) {
 			tc.change(d)
 
 			err := s.inTx(ctx, func(q *db.Queries) error {
-				return insertNamespaceDefault(ctx, q, "acme", d, nil)
+				locked, err := auditlock.Existing(ctx, q, "acme")
+				if err != nil {
+					return err
+				}
+
+				return insertNamespaceDefault(ctx, locked, "acme", d, nil)
 			})
 			if !errors.Is(err, access.ErrInvalid) {
 				t.Fatalf("insertNamespaceDefault = %v, want %v", err, access.ErrInvalid)

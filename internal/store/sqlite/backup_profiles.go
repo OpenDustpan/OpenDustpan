@@ -66,7 +66,7 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				backupColNamespaceID,
 				"id",
 				backupColState,
-				"public_key",
+				backupColPublicKey,
 				"sealed",
 				backupColCreatedAtMs,
 				"activated_at_ms",
