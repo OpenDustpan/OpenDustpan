@@ -542,6 +542,7 @@ CREATE TABLE sessions (
     auth_time_ms    INTEGER NOT NULL,
     ended_at_ms     INTEGER,
     end_reason      TEXT    NOT NULL DEFAULT '',
+    sign_in_reason  TEXT    NOT NULL DEFAULT '' CHECK (length(sign_in_reason) <= 500),
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
@@ -1582,6 +1583,29 @@ CREATE TABLE "maintenance_revocations" (
     at_ms      INTEGER NOT NULL
 );
 
+CREATE TABLE audit_signing_keys (
+    key_id         TEXT    NOT NULL PRIMARY KEY CHECK (length(key_id) = 16),
+    public_key     TEXT    NOT NULL UNIQUE CHECK (length(public_key) = 44),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
+CREATE TABLE bootstrap_token_hashing (
+    id          INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    salt        BLOB    NOT NULL CHECK (length(salt) BETWEEN 16 AND 64),
+    memory_kib  INTEGER NOT NULL CHECK (memory_kib BETWEEN 1 AND 4294967295),
+    iterations  INTEGER NOT NULL CHECK (iterations BETWEEN 1 AND 4294967295),
+    parallelism INTEGER NOT NULL CHECK (parallelism BETWEEN 1 AND 255)
+) STRICT;
+
+CREATE TABLE bootstrap_tokens (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 64),
+    position       INTEGER NOT NULL CHECK (position BETWEEN 1 AND 32),
+    verifier       TEXT    NOT NULL UNIQUE CHECK (length(verifier) BETWEEN 1 AND 256),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
 CREATE TABLE instance_versions (
     id             TEXT    PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
     binary_version TEXT    NOT NULL CHECK (length(binary_version) BETWEEN 1 AND 64),
@@ -1964,10 +1988,12 @@ CREATE TABLE unit_settings (
 ) STRICT;
 
 CREATE TABLE unit_defaults (
-    namespace_id  TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
-    pool          TEXT    NOT NULL,
-    version       INTEGER NOT NULL CHECK (version >= 1),
-    updated_at_ms INTEGER NOT NULL
+    namespace_id           TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
+    pool                   TEXT    NOT NULL,
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE placement_rules (

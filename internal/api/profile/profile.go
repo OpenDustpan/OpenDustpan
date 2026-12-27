@@ -235,9 +235,13 @@ func profileErrors(err error) (problem.Problem, bool) {
 
 // keepDenied answers the classes of the profile API that wrap a denial and have
 // their own answer: a refused change of a flag, a refused change of the routing
-// of a profile, the refused reads of a rollback, and a source that the caller cannot read. The answer for a source
-// has its place in the document and never the name of the stack or workspace,
-// which can be another one now.
+// of a profile, the refused reads of a rollback, and a source that the caller cannot
+// read. The text is the text of the refusal alone. The answer for a source has its
+// place in the document and never the name of the stack or workspace, which can be
+// another one now.
+//
+// Defense in depth: the service joins no fault to a refusal. This function does
+// not rely on that, so a wrap of a refusal never reaches the caller.
 func keepDenied(err error) (problem.Problem, bool) {
 	// First, because the text of the whole error can name the source.
 	if source, ok := errors.AsType[*profile.SourceError](err); ok {
@@ -255,8 +259,8 @@ func keepDenied(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusForbidden, errcode.AccessDenied, hidden.Error()), true
 	}
 
-	if errors.Is(err, profile.ErrFlagChange) {
-		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, err.Error()), true
+	if flags, ok := errors.AsType[*profile.FlagError](err); ok {
+		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, flags.Error()), true
 	}
 
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {

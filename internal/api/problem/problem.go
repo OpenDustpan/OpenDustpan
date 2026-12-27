@@ -47,6 +47,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Problem is the answer to an error: a status, a code of the catalog with
@@ -435,6 +436,24 @@ func denialText(err error, denial *identity.DeniedError) string {
 	return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
 }
 
+// ErrAuditLost reports that a route could not write the audit entry of its
+// answer, so it sends no content. No class of an API knows it: the answer is a
+// 500 with no detail, unless the cause is an outage. See AuditLost.
+var ErrAuditLost = errors.New("audit entry failed")
+
+// AuditLost returns the error that a route answers when the audit entry of its
+// answer cannot be written. An outage keeps namespace.ErrUnavailable, so the
+// answer is 503 and the client sends the request again. The result names no
+// other cause: a class of the API could turn that cause into another answer,
+// for example a 404, and its text may hold driver detail.
+func AuditLost(cause error) error {
+	if errors.Is(cause, namespace.ErrUnavailable) {
+		return fmt.Errorf("%w: %w", ErrAuditLost, namespace.ErrUnavailable)
+	}
+
+	return ErrAuditLost
+}
+
 // StoreRetryAfter is the wait that every API names in Retry-After when the
 // database does not answer.
 const StoreRetryAfter = 5 * time.Second
@@ -444,6 +463,21 @@ const StoreRetryAfter = 5 * time.Second
 func StoreUnavailable() Problem {
 	p := answer(http.StatusServiceUnavailable, errcode.NamespaceUnavailable,
 		namespace.ErrUnavailable.Error()+": try again after the Retry-After time")
+	p.RetryAfter = StoreRetryAfter
+
+	return p
+}
+
+// RequestUnrecordedMessage is the text of the answer to a request of a
+// break-glass session whose audit entry the server could not write.
+const RequestUnrecordedMessage = "The server could not write the audit entry of this request of the " +
+	"break-glass session, so it did no work. Send the request again."
+
+// RequestUnrecorded returns the answer to a request of a break-glass session
+// whose audit entry the server could not write: 503 with the wait
+// StoreRetryAfter.
+func RequestUnrecorded() Problem {
+	p := answer(http.StatusServiceUnavailable, errcode.BreakGlassRequestUnrecorded, RequestUnrecordedMessage)
 	p.RetryAfter = StoreRetryAfter
 
 	return p
@@ -518,6 +552,8 @@ func Auth(err error) (Problem, bool) {
 // credential returns the answer to a refusal of the credential of a request.
 func credential(err error) (Problem, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return RequestUnrecorded(), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return answer(http.StatusTooManyRequests, errcode.AuthRateLimited,
 			"too many failed sign-ins from this address: try again later"), true

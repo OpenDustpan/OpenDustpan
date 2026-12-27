@@ -77,8 +77,8 @@ func withoutNames(err error) error {
 		return &SourceError{Path: "", err: source.err}
 	}
 
-	if errors.Is(err, ErrFlagChange) {
-		return fmt.Errorf("%w and needs profile:manage: %s: %w", ErrFlagChange, namesLeftOut, identity.ErrDenied)
+	if _, ok := errors.AsType[*FlagError](err); ok {
+		return &FlagError{Changes: nil}
 	}
 
 	if _, ok := errors.AsType[*RoutingError](err); ok {
