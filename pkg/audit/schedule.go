@@ -43,5 +43,6 @@ func ScheduleIntervalEntry(ensured durable.EnsuredSchedule, by string) Entry {
 		PrincipalKind: "",
 		JobID:         "",
 		Origin:        nil,
+		label:         nil,
 	}
 }

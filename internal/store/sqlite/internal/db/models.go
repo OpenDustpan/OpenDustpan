@@ -147,38 +147,40 @@ type AuditChainState struct {
 }
 
 type AuditEntry struct {
-	Namespace     string
-	Sequence      int64
-	Subject       string
-	IdpSubject    string
-	TokenID       string
-	Action        string
-	Object        string
-	Version       string
-	ValuePath     string
-	AtMs          int64
-	SourceIp      string
-	UserAgent     string
-	Channel       string
-	AgentRun      string
-	AgentSession  string
-	ArgsDigest    string
-	BreakGlass    int64
-	DelegationID  string
-	SecretStage   string
-	Tool          string
-	Kind          string
-	Outcome       string
-	RequestID     string
-	PrevHash      string
-	Hash          string
-	ValueCount    sql.NullInt64
-	Changes       sql.NullString
-	ObjectID      string
-	FenceVersion  int64
-	Reason        string
-	PrincipalKind string
-	JobID         string
+	Namespace        string
+	Sequence         int64
+	Subject          string
+	IdpSubject       string
+	TokenID          string
+	Action           string
+	Object           string
+	Version          string
+	ValuePath        string
+	AtMs             int64
+	SourceIp         string
+	UserAgent        string
+	Channel          string
+	AgentRun         string
+	AgentSession     string
+	ArgsDigest       string
+	BreakGlass       int64
+	DelegationID     string
+	SecretStage      string
+	Tool             string
+	Kind             string
+	Outcome          string
+	RequestID        string
+	PrevHash         string
+	Hash             string
+	ValueCount       sql.NullInt64
+	Changes          sql.NullString
+	ObjectID         string
+	FenceVersion     int64
+	Reason           string
+	PrincipalKind    string
+	JobID            string
+	SubjectName      string
+	SubjectNamespace string
 }
 
 type AuditSigningKey struct {
@@ -333,6 +335,21 @@ type CollectionMember struct {
 	Namespace     string
 	CollectionKey string
 	AssignedAtMs  int64
+}
+
+type ConfigurationVersion struct {
+	ID                string
+	WorkspaceID       string
+	CreatedBy         string
+	CreatedAtMs       int64
+	Speculative       bool
+	State             string
+	UploadDigest      []byte
+	UploadExpiresAtMs int64
+	UploadedAtMs      int64
+	BodyMac           []byte
+	FileSet           string
+	Reason            string
 }
 
 type DriftResult struct {
@@ -1220,6 +1237,7 @@ type Principal struct {
 	LastSignInAtMs sql.NullInt64
 	NamespaceID    sql.NullString
 	BreakGlass     bool
+	Name           sql.NullString
 }
 
 type PrincipalGroup struct {
@@ -1431,6 +1449,18 @@ type RegistryRelease struct {
 	ReleaseState    string
 }
 
+type RemoteRun struct {
+	ID                     string
+	WorkspaceID            string
+	ConfigurationVersionID string
+	CreatedBy              string
+	CreatedAtMs            int64
+	Message                string
+	EndState               string
+	Reason                 string
+	EndedAtMs              int64
+}
+
 type Restore struct {
 	ID                 string
 	State              string
@@ -1610,6 +1640,7 @@ type SelfServiceRequest struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64

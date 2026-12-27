@@ -115,13 +115,8 @@ curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/run
   -H "Authorization: Bearer $TOKEN"
 ```
 
-To retry a drain or a retirement, send the same `Idempotency-Key` header
-on the first request and the retry. Use a new random key for each change.
-For 24 hours, the same principal can repeat the same request on the same
-path and get the first success response with `Idempotent-Replayed: true`.
-The server checks access again. A different body with the same key gives
-422. A second request while the first one runs gives 409, and a key that is
-not valid gives 400. Without the header, each request runs separately.
+You can send a drain again after a lost answer. See
+[Retry a change](#retry-a-change).
 
 ## Retire a runner
 
@@ -132,6 +127,47 @@ runner in the same transaction.
 curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/retire" \
   -H "Authorization: Bearer $TOKEN"
 ```
+
+## Retry a change
+
+A client can lose the answer to a request that changed data. To send the
+request again safely, put the same `Idempotency-Key` header on the first request
+and on the retry. Use a new random key for each change:
+
+```sh
+key=$(uuidgen)
+
+curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $key" \
+  -d '{"name":"jobs","purpose":"jobs"}'
+```
+
+These requests take the header:
+
+- make, change and delete a pool
+- make and revoke a join token
+- drain and retire a runner
+
+For 24 hours, the same principal can send the same request to the same path
+again. The change does not run a second time, and the answer is the first
+success answer with the header `Idempotent-Replayed: true`. The server checks
+access again before it answers. Without the header, each request runs
+separately.
+
+The server does not keep the secret of a join token. When you send the request
+for a join token again, the answer is `409` with the code
+`request.idempotency-key-replayed-secret`. The argument `objectID` holds the ID
+of the token. If you did not get the secret, revoke that token and make another
+one with a new key.
+
+| Answer | Cause | What to do |
+| --- | --- | --- |
+| `400` | The key is not valid. A key has 1 to 255 printable ASCII characters. | Send a valid key. |
+| `409` `request.idempotency-key-in-progress` | The first request still runs. | Send the request again later. |
+| `409` `request.idempotency-key-lost` | The first request took more than 5 minutes and a retry took the key. | Send the request again later. |
+| `409` `request.idempotency-key-replayed-secret` | The first request made a join token. | Revoke the token, or use it if you have its secret. |
+| `422` | The key was used with another request. | Send a new key for a new request. |
 
 ## Start a job with required labels
 
@@ -270,7 +306,7 @@ The audit log of the namespace then holds an entry with the action
 | --- | --- |
 | `git-other-repository` | The entry names the repository. To read more than the repository of the job, set `gitCredentials.mode` to `custom` and use your own helper. |
 | `git-no-path` | Set `credential.https://<host>.useHttpPath` to `true` in the image. |
-| `git-path-invalid` | Use an address such as `https://github.com/acme/infra.git`. |
+| `git-path-invalid` | Use an address such as `https://github.com/acme/infra.git`. A path that holds a token or the whole value of a run variable also gives this reason. The entry then names no repository. When a variable holds the full address, the entry can name its repository. |
 | `git-more-refusals` | The step asked for more than 15 different repositories. The entry counts the other requests. |
 
 The entries arrive at the end of the step. To read them, see

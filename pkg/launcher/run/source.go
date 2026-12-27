@@ -46,7 +46,7 @@ var (
 // noCodeNote is the line in the log of a job with no source.
 const noCodeNote = "the job has no code: the steps run in an empty directory"
 
-// runWork gets the source of the job and runs its steps. It returns the outcome of
+// runWork gets the source of the job, then its run variables, and runs its steps. It returns the outcome of
 // the phase and the exit code after the report.
 func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitCode) {
 	src := r.sess.Assignment.Source
@@ -57,7 +57,8 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 		return r.sourceFailed(ctx, err), launcher.ExitSource
 	}
 
-	return r.runSteps(ctx), launcher.ExitOK
+	// The variables come last: the launcher holds no value while it reads the code.
+	return r.runWithVariables(ctx), launcher.ExitOK
 }
 
 // sourceFailed returns the outcome of a phase whose source failed with err. It keeps the
@@ -67,7 +68,7 @@ func (r *phaseRun) sourceFailed(ctx context.Context, err error) protocol.Finish 
 
 	message := "source: " + stepchild.OneReason(r.sourceReason(err))
 	if !r.isLost() {
-		r.sourceFailure = message
+		r.inputFailure = message
 	}
 
 	return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false}

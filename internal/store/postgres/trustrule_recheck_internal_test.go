@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -150,11 +151,11 @@ func seedTrustRecheckWorkerIn(t *testing.T, s *Store, fence namespace.Fence, ns 
 	t.Helper()
 
 	id := "prn-" + ns.String() + "-worker"
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: trustRecheckTime(), UpdatedAt: trustRecheckTime(), DisabledAt: time.Time{}, ID: id,
 		Subject: "subject-" + id, DisplayName: "worker", Kind: principal.KindService,
 		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 	if err := s.CreateNamespacePrincipal(t.Context(), p, fence, stagedTrustEntry(ns)); err != nil {
 		t.Fatalf("create principal: %v", err)
 	}

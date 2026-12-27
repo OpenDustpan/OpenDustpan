@@ -5262,6 +5262,12 @@
           "verification": {
             "type": "string"
           },
+          "verificationReason": {
+            "type": "string"
+          },
+          "verifiedBy": {
+            "type": "string"
+          },
           "version": {
             "format": "int64",
             "type": "integer"
@@ -7906,6 +7912,9 @@
             "type": "integer"
           },
           "sink": {
+            "type": "string"
+          },
+          "sinkHost": {
             "type": "string"
           },
           "state": {
@@ -22269,7 +22278,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDelivery"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {
@@ -28526,6 +28542,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28590,6 +28609,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -28687,6 +28709,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28803,6 +28828,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28875,6 +28903,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {

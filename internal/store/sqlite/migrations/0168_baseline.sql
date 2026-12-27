@@ -217,7 +217,14 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1)),
+    name          TEXT,
+    CONSTRAINT principals_name CHECK (CASE
+        WHEN kind = 'service' AND namespace_id IS NOT NULL
+            THEN name IS NOT NULL AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND length(name) = length(CAST(name AS BLOB))
+                AND name GLOB '[A-Za-z0-9]*' AND name NOT GLOB '*[^A-Za-z0-9._@+-]*' AND subject = 'namespace-principal:' || id
+        ELSE name IS NULL AND lower(substr(subject, 1, 20)) <> 'namespace-principal:'
+    END)) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -293,6 +300,7 @@ CREATE TABLE "audit_entries" (
     prev_hash    TEXT    NOT NULL DEFAULT '',
     hash         TEXT    NOT NULL,
     value_count  INTEGER, changes TEXT, object_id TEXT NOT NULL DEFAULT '', fence_version INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', principal_kind TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '',
+    subject_name TEXT NOT NULL DEFAULT '', subject_namespace TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (namespace, sequence)
 ) STRICT;
 
@@ -657,7 +665,7 @@ CREATE TABLE sign_in_providers (
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
 , mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas', 'header')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '', header_preset TEXT NOT NULL DEFAULT '', header_name TEXT NOT NULL DEFAULT '', header_issuer TEXT NOT NULL DEFAULT '', header_audience TEXT NOT NULL DEFAULT '', header_key_url TEXT NOT NULL DEFAULT '', header_signer_arn TEXT NOT NULL DEFAULT '', header_client_id TEXT NOT NULL DEFAULT '', header_trusted_proxies TEXT NOT NULL DEFAULT '[]',
-    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,
@@ -1224,6 +1232,47 @@ CREATE INDEX workspace_claims_job ON workspace_claims (job_id) WHERE state = 'ac
 
 CREATE INDEX workspace_claims_lease ON workspace_claims (lease_ends_at_ms) WHERE state = 'accepted' AND lease_ends_at_ms > 0;
 
+CREATE TABLE configuration_versions (
+    id                   TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
+    workspace_id         TEXT    NOT NULL REFERENCES workspaces (id),
+    created_by           TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms        INTEGER NOT NULL,
+    speculative          INTEGER NOT NULL CHECK (speculative IN (0, 1)),
+    state                TEXT    NOT NULL CHECK (state IN ('pending', 'uploaded', 'errored')),
+    upload_digest        BLOB    NOT NULL CHECK (length(upload_digest) = 32),
+    -- 0 after a restore, which ends each upload capability of the backup.
+    upload_expires_at_ms INTEGER NOT NULL,
+    uploaded_at_ms       INTEGER NOT NULL DEFAULT 0,
+    -- The HMAC of the hash of the body. Its key is the upload token.
+    body_mac             BLOB    NOT NULL DEFAULT x'' CHECK (length(body_mac) IN (0, 32)),
+    file_set             TEXT    NOT NULL DEFAULT '',
+    reason               TEXT    NOT NULL DEFAULT '',
+    CHECK (upload_expires_at_ms = 0 OR upload_expires_at_ms - created_at_ms BETWEEN 1 AND 900000),
+    CHECK ((state = 'pending') = (length(body_mac) = 0)),
+    CHECK ((state = 'uploaded') = (file_set <> '')),
+    CHECK ((state = 'errored') = (reason <> '')),
+    UNIQUE (id, workspace_id)
+) STRICT;
+
+CREATE INDEX configuration_versions_workspace ON configuration_versions (workspace_id, state);
+
+CREATE TABLE remote_runs (
+    id                       TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
+    workspace_id             TEXT    NOT NULL REFERENCES workspaces (id),
+    configuration_version_id TEXT    NOT NULL,
+    created_by               TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms            INTEGER NOT NULL,
+    message                  TEXT    NOT NULL,
+    end_state                TEXT    NOT NULL DEFAULT '' CHECK (end_state IN ('', 'errored', 'canceled')),
+    reason                   TEXT    NOT NULL DEFAULT '',
+    ended_at_ms              INTEGER NOT NULL DEFAULT 0,
+    CHECK ((end_state = '') = (reason = '')),
+    CHECK ((end_state = '') = (ended_at_ms = 0)),
+    FOREIGN KEY (configuration_version_id, workspace_id) REFERENCES configuration_versions (id, workspace_id)
+) STRICT;
+
+CREATE INDEX remote_runs_workspace ON remote_runs (workspace_id, created_at_ms DESC, id DESC);
+
 CREATE TABLE workspace_resource_changes (
     workspace_id     TEXT    NOT NULL,
     state_version_id TEXT    NOT NULL,
@@ -1710,6 +1759,7 @@ CREATE TABLE self_service_requests (
     unit_name         TEXT    NOT NULL,
     unit_tool         TEXT    NOT NULL,
     unit_id           TEXT    NOT NULL,
+    unit_revision     INTEGER NOT NULL CHECK (unit_revision >= 0 AND unit_revision <= last_revision),
     quota_scopes_json TEXT    NOT NULL,
     last_revision     INTEGER NOT NULL CHECK (last_revision >= 1),
     applied_revision  INTEGER NOT NULL CHECK (applied_revision >= 0 AND applied_revision <= last_revision),
@@ -1717,7 +1767,7 @@ CREATE TABLE self_service_requests (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL,
     UNIQUE (namespace_id, blueprint, name),
-    CHECK ((unit_tool = '') = (unit_id = ''))
+    CHECK ((unit_tool = '') = (unit_id = '') AND (unit_id = '') = (unit_revision = 0))
 ) STRICT;
 
 CREATE TABLE self_service_revisions (
@@ -2420,6 +2470,9 @@ CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
 CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;
 
+CREATE UNIQUE INDEX principals_namespace_name ON principals (namespace_id, COALESCE(name, subject))
+    WHERE deleted_at_ms IS NULL AND namespace_id IS NOT NULL;
+
 CREATE UNIQUE INDEX backups_one_running ON backups ((state = 'running'))
     WHERE state = 'running';
 
@@ -2531,6 +2584,9 @@ CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_at
 
 CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
     WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_latest ON follows_deliveries
+    (namespace_id, trigger_id, published_at_ms DESC, version_id DESC);
 
 CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
