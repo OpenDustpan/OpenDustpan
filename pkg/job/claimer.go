@@ -439,7 +439,9 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil, wait: WaitNone,
-		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: "", Delay: 0, Avoid: nil, Failure: noFailure()},
+		operation: OperationEnd{
+			Claim: claim, Kind: EndRelease, Refusal: "", Delay: 0, Avoid: nil, Failure: noFailure(),
+		},
 	}
 }
 
