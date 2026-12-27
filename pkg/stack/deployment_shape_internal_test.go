@@ -275,3 +275,16 @@ func TestDeploymentShapeReturnsTheFeaturesOfAnEnvelope(t *testing.T) {
 		}
 	}
 }
+
+// TestDeploymentShapeNamesTheWrongTypeOfTheFeatures checks the reason that the
+// client reads when the list of features is another JSON value.
+func TestDeploymentShapeNamesTheWrongTypeOfTheFeatures(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{`"taint"`, `1`, `true`, `{"taint":true}`} {
+		_, err := checkDeploymentShape([]byte(`{"version":4,"features":`+value+`,"deployment":{}}`), 1)
+		if err == nil || !strings.Contains(err.Error(), "the member features has the wrong type") {
+			t.Errorf("features %s: err = %v, want the wrong type", value, err)
+		}
+	}
+}
