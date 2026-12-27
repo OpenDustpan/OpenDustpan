@@ -2407,7 +2407,7 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips + selfServiceRequestTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - agreementTableTrips - blobHoldTableTrips -
+			restoredSignInPathTrips - jobSweepCursorTrips - durableExpiriesTableTrips - agreementTableTrips - blobHoldTableTrips -
 			breakGlassPassTableTrips -
 			profileReferenceTrips -
 			profileUnitTrips -
@@ -2737,6 +2737,12 @@ const sessionKeyTableTrips = 1
 // A backup holds none of its rows, and the restore only reads it for its
 // column check, 1 round trip, where perOther gives 2.
 const jobSweepCursorTrips = 1
+
+// durableExpiriesTableTrips is the change in the fixed part for
+// durable_expiries, the owners of the counted expiries of an operation. A
+// backup holds none of its rows, and the restore only reads it for its column
+// check, 1 round trip, where perOther gives 2.
+const durableExpiriesTableTrips = 1
 
 // agreementTableTrips is the change in the fixed part for audit_signing_keys,
 // bootstrap_tokens and bootstrap_token_hashing, the record that each start

@@ -36,7 +36,7 @@ func (g *gapRecords) FinishCheck(
 func TestCheckWaitsOutADatabaseGap(t *testing.T) {
 	t.Parallel()
 
-	var records *gapRecords
+	records := &gapRecords{memRecords: nil, down: true}
 
 	r := newRig(t, func(cfg *storecheck.Config) {
 		rows, ok := cfg.Records.(*memRecords)
@@ -44,7 +44,7 @@ func TestCheckWaitsOutADatabaseGap(t *testing.T) {
 			t.Fatalf("records %T, want *memRecords", cfg.Records)
 		}
 
-		records = &gapRecords{memRecords: rows, down: true}
+		records.memRecords = rows
 		cfg.Records = records
 	})
 	id := r.start(t, "blobs")
