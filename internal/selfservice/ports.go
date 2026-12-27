@@ -89,9 +89,10 @@ type Store interface {
 	// so no text of them refuses the change. With c.Provision, it makes the
 	// empty unit of a create with UnitTx.Provision and sets Request.Unit. A
 	// request that has a unit keeps it, so a second call makes no second unit.
-	// When someone deleted the unit that this revision got, the change gives
-	// ErrUnitDeleted, with c.Provision and with another c.Unit. The next create
-	// gets a new unit. It returns ErrNotFound, ErrConflict, the errors of
+	// When someone deleted the unit that this revision got or took over, the
+	// change gives ErrUnitDeleted, with c.Provision and with another c.Unit. So
+	// does an update or a destroy that names another c.Unit in place of a
+	// deleted one. The next create gets a new unit. It returns ErrNotFound, ErrConflict, the errors of
 	// CheckTransition, ErrInvalid for a unit that does not exist or
 	// that replaces a unit that exists, ErrInvalid for a c.Provision that is not the unit of the create or
 	// next to a c.Unit or in a terminal change, and ErrUnitName for a unit of

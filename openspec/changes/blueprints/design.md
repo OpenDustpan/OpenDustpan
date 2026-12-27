@@ -166,6 +166,7 @@ A create that a revision with another operation supersedes starts its `self-serv
 Both tables are in the backup, after `self_service_blueprint_versions`. The check of a staged backup also refuses:
 
 - a request whose last revision does not exist, or whose applied revision does not exist or is not `applied`.
+- a request with a unit whose `unit_revision` names a revision that does not exist.
 - a revision whose reservation, blueprint version or request does not exist.
 
 ### Restore
