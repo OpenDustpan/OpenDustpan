@@ -181,6 +181,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		tmp:             "",
 		codeDir:         "",
 		codeNotes:       nil,
+		sourceFailure:   "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -447,6 +448,9 @@ type phaseRun struct {
 	// codeNotes are lines about missing code of the job. The log of the first step that
 	// starts gets them.
 	codeNotes []string
+	// sourceFailure is the message of a phase whose source failed while the claim was
+	// live, or empty. Only the goroutine of the phase uses it.
+	sourceFailure string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity
@@ -752,12 +756,22 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		// that a phase of another release, which could change resources, passes none of
 		// the checks below.
 		return "this launcher release does not know the kind of the phase", launcher.ExitOK
+	case len(a.Steps) == 0:
+		return "the assignment has no step", launcher.ExitOK
+	default:
+		return unsupportedInput(a)
+	}
+}
+
+// unsupportedInput is unsupported for the code, the files and the variables of a.
+func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
+	switch {
 	case a.Source != nil && a.FileSet != nil:
 		return "the assignment has a source snapshot and a file set", launcher.ExitSource
 	case a.Variables && a.Phase != string(job.PhasePlan):
 		return "the assignment has run variables outside a plan phase", launcher.ExitOK
 	// Defense in depth: the claim does not give this release an assignment of
-	// the version that has these fields, and the case above refuses that
+	// the version that has these fields, and unsupported refuses that
 	// version. These checks stay so that no step runs without its files or its
 	// variables when the server sends the wrong version.
 	case a.FileSet != nil:
@@ -768,10 +782,8 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 		// Defense in depth: the server refuses such a job before a runner claims it; this
 		// check stays so that a server with a fault cannot start a change with no code.
 		return "the phase changes resources, and the assignment has no source", launcher.ExitSource
-	case a.Source != nil && (len(a.Source.Submodules) != 0 || len(a.Source.LargeFiles) != 0):
+	case a.Source != nil && len(a.Source.Submodules)+len(a.Source.LargeFiles) != 0:
 		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
-	case len(a.Steps) == 0:
-		return "the assignment has no step", launcher.ExitOK
 	default:
 		return "", launcher.ExitOK
 	}

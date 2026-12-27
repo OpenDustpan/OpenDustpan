@@ -904,6 +904,30 @@ func TestALostClaimDuringTheDownloadReadsNoPlan(t *testing.T) {
 func TestALostClaimDuringTheDownloadReportsAnEarlierChange(t *testing.T) {
 	t.Parallel()
 
+	c, rc := earlierChange(t)
+	finishes := c.finishes
+
+	endedWithTheClaim := noAnswer(t, c)
+	renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
+
+	wantExit(t, rc, launcher.ExitClaimLost)
+	endedWithTheClaim()
+
+	if len(c.begun) != 0 || c.finishes != finishes+1 {
+		t.Errorf("steps = %q, finishes = %d, want no new step and one result", c.begun, c.finishes-finishes)
+	}
+
+	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	if c.finish == nil || *c.finish != want {
+		t.Errorf("finish = %+v, want %+v", c.finish, want)
+	}
+}
+
+// earlierChange returns a run of an apply phase whose only step ended with success under an
+// earlier launcher, whose code is still in the checkout.
+func earlierChange(t *testing.T) (*codeServer, runConfig) {
+	t.Helper()
+
 	c := newCodeServer(t)
 	c.assignment.Phase = "apply"
 	c.assignment.Steps = []protocol.Step{changing(step("apply", "true"))}
@@ -912,23 +936,80 @@ func TestALostClaimDuringTheDownloadReportsAnEarlierChange(t *testing.T) {
 	run.SetSourceLimit(rc.Config, 20*time.Second)
 	wantExit(t, rc, launcher.ExitOK)
 
-	begun, finishes := len(c.begun), c.finishes
-	c.finish = nil
+	c.finish, c.begun = nil, nil
 
-	endedWithTheClaim := noAnswer(t, c)
-	renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
+	return c, rc
+}
 
-	wantExit(t, rc, launcher.ExitClaimLost)
-	endedWithTheClaim()
+// TestAFailedSourceStaysAFailure proves that a source that failed under a live claim gives
+// one outcome: the launcher sends it again until the server answers, and the result after
+// a lost claim is the same failure, although each step of an earlier launcher succeeded.
+func TestAFailedSourceStaysAFailure(t *testing.T) {
+	t.Parallel()
 
-	if len(c.begun) != begun || c.finishes != finishes+1 {
-		t.Errorf("steps = %q, finishes = %d, want no new step and one result", c.begun, c.finishes-finishes)
+	for name, want := range map[string]launcher.ExitCode{
+		"the server answers late": launcher.ExitSource, "the claim ends": launcher.ExitClaimLost,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, rc := earlierChange(t)
+			away := &silentFinish{codeServer: c, loses: want == launcher.ExitClaimLost, mu: sync.Mutex{}, sent: nil}
+			rc.RenewEvery = 5 * time.Millisecond
+			rc.Client.Transport = away
+
+			wantExit(t, rc, want)
+
+			if len(away.sent) <= silentFinishes || len(c.begun) != 0 {
+				t.Errorf("finishes = %+v, steps = %q, want the long tries and no step", away.sent, c.begun)
+			}
+
+			for i, f := range away.sent {
+				late := want == launcher.ExitClaimLost && i == len(away.sent)-1
+				if f.Succeeded || f.LeaseLost != late || !strings.Contains(f.Message, "not empty") {
+					t.Errorf("finish %d = %+v, want the failure of the source, with a lost lease = %t", i, f, late)
+				}
+			}
+		})
+	}
+}
+
+// silentFinishes is a number of finishes above the short retries of a call.
+const silentFinishes = 6
+
+// silentFinish does not answer the first finishes. With loses, it then refuses each
+// renewal, and answers only a finish that says that the lease was lost.
+type silentFinish struct {
+	*codeServer
+
+	loses bool
+	mu    sync.Mutex
+	sent  []protocol.Finish
+}
+
+// Do implements session.Transport.
+func (s *silentFinish) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case req.Path == protocol.PathSessionRenew && s.loses && len(s.sent) >= silentFinishes:
+		return refusal(409, protocol.ErrorClaimLost), nil
+	case req.Path != protocol.PathSessionFinish:
+		return s.codeServer.Do(ctx, req)
 	}
 
-	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
-	if c.finish == nil || *c.finish != want {
-		t.Errorf("finish = %+v, want %+v", c.finish, want)
+	var f protocol.Finish
+	if !decode(req.Body, &f) {
+		return refusal(400, protocol.ErrorInvalid), nil
 	}
+
+	s.sent = append(s.sent, f)
+	if len(s.sent) <= silentFinishes || s.loses && !f.LeaseLost {
+		return nil, errNoServer
+	}
+
+	return s.codeServer.Do(ctx, req)
 }
 
 // TestTheEndOfTheLeaseEndsTheDownload proves that the launcher ends a download when its

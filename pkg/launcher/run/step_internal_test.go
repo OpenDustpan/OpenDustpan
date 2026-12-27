@@ -388,6 +388,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		tmp:             filepath.Join(workDir, "tmp"),
 		codeDir:         "",
 		codeNotes:       nil,
+		sourceFailure:   "",
 		renewSent:       time.Time{},
 		endWork:         nil,
 		changed:         nil,

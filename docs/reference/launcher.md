@@ -215,7 +215,9 @@ A phase that already has its code in the checkout does not continue after a
 restart, and no step starts. The launcher reports the phase as failed and ends
 with exit code 68. With a step user, it ends with exit code 67 and reports
 nothing. This is also so when all steps had ended. Read the state of the unit
-before you start the job again.
+before you start the job again. When the claim is lost before the launcher has
+the new code, the launcher ends with exit code 69, and reports only the result
+of the earlier steps (see [The result after the lease](#the-result-after-the-lease)).
 
 ### The program and the environment of a step
 
@@ -347,7 +349,8 @@ the launcher says `the server took the result of the phase` or `the server did n
 the phase`. The exit code is 69 in both cases.
 
 The result is a success only when each step ended with success. A step that the
-launcher killed makes the result a failure, also with `allowFailure`.
+launcher killed makes the result a failure, also with `allowFailure`. A source that failed
+before the claim was lost also makes the result a failure, with the same reason.
 
 After a destroy, a success also has the count of the resources when the launcher has one. No count
 starts after the claim is lost.

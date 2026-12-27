@@ -53,20 +53,24 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 	if src == nil {
 		r.log.WarnContext(ctx, "the assignment has no source: the steps run in an empty checkout")
 		r.codeNotes = []string{noCodeNote}
-	} else {
-		if err := r.getSource(ctx, src); err != nil {
-			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
-
-			return protocol.Finish{
-				Succeeded:     false,
-				Message:       "source: " + stepchild.OneReason(r.sourceReason(err)),
-				ResourcesLeft: nil,
-				LeaseLost:     false,
-			}, launcher.ExitSource
-		}
+	} else if err := r.getSource(ctx, src); err != nil {
+		return r.sourceFailed(ctx, err), launcher.ExitSource
 	}
 
 	return r.runSteps(ctx), launcher.ExitOK
+}
+
+// sourceFailed returns the outcome of a phase whose source failed with err. It keeps the
+// message for the result after a lost claim, when the claim was live at the failure.
+func (r *phaseRun) sourceFailed(ctx context.Context, err error) protocol.Finish {
+	r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
+
+	message := "source: " + stepchild.OneReason(r.sourceReason(err))
+	if !r.isLost() {
+		r.sourceFailure = message
+	}
+
+	return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false}
 }
 
 // sourceReason returns the text of err for the report of the phase. For code that never
