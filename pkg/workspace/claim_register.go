@@ -709,14 +709,19 @@ func (r *ClaimRegistry) registerIn(
 		return checkedClaimRetry(stored, w.ID)
 	}
 
-	return r.registerFresh(ctx, tx, w, call, claims, int64(len(waits))+1)
+	return r.registerFresh(ctx, tx, w, call, registrationQueue{claims: claims, next: int64(len(waits)) + 1})
+}
+
+type registrationQueue struct {
+	claims []Claim
+	next   int64
 }
 
 func (r *ClaimRegistry) registerFresh(
-	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, claims []Claim, seq int64,
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, queue registrationQueue,
 ) (Claim, error) {
 	req := call.req
-	claims, err := r.endSuperseded(ctx, tx, claims, call)
+	claims, err := r.endSuperseded(ctx, tx, queue.claims, call)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -735,7 +740,8 @@ func (r *ClaimRegistry) registerFresh(
 		if err != nil || cause == StrictNone {
 			return refused, err
 		}
-		return appendRefusalWait(ctx, tx, &w, claims, &refused, seq)
+		queue.claims = claims
+		return queue.appendRefusalWait(ctx, tx, &w, &refused)
 	}
 
 	if disjointErr != nil {

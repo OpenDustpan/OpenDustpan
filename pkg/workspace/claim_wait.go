@@ -45,7 +45,11 @@ func waitFor(w *Workspace, c, holder *Claim, seq int64) ClaimWait {
 // ValidateClaimWaits verifies the entire FIFO before exposing even its head.
 // A holder may have ended since registration. Only the original transaction
 // can append a wait and then only against a live holder.
-func ValidateClaimWaits(ctx context.Context, tx ClaimTx, waits []ClaimWait, appending bool) error {
+func ValidateClaimWaits(ctx context.Context, tx ClaimTx, waits []ClaimWait) error {
+	return checkWaitQueue(ctx, tx, waits, "")
+}
+
+func checkWaitQueue(ctx context.Context, tx ClaimTx, waits []ClaimWait, pending string) error {
 	if len(waits) == 0 {
 		return nil
 	}
@@ -65,14 +69,21 @@ func ValidateClaimWaits(ctx context.Context, tx ClaimTx, waits []ClaimWait, appe
 		}
 		byID[c.ID] = c
 	}
+	return checkWaitRows(&w, byID, waits, pending)
+}
+
+func checkWaitRows(w *Workspace, byID map[string]*Claim, waits []ClaimWait, pending string) error {
 	jobs := make(map[string]bool, len(waits))
 	for i := range waits {
 		row := &waits[i]
 		c, h := byID[row.ClaimID], byID[row.HolderID]
-		if jobs[row.JobID] || !validWaitPair(&w, c, h, appending && i == len(waits)-1) {
+		if jobs[row.JobID] || !validWaitPair(w, c, h) {
 			return ErrInvalidWait
 		}
-		if *row != waitFor(&w, c, h, int64(i)+1) {
+		if pending != "" && row.ClaimID == pending && h.State != ClaimAccepted {
+			return ErrInvalidWait
+		}
+		if *row != waitFor(w, c, h, int64(i)+1) {
 			return ErrInvalidWait
 		}
 		jobs[row.JobID] = true
@@ -84,12 +95,12 @@ func waitClaimIn(w *Workspace, c *Claim) bool {
 	return c != nil && c.WorkspaceID == w.ID
 }
 
-func validWaitPair(w *Workspace, c, h *Claim, live bool) bool {
+func validWaitPair(w *Workspace, c, h *Claim) bool {
 	if w.NamespaceID == "" || !waitClaimIn(w, c) || !waitClaimIn(w, h) ||
 		c.JobID == h.JobID {
 		return false
 	}
-	if c.State != ClaimRefused || ValidateNewClaim(*c) != nil || !validWaitHolder(h, live) {
+	if c.State != ClaimRefused || ValidateNewClaim(*c) != nil || !validWaitHolder(h) {
 		return false
 	}
 	cause := strictConflict(h, c.StrictCase)
@@ -103,9 +114,9 @@ func validWaitPair(w *Workspace, c, h *Claim, live bool) bool {
 	return c.OverlapAddress == shared && c.RefusalCase == cause
 }
 
-func validWaitHolder(h *Claim, live bool) bool {
+func validWaitHolder(h *Claim) bool {
 	original := *h
-	if !live && original.State == ClaimEnded && !original.EndedAt.IsZero() {
+	if original.State == ClaimEnded && !original.EndedAt.IsZero() {
 		original.State, original.EndedAt = ClaimAccepted, time.Time{}
 	}
 	original.RenewedAt = time.Time{}
@@ -125,14 +136,14 @@ func CheckWaitAppend(ctx context.Context, tx ClaimTx, row ClaimWait, pending str
 	if pending == "" || pending != row.ClaimID {
 		return false, ErrInvalidWait
 	}
-	if err := ValidateClaimWaits(ctx, tx, append(waits, row), true); err != nil {
+	if err := checkWaitQueue(ctx, tx, append(waits, row), pending); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
 func (t *memoryClaimTx) Waits(ctx context.Context) ([]ClaimWait, error) {
-	if err := ValidateClaimWaits(ctx, t, t.waits, false); err != nil {
+	if err := ValidateClaimWaits(ctx, t, t.waits); err != nil {
 		return nil, err
 	}
 	return slices.Clone(t.waits), nil
@@ -161,17 +172,16 @@ func checkWaitRetry(waits []ClaimWait, stored *Claim, call *registerCall) error 
 	return nil
 }
 
-func appendRefusalWait(
+func (q registrationQueue) appendRefusalWait(
 	ctx context.Context,
 	tx ClaimTx,
 	w *Workspace,
-	claims []Claim,
 	refused *Claim,
-	seq int64,
 ) (Claim, error) {
+	claims := q.claims
 	for i := range claims {
 		if claims[i].ID == refused.BlockerID {
-			row := waitFor(w, refused, &claims[i], seq)
+			row := waitFor(w, refused, &claims[i], q.next)
 			if err := tx.InsertWait(ctx, row); err != nil {
 				return Claim{}, fmt.Errorf("record wait: %w", err)
 			}

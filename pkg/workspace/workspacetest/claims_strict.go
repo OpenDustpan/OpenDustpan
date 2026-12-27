@@ -620,11 +620,12 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 	held := w.register(t, claimDataJob, "aws_instance.a")
 	first := w.refuse(t, claimJob2, "aws_instance.b").Refused
 	second := w.refuse(t, claimJob1, "aws_instance.a").Refused
-	if again := w.refuse(
+	again := w.refuse(
 		t,
 		claimJob2,
 		"aws_instance.b",
-	).Refused; again.ID != first.ID ||
+	).Refused
+	if again.ID != first.ID ||
 		len(w.entriesOf(t, first.ID)) != 1 {
 		t.Fatal("refusal replay changed identity or audit")
 	}
@@ -649,6 +650,8 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 	return head
 }
 
+var errWaitRollback = errors.New("rollback wait")
+
 func strictWaitStore(t *testing.T, w *claimWorld) {
 	t.Helper()
 	head := seedWaits(t, w)
@@ -661,19 +664,19 @@ func strictWaitStore(t *testing.T, w *claimWorld) {
 	c.ID, c.JobID, c.PlanID = "clm-rollback", "job-rollback", claimplantest.ManagedID("job-rollback")
 	row := head
 	row.Seq, row.ClaimID, row.JobID, row.PlanID = 3, c.ID, c.JobID, c.PlanID
-	rollback := errors.New("rollback")
+
 	ctx := t.Context()
 	err := w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
 		if err := tx.Insert(ctx, c, claimEntry(w.acme)); err != nil {
 			return err
 		}
-		checkWaitBindings(t, tx, row)
+		checkWaitBindings(ctx, t, tx, row)
 		if err := tx.InsertWait(ctx, row); err != nil {
 			return err
 		}
-		return rollback
+		return errWaitRollback
 	})
-	if !errors.Is(err, rollback) {
+	if !errors.Is(err, errWaitRollback) {
 		t.Fatalf("rollback: %v", err)
 	}
 	const committedClaims = 3
@@ -682,9 +685,9 @@ func strictWaitStore(t *testing.T, w *claimWorld) {
 		t.Fatal("audit survived rollback")
 	}
 	err = w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
-		rows, err := tx.Waits(ctx)
-		if err != nil {
-			return err
+		rows, readErr := tx.Waits(ctx)
+		if readErr != nil {
+			return readErr
 		}
 		if len(rows) != 2 || rows[0] != head {
 			t.Fatal("wait survived rollback")
@@ -696,7 +699,7 @@ func strictWaitStore(t *testing.T, w *claimWorld) {
 	}
 }
 
-func checkWaitBindings(t *testing.T, tx workspace.ClaimTx, row workspace.ClaimWait) {
+func checkWaitBindings(ctx context.Context, t *testing.T, tx workspace.ClaimTx, row workspace.ClaimWait) {
 	t.Helper()
 	for name, change := range map[string]func(*workspace.ClaimWait){
 		"owner":       func(r *workspace.ClaimWait) { r.Principal = "other" },
@@ -714,7 +717,7 @@ func checkWaitBindings(t *testing.T, tx workspace.ClaimTx, row workspace.ClaimWa
 	} {
 		bad := row
 		change(&bad)
-		if err := tx.InsertWait(t.Context(), bad); !errors.Is(err, workspace.ErrInvalidWait) {
+		if err := tx.InsertWait(ctx, bad); !errors.Is(err, workspace.ErrInvalidWait) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

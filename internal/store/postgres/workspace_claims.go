@@ -676,7 +676,7 @@ func (t *workspaceClaimTx) Waits(ctx context.Context) ([]workspace.ClaimWait, er
 			SuccessorID: r.SuccessorID,
 		}
 	}
-	if err := workspace.ValidateClaimWaits(ctx, t, waits, false); err != nil {
+	if err := workspace.ValidateClaimWaits(ctx, t, waits); err != nil {
 		return nil, err
 	}
 	return waits, nil

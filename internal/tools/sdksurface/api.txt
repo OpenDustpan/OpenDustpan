@@ -6338,7 +6338,7 @@ func pkg/workspace.StateName(serial int64, lineage string) string
 func pkg/workspace.ValidClaimEndCause(cause string) bool
 func pkg/workspace.ValidClaimPlan(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
-func pkg/workspace.ValidateClaimWaits(ctx context.Context, tx pkg/workspace.ClaimTx, waits []pkg/workspace.ClaimWait, appending bool) error
+func pkg/workspace.ValidateClaimWaits(ctx context.Context, tx pkg/workspace.ClaimTx, waits []pkg/workspace.ClaimWait) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
 func pkg/workspace.WithBudget(ctx context.Context, b pkg/workspace.Budget) context.Context
 func pkg/workspace.WithJob(ctx context.Context, jobID string) context.Context
