@@ -32,6 +32,12 @@ func refuseCorruptDelivery(
 	if err := checkFencedEntry(fence, entry); err != nil {
 		return namespace.ErrUnavailable
 	}
+	// Defense in depth: the append checks the lock too. This check comes before
+	// the write, so a caller with no lock or with the lock of another namespace
+	// changes no row, also when it does not roll back.
+	if err := locked.Check(entry.Namespace); err != nil {
+		return namespace.ErrUnavailable
+	}
 	n, err := locked.Queries().RefuseCorruptDelivery(ctx, db.RefuseCorruptDeliveryParams{
 		Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion, NowMs: nowMS,
 		NamespaceID: row.NamespaceID, TriggerID: row.TriggerID, VersionID: row.VersionID,
