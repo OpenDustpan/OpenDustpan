@@ -670,6 +670,24 @@ func runCheckRefusesHasOnSchemaAttribute(t *testing.T, e gate.Engine) {
 	checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "has-cost"), pointPlanned, "context has cost", ""))
 }
 
+// runCheckRefusesWholeContext has conditions that read the cost and do not read its
+// flag in a form that names both.
+func runCheckRefusesWholeContext(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	fx := newFixtures()
+	planned := plannedSchema()
+
+	for _, clause := range []string{
+		"(if true then context else context).cost.deltaMonthly == 0",
+		`{"all": context}.all.cost.deltaMonthly == 0`,
+		"context == context",
+	} {
+		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "whole"), pointPlanned, clause, ""))
+		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "whole"), pointPlanned, "true", clause))
+	}
+}
+
 func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 	t.Helper()
 
@@ -784,6 +802,7 @@ func engineRunners() map[string]engineRunner {
 		"check-refuses-action":                  runCheckRefusesAction,
 		"check-refuses-unknown-attribute":       runCheckRefusesUnknownAttribute,
 		"check-refuses-has-on-schema-attribute": runCheckRefusesHasOnSchemaAttribute,
+		"check-refuses-whole-context":           runCheckRefusesWholeContext,
 		"check-refuses-unread-available":        runCheckRefusesUnreadAvailable,
 		"check-refuses-type-error":              runCheckRefusesTypeError,
 		"check-refuses-group-of-other-point":    runCheckRefusesGroupOfOtherPoint,
