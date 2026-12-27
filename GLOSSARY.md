@@ -273,6 +273,10 @@ A proposed change on a forge that people review before a merge: a pull request o
 _Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR, change request
 _Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
+**Apply timing**:
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+_Avoid_: Apply mode, merge mode, deploy strategy
+
 **Merge state**:
 What the Git host says about whether a review request can merge now: clean, conflict, blocked, behind, unstable, draft or unknown. Only clean means that the Git host lets the review request merge. Unknown means that the Git host did not compute the merge yet, or that the server does not know the value. A caller treats each state except clean as "not mergeable".
 _Avoid_: Mergeable (alone)
@@ -497,14 +501,6 @@ _Copy says_: "principal", explained once where it first shows: "a person, a serv
 **Principal kind**:
 What a principal is: `person`, `service`, `workload` or `agent` (ADR 52, ADR 354). Each request carries the kind of its principal, from the record that the authenticator reads (ADR 240). The kind is the kind of the principal record. The request also carries its credential: `session`, `access-token`, `job-token` or `trust-token`. A console session and a personal token give `person`. A service token gives `service`. A token from a trust rule (ADR 54) gives `workload` (ADR 240 decision 3, ADR 354 decision 7). A trust rule names a service principal of its namespace, as a cloud maps a workload identity to a service account. A principal of the kind `agent` is an agent principal. An unknown kind is refused (ADR 354). A job token gives the kind of the principal that started the job. The bootstrap admin token gives no kind, and the server counts it as a person (ADR 240). The audit entry records it as `principalKind`.
 _Avoid_: Principal type, account type, token kind (a token kind is `personal` or `service`)
-
-**External principal**:
-A principal that belongs to an account of an identity system outside the installation, for example a GitLab user or an LDAP entry. Its subject finds it, which holds the ID of the provider and the stable ID of the account. A name never finds it (ADR 369 decision 3).
-_Avoid_: Synced user, shadow account
-
-**Service classification rule**:
-A stored rule that makes each matching external principal a principal of the kind `service` when its account signs in. It matches the external username with a glob. It never gives a grant (ADR 369 decision 4).
-_Avoid_: Bot rule, mapping rule, auto-assignment
 
 **External principal**:
 A principal that belongs to an account of an identity system outside the installation, for example a GitLab user or an LDAP entry. Its subject finds it, which holds the ID of the provider and the stable ID of the account. A name never finds it (ADR 369 decision 3).

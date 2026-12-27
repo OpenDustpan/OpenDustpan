@@ -1144,7 +1144,7 @@ func (s *Store) ApplyRestoreArea(
 // of the live database, before the restore writes to the staged file at path,
 // and then makes the first pass of the copy of the control tables.
 func (s *Store) prepareSwap(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
-	if err := s.checkLiveFiles(); err != nil {
+	if err := s.checkLiveFiles(ctx); err != nil {
 		return err
 	}
 

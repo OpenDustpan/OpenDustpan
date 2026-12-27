@@ -22,7 +22,7 @@ var _ serviceclass.Store = (*Store)(nil)
 // readClassification runs fn in one read transaction.
 func (s *Store) readClassification(ctx context.Context, fn func(tx classificationstore.Tx) error) error {
 	return s.inSnapshotTx(ctx, func(q *db.Queries) error {
-		return fn(classificationTx{q: q, facts: s.signInFacts})
+		return fn(classificationTx{q: q, facts: s.facts()})
 	})
 }
 
@@ -45,7 +45,7 @@ func (s *Store) writeClassification(
 			return err
 		}
 
-		return fn(classificationTx{q: tx.q, facts: s.signInFacts}, &e)
+		return fn(classificationTx{q: tx.q, facts: s.facts()}, &e)
 	})
 }
 
