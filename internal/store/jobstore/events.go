@@ -39,6 +39,8 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
+	countWait(next, c)
+
 	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
@@ -54,10 +56,21 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
 		return finish(next, c, now)
 	case job.EventMerged:
-		return merge(next, c)
+		return merge(next, c, now)
 	default:
 		// Every other event changes the state only.
 		return nil
+	}
+}
+
+// countWait adds 1 to Phase.Waits of the current phase when the end of the
+// change has a delay. Only a release can have one.
+//
+// Defense in depth: the check of the change refuses a delay on another event.
+// This check stays so that a new caller cannot hide a claim that worked.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 && next.Current < len(next.Phases) {
+		next.Phases[next.Current].Waits++
 	}
 }
 
@@ -280,9 +293,15 @@ func finish(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // merge records the merge of the review request.
-func merge(next *job.Job, c *job.Change) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func merge(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt

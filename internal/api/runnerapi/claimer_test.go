@@ -126,6 +126,7 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
+			Waits: 0,
 		}},
 		Current:        0,
 		StartedBy:      "ada",
