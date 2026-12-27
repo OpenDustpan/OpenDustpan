@@ -20,7 +20,7 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: struct{ unitsettings.Store }{nil}, Fences: struct{ unitsettingssvc.Fences }{nil},
 		Connections: struct{ unitsettingssvc.Connections }{nil}, Pools: coverageNoPools{},
-		Now: nil,
+		PreMergeApply: false, Now: nil,
 	})
 	if err != nil {
 		tb.Fatalf("unit settings service: %v", err)

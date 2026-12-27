@@ -44,6 +44,14 @@ If a timing value is not post-merge or pre-merge, then the server SHALL refuse t
 - **WHEN** a write sets the value later
 - **THEN** the write is refused with 400 and nothing changes
 
+### Requirement: No timing without an effect
+
+While the server cannot apply before the merge, the server SHALL refuse a write of pre-merge at each level with status 422 and change nothing. The scenarios of this capability that write pre-merge apply when the server can apply before the merge.
+
+#### Scenario: Pre-merge is not available
+- **WHEN** a namespace administrator sets pre-merge on a unit or a namespace and the server cannot apply before the merge
+- **THEN** the write is refused with 422, the error says to use post-merge and nothing changes
+
 ### Requirement: Timing audit
 
 When a person writes an apply timing value, the server SHALL write an audit entry with the level, the old value, the new value and the principal.
