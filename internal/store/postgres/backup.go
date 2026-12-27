@@ -38,6 +38,8 @@ const pgMD5Len = 16
 const (
 	pgColArrival     = "arrival"
 	pgColUnitID      = "unit_id"
+	pgColUnitTool    = "unit_tool"
+	pgColRequestID   = "request_id"
 	pgColSecret      = "secret"
 	pgColNameKey     = "name_key"
 	pgColCreatedAtMs = "created_at_ms"
@@ -465,7 +467,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				pgColNamespace, pgColSequence, pgColSubject, "idp_subject", "token_id", "action",
 				pgColObject, pgColVersion, "value_path", pgColAtMs, "source_ip", "user_agent",
 				"channel", "agent_run", "agent_session", "args_digest", "break_glass", "delegation_id",
-				"secret_stage", "tool", pgColKind, "outcome", "request_id", "prev_hash", "hash", "value_count",
+				"secret_stage", "tool", pgColKind, "outcome", pgColRequestID, "prev_hash", "hash", "value_count",
 				"changes", "object_id", "fence_version", "principal_kind", pgColJobID, pgColReason,
 			},
 			orderBy: []string{pgColNamespace, pgColSequence},
@@ -524,6 +526,7 @@ func pgControlTables() []pgCopyTable {
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
+				"avoid_owners", "avoid_until_ms",
 			},
 			orderBy: []string{"id"},
 		},
@@ -647,12 +650,13 @@ func pgProfileOpenSessionColumns() []string {
 }
 
 // pgEmptiedTables lists the column list of every table of
-// backup.EmptiedTables. CheckCoverage compares each list with the live
+// backup.EmptiedTables and backup.DerivedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
-		pgJobSweepTables(),
+		pgUploadAttemptTables(),
+		pgSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
@@ -672,14 +676,20 @@ func pgEmptiedTables() []pgCopyTable {
 	)
 }
 
-// pgJobSweepTables lists the table of the place of the walk of the job
-// artifact sweep: a backup leaves it out, and a restore empties it.
-func pgJobSweepTables() []pgCopyTable {
+// pgSweepTables lists the table of the place of the walk of the job artifact
+// sweep and the table of the holds on the content blobs of the registry: a
+// backup leaves them out, and a restore empties them.
+func pgSweepTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   backup.TableJobArtifactSweepCursor,
 			columns: []string{"id", "after_job_id", pgColUpdatedAtMs},
 			orderBy: []string{"id"},
+		},
+		{
+			table:   backup.TableRegistryBlobHolds,
+			columns: []string{pgColNamespaceID, pgColSHA256, pgColHolder, pgColPurpose, pgColExpiresAtMs},
+			orderBy: []string{pgColNamespaceID, pgColSHA256, pgColHolder},
 		},
 	}
 }
@@ -710,6 +720,23 @@ func pgSessionKeyTables() []pgCopyTable {
 				pgColRetiredAtMs,
 			},
 			orderBy: []string{"id"},
+		},
+	}
+}
+
+func pgUploadAttemptTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: "plan_upload_attempts",
+			columns: []string{
+				"attempt_id",
+				pgColNamespaceID,
+				pgColWorkspaceID,
+				"display_key",
+				"apply_key",
+				pgColCreatedAtMs,
+			},
+			orderBy: []string{"attempt_id"},
 		},
 	}
 }
@@ -766,7 +793,7 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableJobTokens,
 			columns: []string{
-				pgColDigest, pgColNamespaceID, "starter_id", pgColJobID, "unit_tool",
+				pgColDigest, pgColNamespaceID, "starter_id", pgColJobID, pgColUnitTool,
 				pgColUnitID, "claim_operation", "claim_token", pgColExpiresAtMs, pgColCreatedAtMs,
 			},
 			orderBy: []string{"digest"},
@@ -779,8 +806,8 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				pgColUnitID, pgColNamespaceID, "version_id", "final_version_id", "final_commit", "final_job",
-				"final_at_ms",
+				pgColUnitID, pgColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 			orderBy: []string{pgColUnitID},
 		},
@@ -866,7 +893,7 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "subject_claim", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -1001,6 +1028,11 @@ func pgCopyGrantTables() []pgCopyTable {
 		},
 		pgProbeUsage(),
 		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
+			orderBy: []string{sinkColRef},
+		},
+		{
 			table: "agent_secret_items",
 			columns: []string{
 				sinkColRef, pgColName, sinkColCiphertext, pgColCreatedAtMs, "changed_at_ms", agentColLastUsedAtMs,
@@ -1059,7 +1091,8 @@ func pgControlSpec(table string) (pgCopyTable, error) {
 	return pgCopyTable{}, fmt.Errorf("control table %q has no column list: %w", table, backup.ErrCoverage)
 }
 
-// pgEmptiedSpec returns the column list of the table of backup.EmptiedTables.
+// pgEmptiedSpec returns the column list of the table of backup.EmptiedTables or
+// backup.DerivedTables.
 // It returns backup.ErrCoverage for a table with no list.
 func pgEmptiedSpec(table string) (pgCopyTable, error) {
 	for _, spec := range pgEmptiedTables() {
@@ -1072,11 +1105,11 @@ func pgEmptiedSpec(table string) (pgCopyTable, error) {
 }
 
 // checkEmptiedColumns compares the column list of each table of
-// backup.EmptiedTables with the live columns. Every such table needs a list.
+// backup.EmptiedTables and backup.DerivedTables with the live columns. Every such table needs a list.
 // Without this loop a table with no list would skip its column check, because
 // the check of unknown tables reads the table names only.
 func (s *Store) checkEmptiedColumns(ctx context.Context) error {
-	for _, table := range backup.EmptiedTables {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		spec, err := pgEmptiedSpec(table)
 		if err != nil {
 			return err
@@ -1157,7 +1190,7 @@ func (s *Store) checkNoUnknownTables(ctx context.Context) error {
 		known[table] = true
 	}
 
-	for _, table := range backup.EmptiedTables {
+	for _, table := range slices.Concat(backup.EmptiedTables, backup.DerivedTables()) {
 		known[table] = true
 	}
 
@@ -2589,7 +2622,7 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
 // of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
-// the notification sinks, the triggers, the self-service blueprints, the trust rules, the
+// the notification sinks, the triggers, the self-service blueprints and requests, the trust rules, the
 // break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, restoreAt time.Time) error {
 	if err := checkStagedDriftAndChangeOrders(ctx, pool, staging); err != nil {
@@ -2624,7 +2657,7 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 		return err
 	}
 
-	if err := checkStagedSelfServiceBlueprints(ctx, pool, staging); err != nil {
+	if err := checkStagedSelfService(ctx, pool, staging); err != nil {
 		return err
 	}
 
@@ -2652,7 +2685,11 @@ func checkStagedTrustAndAgentRecords(
 		return err
 	}
 
-	return checkStagedProbeUsage(ctx, pool, staging)
+	if err := checkStagedProbeUsage(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	return checkStagedAgentKey(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

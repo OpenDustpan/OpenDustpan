@@ -99,6 +99,7 @@ func coverageJoinConfig(cfg *runnerpools.Config) runnerapi.Config {
 		DenialLimiter:              nil,
 		OnHandoffRefusalSuppressed: nil,
 		Sessions:                   nil,
+		Sources:                    nil,
 		Logger:                     cfg.Logger,
 		Release:                    runner.Release{Major: 0, Minor: 0, Patch: 0, Pre: ""},
 		ServerURL:                  cfg.ServerURL,

@@ -790,7 +790,7 @@ func classifyIdentity(err error) (failure, bool) {
 // part of the contract: the first function that maps the error decides.
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
-		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
+		classifyDisable, classifyStoreCheck, classifyChainChanged, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
 		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
 	} {
@@ -967,6 +967,18 @@ func classifyMaintenance(err error) (failure, bool) {
 	}
 }
 
+// classifyChainChanged returns the failure of a change of the audit chain that
+// another change came before. It comes before classifyMaintenance: the error can
+// also hold the failure to leave maintenance mode, and the late change decides
+// the answer.
+func classifyChainChanged(err error) (failure, bool) {
+	if errors.Is(err, audit.ErrChainRecordChanged) {
+		return failCoded(http.StatusConflict, err.Error(), errcode.AuditChainChanged), true
+	}
+
+	return fail(0, ""), false
+}
+
 // belowMinimumText returns the text of the answer to a write that this binary
 // is too old to make, and the versions as the arguments of the code. The text
 // names both versions.
@@ -999,8 +1011,8 @@ func activeWorkArgs(err error) []errcode.Value {
 }
 
 // registryFilesRefusal returns the text and the arguments of the answer to a
-// backup that the limits of the registry files refused: the size that passed
-// the limit, in bytes, and the limit. An error that carries no size gives zero
+// backup that the limit of a registry file refused: the size of the file, in
+// bytes, and the limit. An error that carries no size gives zero
 // for both.
 func registryFilesRefusal(err error) (string, []errcode.Value) {
 	refused, ok := errors.AsType[*backup.RegistryFilesTooLargeError](err)
@@ -1011,16 +1023,11 @@ func registryFilesRefusal(err error) (string, []errcode.Value) {
 		}
 	}
 
-	size := refused.Size
-	if refused.Limit == backup.RegistryFileLimitNamespace {
-		size = refused.Total
-	}
-
 	// Defense in depth: the refusal text holds names of a release and a
 	// version, which a publisher chose. Clean stays so that no control
 	// character reaches the answer, also when another layer lets one pass.
 	return denials.Clean(refused.Error(), maxCauseBytes), []errcode.Value{
-		errcode.Quantity("size", size),
+		errcode.Quantity("size", refused.Size),
 		errcode.Quantity("limit", refused.Max),
 	}
 }

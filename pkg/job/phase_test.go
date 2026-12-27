@@ -331,7 +331,7 @@ func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 		Approvals:    nil,
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
-		Refusals:     0,
+		Refusals:     nil,
 	}
 }
 
@@ -466,6 +466,49 @@ func applyStep(name string, changes bool) job.Step {
 	}
 }
 
+// TestPassedApply proves which jobs passed the apply decision: the current
+// phase is the apply phase or a phase after it. A job with no apply phase, or
+// with a current phase out of range, never passed.
+func TestPassedApply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		kinds   []job.PhaseKind
+		current int
+		want    bool
+	}{
+		{"plan before apply", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, 0, false},
+		{"apply after plan", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, 1, true},
+		{"only apply", []job.PhaseKind{job.PhaseApply}, 0, true},
+		{"after apply", []job.PhaseKind{job.PhaseApply, job.PhasePlan}, 1, true},
+		{"only plan", []job.PhaseKind{job.PhasePlan}, 0, false},
+		{"deliver", []job.PhaseKind{job.PhaseDeliver}, 0, false},
+		{"no phase", nil, 0, false},
+		{"a negative phase", []job.PhaseKind{job.PhaseApply}, -1, false},
+		{"a phase out of range", []job.PhaseKind{job.PhaseApply}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var j job.Job
+
+			j.Current = tc.current
+
+			for _, kind := range tc.kinds {
+				var p job.Phase
+
+				p.Kind = kind
+				j.Phases = append(j.Phases, p)
+			}
+
+			if got := j.PassedApply(); got != tc.want {
+				t.Fatalf("PassedApply() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestCheckSuccessNeedsAStep proves that a phase whose job has no step for it does
 // not succeed, that a phase that the job does not have is refused, and that a
 // deliver phase needs its delivery and no step.
@@ -527,5 +570,40 @@ func TestCheckSuccessCountsEachChangingStep(t *testing.T) {
 
 	if err := job.CheckSuccess(&j, 0, 1); err != nil {
 		t.Errorf("CheckSuccess with a last step that changes nothing = %v, want nil", err)
+	}
+}
+
+// TestHasApplyPhase proves that the answer reads each phase of the job and never
+// the current one.
+func TestHasApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		kinds []job.PhaseKind
+		want  bool
+	}{
+		{"plan and apply", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, true},
+		{"only apply", []job.PhaseKind{job.PhaseApply}, true},
+		{"only plan", []job.PhaseKind{job.PhasePlan}, false},
+		{"deliver", []job.PhaseKind{job.PhaseDeliver}, false},
+		{"no phase", nil, false},
+	} {
+		for current := -1; current <= len(tc.kinds); current++ {
+			var j job.Job
+
+			j.Current = current
+
+			for _, kind := range tc.kinds {
+				var p job.Phase
+
+				p.Kind = kind
+				j.Phases = append(j.Phases, p)
+			}
+
+			if got := j.HasApplyPhase(); got != tc.want {
+				t.Errorf("%s at phase %d: HasApplyPhase() = %t, want %t", tc.name, current, got, tc.want)
+			}
+		}
 	}
 }

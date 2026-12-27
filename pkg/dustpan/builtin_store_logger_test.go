@@ -108,7 +108,7 @@ func TestWithStoreLoggerReachesTheAdapter(t *testing.T) {
 		Source:    graph.Unit{Namespace: "", Tool: "", ID: ""},
 		Enabled:   true,
 		LastSaver: "user:ada",
-		RunAsID:   "", LastSaverID: "prn-user:ada",
+		RunAsID:   "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 	}
 
 	if err := sqliteStore.Triggers().Put(t.Context(), tr, ns.Fence(), triggerLogEntry()); err != nil {
@@ -141,11 +141,11 @@ func plantStoredFollowTrigger(ctx context.Context, t *testing.T, path string) {
 
 	const plant = `INSERT INTO triggers (
     namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace,
-    source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id,
+    source_tool, source_unit_id, paths, enabled, last_saver_subject, last_saver_id,
     created_at_ms, updated_at_ms
 )
 SELECT id, 'trg-stored', 'pulumi', 'api', 'follows', '', '', 'elsewhere',
-    'pulumi', 'source', 1, 'user:ada', 'prn-user:ada', 1, 1
+    'pulumi', 'source', '', 1, 'user:ada', 'prn-user:ada', 1, 1
 FROM namespaces
 WHERE name = 'acme'`
 
