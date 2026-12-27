@@ -155,6 +155,10 @@ func runStagedReferences(t *testing.T, newHarness Factory) {
 			`DELETE FROM self_service_revisions WHERE number = 1`,
 			requests + `applied_revision = 1, ensure = 'present'`,
 		}},
+		{"a revision with the unit that does not exist", []string{
+			`DELETE FROM self_service_revisions WHERE number = 1`,
+			requests + `unit_tool = 'opentofu', unit_id = 'ws-1', unit_revision = 1`,
+		}},
 		{"a reservation that does not exist", []string{revisions + `reservation_id = 'gone'`}},
 		{"a blueprint version that does not exist", []string{`DELETE FROM self_service_blueprint_versions`}},
 	} {

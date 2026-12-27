@@ -115,8 +115,9 @@ func checkUnitEntry(e *audit.Entry, o identity.Object, collectionID string) erro
 		return fmt.Errorf("%w: the entry does not say that the unit %s was made", audit.ErrInvalidEntry, o)
 	}
 
-	placed := "from=none;to=" + collectionID
-	if e.Version != placed && !strings.HasPrefix(e.Version, placed+";") {
+	// A second collection in the rest would give a reader two answers.
+	rest, placed := strings.CutPrefix(e.Version+";", "from=none;to="+collectionID+";")
+	if !placed || strings.Contains(";"+rest, ";from=") || strings.Contains(";"+rest, ";to=") {
 		return fmt.Errorf("%w: the entry does not name the collection %s of the unit %s",
 			audit.ErrInvalidEntry, collectionID, o)
 	}

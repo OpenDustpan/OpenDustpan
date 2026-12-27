@@ -661,17 +661,23 @@ func sameKeys(reserved, held []quota.Key) bool {
 }
 
 // provision makes the empty unit of the submit on the same transaction. A new
-// request can also name a unit that exists. A stored request keeps its unit.
+// request can also name a unit that exists. A stored request keeps its unit, and
+// the new revision takes over a unit that still exists.
 func (w *submit) provision(ctx context.Context) error {
-	if w.s.Provision == nil {
-		if w.have != nil || w.s.Request.Unit == (identity.Object{}) {
-			return nil
+	switch {
+	case w.s.Provision != nil:
+		return provisionUnit(ctx, w.tx, &w.req, w.s.Provision)
+	case w.have != nil:
+		if w.req.UnitCurrentName != "" {
+			w.req.UnitRevision = w.req.LastRevision
 		}
 
+		return nil
+	case w.s.Request.Unit == (identity.Object{}):
+		return nil
+	default:
 		return setUnit(ctx, w.tx, &w.req, w.s.Request.Unit)
 	}
-
-	return provisionUnit(ctx, w.tx, &w.req, w.s.Provision)
 }
 
 // provisionUnit makes the empty unit p of r and records it on r. A request that
@@ -1292,6 +1298,17 @@ func (c *change) apply(
 	return c.write(ctx, tx)
 }
 
+// checkReplacement refuses another unit u in place of a deleted one for a revision
+// that is no create. Only a create gets a unit.
+func (c *change) checkReplacement(u identity.Object) error {
+	if c.rev.Operation != selfservice.OperationCreate &&
+		c.req.UnitID != "" && c.req.UnitCurrentName == "" && c.req.UnitID != u.UnitID() {
+		return fmt.Errorf("%w: request %s, unit %s", selfservice.ErrUnitDeleted, c.req.ID, c.req.UnitID)
+	}
+
+	return nil
+}
+
 // unit records the unit of d, or makes it.
 func (c *change) unit(ctx context.Context, tx RequestTx, d *selfservice.RevisionChange) error {
 	named := d.Unit != (identity.Object{})
@@ -1299,6 +1316,10 @@ func (c *change) unit(ctx context.Context, tx RequestTx, d *selfservice.Revision
 	if d.Provision == nil {
 		if !named {
 			return nil
+		}
+
+		if err := c.checkReplacement(d.Unit); err != nil {
+			return err
 		}
 
 		return setUnit(ctx, tx, &c.req, d.Unit)

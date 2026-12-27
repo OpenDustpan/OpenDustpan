@@ -260,6 +260,14 @@ func testUnitInvalid(t *testing.T, h UnitTxHarness, valid *selfservice.Provision
 			func(p *selfservice.Provision) { p.Entry.Version = "from=none;to=" + p.CollectionID + "x" },
 			audit.ErrInvalidEntry, "an entry of a collection with a longer ID",
 		},
+		{
+			func(p *selfservice.Provision) { p.Entry.Version += ";to=col-other" },
+			audit.ErrInvalidEntry, "an entry of two collections",
+		},
+		{
+			func(p *selfservice.Provision) { p.Entry.Version += ";from=col-other" },
+			audit.ErrInvalidEntry, "an entry with two old collections",
+		},
 		{func(p *selfservice.Provision) { p.Entry.Action = "unit:delete" }, audit.ErrInvalidEntry, "another action"},
 		{
 			func(p *selfservice.Provision) { p.Entry.Object = "opentofu:payments/other" },
@@ -411,6 +419,61 @@ func loseUnit(t *testing.T, h Harness, f fixture) selfservice.Request {
 	mustChange(t, h, f, end)
 
 	return get(t, h)
+}
+
+// testTakenOverUnit deletes a unit that a later revision took over. That revision
+// gets no other unit.
+func testTakenOverUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req := unmadeCreate(t, h, f)
+	c := change(&req, selfservice.StateAccepted)
+	c.Provision = provisionOf(f, newWorkspace)
+	mustChange(t, h, f, c)
+
+	next, rev := submit(t, h, gitSubmission(f, get(t, h), 1), f)
+	c.Version, c.Number = next.Version, rev.Number
+	wantNoOtherUnit(t, h, f, &next, c)
+}
+
+// testUpdateDeletedUnit deletes the unit before and after the submit of an update.
+// The update does not move to another unit.
+func testUpdateDeletedUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	failed := loseUnit(t, h, f)
+	next, rev := submit(t, h, submission(f, failed, selfservice.OperationUpdate, "small"), f)
+	wantUnitDeleted(t, h, f, &next, rev.Number)
+
+	if err := h.Domain.RestoreUnit(t.Context(), f.fence, failed.Unit); err != nil {
+		t.Fatalf("RestoreUnit() = %v", err)
+	}
+
+	end := change(&next, selfservice.StateFailed)
+	end.Number, end.Reason = rev.Number, "the unit was deleted"
+	mustChange(t, h, f, end)
+
+	next, rev = submit(t, h, submission(f, get(t, h), selfservice.OperationUpdate, "small"), f)
+	if err := h.Domain.DeleteUnit(t.Context(), f.fence, next.Unit); err != nil {
+		t.Fatalf("DeleteUnit() = %v", err)
+	}
+
+	wantUnitDeleted(t, h, f, &next, rev.Number)
+}
+
+// wantUnitDeleted checks that the revision number of req does not move to f.unit.
+func wantUnitDeleted(t *testing.T, h Harness, f fixture, req *selfservice.Request, number int) {
+	t.Helper()
+
+	c := change(req, selfservice.StateAccepted)
+	c.Unit, c.Number = f.unit, number
+
+	_, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
+		entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
+	})
+	if !errors.Is(err, selfservice.ErrUnitDeleted) {
+		t.Fatalf("Change(to another unit) = %v, want ErrUnitDeleted", err)
+	}
 }
 
 // testChangeDeletedUnit deletes the unit of a create in flight. No later run of

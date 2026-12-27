@@ -224,11 +224,11 @@ func (tx *memUnitTx) Provision(_ context.Context, p *selfservice.Provision) (ide
 
 // checkUnitEntry checks that e says that o was made.
 func checkUnitEntry(e *audit.Entry, o identity.Object, collectionID string) error {
-	placed := "from=none;to=" + collectionID
+	rest, placed := strings.CutPrefix(e.Version+";", "from=none;to="+collectionID+";")
 
 	if e.Action != string(identity.ActionCollectionCreateUnit) || e.Object != o.String() ||
 		e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange ||
-		e.Version != placed && !strings.HasPrefix(e.Version, placed+";") {
+		!placed || strings.Contains(";"+rest, ";from=") || strings.Contains(";"+rest, ";to=") {
 		return fmt.Errorf("provision: %w", audit.ErrInvalidEntry)
 	}
 
@@ -1212,6 +1212,8 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 ) error {
 	if s.Provision == nil {
 		if rows.last != nil || !rows.req.Unit.IsUnit() {
+			rows.gotUnit = rows.req.Unit.IsUnit() && hasUnit(tx.units, rows.req.Unit)
+
 			return nil
 		}
 
@@ -1473,6 +1475,11 @@ func (m *memDB) changeUnit(
 ) error {
 	switch {
 	case c.Provision == nil && c.Unit.IsUnit():
+		if rev.Operation != selfservice.OperationCreate && req.Unit.IsUnit() &&
+			req.Unit.UnitID() != c.Unit.UnitID() && !hasUnit(m.units, req.Unit) {
+			return fmt.Errorf("no create: %w", selfservice.ErrUnitDeleted)
+		}
+
 		return m.recordUnit(req, c.Unit, rev.Number)
 	case c.Provision == nil:
 		return nil
