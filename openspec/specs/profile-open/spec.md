@@ -1,12 +1,25 @@
-## ADDED Requirements
+# profile-open Specification
+
+## Purpose
+A person with `profile:open` opens a static profile and gets a session that holds the merged and computed values. This spec covers the merge, the refusals, the limits of one open, the replay of a repeated open and the storage of the session. It does not cover provider blocks, rules in checks, the open from a job, or the read of a session, which `profile-sessions` covers.
+
+## Requirements
 
 ### Requirement: Open a static profile
 
-When a caller with profile:open on the namespace opens a static profile with the consumer api, console or pulumi, the server SHALL merge the imports, keep each final value, compute each expression value, store the result as one open session, and answer the session ID and its end time with no value.
+When a caller with profile:open on the profile and on each profile that it imports opens a static profile with the consumer api, console or pulumi, the server SHALL merge the imports, keep each final value, compute each expression value, store the result as one open session, and answer the session ID and its end time with no value.
 
 #### Scenario: Merge in list order
 - **WHEN** a profile imports two profiles and sets a value of its own
 - **THEN** the session holds the merge in which a later item wins, a map merges key by key, a list or a scalar replaces, and a null removes the earlier value
+
+#### Scenario: Null for a part of a computed map
+- **WHEN** a later document of the merge gives a null for a part of a map that an expression computes
+- **THEN** the open refuses with the path and stores no session
+
+#### Scenario: Import with no merge
+- **WHEN** the stored revision has an import with `merge: false`
+- **THEN** the open refuses with the name of the import and stores no session
 
 #### Scenario: Final value holds
 - **WHEN** a later profile replaces or removes a value that an earlier profile marked final
@@ -15,6 +28,10 @@ When a caller with profile:open on the namespace opens a static profile with the
 #### Scenario: Marks propagate
 - **WHEN** an expression reads a secret value or a never-store value
 - **THEN** the computed value has the same mark
+
+#### Scenario: Import of a fixed revision
+- **WHEN** an import names a tag or a revision number
+- **THEN** the open reads that revision, and an import with no revision reads the newest one
 
 #### Scenario: Import cycle
 - **WHEN** a later revision of an import makes a cycle
@@ -26,11 +43,19 @@ When a caller with profile:open on the namespace opens a static profile with the
 
 ### Requirement: Refuse a caller without profile:open
 
-If the caller lacks profile:open on the namespace, then the server SHALL answer 403, store no session and write one audit entry of the kind access with the outcome denied and no value.
+If the caller lacks profile:open on the profile or on a profile that it imports, then the server SHALL answer 403, store no session and write one audit entry of the kind access with the outcome denied and no value.
 
 #### Scenario: No grant
 - **WHEN** a caller with profile:read and no profile:open opens a profile
 - **THEN** the server answers 403, stores nothing and writes one denied entry
+
+#### Scenario: No grant on an import
+- **WHEN** a caller has profile:open on the profile and not on a profile that it imports
+- **THEN** the server answers 403, stores nothing and writes one denied entry
+
+#### Scenario: Unknown profile
+- **WHEN** a caller without profile:open on the namespace opens a name that no live profile has
+- **THEN** the server answers 403 and not 404, because the check names the namespace when no profile exists
 
 #### Scenario: Job token
 - **WHEN** a caller with a job token opens a profile
@@ -50,7 +75,7 @@ If an open of a session consumer asks a path whose value is marked never store, 
 
 ### Requirement: Refuse what the open cannot do yet
 
-If the open reaches a provider block, a rule in checks, a consumer other than api, console and pulumi, or an expression name other than values, then the server SHALL refuse the open, name the cause and store no session.
+If the open reaches a provider block, a rule in checks, a retracted revision, a consumer other than api, console and pulumi, or an expression name other than values, then the server SHALL refuse the open, name the cause and store no session.
 
 #### Scenario: Provider block
 - **WHEN** a profile that the open reaches holds a provider block
@@ -60,21 +85,33 @@ If the open reaches a provider block, a rule in checks, a consumer other than ap
 - **WHEN** a profile that the open reaches holds a rule in checks
 - **THEN** the open fails with profile.ErrInvalid that names the profile, until the gate slice for the decision point profile.open lands (owner, 2026-11-20)
 
+#### Scenario: Retracted revision
+- **WHEN** an import names a revision that is retracted
+- **THEN** the open fails with profile.ErrInvalid that names the profile and the revision
+
 #### Scenario: Other consumer
 - **WHEN** the consumer is run, opentofu, launcher or observe
 - **THEN** the open fails with profile.ErrInvalid
 
 #### Scenario: Other expression name
 - **WHEN** an expression reads providers, imports, profiles or context
-- **THEN** the open fails with profile.ErrReference that names the profile and the path
+- **THEN** the open fails with profile.ErrReference that names the profile
 
 ### Requirement: Limit an open
 
-If an open reads more than 64 profile revisions, an import depth above 16, or a result above 4 MiB, or asks a duration outside 1 minute to 12 hours, then the server SHALL refuse it with profile.ErrLimit or profile.ErrInvalid that names the limit.
+If an open reads more than 64 profile revisions, an import depth above 16, a result above 4 MiB, 500,000 stored paths or 32 MiB of path text, or takes more than 60 seconds, or asks a duration outside 1 minute to 12 hours, then the server SHALL refuse it with profile.ErrLimit or profile.ErrInvalid that names the limit.
 
 #### Scenario: Limit
 - **WHEN** an open reads 65 profile revisions
 - **THEN** the open fails with profile.ErrLimit that names the limit
+
+#### Scenario: Time of an open
+- **WHEN** an open takes more than 60 seconds
+- **THEN** the open fails with profile.ErrLimit, stores no session and writes one entry with the outcome failure
+
+#### Scenario: Time of an expression
+- **WHEN** one expression does not finish in its own time limit
+- **THEN** the server answers 503 with the code profile.unfinished and stores no session
 
 #### Scenario: Duration
 - **WHEN** the duration is 30 seconds or 13 hours
