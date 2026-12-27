@@ -193,7 +193,7 @@ func hiddenHolderText(ctx context.Context, err error) (string, bool) {
 		}
 	}
 
-	return text + ": held by " + holdername.Name(ctx, lock.Holder, lock.JobID), true
+	return text + ": held by " + lockHolderName(ctx, lock), true
 }
 
 // writeManualLock answers 409 for a request that a manual lock refuses, with

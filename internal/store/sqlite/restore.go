@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -148,8 +149,8 @@ type swapPlan struct {
 	// after runs in the fence transaction of the staged file, after the copy
 	// of the control tables: the record of the step in the staged file, so
 	// the rename makes it live with the restored data.
-	// kept holds the count of the dropped temp_admins rows and the count of
-	// the update leases that the fence expired.
+	// kept holds the count of the update leases that the fence expired and the
+	// count of the jobs that the swap ended.
 	after func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error
 }
 
@@ -559,8 +560,9 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 }
 
 // applyStagedFence fences the staged namespaces, writes the bookkeeping row,
-// resets the runtime rows, copies the control tables and takes away the access
-// that ended before the swap, in one transaction. It returns what it changed.
+// resets the runtime rows, copies the control tables, takes away the access that
+// ended before the swap and ends the open jobs of the backup, in one
+// transaction. It returns what it changed.
 func applyStagedFence(
 	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
 	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
@@ -581,28 +583,17 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if bookErr := writeStagedBookkeeping(ctx, tx, keep); bookErr != nil {
-		return backup.KeepAccessResult{}, errors.Join(bookErr, tx.Rollback())
-	}
-
-	if resetErr := resetStagedRuntimeRows(ctx, tx); resetErr != nil {
-		return backup.KeepAccessResult{}, errors.Join(resetErr, tx.Rollback())
-	}
-
-	if copyErr := copyControlTablesWithFactors(ctx, tx, keep); copyErr != nil {
-		return backup.KeepAccessResult{}, errors.Join(copyErr, tx.Rollback())
-	}
-
-	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	changes, err := settleStagedRows(ctx, tx, logger, keep)
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: changes}
-
-	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
+	ended, err := endRestoredJobs(ctx, tx, keep.restore)
+	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
+
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: ended, Runners: changes}
 
 	if after != nil {
 		if err := after(ctx, tx, kept); err != nil {
@@ -615,6 +606,33 @@ func applyStagedFence(
 	}
 
 	return kept, nil
+}
+
+// settleStagedRows writes the bookkeeping row, resets the runtime rows, copies
+// the control tables, settles the access and derives the rows that a backup
+// leaves out, in tx and in this order. It returns what it did with the runners
+// and the join tokens.
+func settleStagedRows(
+	ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping,
+) (backup.RunnerChanges, error) {
+	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, deriveRestoredRows(ctx, tx, logger, keep.restore)
 }
 
 // settleStagedAccess takes away the access that the staged access tables must
@@ -716,13 +734,19 @@ func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 // file, in tx, and clears the lock on the inventory entry of each workspace.
 // The client picks the lock ID, so the ID alone cannot tell a lock from before
 // the restore from a lock after it. A client that holds a lock from before
-// the restore must take a new lock and read the restored state first.
+// the restore must take a new lock and read the restored state first. A lock
+// that an earlier restore set stays: no client holds it, and only a person who
+// examined the workspace ends it.
 func releaseStagedWorkspaceLocks(ctx context.Context, tx *sql.Tx) error {
+	if err := keepRestoreLocks(ctx, tx); err != nil {
+		return err
+	}
+
 	const release = `UPDATE main.workspaces
 SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0
-WHERE lock_id <> '' OR lock_holder <> ''`
+WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> ?`
 
-	if _, err := statementOf(release).exec(ctx, tx); err != nil {
+	if _, err := statementOf(release).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release staged workspace locks: %w", err)
 	}
 
@@ -800,14 +824,21 @@ func deriveUnitState(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error
 }
 
 // deriveRestoredRows writes the rows that a restore derives from the
-// restored rows of the staged file, in tx: the state version of each unit and
-// the claim touches of the restore.
-func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
+// restored rows of the staged file, in tx: the state version of each unit, the
+// claim touches of the restore, and the end of each self-service revision in
+// flight.
+func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger, restore backup.RestoreID) error {
 	if err := deriveUnitState(ctx, tx, logger); err != nil {
 		return err
 	}
 
-	return deriveClaimTouches(ctx, tx)
+	if err := deriveClaimTouches(ctx, tx); err != nil {
+		return err
+	}
+
+	// The copy of the control tables is done, so an operation that this step
+	// starts stays.
+	return endRestoredSelfService(ctx, db.New(tx), restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each
