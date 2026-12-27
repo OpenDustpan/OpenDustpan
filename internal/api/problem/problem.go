@@ -78,6 +78,9 @@ type Problem struct {
 	// HeldLocks are the locks that the answer names, in order, or nil. The
 	// refusal of a gate save while locks are held sets them.
 	HeldLocks []HeldLock
+	// Positions are the positions of the entries of a list of the request that
+	// the answer refuses, in order and from 1, or nil.
+	Positions []int
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -115,6 +118,7 @@ type Body struct {
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
 	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
+	Positions      []int          `json:"positions,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -297,7 +301,7 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
-		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
+		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks, Positions: p.Positions,
 	})
 }
 
@@ -386,15 +390,30 @@ func (wr Writer) denied(err error) Problem {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			p := answer(http.StatusForbidden, errcode.AccessDenied,
-				"forbidden: you need the action "+string(denial.Action)+" on this "+denial.ObjectKind())
+			p := answer(http.StatusForbidden, errcode.AccessDenied, "forbidden: "+denialText(err, denial))
 			p.denialArgs = args
 
 			return p
 		}
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	message := "forbidden"
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		message += ": " + text
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+}
+
+// denialText returns the reason of a denial for the caller. The person who
+// started a job can hold the action that its job token does not have, so the
+// text for a job token does not ask for a grant.
+func denialText(err error, denial *identity.DeniedError) string {
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		return text
+	}
+
+	return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the
@@ -570,8 +589,19 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 // answer returns a Problem whose code takes no argument.
 func answer(status int, code, message string) Problem {
 	return Problem{
-		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
+		Status:         status,
+		Code:           code,
+		Values:         nil,
+		denialArgs:     nil,
+		Message:        message,
+		RetryAfter:     0,
+		Reauthenticate: "",
+		NoSignIn:       false,
+		Units:          nil,
+		HeldLocks:      nil,
+		Positions:      nil,
+		answer:         errcode.Answer{},
+		cause:          "",
 	}
 }
 
