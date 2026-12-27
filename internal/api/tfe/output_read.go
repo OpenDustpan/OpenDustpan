@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
@@ -29,8 +30,15 @@ type outputRead struct {
 	workspace workspace.ID
 	// version is the state version that the route answers.
 	version workspace.StateVersionID
+	// loaded names the outputs that the route loaded and wants to answer.
+	loaded []outputshare.OutputName
 	// secrets is true when the answer holds a secret output.
 	secrets bool
+	// single is true when the route answers one output by its name.
+	single bool
+	// otherUnit is true for a job that reads another unit. authorizeOutputRead
+	// sets it.
+	otherUnit bool
 }
 
 // authorizeOutputRead decides a read of outputs of the state version
@@ -42,32 +50,54 @@ type outputRead struct {
 //     and the state that the client encrypted.
 //   - A read of an older state version needs unit:read, and unit:read-secrets
 //     for a secret output. Old outputs can hold rotated values, so unit:read-outputs
-//     does not reach them.
+//     does not reach them. A job of another unit never gets one.
 //   - A job reading another unit in its own namespace needs the naming rule
-//     and starter grants. The job cannot read a shared secret value.
+//     and starter grants. The job cannot read a shared secret value. The
+//     decision says which of the loaded outputs the answer may hold.
 //
 // Defense in depth: the route table checks unit:read-outputs too. This stays
 // so that a route that skips its row cannot answer outputs.
 func (h *Handler) authorizeOutputRead(
 	ctx context.Context, r *http.Request, p identity.Principal, read outputRead,
-) error {
+) (outputshare.Decision, error) {
+	var none outputshare.Decision
+
 	current, err := h.workspaces.Current(ctx, read.workspace)
 
 	isCurrent := err == nil && current.ID == read.version
 	if err != nil && !errors.Is(err, workspace.ErrNoState) {
-		return fmt.Errorf("read the current state of %s: %w", read.obj, err)
+		return none, fmt.Errorf("read the current state of %s: %w", read.obj, err)
 	}
 
 	shared, err := h.sharedJobRead(ctx, p, read.obj.WithUnitID(read.workspace.String()))
 	if err != nil {
-		return err
+		return none, err
 	}
-	if !isCurrent || (p.JobTokenID() != "" && !shared) {
-		return h.authorizeWholeStateRead(ctx, r, p, read)
+	// A job of another unit always goes to the checker, also for a state version
+	// that is not the latest one. The checker denies that version.
+	// Defense in depth: the authorizer refuses unit:read to a job of another
+	// unit too. This order stays so that a grant of unit:read alone cannot give
+	// such a job the outputs with no sharing rule.
+	if !shared && (!isCurrent || p.JobTokenID() != "") {
+		if wholeErr := h.authorizeWholeStateRead(ctx, r, p, read); wholeErr != nil {
+			return none, wholeErr
+		}
+
+		return outputshare.Unfiltered(outputshare.ReadByPrincipal, read.secrets), nil
 	}
 
+	read.otherUnit = shared
+
+	return h.checkOutputRead(ctx, r, p, read)
+}
+
+// checkOutputRead asks the output sharing checker for a read of the current
+// state.
+func (h *Handler) checkOutputRead(
+	ctx context.Context, r *http.Request, p identity.Principal, read outputRead,
+) (outputshare.Decision, error) {
 	if h.outputs == nil {
-		return errNoOutputChecker
+		return outputshare.Decision{}, errNoOutputChecker
 	}
 
 	req := outputshare.ReadRequest{
@@ -78,19 +108,39 @@ func (h *Handler) authorizeOutputRead(
 		},
 		Attachment: outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0},
 		Latest:     read.version.String(),
-		Secrets:    read.secrets,
+		// The checker denies a job a secret output that a rule names. It gets no
+		// Secrets for a job, because a denial of each secret would tell the job
+		// which names exist.
+		Secrets: read.secrets && !read.otherUnit,
+		Loaded:  read.loaded,
+		Single:  read.single,
 	}
 
-	if _, err := h.outputs.CheckRead(h.guard.WithOutputRead(ctx, r), req); err != nil {
-		return fmt.Errorf("check the read of outputs: %w", err)
+	decision, err := h.outputs.CheckRead(h.guard.WithOutputRead(ctx, r), &req)
+	if err != nil {
+		return outputshare.Decision{}, fmt.Errorf("check the read of outputs: %w", err)
 	}
 
-	// Defense in depth: no decision can release a shared secret value.
-	if shared && read.secrets {
-		return identity.ErrDenied
+	// Defense in depth: the checker denies this read too. This check stays so
+	// that no decision can release a shared secret value.
+	namedSecret := func(o outputshare.OutputName) bool { return o.Secret && decision.Shares(o.Name) }
+	if read.otherUnit && read.single && slices.ContainsFunc(read.loaded, namedSecret) {
+		return outputshare.Decision{}, identity.ErrDenied
 	}
 
-	return nil
+	return decision, nil
+}
+
+// outputNames returns the name and the secret mark of each output.
+func outputNames(outputs []stateVersionOutputResource) []outputshare.OutputName {
+	names := make([]outputshare.OutputName, 0, len(outputs))
+	for i := range outputs {
+		names = append(names, outputshare.OutputName{
+			Name: outputs[i].Attributes.Name, Secret: outputs[i].Attributes.Sensitive,
+		})
+	}
+
+	return names
 }
 
 // jobOutputScope distinguishes the unit of a job from a shared unit.
@@ -154,7 +204,9 @@ func (h *Handler) authorizeVersionRead(
 		return nil
 	}
 
-	read := outputRead{obj: obj, workspace: sv.Workspace, version: sv.ID, secrets: false}
+	read := outputRead{
+		obj: obj, workspace: sv.Workspace, version: sv.ID, loaded: nil, secrets: false, single: false, otherUnit: false,
+	}
 
 	return h.authorizeWholeStateRead(ctx, r, p, read)
 }

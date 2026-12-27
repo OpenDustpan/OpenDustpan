@@ -396,7 +396,8 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 
 The check of the action can fail with an error that is not a refusal. The request then gets that error, and the server writes an entry too.
-The `reason` is then `authorization failed on` and the route. It never holds the text of the error.
+If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
+A gate can refuse a state write and the database can then fail to store the decision record. If the database did not answer, the client gets 503, because it may send the write again. For any other error, the client gets 403 with the code `gate.unavailable`. In both cases, the `reason` names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
@@ -434,11 +435,16 @@ The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opent
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
 The API is part of the key too.
 A refusal on the TFE-compatible API and a refusal on the OpenTofu HTTP backend write one entry each.
+An entry with the reason `the store did not answer` has its own key, so an outage does not hide a refusal, and a refusal does not hide an outage.
 Each namespace that does not exist counts as the same namespace, so a principal cannot make keys with names that it invents.
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
 A new key of a principal that has 64 keys goes to the aggregate key of that principal.
-The entry of this aggregate names the principal, and its flush entry has the action `*` and is in the installation log (`@server`).
+The refusals of a job token do not count in the limit of its principal.
+Each job has its own limit of 64 keys, and all jobs of one principal have a limit of 256 keys.
+A new key of a job that has 64 keys goes to the aggregate key of that job.
+When all jobs of a principal hold 256 keys, a new key of a job goes to the aggregate key of the principal.
+The entry of such an aggregate names the principal, and the job for the aggregate of a job. Its flush entry has the action `*` and is in the installation log (`@server`).
 A denial of a new key beyond the 4096 keys adds to one aggregate for all principals.
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 
@@ -766,6 +772,11 @@ A session with an old sign-in answers 401 with the same error code.
 The CLI cannot give a fresh authentication.
 `opendustpan audit-chain approve` sends no request.
 It prints where to approve and ends with an error.
+
+The approval answers 409 with the error code `audit-chain.changed` when another server process changed the state of the chain first.
+The approval then does not change the state of the chain, and it writes no entry.
+The server can stay in maintenance mode while a change waits.
+Read the state again before you repeat the approval.
 
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.

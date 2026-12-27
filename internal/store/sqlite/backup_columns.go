@@ -764,6 +764,7 @@ func sqliteSweepTables() []sqliteBackupTable {
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
+		sqliteUploadAttemptTables(),
 		sqliteSweepTables(),
 		sqliteSessionKeyTables(),
 		sqliteClaimBackupTables(),
@@ -822,6 +823,22 @@ func sqliteSessionKeyTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWrapperID, sinkColCiphertext, backupColCreatedAtMs, "seals_from_ms", "seals_until_ms",
 				backupColRetiredAtMs,
+			},
+		},
+	}
+}
+
+func sqliteUploadAttemptTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: "plan_upload_attempts",
+			columns: []string{
+				"attempt_id",
+				backupColNamespaceID,
+				backupColWorkspaceID,
+				"display_key",
+				"apply_key",
+				backupColCreatedAtMs,
 			},
 		},
 	}

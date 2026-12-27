@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -132,6 +133,18 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{
 			name: "a restore drops the runner credentials of a runner that the backup predates",
 			test: testRestoreDropsRunnerCredentials,
+		},
+		{
+			name: "a restore keeps retired runners, ended join tokens and replaced runner keys ended",
+			test: testRestoreKeepsRunnersEnded,
+		},
+		{
+			name: "a restore keeps the live runner key also when its time is earlier",
+			test: testRestoreKeepsLiveRunnerKey,
+		},
+		{
+			name: "a restore into an empty installation keeps the runners of the backup",
+			test: testRestoreRunnersIntoEmpty,
 		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},
@@ -1640,7 +1653,7 @@ func restoreChain(
 func saveChainRecord(t *testing.T, s audit.ChainStore, rec audit.ChainRecord) {
 	t.Helper()
 
-	if err := s.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), s, rec); err != nil {
 		t.Fatalf("save chain record %+v: %v", rec, err)
 	}
 }
@@ -1649,7 +1662,7 @@ func saveChainRecord(t *testing.T, s audit.ChainStore, rec audit.ChainRecord) {
 func migrateChain(t *testing.T, s chainRestoreStore, fences []namespace.Fence, change audit.ChainChange) {
 	t.Helper()
 
-	if err := audit.MigrateChain(t.Context(), s, fences, change); err != nil {
+	if err := audittest.Migrate(t.Context(), s, fences, change); err != nil {
 		t.Fatalf("migrate the chain: %v", err)
 	}
 }
