@@ -522,6 +522,50 @@ func TestHeldCountsNameTheInstallationScope(t *testing.T) {
 	}
 }
 
+// TestHeldCountsOfOtherAdaptersNameTheJob proves that the entry for a count that
+// another adapter left in the shared limiter names its job, and that a job ID that
+// is too long or has a line break cannot make the audit log refuse the entry.
+//
+// Removal tests: drop the job in pendingEntry, or copy it with no change.
+func TestHeldCountsOfOtherAdaptersNameTheJob(t *testing.T) {
+	t.Parallel()
+
+	for name, job := range map[string]struct{ id, want string }{
+		"a job":        {"job-77", "job-77"},
+		"too long":     {strings.Repeat("j", audit.MaxJobIDLen+1), strings.Repeat("j", audit.MaxJobIDLen)},
+		"a line break": {"job\n77", `job\u000a77`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t)
+			e.receiver.setErr(refusalOf(forge.EventReasonSignature))
+
+			key := denylimit.Key{Principal: "other", Action: "other:action", Kind: "other", Scope: audit.ServerScope}
+			for range 3 {
+				e.limiter.Allow(key.ForJob(job.id))
+			}
+
+			e.clock.advance(2 * time.Minute)
+			e.deliver(t, validHook, []byte(`{}`))
+
+			for _, got := range e.audit.written() {
+				if got.Action != key.Action {
+					continue
+				}
+
+				if got.JobID != job.want {
+					t.Fatalf("job of the entry = %q, want %q", got.JobID, job.want)
+				}
+
+				return
+			}
+
+			t.Fatal("no entry for the held count")
+		})
+	}
+}
+
 // TestIntakeRejectsAreCountedAndLimited proves that a burst of rejects counts
 // every one, writes one entry for the reason, and carries the count of the
 // others in the next window.

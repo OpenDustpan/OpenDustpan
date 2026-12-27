@@ -23,13 +23,13 @@ func TestClientNetwork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := clientNetwork(tc.addr); got != tc.want {
-				t.Fatalf("clientNetwork(%q) = %q, want %q", tc.addr, got, tc.want)
+			if got := ClientNetwork(tc.addr); got != tc.want {
+				t.Fatalf("ClientNetwork(%q) = %q, want %q", tc.addr, got, tc.want)
 			}
 		})
 	}
 
-	if clientNetwork("::ffff:198.51.100.7") == clientNetwork("::ffff:203.0.113.9") {
+	if ClientNetwork("::ffff:198.51.100.7") == ClientNetwork("::ffff:203.0.113.9") {
 		t.Fatal("two mapped IPv4 clients of two networks share one network")
 	}
 }
