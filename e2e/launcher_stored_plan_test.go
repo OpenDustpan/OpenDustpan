@@ -23,9 +23,10 @@ import (
 var planSHA256 = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
 // storedPlanShim runs the real OpenTofu CLI. A step "init" first writes the
-// configuration, whose value is the text of the file "value", so that the two
-// phases can have another configuration on one commit. It also asks the helper for the job token and waits until
-// the test registered the apply claim of the job.
+// configuration, whose value is the text of the file "value": the two phases
+// run on one commit, and the test gives each phase another configuration. It
+// also asks the helper for the job token and waits until the test registered
+// the apply claim of the job.
 const storedPlanShim = `#!/bin/sh
 sync=%SYNC%
 if [ "$1" = init ]; then

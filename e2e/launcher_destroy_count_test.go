@@ -18,7 +18,7 @@ import (
 )
 
 // destroyShim runs the real OpenTofu CLI. A step "init" first copies the configuration
-// with the key of the state, because the job has no checkout. It also asks the helper for
+// with the key of the state, because it names the server of the test. It also asks the helper for
 // the job token and waits until the test registered the apply claim of the job. The step
 // "plan" plans a destroy. A step gets no variable of the launcher, so the program sets the
 // certificate of the test server. It also gives OpenTofu the token of a person, because
