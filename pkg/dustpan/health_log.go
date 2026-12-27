@@ -40,36 +40,48 @@ type pingKey struct {
 // this limit, a caller with many parallel probes could fill the log.
 const pingLogInterval = 10 * time.Second
 
-// pingNote is the last line of a check in the log: its reason, which is empty
-// for a check that passed, and its time.
+// pingNote is the last line of one check in the log: its reason, which is
+// empty for a check that passed, and its time.
 type pingNote struct {
+	mu     sync.Mutex
 	reason string
 	at     time.Time
+}
+
+// due reports whether reason needs a line at now, and stores it if so. A
+// change in the interval after the last line needs none: when it stays, the
+// next probe after the interval gets the line. The caller holds mu.
+func (n *pingNote) due(reason string, now time.Time) bool {
+	if n.reason == reason || (!n.at.IsZero() && now.Sub(n.at) < pingLogInterval) {
+		return false
+	}
+
+	n.reason, n.at = reason, now
+
+	return true
 }
 
 // pingNotes keeps the last line of each readiness check, so that the log has a
 // line for each change and not for each probe. The zero value is ready for use.
 type pingNotes struct {
 	mu   sync.Mutex
-	last map[pingKey]pingNote
+	last map[pingKey]*pingNote
 }
 
-// due reports whether reason needs a line at now, and stores it if so. A
-// change in the interval after the last line needs none: when it stays, the
-// next probe after the interval gets the line. The caller holds mu.
-func (n *pingNotes) due(key pingKey, reason string, now time.Time) bool {
-	last, logged := n.last[key]
-	if last.reason == reason || (logged && now.Sub(last.at) < pingLogInterval) {
-		return false
-	}
+// note returns the last line of the check key.
+func (n *pingNotes) note(key pingKey) *pingNote {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 
 	if n.last == nil {
-		n.last = make(map[pingKey]pingNote)
+		n.last = make(map[pingKey]*pingNote)
 	}
 
-	n.last[key] = pingNote{reason: reason, at: now}
+	if n.last[key] == nil {
+		n.last[key] = new(pingNote)
+	}
 
-	return true
+	return n.last[key]
 }
 
 // notePing logs the result of a readiness check when its reason differs from
@@ -77,13 +89,18 @@ func (n *pingNotes) due(key pingKey, reason string, now time.Time) bool {
 // so the log is the one place with the reason.
 func (rd *readiness) notePing(ctx context.Context, key pingKey, err error) {
 	reason := pingReason(err)
+	note := rd.notes.note(key)
 
 	// The lock also covers the write, so that the lines of parallel probes
-	// have the order of their results.
-	rd.notes.mu.Lock()
-	defer rd.notes.mu.Unlock()
+	// have the order of their results. A probe does not wait for the write of
+	// another one, because a log that hangs must not stop each probe. The next
+	// probe writes a change that this one leaves out.
+	if !note.mu.TryLock() {
+		return
+	}
+	defer note.mu.Unlock()
 
-	if !rd.notes.due(key, reason, time.Now()) {
+	if !note.due(reason, time.Now()) {
 		return
 	}
 

@@ -133,6 +133,59 @@ func TestReadinessLogLimitsTheRate(t *testing.T) {
 	})
 }
 
+// blockedLog is a log that hangs in its first write until release closes.
+type blockedLog struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+// Write implements io.Writer.
+func (l *blockedLog) Write(p []byte) (int, error) {
+	close(l.entered)
+	<-l.release
+
+	return len(p), nil
+}
+
+// TestReadinessAnswersWhileTheLogHangs proves that a probe does not wait for a
+// line that another probe writes.
+func TestReadinessAnswersWhileTheLogHangs(t *testing.T) {
+	t.Parallel()
+
+	logs := &blockedLog{entered: make(chan struct{}), release: make(chan struct{})}
+	failures := metrics.NewRegistry().NewCounter(readinessFailuresName, "Failed readiness probes.", nil, 0)
+	probe := newReadinessHandler(stubPinger{err: errPingCause, block: false}, stubPinger{err: nil, block: false},
+		time.Minute, failures, slog.New(slog.NewTextHandler(logs, nil)))
+
+	first := make(chan struct{})
+
+	go func() {
+		defer close(first)
+
+		probeOnce(t.Context(), probe)
+	}()
+
+	<-logs.entered
+
+	second := make(chan struct{})
+
+	go func() {
+		defer close(second)
+
+		probeOnce(t.Context(), probe)
+	}()
+
+	select {
+	case <-second:
+	case <-time.After(10 * time.Second):
+		t.Error("the second probe waits for the log")
+	}
+
+	close(logs.release)
+	<-first
+	<-second
+}
+
 // unknownMinimum is a check of the minimum that cannot read the store.
 type unknownMinimum struct{}
 
@@ -152,7 +205,7 @@ func TestReadinessLogSkipsAnUnknownMinimum(t *testing.T) {
 	}
 
 	key := pingKey{component: "", check: checkMinimum}
-	rd.notes.last = map[pingKey]pingNote{key: {reason: pingReasonOther, at: time.Time{}}}
+	rd.notes.note(key).reason = pingReasonOther
 	rd.checks = minimumChecks(unknownMinimum{})
 
 	if rec := probeOnce(t.Context(), probe); rec.Code != http.StatusOK || logs.String() != "" {
