@@ -267,6 +267,8 @@ counts that no entry gives yet.
 These requests write no such entry:
 
 - A request with a token. It does not use the session.
+- A download with a signed URL. It does not use the session, and it writes its
+  own entry.
 - A request that the server refuses before it reads the session, for example a
   request from another site.
 - The two requests of the sign-in. The sign-in writes its own entry and the
