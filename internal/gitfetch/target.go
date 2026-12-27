@@ -121,8 +121,11 @@ func (*Fetcher) withToken(ctx context.Context, conn forge.Forge, name, address s
 	tok, err := conn.SharedRepoToken(ctx, name)
 	if err != nil {
 		// The target has the address for the audit entry of a refusal.
-		return target{url: address, credential: nil, secrets: nil},
-			forgeError("get a token for the repository", err)
+		var refused target
+
+		refused.url = address
+
+		return refused, forgeError("get a token for the repository", err)
 	}
 
 	cred, err := gitwire.NewCredential(u.Host, tok.Username, tok.Value)
