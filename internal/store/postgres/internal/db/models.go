@@ -1625,6 +1625,7 @@ type Session struct {
 	AuthTimeMs   int64
 	EndedAtMs    pgtype.Int8
 	EndReason    string
+	SignInReason string
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
