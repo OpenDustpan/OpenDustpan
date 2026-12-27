@@ -117,10 +117,10 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(lockRequestBody, manualLockBody),
 	apidesc.Pattern(http.MethodPost, namespacePath+"/unit-locks/bulk-lock"): apidesc.Name(
 		"bulkLockUnits", tagLocks,
-	).On(apidesc.KindNamespace).WithBodies(bulkLockRequestBody, bulkLockResultBody),
+	).WithKey().On(apidesc.KindNamespace).WithBodies(bulkLockRequestBody, bulkLockResultBody),
 	apidesc.Pattern(http.MethodPost, namespacePath+"/unit-locks/bulk-unlock"): apidesc.Name(
 		"bulkUnlockUnits", tagLocks,
-	).On(apidesc.KindNamespace).WithBodies(bulkUnlockRequestBody, bulkLockResultBody),
+	).WithKey().On(apidesc.KindNamespace).WithBodies(bulkUnlockRequestBody, bulkLockResultBody),
 
 	apidesc.Pattern(http.MethodGet, namespacePath+"/lock"): apidesc.Name("getNamespaceLock", tagLocks).
 		On(apidesc.KindNamespace).
