@@ -34,7 +34,7 @@ func guardClock() time.Time {
 func assignmentOf(jobID, phase string) protocol.Assignment {
 	return protocol.Assignment{
 		Namespace: "acme", Unit: "", Tool: "opentofu", Job: jobID, Phase: phase, Sweep: "",
-		ServerURL: "https://dustpan.example.com", Source: nil, Steps: nil, Plan: nil,
+		ServerURL: "https://dustpan.example.com", Source: nil, FileSet: nil, Variables: false, Steps: nil, Plan: nil,
 		GitCredentials: "", GitHelper: "", Profile: "",
 	}
 }
@@ -43,7 +43,7 @@ func assignmentOf(jobID, phase string) protocol.Assignment {
 func stepOf() protocol.Step {
 	return protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	}
 }
 
@@ -52,6 +52,7 @@ func newGuardTransport() *guardTransport {
 	return &guardTransport{
 		mu: sync.Mutex{}, assignment: assignmentOf("", ""), begin: nil, log: nil,
 		logs: map[string]map[int][]byte{}, endsOf: map[string]protocol.StepEnd{}, begins: 0, ends: 0,
+		lost: false, away: false, finishes: nil,
 	}
 }
 
@@ -113,6 +114,11 @@ type guardTransport struct {
 	endsOf map[string]protocol.StepEnd
 	begins int
 	ends   int
+	// lost makes each renewal answer that the claim is lost.
+	lost bool
+	// away gives each finish no answer.
+	away     bool
+	finishes []protocol.Finish
 }
 
 // Do answers one session call.
@@ -125,6 +131,19 @@ func (t *guardTransport) Do(_ context.Context, req *session.Request) (*session.R
 		return t.openAnswer()
 	case req.Path == protocol.PathSessionRenew:
 		return t.renewAnswer()
+	case req.Path == protocol.PathSessionFinish:
+		var f protocol.Finish
+		if err := json.Unmarshal(req.Body, &f); err != nil {
+			return nil, fmt.Errorf("decode the finish: %w", err)
+		}
+
+		t.finishes = append(t.finishes, f)
+
+		if t.away {
+			return nil, os.ErrDeadlineExceeded
+		}
+
+		return noContent(), nil
 	case strings.HasSuffix(req.Path, "/begin"):
 		return t.beginAnswer()
 	case strings.HasSuffix(req.Path, "/end"):
@@ -151,6 +170,12 @@ func (t *guardTransport) openAnswer() (*session.Response, error) {
 
 // renewAnswer answers the renewal.
 func (t *guardTransport) renewAnswer() (*session.Response, error) {
+	if t.lost {
+		return &session.Response{
+			Status: 409, Body: []byte(`{"code":"` + protocol.ErrorClaimLost + `","message":"lost"}`), RetryAfter: 0,
+		}, nil
+	}
+
 	body, err := json.Marshal(
 		protocol.RenewResponse{
 			ExpiresAt:   guardClock(),
@@ -332,6 +357,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		stepDirInfo:     nil,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,
+		resourcesLeft:   nil,
 		sys:             sys,
 		sweep:           processGroupSweeperValue(),
 		sweepInitErr:    nil,
@@ -363,8 +389,10 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		codeDir:         "",
 		codeNotes:       nil,
 		renewSent:       time.Time{},
-		endWork:         nil,
+	endWork:         nil,
 		changed:         nil,
+	beganChange: false,
+	taken: false,
 	}
 }
 
@@ -625,7 +653,7 @@ func TestFreshStepLostClaimSkipsReport(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	})
 
 	if res.exitCode != 0 {
@@ -723,7 +751,7 @@ func TestDrainNextLogSeqReadFails(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	})
 	if !strings.Contains(res.reason, errStepState.Error()) {
 		t.Fatalf("freshStep = %+v, want the local state error", res)
@@ -763,7 +791,7 @@ func TestDrainNextLogSeqStoreFails(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	})
 	if !strings.Contains(res.reason, errStepState.Error()) {
 		t.Fatalf("freshStep = %+v, want the local state error", res)
@@ -824,7 +852,7 @@ func TestReportStoredSaveFails(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	})
 	if res.exitCode != 0 {
 		t.Fatalf("freshStep = %+v, want the exit code of the step", res)
@@ -926,7 +954,7 @@ func TestFreshStepRefusesALostClaimAtUse(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	})
 	if res.reason != claimLostReason {
 		t.Fatalf("freshStep = %+v, want the lost claim before the start", res)
@@ -1016,7 +1044,7 @@ func TestReportStoredRefusesALostClaimAtUse(t *testing.T) {
 
 	res := r.reportStored(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	}, st)
 	if res.reason != claimLostReason {
 		t.Fatalf("reportStored = %+v, want the lost claim", res)
@@ -1335,7 +1363,7 @@ func TestStreamStopsOnALostClaim(t *testing.T) {
 
 	res := r.freshStep(t.Context(), &protocol.Step{
 		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	})
 	if !r.isLost() {
 		t.Fatal("the lost claim is not marked")

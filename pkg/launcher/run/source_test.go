@@ -898,6 +898,39 @@ func TestALostClaimDuringTheDownloadReadsNoPlan(t *testing.T) {
 	}
 }
 
+// TestALostClaimDuringTheDownloadReportsAnEarlierChange proves that a new launcher whose
+// claim ends while the code is on its way reports the change of an earlier launcher one
+// time, says that the lease was lost, and starts no step.
+func TestALostClaimDuringTheDownloadReportsAnEarlierChange(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	c.assignment.Phase = "apply"
+	c.assignment.Steps = []protocol.Step{changing(step("apply", "true"))}
+
+	rc := sourceRun(t, c, asLauncher)
+	run.SetSourceLimit(rc.Config, 20*time.Second)
+	wantExit(t, rc, launcher.ExitOK)
+
+	begun, finishes := len(c.begun), c.finishes
+	c.finish = nil
+
+	endedWithTheClaim := noAnswer(t, c)
+	renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
+
+	wantExit(t, rc, launcher.ExitClaimLost)
+	endedWithTheClaim()
+
+	if len(c.begun) != begun || c.finishes != finishes+1 {
+		t.Errorf("steps = %q, finishes = %d, want no new step and one result", c.begun, c.finishes-finishes)
+	}
+
+	want := protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: true}
+	if c.finish == nil || *c.finish != want {
+		t.Errorf("finish = %+v, want %+v", c.finish, want)
+	}
+}
+
 // TestTheEndOfTheLeaseEndsTheDownload proves that the launcher ends a download when its
 // own clock says that the lease ended, with a server that renews no claim any more. No
 // step starts and the launcher reports nothing: another runner can have the job.
