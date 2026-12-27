@@ -3,6 +3,8 @@ package run_test
 import (
 	"context"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -305,5 +307,66 @@ func TestPlanWord(t *testing.T) {
 
 	if run.PlanWord(nil) != 0 {
 		t.Error("an empty list has the word plan")
+	}
+}
+
+// countVariables counts the requests for the run variables of f. A request before the code
+// of the job is in the checkout fails the test.
+func countVariables(t *testing.T, f *fakeServer, cfg runConfig) *int {
+	t.Helper()
+
+	asked, give := 0, f.variables
+	f.variables = func() *session.Response {
+		asked++
+
+		if _, err := os.Stat(filepath.Join(cfg.workDir, "checkout", "infra", "main.tf")); err != nil {
+			t.Errorf("the launcher asks for the variables before the code is there: %v", err)
+		}
+
+		return give()
+	}
+
+	return &asked
+}
+
+// TestVariablesComeAfterTheCode proves that the launcher asks for the run variables
+// only when the code of the job is in the checkout. The plan step then runs in the
+// directory of the code, with the file of the variables.
+//
+// Removal test: ask for the variables before the source.
+func TestVariablesComeAfterTheCode(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(tofuPlanStep())
+	giveVariables(f, map[string]string{"n": "5"})
+
+	cfg := variableRun(t, f, `cat main.tf "${3#-var-file=}"`)
+	asked := countVariables(t, f, cfg)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	got := f.log("plan")
+	if *asked != 1 || !strings.Contains(got, "the code of the job") || !strings.Contains(got, "n = ") {
+		t.Errorf("requests for the variables = %d, log %q, want one request, the code and the file", *asked, got)
+	}
+}
+
+// TestNoVariablesAfterAFailedSource proves that the launcher never asks for the run
+// variables of a job whose code failed: it holds no secret that no step can use.
+//
+// Removal test: ask for the variables before the source.
+func TestNoVariablesAfterAFailedSource(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(tofuPlanStep())
+	giveVariables(f, map[string]string{"n": "5"})
+
+	cfg := variableRun(t, f, "echo ran")
+	asked := countVariables(t, f, cfg)
+	f.assignment.Source.Commit = strings.Repeat("0", len(f.assignment.Source.Commit))
+
+	wantExit(t, cfg, launcher.ExitSource)
+
+	if *asked != 0 || len(f.begun) != 0 {
+		t.Errorf("requests for the variables = %d, steps = %q, want none", *asked, f.begun)
 	}
 }

@@ -43,11 +43,8 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
 			r := &phaseRun{
-				variables:       nil,
-				clock:           stillClock,
-				leaseEnds:       time.Hour,
-				lease:           time.Hour,
 				cfg:             &cfg,
+				variables:       nil,
 				log:             slog.New(slog.DiscardHandler),
 				mask:            nil,
 				sess:            nil,
@@ -73,15 +70,14 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				canceled:        false,
 				logStateStopped: false,
 				signalErr:       nil,
-				renewSent:       time.Time{},
-				beganChange:     false,
-				taken:           false,
-				endWork:         nil,
 				events:          make(chan struct{}, 1),
 				changed:         nil,
 				checkout:        "",
 				home:            "",
 				tmp:             "",
+				codeDir:         "",
+				codeNotes:       nil,
+				inputFailure:    "",
 				identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 				stepRoot:        "",
 				stepDirPath:     "",
@@ -91,6 +87,13 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
+				clock:           stillClock,
+				leaseEnds:       time.Hour,
+				lease:           time.Hour,
+				renewSent:       time.Time{},
+				endWork:         nil,
+				beganChange:     false,
+				taken:           false,
 				resourcesLeft:   nil,
 			}
 
@@ -223,11 +226,11 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 	var cfg Config
 
 	return &phaseRun{
-		variables:       nil,
 		clock:           stillClock,
 		leaseEnds:       time.Hour,
 		lease:           time.Hour,
 		cfg:             &cfg,
+		variables:       nil,
 		log:             slog.New(slog.DiscardHandler),
 		mask:            nil,
 		sess:            nil,
@@ -262,6 +265,9 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		checkout:        "",
 		home:            "",
 		tmp:             "",
+		codeDir:         "",
+		codeNotes:       nil,
+		inputFailure:    "",
 		identity:        id,
 		stepRoot:        "",
 		stepDirPath:     "",

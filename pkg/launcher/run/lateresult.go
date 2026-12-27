@@ -90,6 +90,14 @@ func (r *phaseRun) changeBegan() bool {
 func (r *phaseRun) lateFinish() protocol.Finish {
 	f := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: true}
 
+	// The phase failed before the loss, and the server can have that report. The
+	// steps of an earlier launcher do not make it a success.
+	if r.inputFailure != "" {
+		f.Message = r.inputFailure
+
+		return f
+	}
+
 	if r.sandboxFailed() {
 		f.Message = "the sandbox of a step failed"
 

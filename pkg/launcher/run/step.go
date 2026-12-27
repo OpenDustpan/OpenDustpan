@@ -1012,6 +1012,12 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 
 	r.note(log, cleanupLine(r.sweep.mode))
 
+	for _, text := range r.codeNotes {
+		r.note(log, text)
+	}
+
+	r.codeNotes = nil
+
 	if res, refused := r.refuseStep(step, log); refused {
 		return res
 	}

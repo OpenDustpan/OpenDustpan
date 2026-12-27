@@ -38,6 +38,10 @@ func (r *phaseRun) runWithVariables(ctx context.Context) protocol.Finish {
 			message = "run variables: " + oneLine(err.Error())
 		}
 
+		if !r.isLost() {
+			r.inputFailure = message
+		}
+
 		return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil, LeaseLost: false}
 	}
 
