@@ -3678,27 +3678,28 @@ func (q *Queries) CreateSecretKey(ctx context.Context, arg CreateSecretKeyParams
 }
 
 const createSession = `-- name: CreateSession :execrows
-INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
+INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, sign_in_reason, source_ip, user_agent, generation)
 SELECT ?1, p.id, ?2, ?3, ?4,
-  ?4, ?5, ?6, ?7,
+  ?4, ?5, ?6, ?7, ?8,
   COALESCE(g.generation, 1)
 FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
-WHERE p.id = ?8 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
-  AND (CAST(?9 AS INTEGER) = 0 OR COALESCE(g.generation, 1) = CAST(?9 AS INTEGER))
+WHERE p.id = ?9 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
+  AND (CAST(?10 AS INTEGER) = 0 OR COALESCE(g.generation, 1) = CAST(?10 AS INTEGER))
 ON CONFLICT DO NOTHING
 `
 
 type CreateSessionParams struct {
-	ID          string
-	Digest      string
-	Provider    string
-	CreatedAtMs int64
-	AuthTimeMs  int64
-	SourceIp    string
-	UserAgent   string
-	PrincipalID string
-	Generation  int64
+	ID           string
+	Digest       string
+	Provider     string
+	CreatedAtMs  int64
+	AuthTimeMs   int64
+	SignInReason string
+	SourceIp     string
+	UserAgent    string
+	PrincipalID  string
+	Generation   int64
 }
 
 // A session needs a person principal that exists and is not disabled. A
@@ -3714,6 +3715,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (i
 		arg.Provider,
 		arg.CreatedAtMs,
 		arg.AuthTimeMs,
+		arg.SignInReason,
 		arg.SourceIp,
 		arg.UserAgent,
 		arg.PrincipalID,
@@ -12802,7 +12804,7 @@ func (q *Queries) GetSelfServiceRevision(ctx context.Context, arg GetSelfService
 }
 
 const getSession = `-- name: GetSession :one
-SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
+SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, sign_in_reason, source_ip, user_agent,
   generation
 FROM sessions WHERE id = ?
 `
@@ -12816,6 +12818,7 @@ type GetSessionRow struct {
 	AuthTimeMs   int64
 	EndedAtMs    sql.NullInt64
 	EndReason    string
+	SignInReason string
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
@@ -12833,6 +12836,7 @@ func (q *Queries) GetSession(ctx context.Context, id string) (GetSessionRow, err
 		&i.AuthTimeMs,
 		&i.EndedAtMs,
 		&i.EndReason,
+		&i.SignInReason,
 		&i.SourceIp,
 		&i.UserAgent,
 		&i.Generation,
@@ -12842,7 +12846,7 @@ func (q *Queries) GetSession(ctx context.Context, id string) (GetSessionRow, err
 
 const getSessionByDigest = `-- name: GetSessionByDigest :one
 SELECT s.id, s.principal_id, s.digest, s.provider, s.created_at_ms, s.last_seen_at_ms, s.auth_time_ms, s.ended_at_ms,
-  s.end_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
+  s.end_reason, s.sign_in_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -12871,6 +12875,7 @@ type GetSessionByDigestRow struct {
 	AuthTimeMs             int64
 	EndedAtMs              sql.NullInt64
 	EndReason              string
+	SignInReason           string
 	SourceIp               string
 	UserAgent              string
 	Generation             int64
@@ -12906,6 +12911,7 @@ func (q *Queries) GetSessionByDigest(ctx context.Context, digest string) (GetSes
 		&i.AuthTimeMs,
 		&i.EndedAtMs,
 		&i.EndReason,
+		&i.SignInReason,
 		&i.SourceIp,
 		&i.UserAgent,
 		&i.Generation,
@@ -13762,17 +13768,19 @@ func (q *Queries) GetUnitCollectionName(ctx context.Context, unitID string) (str
 }
 
 const getUnitDefaults = `-- name: GetUnitDefaults :one
-SELECT n.name AS namespace, d.pool, d.version, d.updated_at_ms
+SELECT n.name AS namespace, d.pool, d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
 FROM unit_defaults AS d
 JOIN namespaces AS n ON n.id = d.namespace_id
 WHERE n.name = ?1
 `
 
 type GetUnitDefaultsRow struct {
-	Namespace   string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	Namespace            string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUnitDefaultsRow, error) {
@@ -13781,6 +13789,8 @@ func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUni
 	err := row.Scan(
 		&i.Namespace,
 		&i.Pool,
+		&i.ApplyTiming,
+		&i.ForbidTimingOverride,
 		&i.Version,
 		&i.UpdatedAtMs,
 	)
@@ -13975,7 +13985,8 @@ const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
        u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
-       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes,
+       CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS read_at_ms
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE u.stack_id = ? AND u.id = ?
@@ -14010,10 +14021,13 @@ type GetUpdateRow struct {
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
+	ReadAtMs         int64
 }
 
 // The checkpoint size is the stored uncompressed size: the checkpoints table
 // holds one row for each update, so the join finds at most one row.
+// read_at_ms is the clock of the database, so the lease of the update has one
+// clock on every instance.
 func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdateRow, error) {
 	row := q.db.QueryRowContext(ctx, getUpdate, arg.StackID, arg.ID)
 	var i GetUpdateRow
@@ -14041,6 +14055,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
+		&i.ReadAtMs,
 	)
 	return i, err
 }
@@ -17980,24 +17995,32 @@ func (q *Queries) InsertTrustRule(ctx context.Context, arg InsertTrustRuleParams
 }
 
 const insertUnitDefaults = `-- name: InsertUnitDefaults :execrows
-INSERT INTO unit_defaults (namespace_id, pool, version, updated_at_ms)
+INSERT INTO unit_defaults (namespace_id, pool, apply_timing, forbid_timing_override, version, updated_at_ms)
 VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), ?2, 1,
-    ?3
+    (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), ?2, ?3,
+    ?4, 1, ?5
 )
 ON CONFLICT (namespace_id) DO NOTHING
 `
 
 type InsertUnitDefaultsParams struct {
-	Namespace   string
-	Pool        string
-	UpdatedAtMs int64
+	Namespace            string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	UpdatedAtMs          int64
 }
 
 // The caller checks the fence in the same transaction. A row that exists is
 // not written: the count is 0.
 func (q *Queries) InsertUnitDefaults(ctx context.Context, arg InsertUnitDefaultsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertUnitDefaults, arg.Namespace, arg.Pool, arg.UpdatedAtMs)
+	result, err := q.db.ExecContext(ctx, insertUnitDefaults,
+		arg.Namespace,
+		arg.Pool,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.UpdatedAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -34343,16 +34366,20 @@ func (q *Queries) UpdateTrustRule(ctx context.Context, arg UpdateTrustRuleParams
 
 const updateUnitDefaults = `-- name: UpdateUnitDefaults :execrows
 UPDATE unit_defaults
-SET pool = ?1, version = CAST(?2 AS INTEGER) + 1, updated_at_ms = ?3
-WHERE version = CAST(?2 AS INTEGER)
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?4)
+SET pool = ?1, apply_timing = ?2,
+    forbid_timing_override = ?3,
+    version = CAST(?4 AS INTEGER) + 1, updated_at_ms = ?5
+WHERE version = CAST(?4 AS INTEGER)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?6)
 `
 
 type UpdateUnitDefaultsParams struct {
-	Pool        string
-	Expected    int64
-	UpdatedAtMs int64
-	Namespace   string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Expected             int64
+	UpdatedAtMs          int64
+	Namespace            string
 }
 
 // Replaces the row that the caller read: the version must be the one that the
@@ -34360,6 +34387,8 @@ type UpdateUnitDefaultsParams struct {
 func (q *Queries) UpdateUnitDefaults(ctx context.Context, arg UpdateUnitDefaultsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateUnitDefaults,
 		arg.Pool,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
 		arg.Expected,
 		arg.UpdatedAtMs,
 		arg.Namespace,

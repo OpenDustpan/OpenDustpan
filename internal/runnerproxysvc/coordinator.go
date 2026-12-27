@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -198,7 +198,7 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 		// today; this check stays so that a claim on that isolation never
 		// starts a job proxy or a sandbox, whatever a later change of the
 		// plan does. It does not rely on PlanStart or on the sandbox adapter.
-		if refuseErr := runnerroute.Refuse(iso, opened.Assignment.Unit); refuseErr != nil {
+		if refuseErr := sandboxroute.Refuse(iso, opened.Assignment.Unit); refuseErr != nil {
 			return nil, failStart(log, ReasonStartFailed, refuseErr)
 		}
 	}
@@ -373,7 +373,7 @@ func (c *Coordinator) startProxy(
 		}
 
 		return startedProxy{
-			srv: srv, ln: sock, credential: cred, stepAddr: runnerroute.ForwarderAddr, socket: sock.path(),
+			srv: srv, ln: sock, credential: cred, stepAddr: sandboxroute.ForwarderAddr, socket: sock.path(),
 		}, nil
 	}
 
