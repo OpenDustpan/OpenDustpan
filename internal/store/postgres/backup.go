@@ -43,6 +43,7 @@ const (
 	pgColSecret       = "secret"
 	pgColNameKey      = "name_key"
 	pgColCreatedAtMs  = "created_at_ms"
+	pgColKeyID        = "key_id"
 	pgColPublicKey    = "public_key"
 	pgColRecordedAtMs = "recorded_at_ms"
 	pgColCreatedBy    = "created_by"
@@ -596,8 +597,8 @@ func pgAgreementControlTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   backup.TableAuditSigningKeys,
-			columns: []string{"key_id", pgColPublicKey, pgColRecordedAtMs, "recorded_by"},
-			orderBy: []string{"key_id"},
+			columns: []string{pgColKeyID, pgColPublicKey, pgColRecordedAtMs, "recorded_by"},
+			orderBy: []string{pgColKeyID},
 		},
 		{
 			table:   backup.TableBootstrapTokens,
