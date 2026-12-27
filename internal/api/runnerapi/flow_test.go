@@ -1603,7 +1603,11 @@ func (e *env) checkPoolRequests(policy *controlPolicy) string {
 
 	var pool controlPool
 	decode(t, create(http.StatusCreated), &pool)
-	create(http.StatusConflict)
+
+	e.controlAnswer(http.MethodPost, controlBase+controlPools, controlPoolBody, "create-prod",
+		controlResponse{status: http.StatusCreated, replay: []string{"true"}})
+	e.control(http.MethodPost, controlBase+controlPools, controlPoolBody, "create-prod-again", http.StatusConflict)
+
 	pools, err := e.store.runners.Pools(t.Context(), "acme")
 	if err != nil || len(pools) != 1 || pools[0].ID != pool.ID || pool.ID == "" || pools[0].Name != "prod" {
 		t.Fatal("duplicate create did not preserve the original pool")

@@ -48,30 +48,31 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 	const ns = "/api/dustpan/v1/namespaces/{namespace}"
 
-	keyed := noHeaders("")
-	keyed.idempotencyKey = true
+	withKey := func(body string) headerBehavior {
+		row := noHeaders(body)
+		row.idempotencyKey = true
+
+		return row
+	}
+	keyed := withKey("")
 	want := map[string]headerBehavior{
 		"GET " + ns + "/runner-pools": noHeaders(""),
-		"POST " + ns + "/runner-pools": noHeaders(
-			`{"name":"prod","purpose":"jobs"}`,
+		"POST " + ns + "/runner-pools": withKey(
+			`{"name":"second","purpose":"jobs"}`,
 		),
 		"GET " + ns + "/runner-pools/{pool}":                          noHeaders(""),
-		"PATCH " + ns + "/runner-pools/{pool}":                        noHeaders("{}"),
-		"DELETE " + ns + "/runner-pools/{pool}":                       noHeaders(""),
+		"PATCH " + ns + "/runner-pools/{pool}":                        withKey(`{"name":"renamed"}`),
+		"DELETE " + ns + "/runner-pools/{pool}":                       keyed,
 		"GET " + ns + "/runner-pools/{pool}/join-tokens":              noHeaders(""),
-		"POST " + ns + "/runner-pools/{pool}/join-tokens":             noHeaders(""),
-		"POST " + ns + "/runner-pools/{pool}/join-tokens/{id}/revoke": noHeaders(""),
+		"POST " + ns + "/runner-pools/{pool}/join-tokens":             keyed,
+		"POST " + ns + "/runner-pools/{pool}/join-tokens/{id}/revoke": keyed,
 		"GET " + ns + "/runner-pools/{pool}/runners":                  noHeaders(""),
 		"POST " + ns + "/runners/{runner}/drain":                      keyed,
 		"POST " + ns + "/runners/{runner}/retire":                     keyed,
 	}
 
 	h := newEnv(t).handler
-	for _, op := range h.Operations() {
-		if op.IdempotencyKey != want[op.Method+" "+op.Path].idempotencyKey {
-			t.Errorf("wrong key declaration for %s", op.ID)
-		}
-	}
+	checkKeyDeclarations(t, h, want)
 	routes := h.Routes()
 	if len(routes) != len(want) {
 		t.Fatalf("the handler serves %d routes, the test has %d rows", len(routes), len(want))
@@ -90,7 +91,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 			t.Parallel()
 
 			if row.idempotencyKey {
-				checkControlHeaders(t, rt, row)
+				checkKeyedHeaders(t, rt, row)
 				return
 			}
 			if row.ifMatch {
@@ -100,6 +101,29 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			checkRouteHeaders(t, rt, row)
 		})
+	}
+}
+
+// checkKeyDeclarations proves that the API description names the key for each
+// route whose row has it, and for no other route.
+func checkKeyDeclarations(t *testing.T, h *runnerpools.Handler, want map[string]headerBehavior) {
+	t.Helper()
+
+	ops := h.Operations()
+	for i := range ops {
+		if ops[i].IdempotencyKey != want[ops[i].Method+" "+ops[i].Path].idempotencyKey {
+			t.Errorf("wrong key declaration for %s", ops[i].ID)
+		}
+	}
+}
+
+func checkKeyedHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior) {
+	t.Helper()
+
+	if strings.Contains(rt.Path, "/runner-pools") {
+		checkPoolReplay(t, rt, row)
+	} else {
+		checkControlHeaders(t, rt, row)
 	}
 }
 
@@ -156,33 +180,46 @@ func checkControlHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior)
 		answers = append(answers, headertest.Answer{Status: ans.status, Header: ans.header, Body: ""})
 	}
 	headertest.CheckRecord(t, op, answers[0], answers[1])
+	checkReplayAccess(
+		t, replayEnv{env: e, access: &access, spy: nil, log: log, token: ""},
+		keyedRequest{
+			method: rt.Method, path: strings.ReplaceAll(rt.Path, "{namespace}", "acme"), body: "", key: key,
+		},
+	)
+}
+
+// checkReplayAccess proves that a replay of want checks the home and the IP
+// allowlist of the namespace again.
+func checkReplayAccess(t *testing.T, e replayEnv, want keyedRequest) {
+	t.Helper()
+
 	refuse := func(status int, code, message string) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(
 			t.Context(),
-			rt.Method,
-			strings.ReplaceAll(rt.Path, "{namespace}", "acme"),
-			http.NoBody,
+			want.method,
+			want.path,
+			strings.NewReader(want.body),
 		)
 		req.Header.Set("Authorization", "token "+adminToken)
-		req.Header.Set("Idempotency-Key", key)
+		req.Header.Set("Idempotency-Key", want.key)
 		req.Header.Set("If-Match", "stale")
 		rec := httptest.NewRecorder()
 		e.handler.ServeHTTP(rec, req)
 		if rec.Code != status || rec.Header().Get("Idempotent-Replayed") != "" {
 			t.Fatalf("status %d, want %d without replay", rec.Code, status)
 		}
-		want := fmt.Sprintf(`{"message":%q,"code":%d,"errorCode":%q}`, message, status, code)
-		if strings.TrimSpace(rec.Body.String()) != want {
+		body := fmt.Sprintf(`{"message":%q,"code":%d,"errorCode":%q}`, message, status, code)
+		if strings.TrimSpace(rec.Body.String()) != body {
 			t.Fatal("unexpected refusal body")
 		}
 	}
-	access.away.Store(true)
+	e.access.away.Store(true)
 	refuse(http.StatusMisdirectedRequest, errcode.NamespaceNotHome, namespace.ErrNotHome.Error())
-	access.away.Store(false)
-	access.blocked.Store(true)
+	e.access.away.Store(false)
+	e.access.blocked.Store(true)
 	refuse(http.StatusForbidden, errcode.AccessIPNotAllowed, "forbidden")
-	checkDenialEntries(t, log.denied(), 1, refusal.ReasonPolicy, "acme")
+	checkDenialEntries(t, e.log.denied(), 1, refusal.ReasonPolicy, "acme")
 }
 
 // TestControlRefusesAKeyWithoutRecords proves that a handler with no replay

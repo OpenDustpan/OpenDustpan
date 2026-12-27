@@ -131,7 +131,7 @@ func (r *Runners) CreatePool(
 
 	var stored runner.Pool
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		named, err := q.CountRunnerPoolNamed(ctx, db.CountRunnerPoolNamedParams{NamespaceID: nsID, Name: p.Name})
 		if err != nil {
 			return fmt.Errorf("count pools named: %w", err)
@@ -187,7 +187,7 @@ func (r *Runners) UpdatePool(
 ) (runner.Pool, error) {
 	var stored runner.Pool
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		old, oldNS, err := loadPool(ctx, q, p.ID)
 		if err != nil {
 			return err
@@ -251,7 +251,7 @@ func checkRename(ctx context.Context, q *db.Queries, nsID string, old, next *run
 
 // DeletePool implements runner.PoolStore.
 func (r *Runners) DeletePool(ctx context.Context, id string, fence namespace.Fence, e []audit.Entry) error {
-	return r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	return r.inRunnerWrite(ctx, fence, e, finishRunnerControl, func(q *db.Queries, nsID string) error {
 		_, poolNS, err := loadPool(ctx, q, id)
 		if err != nil {
 			return err
@@ -351,7 +351,7 @@ func (r *Runners) CreateJoinToken(
 ) (runner.JoinToken, error) {
 	var stored runner.JoinToken
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		_, poolNS, err := loadPool(ctx, q, t.Pool)
 		if err != nil {
 			return err
@@ -443,7 +443,7 @@ func (r *Runners) RevokeJoinToken(ctx context.Context, id string, fence namespac
 		return nil
 	})
 	if errors.Is(err, errNoChange) {
-		return nil
+		return r.finishRevokedToken(ctx, fence, id)
 	}
 
 	return err
@@ -1770,6 +1770,53 @@ func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id s
 	})
 }
 
+// finishRevokedToken runs after a revoke of a revoked token rolled back.
+// Defense in depth: it checks the fence, the namespace of the token and the
+// revocation again in the transaction that stores the answer. It does not rely
+// on the checks of the handler and of the first transaction, because a restore
+// or a failover between the transactions can change all three.
+func (r *Runners) finishRevokedToken(ctx context.Context, fence namespace.Fence, id string) error {
+	if _, ok := idempotency.CompletionFrom(ctx); !ok {
+		return nil
+	}
+
+	return r.store.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+		if err != nil {
+			return fmt.Errorf("select namespace ID: %w", err)
+		}
+
+		row, err := q.GetRunnerJoinToken(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.NamespaceID != nsID) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select join token: %w", err)
+		}
+
+		t := codec.JoinTokenFromRow(codec.RunnerJoinTokenRow(row))
+		if t.RevokedAt.IsZero() {
+			return idempotency.ErrLost
+		}
+
+		return finishCompletion(ctx, q, nil)
+	})
+}
+
+// finishRunnerResult returns the last step of a write that makes *stored: it
+// appends the audit entries and then stores the answer that the Completion of
+// the request builds from *stored. The write sets *stored before this step.
+func finishRunnerResult[T any](stored *T) func(context.Context, *db.Queries, []audit.Entry) error {
+	return func(ctx context.Context, q *db.Queries, e []audit.Entry) error {
+		if err := appendRunnerAudit(ctx, q, e); err != nil {
+			return err
+		}
+
+		return finishCompletion(ctx, q, *stored)
+	}
+}
+
 // finishRunnerControl stores the empty answer after the audit append.
 func finishRunnerControl(ctx context.Context, q *db.Queries, e []audit.Entry) error {
 	if err := appendRunnerAudit(ctx, q, e); err != nil {
@@ -1807,10 +1854,7 @@ func (r *Runners) inRevokingRunnerTx(
 			return fnErr
 		}
 
-		if rev.kind == maintenance.RevokedRunner {
-			return finishRunnerControl(ctx, q, e)
-		}
-		return appendRunnerAudit(ctx, q, e)
+		return finishRunnerControl(ctx, q, e)
 	})
 }
 
