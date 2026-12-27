@@ -123,5 +123,5 @@ func (s *Service) removeBreakGlass(
 	if err != nil {
 		return err
 	}
-	return st.DeleteNamespaceBreakGlassWithNotice(ctx, id, fence, namespaceChange(d.e, at, p.Namespace, Ref(id)), n)
+	return st.DeleteNamespaceBreakGlassWithNotice(ctx, id, fence, namespaceChange(d.e, at, p), n)
 }

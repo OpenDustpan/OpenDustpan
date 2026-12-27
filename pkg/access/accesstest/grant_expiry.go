@@ -2,6 +2,7 @@ package accesstest
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // expiryCall is one call of the access.GrantExpirer port.
@@ -31,6 +33,7 @@ func RunGrantExpiry(t *testing.T, newStore Factory) {
 		{name: "expired grant ends with expiry time and housekeeping subject", test: testExpireGrantEnds},
 		{name: "namespace call refuses an entry of another namespace", test: testExpireGrantWrongEntry},
 		{name: "expired grant ends at the exact cutoff", test: testExpireGrantAtCutoff},
+		{name: "the entry of an expired grant names a service principal", test: testExpireGrantNamesTheService},
 		{name: "future grant stays", test: testExpireGrantFutureStays},
 		{name: "revoked grant keeps its first end", test: testExpireGrantRevokedKeepsEnd},
 		{name: "grant of another namespace stays", test: testExpireGrantOtherNamespace},
@@ -169,6 +172,52 @@ func checkExpiredGrantEnd(t *testing.T, s access.Store, expiry time.Time) {
 	}
 	if !found {
 		t.Fatalf("grant %s not found in history", g.ID)
+	}
+}
+
+// testExpireGrantNamesTheService ends one grant of a service principal of a
+// namespace and one of a person. Only the entry of the first one holds a name.
+func testExpireGrantNamesTheService(t *testing.T, s access.Store) {
+	t.Helper()
+
+	ps, ok := any(s).(reachStore)
+	if !ok {
+		t.Skip("the store keeps no principals")
+	}
+
+	ns, expiry := namespace.Name("acme"), at(5)
+	mustCreateBot(t, ps, "prn-expiry-bot", "ci-deploy", ns)
+
+	want := map[string]string{"grt-exp-bot": "ci-deploy of acme", "grt-exp-person": " of "}
+	for id, holder := range map[string]string{"grt-exp-bot": "prn-expiry-bot", "grt-exp-person": "prn-a"} {
+		g := newGrant(id, principalSubject(holder), access.RoleViewer, identity.NamespaceObject(ns))
+		g.ExpiresAt = &expiry
+		mustCreateGrant(t, s, g)
+	}
+
+	if _, err := expireGrants(t, s, expiryOf(fenceOf(t, s, ns))); err != nil {
+		t.Fatalf("ExpireGrants: %v", err)
+	}
+
+	got := map[string]string{}
+
+	entries := auditEntries(t, s, ns)
+	for i := range entries {
+		e := &entries[i]
+		if _, ok := want[e.ObjectID]; !ok {
+			continue
+		}
+
+		values := map[string]string{}
+		for _, c := range e.Changes {
+			values[c.Key] = c.New
+		}
+
+		got[e.ObjectID] = values[principal.EntryNameKey] + " of " + values[principal.EntryNamespaceKey]
+	}
+
+	if !maps.Equal(got, want) {
+		t.Fatalf("names in the entries = %v, want %v", got, want)
 	}
 }
 

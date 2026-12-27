@@ -51,7 +51,7 @@ func (s *Service) CreateNamespacePrincipal(
 		return Principal{}, err
 	}
 
-	err = s.store.CreateNamespacePrincipal(ctx, p, fence, namespaceChange(e, at, ns, Ref(p.ID)))
+	err = s.store.CreateNamespacePrincipal(ctx, p, fence, namespaceChange(e, at, p))
 	if err != nil {
 		return Principal{}, fmt.Errorf("create principal %q in namespace %q: %w", in.Name, ns.String(), err)
 	}
@@ -149,7 +149,7 @@ func (s *Service) storeUpdate(ctx context.Context, e audit.Entry, p Principal) e
 		return err
 	}
 
-	return s.store.UpdateNamespacePrincipal(ctx, p, fence, namespaceChange(e, p.UpdatedAt, p.Namespace, Ref(p.ID)))
+	return s.store.UpdateNamespacePrincipal(ctx, p, fence, namespaceChange(e, p.UpdatedAt, p))
 }
 
 // endNamespacePrincipal ends p, a principal of a namespace, with the
@@ -168,7 +168,7 @@ func (s *Service) endNamespacePrincipal(ctx context.Context, e audit.Entry, p Pr
 		return ErrBreakGlassNeedsNotice
 	}
 
-	return s.store.DeleteNamespacePrincipal(ctx, p.ID, fence, namespaceChange(e, s.Now(), p.Namespace, Ref(p.ID)))
+	return s.store.DeleteNamespacePrincipal(ctx, p.ID, fence, namespaceChange(e, s.Now(), p))
 }
 
 // fenceOf returns the fence of the namespace ns. A Service with no
@@ -187,12 +187,12 @@ func (s *Service) fenceOf(ctx context.Context, ns namespace.Name) (namespace.Fen
 	return n.Fence(), nil
 }
 
-// namespaceChange completes the entry of the caller for one change of the
-// record object of a principal of the namespace ns at the time at: the
-// entry goes to the audit log of ns.
-func namespaceChange(e audit.Entry, at time.Time, ns namespace.Name, object string) audit.Entry {
-	e = change(e, at, object)
-	e.Namespace = ns
+// namespaceChange completes the entry of the caller for one change of p, a
+// principal of a namespace, at the time at: the entry goes to the audit log of
+// the namespace of p, and names p.
+func namespaceChange(e audit.Entry, at time.Time, p Principal) audit.Entry {
+	e = NameInEntry(change(e, at, Ref(p.ID)), p.Name(), p.Namespace)
+	e.Namespace = p.Namespace
 
 	return e
 }

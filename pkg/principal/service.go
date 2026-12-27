@@ -474,7 +474,8 @@ func (s *Service) EnablePrincipal(
 		return err
 	}
 
-	if _, err := s.loadGuardedPrincipal(ctx, caller, id, "enable principal"); err != nil {
+	p, err := s.loadGuardedPrincipal(ctx, caller, id, "enable principal")
+	if err != nil {
 		return err
 	}
 
@@ -482,7 +483,8 @@ func (s *Service) EnablePrincipal(
 		return fmt.Errorf("enable principal %q: %w", id, err)
 	}
 
-	if err := s.store.EnablePrincipal(ctx, id, change(e, s.Now(), Ref(id))); err != nil {
+	entry := NameInEntry(change(e, s.Now(), Ref(id)), p.Name(), p.Namespace)
+	if err := s.store.EnablePrincipal(ctx, id, entry); err != nil {
 		return fmt.Errorf("enable principal %q: %w", id, err)
 	}
 
@@ -520,7 +522,8 @@ func (s *Service) DisablePrincipal(
 		return fmt.Errorf("disable principal %q: %w", id, err)
 	}
 
-	if err := s.store.DisablePrincipal(ctx, id, change(e, s.Now(), Ref(id))); err != nil {
+	entry := NameInEntry(change(e, s.Now(), Ref(id)), p.Name(), p.Namespace)
+	if err := s.store.DisablePrincipal(ctx, id, entry); err != nil {
 		return fmt.Errorf("disable principal %q: %w", id, err)
 	}
 

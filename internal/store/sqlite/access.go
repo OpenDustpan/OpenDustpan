@@ -1616,7 +1616,13 @@ func (s *Store) ExpireGrants(
 		}
 
 		for _, row := range rows {
-			entry := access.ExpiredGrantEntry(e, row.ID, row.Subject, row.Role, row.Object)
+			entry, err := nameGrantSubject(
+				ctx, q, access.ExpiredGrantEntry(e, row.ID, row.Subject, row.Role, row.Object), row.Subject,
+			)
+			if err != nil {
+				return err
+			}
+
 			if _, err := appendAuditEntry(ctx, q, entry); err != nil {
 				return fmt.Errorf("append audit entry: %w", err)
 			}
@@ -1654,6 +1660,29 @@ func checkExpireFence(fence namespace.Fence, e audit.Entry) error {
 	}
 
 	return validServerEntry(e)
+}
+
+// nameGrantSubject returns the entry e of the end of a grant with the short
+// name and the namespace of subject, when subject is a service principal of a
+// namespace. It reads the row of the principal in the transaction of the end.
+func nameGrantSubject(ctx context.Context, q *db.Queries, e audit.Entry, subject string) (audit.Entry, error) {
+	id, ok := strings.CutPrefix(subject, string(access.SubjectPrincipal)+":")
+	if !ok {
+		return e, nil
+	}
+
+	row, err := q.GetAuditSubjectName(ctx, db.GetAuditSubjectNameParams{
+		ID: id, Subject: principal.NamespaceSubjectPrefix + id,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, nil
+	}
+
+	if err != nil {
+		return audit.Entry{}, fmt.Errorf("read the name of the grant subject: %w", err)
+	}
+
+	return principal.NameInEntry(e, row.Name, namespace.Name(row.Namespace)), nil
 }
 
 // grantInNamespace returns access.ErrNotFound when no current grant with

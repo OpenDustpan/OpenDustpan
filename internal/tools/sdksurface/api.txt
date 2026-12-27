@@ -1909,6 +1909,8 @@ const pkg/principal.DefaultRemovalAlertWindow time.Duration = 900000000000
 const pkg/principal.DemoSubject untyped string = "dev:demo"
 const pkg/principal.DevAdminSubject untyped string = "dev:admin"
 const pkg/principal.DevSubjectPrefix untyped string = "dev:"
+const pkg/principal.EntryNameKey untyped string = "principalName"
+const pkg/principal.EntryNamespaceKey untyped string = "principalNamespace"
 const pkg/principal.FloorDisable untyped int = 1
 const pkg/principal.FloorWorkingPaths untyped int = 2
 const pkg/principal.GroupChangeAddMember pkg/principal.GroupChange = 0
@@ -5525,6 +5527,7 @@ func pkg/principal.IsHousekeepingSubject(subject string) bool
 func pkg/principal.IsLocalSubject(s string) bool
 func pkg/principal.IsNamespaceSubject(s string) bool
 func pkg/principal.MemberRef(groupID string, principalID string) string
+func pkg/principal.NameInEntry(e pkg/audit.Entry, name string, ns pkg/namespace.Name) pkg/audit.Entry
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
 func pkg/principal.NewBreakGlassWrite(r pkg/principal.writeReader, ns pkg/namespace.Name) *pkg/principal.BreakGlassChange
 func pkg/principal.NewGroupTrust(by string, at time.Time) (pkg/principal.GroupTrust, error)

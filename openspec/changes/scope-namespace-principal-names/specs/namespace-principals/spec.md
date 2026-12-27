@@ -59,3 +59,15 @@ An audit entry of a service principal of a namespace SHALL hold its subject, its
 #### Scenario: A changed name breaks the chain
 - **WHEN** a person changes the stored name of an entry in the database
 - **THEN** the check of the audit chain reports the entry
+
+### Requirement: An entry about a service principal names it
+
+The entry of the create, the update, the disable, the enable and the delete of a service principal of a namespace, and of the grant, the revoke and the expiry of a role that it holds, SHALL hold its name and its namespace at the time of the entry.
+
+#### Scenario: The principal is deleted
+- **WHEN** an administrator deletes `ci-deploy` of `acme`
+- **THEN** the entry of the delete and each earlier entry about the principal show the name `ci-deploy` and the namespace `acme`
+
+#### Scenario: A grant to another subject
+- **WHEN** an administrator grants a role to a person or to a group
+- **THEN** the entry holds no name of a service principal
