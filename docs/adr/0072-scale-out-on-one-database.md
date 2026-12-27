@@ -20,6 +20,8 @@ Changed by:
 - ADR 280 extends: the restore as a durable operation and the lease period.
 - ADR 298 extends: what each instance does while the PostgreSQL primary
   fails over.
+- ADR 449 extends decision 6: the hash field list gets the name and the
+  namespace of the subject.
 
 ## Context
 

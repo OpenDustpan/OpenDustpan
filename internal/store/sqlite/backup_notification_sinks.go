@@ -54,7 +54,7 @@ func sqliteOutboxBackupTables() []sqliteBackupTable {
 				"id",
 				"type",
 				"object",
-				"object_id",
+				backupColObjectID,
 				sinkColSubject,
 				"agent",
 				"severity",

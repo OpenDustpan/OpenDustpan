@@ -29,7 +29,7 @@ cause: `no-public-url`, `public-url-not-usable`, `store-keeps-no-sessions` or
 [Console sign-in](console-sign-in.md#why-the-server-has-no-console-sign-in)):
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   https://dustpan.example/api/dustpan/v1/local-users/policy
 ```
 
@@ -60,7 +60,7 @@ An administrator makes the user. The answer holds a one-use set-up code, and
 no password field:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"userName":"alice","displayName":"Alice Example","reason":"new team member"}' \
   https://dustpan.example/api/dustpan/v1/local-users
@@ -91,6 +91,10 @@ The subject of the person is `local:` and the ID of the record. The ID never
 changes, so a later change of the user name changes no subject, grant or audit
 reference. No identity provider can use the provider ID `local`, and no other
 principal can have a subject that starts with `local:`.
+
+To change the `displayName` of a local user, send `PATCH` to
+`/api/server/principals/{id}` with the ID of the person. The user name and the
+subject stay the same.
 
 Each change by an administrator needs a reason: the make of a user, an
 unlock, a reset and the removal of a password. The audit entry records the
@@ -199,8 +203,12 @@ another site cannot sign your browser in to an account of the attacker. The
 request must have the media type `application/json`. When the browser sends
 an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`. A
-request that fails this check gets the same `401` answer before the server
-reads the store, and spends no unit of the password budget. A client that is
+request from another site gets `403` with the code `sign-in.other-site`. Open
+the server at its public URL then. A request with another media type gets
+`415` with the code `request.content-type-unsupported`. The server gives both
+answers before it reads the store, and they spend no unit of the password
+budget. The log of the server and the audit entry `session:sign-in` name the
+public URL. A client that is
 not a browser, for example curl, sends neither header and passes with the
 JSON media type.
 
@@ -298,7 +306,7 @@ required. Without it, the answer is `404` with the error code
 `local-user.not-found`:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/local-users/locks?principal=prn-..."
 ```
 
@@ -316,7 +324,7 @@ wrong second factors of the person ([Second factor](mfa.md#limits)).
 End every count and lock of the name and of the second factors, with a reason:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"principal":"prn-...","reason":"the person called the help desk"}' \
   https://dustpan.example/api/dustpan/v1/local-users/unlock
 ```
@@ -463,7 +471,7 @@ another backup.
 To get access back after a lock-out, a break-glass account signs in with a
 passkey and not with the password sign-in, so its console session can set the
 key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
-With no break-glass account, use [Host recovery](host-recovery.md).
+With no break-glass account, use [Nobody can sign in](nobody-can-sign-in.md).
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The

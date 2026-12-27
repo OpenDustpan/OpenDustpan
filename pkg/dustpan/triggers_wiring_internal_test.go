@@ -276,7 +276,7 @@ func TestTriggerDispatcherFollowsService(t *testing.T) {
 	row := trigger.Trigger{
 		ID: "f1", Kind: trigger.KindFollows, Unit: graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"},
 		Source: source, Enabled: true, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		LastSaver: "user:ada", LastSaverID: "prn-user:ada", RunAsID: "prn-ci",
+		LastSaver: "user:ada", LastSaverID: "prn-user:ada", RunAsID: "prn-ci", Paths: trigger.StoredPaths(""),
 	}
 	grants := new(wiredGrants)
 	cfg := new(settings)
@@ -296,11 +296,9 @@ func TestTriggerDispatcherFollowsService(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := d.Upstream(t.Context(), trigger.Applied{Unit: source, Version: "v-2"})
-	want := " ci-plan/" + string(
-		trigger.StartAction,
-	) + "/b ci-plan/" + string(
-		identity.ActionUnitRead,
-	) + "/a ci-plan/trigger.run-as-denied"
+	service := " " + principal.NamespaceSubjectPrefix + "prn-ci/"
+	want := service + string(trigger.StartAction) + "/b" +
+		service + string(identity.ActionUnitRead) + "/a" + service + "trigger.run-as-denied"
 	if err != nil || len(out) != 1 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs) ||
 		grants.calls != want {
 		t.Fatalf("want two service checks and one refusal, got %q", grants.calls)

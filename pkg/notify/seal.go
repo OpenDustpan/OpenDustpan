@@ -140,7 +140,7 @@ func (b SinkSealer) Seal(ctx context.Context, s Sink, secrets []SinkSecret) ([]S
 
 // Open returns the values of the sealed secret items of s, in the order of
 // s.SecretRefs. The dispatcher calls it with the result of
-// Subscriptions.SinkSecrets just before a send, and keeps the values only
+// Deliveries.ReadClaim just before a send, and keeps the values only
 // in memory for that send. It returns ErrInvalid for items that are not
 // one for each ref of s, in that order, or that are sealed for another
 // sink, and the error of the sealer for a value that does not open for s,

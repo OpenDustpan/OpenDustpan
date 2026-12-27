@@ -45,7 +45,39 @@ func TestAgentCannotJoinAGroupOrHoldAProtectedRole(t *testing.T) {
 		t.Fatalf("grants of the agent = %+v, want none", grants)
 	}
 
-	assertOneGrantDenial(t, f, "a protected role is not for an agent")
+	assertOneGrantDenial(t, f, access.RoleSiteAdministrator, "a protected role is not for an agent")
+}
+
+// TestAgentCannotHoldARoleThatGivesAccess proves that the grant service refuses
+// an agent a custom role with one data action that gives access to others, also
+// on one namespace, and records the refusal. No action of the role is
+// sensitive.
+func TestAgentCannotHoldARoleThatGivesAccess(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx := t.Context()
+	dusty := makeAgent(t, f)
+	role := f.customRole(t, identity.ActionNamespaceManageAccess)
+	subject := access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID}
+
+	_, err := f.svc.Grant(ctx, grantEntry(), agentGranter(), access.GrantInput{
+		ExpiresAt: nil, Object: identity.NamespaceObject("acme"), Role: role.ID, Subject: subject,
+	})
+	if !errors.Is(err, access.ErrInvalid) || !strings.Contains(err.Error(), "is protected") {
+		t.Fatalf("grant the role that gives access to the agent = %v, want ErrInvalid from the guard", err)
+	}
+
+	grants, err := f.store.GrantsOf(ctx, subject)
+	if err != nil {
+		t.Fatalf("grants of the agent: %v", err)
+	}
+
+	if len(grants) != 0 {
+		t.Fatalf("grants of the agent = %+v, want none", grants)
+	}
+
+	assertOneGrantDenial(t, f, role.ID, "a protected role is not for an agent")
 }
 
 // TestGrantRefusalHidesTheKindOfTheGranteeFromAnUnauthorizedCaller proves that
@@ -101,9 +133,9 @@ func TestGrantRefusalHidesTheKindOfTheGranteeFromAnUnauthorizedCaller(t *testing
 }
 
 // assertOneGrantDenial checks that the store of f holds exactly one denied
-// entry, on the role site-administrator, by the granter admin, with the
-// cause cause.
-func assertOneGrantDenial(t *testing.T, f *fixture, cause string) {
+// entry, on the role with the ID role, by the granter admin, with the cause
+// cause.
+func assertOneGrantDenial(t *testing.T, f *fixture, role, cause string) {
 	t.Helper()
 
 	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -123,7 +155,7 @@ func assertOneGrantDenial(t *testing.T, f *fixture, cause string) {
 		t.Fatalf("denied entries = %d, want 1", len(denied))
 	}
 
-	if denied[0].Object != access.RoleRef(access.RoleSiteAdministrator) || denied[0].Subject != "admin" {
+	if denied[0].Object != access.RoleRef(role) || denied[0].Subject != "admin" {
 		t.Fatalf("denied entry = %+v, want the object of the protected role", denied[0])
 	}
 
@@ -252,7 +284,7 @@ func TestGrantRefusesAProtectedRoleWhenTheGranteeCannotBeRead(t *testing.T) {
 		t.Fatalf("grants of the agent = %+v, want none", grants)
 	}
 
-	assertOneGrantDenial(t, f, "the grantee of a protected role cannot be read")
+	assertOneGrantDenial(t, f, access.RoleSiteAdministrator, "the grantee of a protected role cannot be read")
 }
 
 // errAppendFailed is the error of failingAppendStore.

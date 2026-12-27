@@ -234,25 +234,37 @@ func checkManualLockReason(value any) error {
 	return nil
 }
 
-// checkPortableValue runs the check of the column that has one: the ID, the
+// checkPortableValue runs the check of the column that has one: the ID, the name, the
 // output sharing setting and the source filter of a namespace, the reason of a manual lock,
 // the document of the preferences of a person, the user name and the password
 // hash of a local user, the kind of the last release of a workspace and the
 // unit settings.
 func checkPortableValue(table, column string, value any) error {
 	switch {
-	case table == portTableNamespaces && column == "id":
-		return checkNamespaceID(value)
-	case table == portTableNamespaces && column == portColOutputSharingDefault:
-		return checkOutputSharingDefault(value)
-	case table == portTableNamespaces && column == portColSourceFilter:
-		return checkSourceFilter(value)
+	case table == portTableNamespaces:
+		return checkNamespaceValue(column, value)
 	case table == portTableManualLocks && column == portColReason:
 		return checkManualLockReason(value)
 	case table == TablePersonPreferences && column == portColDocument:
 		return checkPreferencesDocument(value)
 	default:
 		return checkOtherValue(table, column, value)
+	}
+}
+
+// checkNamespaceValue runs the check of the column of a namespace that has one.
+func checkNamespaceValue(column string, value any) error {
+	switch column {
+	case "id":
+		return checkNamespaceID(value)
+	case "name":
+		return checkNamespaceName(value)
+	case portColOutputSharingDefault:
+		return checkOutputSharingDefault(value)
+	case portColSourceFilter:
+		return checkSourceFilter(value)
+	default:
+		return nil
 	}
 }
 
@@ -339,6 +351,24 @@ func checkNamespaceID(value any) error {
 
 	if _, err := namespace.ParseID(id); err != nil {
 		return fmt.Errorf("namespace row has an invalid ID: %w: %w", err, ErrCorrupt)
+	}
+
+	return nil
+}
+
+// checkNamespaceName refuses a namespace row whose name a person could not
+// write. The name goes into audit entries, logs and answers, so a backup that
+// someone changed must not bring in a line break or a very long name. It returns
+// ErrCorrupt, wrapped with namespace.ErrInvalidName, which quotes and cuts the
+// name.
+func checkNamespaceName(value any) error {
+	name, isText := value.(string)
+	if !isText {
+		name = ""
+	}
+
+	if _, err := namespace.ParseName(name); err != nil {
+		return fmt.Errorf("namespace row has an invalid name: %w: %w", err, ErrCorrupt)
 	}
 
 	return nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -216,7 +217,7 @@ func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (ses
 
 	return session.Session{
 		CreatedAt: testNow(), LastSeenAt: testNow(), AuthTime: in.AuthTime, EndedAt: time.Time{}, ID: "ses-1",
-		PrincipalID: in.PrincipalID, Provider: in.Provider, EndReason: "", SourceIP: in.SourceIP,
+		PrincipalID: in.PrincipalID, Provider: in.Provider, EndReason: "", SignInReason: "", SourceIP: in.SourceIP,
 		UserAgent: in.UserAgent, Generation: in.Generation,
 	}, secret, nil
 }
@@ -361,5 +362,7 @@ func oidcProvider() signinsvc.Provider {
 
 // requestOf returns a Request for the provider p and the Assertion a.
 func requestOf(p signinsvc.Provider, a session.Assertion, methodErr error) *signinsvc.Request {
-	return &signinsvc.Request{MethodErr: methodErr, Entry: callerEntry(), Provider: p, Assertion: a}
+	return &signinsvc.Request{
+		MethodErr: methodErr, Entry: callerEntry(), Peer: netip.Addr{}, Provider: p, Assertion: a,
+	}
 }

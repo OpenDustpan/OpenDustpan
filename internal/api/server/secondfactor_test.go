@@ -227,7 +227,7 @@ func TestSecondFactorStopsBeforeTheGate(t *testing.T) {
 			before := e.denied(t)
 
 			rec := e.send(t, target, "https://evil.example", secondFactorBody)
-			wantNoSession(t, rec, http.StatusUnauthorized, "mfa.second-factor-failed")
+			wantNoSession(t, rec, http.StatusForbidden, "sign-in.other-site")
 
 			if e.gate.calls() != 0 || e.passwords.count() != 0 || e.denied(t) != before+1 {
 				t.Fatalf("%d gate calls, %d units, %d new denials; want none, none and 1",

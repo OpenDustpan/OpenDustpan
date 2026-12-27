@@ -460,18 +460,8 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 
 	// Login CSRF: refuse a request of another site before the budget and
 	// before any store call. It spends nothing.
-	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, passwordSignInAuditActor)
-		h.writeError(ctx, w, localUserError(localuser.ErrSignInFailed))
-
-		return
-	}
-
-	// Login CSRF: refuse a request of another site before the budget and
-	// before any store call. It spends nothing.
-	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, passwordSignInAuditActor)
-		h.writeError(ctx, w, localUserError(localuser.ErrSignInFailed))
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, passwordSignInAuditActor, err))
 
 		return
 	}
@@ -872,7 +862,7 @@ func (h *Handler) renewSession(
 
 	sess, secret, err := h.signIn.sessions.Start(ctx, e, session.Start{
 		AuthTime: old.AuthTime, PrincipalID: old.PrincipalID, Provider: old.Provider, SourceIP: e.SourceIP,
-		UserAgent: e.UserAgent, Generation: g, Stored: false, Alert: nil,
+		UserAgent: e.UserAgent, Generation: g, Stored: false, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		return

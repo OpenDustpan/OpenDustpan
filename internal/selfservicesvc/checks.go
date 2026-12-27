@@ -151,15 +151,20 @@ func (s *Blueprints) compileInputs(inputs []selfservice.Input) error {
 }
 
 func (s *Blueprints) fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {
-	fence, err := s.cfg.Fences.Fence(ctx, ns)
+	return fenceOf(ctx, s.cfg.Fences, ns)
+}
+
+// fenceOf reads the fence of ns.
+func fenceOf(ctx context.Context, fences Fences, ns namespace.Name) (namespace.Fence, error) {
+	fence, err := fences.Fence(ctx, ns)
 	if err != nil {
-		return namespace.Fence{}, fmt.Errorf("read blueprint namespace fence: %w", err)
+		return namespace.Fence{}, fmt.Errorf("read self-service namespace fence: %w", err)
 	}
 
 	// Defense in depth: the store checks the fence too; this check stays so
 	// that a new caller cannot skip the namespace of the authorized object.
 	if fence.Namespace != ns {
-		return namespace.Fence{}, fmt.Errorf("blueprint namespace fence: %w", namespace.ErrFenced)
+		return namespace.Fence{}, fmt.Errorf("self-service namespace fence: %w", namespace.ErrFenced)
 	}
 
 	return fence, nil
@@ -182,7 +187,7 @@ func (c *operation) fail(ctx context.Context, err error) error {
 
 	fence, auditErr := c.service.fence(ctx, c.ref.Namespace)
 	if auditErr == nil {
-		_, auditErr = c.service.cfg.Audit.Append(ctx, fence, c.entry(outcome))
+		_, auditErr = c.service.cfg.Audit.Append(ctx, fence, c.entry(ctx, outcome))
 	}
 
 	if auditErr != nil {
@@ -192,7 +197,7 @@ func (c *operation) fail(ctx context.Context, err error) error {
 	return err
 }
 
-func (c *operation) entry(outcome audit.Outcome) audit.Entry {
+func (c *operation) entry(ctx context.Context, outcome audit.Outcome) audit.Entry {
 	action := selfservice.ActionBlueprintPublish
 	kind := audit.KindChange
 	if c.op == selfservice.OpListBlueprints || c.op == selfservice.OpReadBlueprint {
@@ -222,7 +227,7 @@ func (c *operation) entry(outcome audit.Outcome) audit.Entry {
 		Changes:       nil,
 		SourceIP:      "",
 		UserAgent:     "",
-		Channel:       audit.ChannelAPI,
+		Channel:       audit.ChannelFrom(ctx),
 		Kind:          kind,
 		Outcome:       outcome,
 		RequestID:     "",
