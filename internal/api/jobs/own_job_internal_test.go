@@ -38,6 +38,9 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 	approval.Subject, approval.Agent, approval.Comment = "person-i", "person-j", "person-k"
 	approval.Verdict, approval.At = job.VerdictApprove, time.Unix(1, 0)
 	phase.Gates, phase.Approvals = []job.Gate{g}, []job.Approval{approval}
+	phase.Refusals = []job.Refusal{{
+		Runner: "person-l", Reason: job.ReleaseImagePullFailed, At: time.Unix(1, 0), OthersFirstUntil: time.Unix(2, 0),
+	}}
 	j.Phases = []job.Phase{phase}
 
 	full := toJobResponse(&j, policy, false)
@@ -54,7 +57,7 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 
 	person, own := text(full), text(withoutPersons(&full))
 
-	for _, suffix := range "abcdefghijk" {
+	for _, suffix := range "abcdefghijkl" {
 		if name := "person-" + string(suffix); !strings.Contains(person, name) {
 			t.Errorf("the document for a person has no %s: %s", name, person)
 		}
@@ -68,7 +71,9 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 		t.Errorf("the document for the job names a person: %s", own)
 	}
 
-	for _, want := range []string{`"job-1"`, `"trg-1"`, `"frz-1"`, `"approvals":2`, `"another-principal"`} {
+	for _, want := range []string{
+		`"refusals":[]`, `"job-1"`, `"trg-1"`, `"frz-1"`, `"approvals":2`, `"another-principal"`,
+	} {
 		if !strings.Contains(own, want) {
 			t.Errorf("the document for the job has no %s: %s", want, own)
 		}

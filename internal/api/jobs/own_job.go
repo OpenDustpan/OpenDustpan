@@ -68,6 +68,9 @@ func phasesWithoutPersons(in []phaseResponse) []phaseResponse {
 			Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: p.StartedAt, FinishedAt: p.FinishedAt,
 			// A step must not learn if the server has each record of its connections.
 			ProxyRecords: nil,
+			// A refusal names another runner of the pool, and why that runner refused the
+			// phase. A step has no use for it. The list is empty, as for no refusal.
+			Refusals: []refusalResponse{},
 		}
 
 		for j := range p.Gates {

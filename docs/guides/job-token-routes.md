@@ -35,8 +35,9 @@ curl --fail -H "Authorization: Bearer $JOB_TOKEN" \
 ```
 
 The field `tokenLimit` lists the actions of the current phase. The document has no
-login, no approver group, no comment, no reason and nothing of a write-back. It also has no `proxyRecords`. A person who reads the same job
-sees them. The server answers 404 for each other job. A job that is `canceling` cannot
+login, no approver group, no comment, no reason and nothing of a write-back. It also has no `proxyRecords`,
+and its `refusals` are always an empty list, because a refusal names another runner. A
+person who reads the same job sees them. The server answers 404 for each other job. A job that is `canceling` cannot
 read itself.
 
 ## The list

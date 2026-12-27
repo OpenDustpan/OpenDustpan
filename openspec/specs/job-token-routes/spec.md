@@ -40,7 +40,7 @@ The project MUST have a test that fails for each route which a job token can use
 
 ### Requirement: The document of the own job
 
-The system MUST let a job token read the document of its own job. The document MUST NOT hold a login, a group of approvers, a comment, or a reason that a person wrote. The system MUST answer the 404 of an unknown job for each other job, and write a denied audit entry.
+The system MUST let a job token read the document of its own job. The document MUST NOT hold a login, a group of approvers, a comment, or a reason that a person wrote. Its list of refusals MUST be empty, because a refusal names another runner. The system MUST answer the 404 of an unknown job for each other job, and write a denied audit entry.
 
 #### Scenario: The own job
 
