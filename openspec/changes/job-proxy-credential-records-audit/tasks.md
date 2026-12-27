@@ -12,17 +12,17 @@
 
 ## 2. The path from the job proxy to the server (one pull request)
 
-- [ ] 2.1 SECURITY. Add the route `POST /runner/v1/proxy/session/records/{seq}` in internal/api/runnerapi/proxyroutes.go with the hostile table of the handler. The open of a proxy session opens the proxy log. Check: `go test -race ./internal/api/runnerapi/ -run TestProxyRecords -count=1` passes.
-- [ ] 2.2 Write the record of an allowed request at its start and at its end in pkg/launcher/proxy. The start is in the buffer before the dial. Check: `go test -race ./pkg/launcher/proxy/ -run TestRecordBeforeDial -count=1` passes, and fails when the start comes after the dial.
-- [ ] 2.3 Add the sink that sends batches in internal/runnerproxysvc. A CONNECT to the server starts a send and does not wait for it. Check: `go test -race ./internal/runnerproxysvc/ -run TestRecordSender -count=1` passes with a server that does not answer, answers 400, and answers the second try, and a test shows that a CONNECT to the server passes while a send has no answer.
-- [ ] 2.4 Close the idle connections of the launcher before it ends a phase, in pkg/launcher/session. Check: a test with a proxy that counts the CONNECT requests sees a new one before the end of the phase.
+- [x] 2.1 SECURITY. Add the route `POST /runner/v1/proxy/session/records/{seq}` in internal/api/runnerapi/proxyroutes.go with the hostile table of the handler. The open of a proxy session opens the proxy log. Check: `go test -race ./internal/api/runnerapi/ -run TestProxyRecords -count=1` passes.
+- [x] 2.2 Write the record of an allowed request at its start and at its end in pkg/launcher/proxy. The start is in the buffer before the dial. Check: `go test -race ./pkg/launcher/proxy/ -run TestRecordBeforeDial -count=1` passes, and fails when the start comes after the dial.
+- [x] 2.3 Add the sink that sends batches in internal/runnerproxysvc. A CONNECT to the server starts a send and does not wait for it. Check: `go test -race ./internal/runnerproxysvc/ -run TestRecordSender -count=1` passes with a server that does not answer, answers 400, and answers the second try, and a test shows that a CONNECT to the server passes while a send has no answer.
+- [x] 2.4 Make the launcher end a phase on a new connection, in pkg/launcher/session and cmd/dustpan-launcher. Check: `go test ./cmd/dustpan-launcher/ -run TestTransportNewConn -count=1` passes: a request with `NewConn` makes a new connection, over HTTP/1.1 and HTTP/2.
 
 ## 3. The read route (one pull request)
 
-- [ ] 3.1 SECURITY. Add `GET .../jobs/{job_id}/proxy-records` in NEW internal/api/jobs/proxyrecords.go with `job:read` and `job:read-logs`. Check: `go test -race ./internal/api/jobs/ -run TestProxyRecords -count=1` passes with the denial table.
-- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and the clients (`make clients-generate`). Check: `make clients-check` passes.
-- [ ] 3.3 Add the e2e step in NEW e2e/job_proxy_records_test.go with the real launcher binary: an allowed request, a refused host, a request just before the end of the phase, the read route and the audit entry. Check: `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` passes.
-- [ ] 3.4 Write NEW docs/guides/job-proxy-records.md, with a test that runs its commands. Check: `make docs-lint` passes.
+- [x] 3.1 SECURITY. Add `GET .../jobs/{job_id}/proxy-records` in NEW internal/api/jobs/proxyrecords.go with `job:read` and `job:read-logs`. Check: `go test -race ./internal/api/jobs/ -run TestProxyRecords -count=1` passes with the denial table.
+- [x] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and the clients (`make clients-generate`). Check: `make clients-check` passes.
+- [x] 3.3 Add the e2e step in NEW e2e/job_proxy_records_test.go with the real server binary and the sender of the launcher: an allowed request, a refused host, a request just before the end of the phase, the read route and the audit entry. The proxy mode of the launcher binary cannot reach the test server, because the job proxy refuses each loopback address. The tests of internal/runnerproxysvc cover the way from a request to the sender. Check: `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` passes.
+- [x] 3.4 Write NEW docs/guides/job-proxy-records.md, with a test that runs its commands. Check: `make docs-lint` passes.
 
 ## 4. Definition of done
 
