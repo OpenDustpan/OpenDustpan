@@ -39,6 +39,10 @@ func (e *CollectionDeniedError) Error() string {
 // Unwrap returns identity.ErrDenied.
 func (*CollectionDeniedError) Unwrap() error { return identity.ErrDenied }
 
+// errCollectionGone marks the exact answer about a collection that the namespace
+// does not have, so that the audit entry has the reason in each case.
+var errCollectionGone = errors.New("the namespace does not have the collection of the blueprint")
+
 // unitCollection is the collection of a blueprint. The name is empty until the
 // server found the collection.
 type unitCollection struct {
@@ -146,8 +150,10 @@ func (s *Requests) allowUnitIn(
 	}
 
 	if readable && missing {
-		return collectionFailure("The namespace does not have the collection that the blueprint names." +
-			" Ask the author of the blueprint to publish a version with another collectionID.")
+		return fmt.Errorf("%w: %w", errCollectionGone, collectionFailure(
+			"The namespace does not have the collection that the blueprint names."+
+				" Ask the author of the blueprint to publish a version with another collectionID.",
+		))
 	}
 
 	denied := &CollectionDeniedError{

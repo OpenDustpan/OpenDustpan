@@ -151,6 +151,13 @@ func TestRequestsSubmitHidesTheCollection(t *testing.T) {
 	}{
 		{func(p *requestPorts) { p.version.Blueprint.CollectionID = "col-gone" }, "a deleted collection", 1},
 		{func(p *requestPorts) { p.collectionNS = "billing" }, "a collection of another namespace", 1},
+		{
+			func(p *requestPorts) {
+				p.version.Blueprint.CollectionID = "col-gone"
+				p.denied = []identity.Action{identity.ActionCollectionRead}
+			},
+			"a deleted collection and a requester who can make units in each collection", 1,
+		},
 		{func(p *requestPorts) { p.version.Blueprint.CollectionID = "../databases" }, "an ID that is not valid", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,7 +228,8 @@ func TestRequestsSubmitTellsAReaderThatTheCollectionIsGone(t *testing.T) {
 			t.Errorf("last check = %+v, want collection:read on the namespace", last)
 		}
 
-		if len(p.submitted) != 0 || len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied {
+		if len(p.submitted) != 0 || len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied ||
+			p.entries[0].Reason != "the namespace does not have the collection of the blueprint" {
 			t.Errorf("%d writes and the entries %+v, want none and one denial", len(p.submitted), p.entries)
 		}
 	}
