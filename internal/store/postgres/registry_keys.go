@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/registrystore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -61,7 +62,9 @@ func (k registryKeys) AddKey(ctx context.Context, rec registry.KeyRecord, fence 
 		return err
 	}
 
-	return k.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return k.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		row, err := q.GetRegistryKey(ctx, db.GetRegistryKeyParams{
 			Namespace: rec.Namespace.String(), Fingerprint: rec.Key.Fingerprint,
 		})
@@ -96,7 +99,7 @@ func (k registryKeys) AddKey(ctx context.Context, rec registry.KeyRecord, fence 
 			return fmt.Errorf("insert registry key: %w", err)
 		}
 
-		if _, err = appendAuditEntry(ctx, q, e); err != nil {
+		if _, err = appendAuditEntry(ctx, locked, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
@@ -116,7 +119,9 @@ func (k registryKeys) RemoveKey(
 		return err
 	}
 
-	return k.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return k.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		n, err := q.DeleteRegistryKey(ctx, db.DeleteRegistryKeyParams{Namespace: ns.String(), Fingerprint: fingerprint})
 		if err != nil {
 			return fmt.Errorf("delete registry key: %w", err)
@@ -126,7 +131,7 @@ func (k registryKeys) RemoveKey(
 			return registry.ErrKeyNotFound
 		}
 
-		if _, err = appendAuditEntry(ctx, q, e); err != nil {
+		if _, err = appendAuditEntry(ctx, locked, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
