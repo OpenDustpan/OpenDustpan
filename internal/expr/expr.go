@@ -16,16 +16,19 @@
 //     closure and a matches pattern that is not a string literal.
 //   - Memory: the virtual machine has the budget selfservice.ExprMemoryBudget,
 //     and the operator + refuses a string above selfservice.MaxConcatBytes.
-//   - Work: each string function and each operator that reads a string
-//     counts the bytes that it reads, with the budget MaxWorkUnits for one
-//     run. This bounds a loop over the groups that reads a long string in
-//     each turn, and it ends a run at its next call after the time limit.
+//   - Work: each operation whose work grows with its values counts the bytes
+//     and the items that it reads, with the budget MaxWorkUnits for one run.
+//     These are the string functions, the operators that read a string, in,
+//     the compares, len, int, float, count, sum, max, min, mean and median.
+//     Each turn of a loop counts too. So the budget bounds a loop that reads a
+//     large value in each turn, and a run ends at its next count after the
+//     time limit.
 //   - Time: a run that passes selfservice.ExprTimeoutMillis, or whose context
 //     ends, returns selfservice.ErrRuleFailed to the caller at that time. The
 //     virtual machine of Expr cannot be stopped from outside, so the
-//     goroutine of such a run ends at its next counted call. An operation
-//     that no counter covers, for example the compare of two strings, runs
-//     to its end; the environment limit and the node limit bound it.
+//     goroutine of such a run ends at its next count. The library does one
+//     compare of values that are counted already, and one read of the items of
+//     max, min, mean and median, to the end; the work budget bounds it.
 //   - Runs: at most MaxConcurrentRuns runs of one Evaluator have not ended,
 //     and a run that finds no room fails with selfservice.ErrRuleFailed. A run
 //     that passed its time limit counts until its goroutine ends.
@@ -287,6 +290,7 @@ func compile(source string, kind selfservice.ResultKind, typed bool, m *meter) (
 	}
 
 	options = append(options, m.stringFunctions()...)
+	options = append(options, m.valueFunctions()...)
 
 	for _, name := range selfservice.ExprBuiltins() {
 		// The meter gives these as functions that count their work.
