@@ -205,14 +205,33 @@ func TestACancelEndsTheProgram(t *testing.T) {
 // TestAProgramHasTheTimeThatItsStepLeft checks that the step and the program
 // together have the timeout of the step: the time limit of the launcher counts
 // that timeout once.
+//
+// The program never ends by itself in the test, and the reason names the limit
+// that it had. So the result does not depend on the speed of the machine: a slow
+// step only leaves less time for the program.
 func TestAProgramHasTheTimeThatItsStepLeft(t *testing.T) {
 	t.Parallel()
 
-	step := planStep("plan", "sleep 3", programOutput("echo x; sleep 3"))
-	step.Timeout = protocol.FromStd(5 * time.Second)
+	const timeout, used = 10 * time.Second, time.Second
+
+	step := planStep("plan", "sleep 1", programOutput("echo x; exec sleep 600"))
+	step.Timeout = protocol.FromStd(timeout)
+
+	const reason = `the program of output "plan-display" failed: the step did not end in `
 
 	f := newFake(step)
 	wantExit(t, config(t, f), launcher.ExitOK)
-	wantFailed(t, f, `the program of output "plan-display" failed: `)
+	wantFailed(t, f, reason)
 	wantNoPlan(t, f, "failed: ")
+
+	_, text, _ := strings.Cut(f.finish.Message, reason)
+
+	limit, err := time.ParseDuration(strings.TrimSuffix(text, "."))
+	if err != nil {
+		t.Fatalf("message = %q, want the limit at the end: %v", f.finish.Message, err)
+	}
+
+	if limit <= 0 || limit > timeout-used {
+		t.Fatalf("limit of the program = %v, want more than 0 and at most %v", limit, timeout-used)
+	}
 }

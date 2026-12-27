@@ -901,6 +901,8 @@ var storedRestoreSentinels = []error{
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
 	ErrPreBackupNotRun,
+	ErrLiveDatabaseWide,
+	ErrLiveDatabaseLinked,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,

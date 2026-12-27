@@ -19,8 +19,6 @@ func keylessWrites() []string {
 		"approveJob",
 		"beginPasskeyRegistration",
 		"beginPasskeySignIn",
-		"bulkLockUnits",
-		"bulkUnlockUnits",
 		"cancelJob",
 		"cancelRestore",
 		"changeOwnPassword",
