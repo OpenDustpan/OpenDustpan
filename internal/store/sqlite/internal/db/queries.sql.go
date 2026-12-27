@@ -535,6 +535,18 @@ func (q *Queries) AttachIdempotencyFingerprint(ctx context.Context, arg AttachId
 	return result.RowsAffected()
 }
 
+const auditChainWaits = `-- name: AuditChainWaits :one
+SELECT pending FROM audit_chain_state WHERE id = 1
+`
+
+// Whether a change of the audit chain waits.
+func (q *Queries) AuditChainWaits(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, auditChainWaits)
+	var pending int64
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const blobKeyNamed = `-- name: BlobKeyNamed :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM checkpoints AS c
@@ -945,6 +957,17 @@ func (q *Queries) ClaimNotificationSinkRef(ctx context.Context, arg ClaimNotific
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
+UPDATE audit_chain_state SET entered_maintenance = 0 WHERE id = 1 AND entered_maintenance = 1
+`
+
+// Clears the note that the chain entered maintenance mode, at the start and at
+// the end of a stay in maintenance mode.
+func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearAuditChainMaintenanceNote)
+	return err
 }
 
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows
@@ -2586,11 +2609,42 @@ func (q *Queries) CountSignInProvider(ctx context.Context, providerID string) (i
 }
 
 const countSiteAdministrators = `-- name: CountSiteAdministrators :one
-SELECT COUNT(*) FROM principals p
+SELECT
+  COUNT(*) AS holders,
+  CAST(COALESCE(SUM(
+    NOT EXISTS (SELECT 1 FROM temp_admins ta WHERE ta.principal_id = p.id)
+    AND EXISTS (
+      SELECT 1 FROM grants g
+      WHERE g.role = CAST(?1 AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NULL AND g.condition IS NULL
+        AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+          OR (g.subject_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members m
+            JOIN principal_groups pg ON pg.id = m.group_id
+            WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+              AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+    )
+    AND (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+        AND CAST(?2 AS TEXT) = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
+        AND CASE WHEN CAST(?3 AS TEXT) <> '' THEN CAST(?3 AS TEXT) <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?4 AS TEXT) AND st.key = CAST(?5 AS TEXT) AND st.value = 'false') END)
+      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND instr(p.subject, ':') > 1
+        AND (instr(CAST(?2 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    )
+  ), 0) AS INTEGER) AS lasting
+FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.role = ? AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    WHERE g.role = CAST(?1 AS TEXT) AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
       AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
           SELECT 1 FROM group_members m
@@ -2599,17 +2653,50 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
             AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
 `
 
-// The principals that can act now with the role ?: a current grant of the
-// role on the installation to the principal, or to a group with an active
-// membership of the principal. A principal that was ended, was disabled or
-// belongs to a namespace does not count. Only a person counts: a service
-// principal can hold the role, but every route that makes a site administrator
-// needs a fresh console session, which only a person has.
-func (q *Queries) CountSiteAdministrators(ctx context.Context, role string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSiteAdministrators, role)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CountSiteAdministratorsParams struct {
+	Role                string
+	ConfiguredProviders string
+	StaticPassword      string
+	ServerScope         string
+	PasswordSetting     string
+}
+
+type CountSiteAdministratorsRow struct {
+	Holders int64
+	Lasting int64
+}
+
+// holders counts the principals that can act now with the role @role: a
+// current grant of the role on the installation to the principal, or to a
+// group with an active membership of the principal. A principal that was
+// ended, was disabled or belongs to a namespace does not count. Only a person
+// counts: a service principal can hold the role, but every route that makes a
+// site administrator needs a fresh console session, which only a person has.
+//
+// lasting counts the holders that can sign in and whose role has no end:
+//   - no temporary administrator, and a grant with no end and no condition;
+//   - a break-glass account needs a passkey that is not suspended;
+//   - another local user needs such a passkey, or a password while the
+//     password sign-in is on and no identity provider exists: beside a
+//     provider, the server refuses each password sign-in. The demo user never
+//     counts;
+//   - each other person needs an identity provider with the ID in front of the
+//     colon of the subject: an enabled stored one, or one of the configuration.
+//
+// @configured_providers holds the IDs of the providers of the configuration,
+// each between two line feeds. @static_password is the static value of the
+// password sign-in, or empty: it wins over the stored value.
+func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
+	row := q.db.QueryRowContext(ctx, countSiteAdministrators,
+		arg.Role,
+		arg.ConfiguredProviders,
+		arg.StaticPassword,
+		arg.ServerScope,
+		arg.PasswordSetting,
+	)
+	var i CountSiteAdministratorsRow
+	err := row.Scan(&i.Holders, &i.Lasting)
+	return i, err
 }
 
 const countStateVersions = `-- name: CountStateVersions :one
@@ -22167,7 +22254,7 @@ type ListJobPlanIDsParams struct {
 }
 
 // The ID of each plan row of one job: a stored plan, a plan that a replan
-// cleared and a reserved plan. The sweep of the artifact blobs keeps every
+// or a later claim cleared and a reserved plan. The sweep of the artifact blobs keeps every
 // part of each of these plans.
 func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listJobPlanIDs, arg.Namespace, arg.JobID)
@@ -22388,8 +22475,9 @@ type ListLastSiteAdministratorExpiriesParams struct {
 
 // The records of temporary administrators that end after now and at or before
 // until, whose person is a site administrator now, and after whose expiry no
-// other person is one. CountSiteAdministrators has the same rule for who is a
-// site administrator. A person does not count after the expiry of the record
+// other person is one. The holders of CountSiteAdministrators have the same
+// rule for who is a site administrator. It does not ask whether the person can
+// sign in. A person does not count after the expiry of the record
 // when the own temporary record of the person ended or ends by then, or when
 // the grant of the person ends by then.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
@@ -32063,6 +32151,53 @@ func (q *Queries) SubjectsOfEnabledCaller(ctx context.Context, subject string) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const supersedeFollowsDeliveries = `-- name: SupersedeFollowsDeliveries :execrows
+UPDATE follows_deliveries
+SET outcome = 'superseded', newer_version_id = ?1,
+    ended_at_ms = ?2, next_attempt_ms = 0, claim_id = '',
+    reason = '', limit_name = '', limit_value = 0, started_by = ''
+WHERE namespace_id = (
+    SELECT n.id FROM namespaces AS n
+    JOIN unit_state AS u ON u.namespace_id = n.id
+    WHERE n.name = ?3 AND n.failover_version = ?4
+      AND u.unit_id = ?5 AND u.unit_id <> ''
+      AND u.final_version_id = ?1 AND u.final_version_id <> ''
+      AND u.version_id = u.final_version_id AND u.final_at_ms = ?2
+)
+  AND source_unit_id = ?5
+  AND outcome = 'pending' AND version_id <> ?1
+`
+
+type SupersedeFollowsDeliveriesParams struct {
+	NewerVersionID string
+	EndedAtMs      int64
+	Namespace      string
+	FenceVersion   int64
+	SourceUnitID   string
+}
+
+// Run right after the write of the final version to unit_state, in the same
+// fenced transaction, and before the statements that close waiting jobs. So the
+// delivery rows are locked before the job rows. ended_at_ms is the final_at_ms
+// that unit_state holds now. Zero rows can also mean that the publication does
+// not match.
+// Defense in depth: match that publication, not just the caller's source ID.
+// Version IDs establish identity, even when the clock moved backwards.
+// Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
+func (q *Queries) SupersedeFollowsDeliveries(ctx context.Context, arg SupersedeFollowsDeliveriesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, supersedeFollowsDeliveries,
+		arg.NewerVersionID,
+		arg.EndedAtMs,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.SourceUnitID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const suspendGroupMember = `-- name: SuspendGroupMember :execrows

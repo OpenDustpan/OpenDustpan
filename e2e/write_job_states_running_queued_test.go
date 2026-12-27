@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -47,8 +48,8 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 		Body: `{"reason":"change window closed"}`, Want: http.StatusOK, Scheme: "", Check: nil,
 	})
 
+	workspace := jobWorkspace(t, loopUnit, readInventoryUnits(ctx, t, env, e2e.Namespace))
 	id := startLoopJob(t, env)
-	var unitID string
 	check := func(state, badge string) {
 		t.Helper()
 
@@ -57,16 +58,7 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 			Path: jobPath(e2e.Namespace, id), Body: "", Want: http.StatusOK, Scheme: "token",
 			Check: claimedJobState(id, state),
 		})
-		unit := loopWorkspace(t, readInventoryUnits(ctx, t, env, e2e.Namespace))
-		if unitID == "" {
-			unitID = unit.UnitID
-		}
-		if unit.UnitID != unitID {
-			t.Fatalf("workspace ID changed while the job was %s", state)
-		}
-		since := workspaceJobSince(t, unit.States, badge)
-		filtered := readInventoryUnitsQuery(ctx, t, env, e2e.Namespace, "state=running")
-		checkRunningFilter(t, filtered, state, unitID, since)
+		checkJobInventory(ctx, t, env, workspace, badge)
 	}
 
 	check("queued", "queued")
@@ -102,39 +94,54 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 	check("succeeded", "")
 }
 
-func loopWorkspace(t *testing.T, units []inventoryUnitDoc) inventoryUnitDoc {
+func jobWorkspace(t *testing.T, name string, units []inventoryUnitDoc) inventoryUnitDoc {
 	t.Helper()
 
 	if len(units) != 1 {
 		t.Fatalf("inventory has %d units, want one workspace", len(units))
 	}
 	unit := units[0]
-	if unit.Tool != "OpenTofu" || unit.Namespace != e2e.Namespace || unit.Name != loopUnit ||
-		unit.Reference != "opentofu:"+e2e.Namespace+"/"+loopUnit || unit.UnitID == "" {
-		t.Fatalf("want workspace %s with its stable ID", loopUnit)
+	if unit.Tool != "OpenTofu" || unit.Namespace != e2e.Namespace || unit.Name != name ||
+		unit.Reference != "opentofu:"+e2e.Namespace+"/"+name || unit.UnitID == "" {
+		t.Fatalf("want workspace %s with its stable ID", name)
 	}
 
 	return unit
 }
 
-func checkRunningFilter(t *testing.T, units []inventoryUnitDoc, state, unitID, since string) {
+func checkJobInventory(
+	ctx context.Context,
+	t *testing.T,
+	env *e2e.Env,
+	workspace inventoryUnitDoc,
+	badge string,
+) string {
 	t.Helper()
 
-	if state != "running" {
-		if units == nil || len(units) != 0 {
-			t.Fatalf("state=running must return an empty array while the job is %s", state)
+	unit := jobWorkspace(t, workspace.Name, readInventoryUnits(ctx, t, env, e2e.Namespace))
+	if unit.UnitID != workspace.UnitID {
+		t.Fatal("workspace ID changed during the job")
+	}
+	since := workspaceJobSince(t, unit.States, badge)
+	for _, filter := range []string{"running", "queued"} {
+		units := readInventoryUnitsQuery(ctx, t, env, e2e.Namespace, "state="+filter)
+		if filter != badge {
+			if units == nil || len(units) != 0 {
+				t.Fatalf("state=%s must return an empty array for job state %q", filter, badge)
+			}
+
+			continue
 		}
 
-		return
+		match := jobWorkspace(t, workspace.Name, units)
+		if match.UnitID != workspace.UnitID {
+			t.Fatalf("state=%s returned a different workspace", filter)
+		}
+		if workspaceJobSince(t, match.States, filter) != since {
+			t.Fatalf("state=%s changed the start time", filter)
+		}
 	}
-
-	unit := loopWorkspace(t, units)
-	if unit.UnitID != unitID {
-		t.Fatal("state=running must return only the claimed workspace")
-	}
-	if workspaceJobSince(t, unit.States, "running") != since {
-		t.Fatal("state=running changed the start time of the running state")
-	}
+	return since
 }
 
 func workspaceJobSince(t *testing.T, states []inventoryStateDoc, want string) string {

@@ -110,6 +110,10 @@ func (f *fakeStateStore) SetState(_ context.Context, state maintenance.State) er
 	return nil
 }
 
+func (f *fakeStateStore) LeaveMaintenance(ctx context.Context) error {
+	return f.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 func (f *fakeStateStore) SetStateIf(_ context.Context, expected, next maintenance.State) error {
 	if expected != maintenance.StateNormal && expected != maintenance.StateMaintenance {
 		return fmt.Errorf("%w: expected %q", maintenance.ErrInvalidState, expected)
@@ -1258,6 +1262,10 @@ func (errStore) SetState(context.Context, maintenance.State) error {
 	return errTestUnavailable
 }
 
+func (s errStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 func (errStore) SetStateIf(context.Context, maintenance.State, maintenance.State) error {
 	return errTestUnavailable
 }
@@ -1278,6 +1286,10 @@ func (s *countStore) SetState(_ context.Context, state maintenance.State) error 
 	s.state = state
 
 	return nil
+}
+
+func (s *countStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (s *countStore) SetStateIf(_ context.Context, expected, next maintenance.State) error {
@@ -1340,6 +1352,10 @@ func (s *flakyStore) SetState(_ context.Context, state maintenance.State) error 
 	s.state = state
 
 	return nil
+}
+
+func (s *flakyStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (s *flakyStore) SetStateIf(_ context.Context, _, next maintenance.State) error {
