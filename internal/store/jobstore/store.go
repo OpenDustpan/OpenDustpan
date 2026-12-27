@@ -380,8 +380,9 @@ func (s *Store) CancelDamaged(
 	return stored, nil
 }
 
-// cancelRow sets the row r to canceled at the version after its own, updates
-// it in the transaction tx and appends the audit entries e.
+// cancelRow ends the damaged row r as failed at the version after its own, updates
+// it in the transaction tx and appends the audit entries e. The state is not
+// canceled: nobody can read the steps of the row, so a change can have begun.
 func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -389,7 +390,7 @@ func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	}
 
 	prev := r.Version
-	r.State, r.Wait, r.Version = job.StateCanceled, job.WaitNone, prev+1
+	r.State, r.Wait, r.Version = job.StateFailed, job.WaitNone, prev+1
 	r.UpdatedMs, r.StateChangedMs = now.UnixMilli(), now.UnixMilli()
 
 	changed, err := tx.UpdateJob(ctx, *r, prev)

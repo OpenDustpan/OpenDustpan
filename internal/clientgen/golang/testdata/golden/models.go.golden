@@ -651,7 +651,7 @@ const (
 type ErrorResponse struct {
 	// The HTTP status.
 	Code int64 `json:"code"`
-	// The arguments of the text of the error.
+	// The arguments of the text of the error. The code job.damaged can have unit (id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.
 	ErrorArgs map[string]json.RawMessage `json:"errorArgs,omitempty"`
 	ErrorCode *ErrorCode                 `json:"errorCode,omitempty"`
 	// A text for a person.

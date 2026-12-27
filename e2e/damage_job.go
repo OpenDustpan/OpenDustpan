@@ -12,8 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// DamagedUnitName is a false name of a stack or a workspace in the body that
+// DamageJob writes. No answer may hold it.
+const DamagedUnitName = "forged-by-the-body"
+
 // damagedBody is the body that DamageJob writes: text that is not JSON.
-const damagedBody = "not json"
+const damagedBody = `{"spec":{"unit":{"name":"` + DamagedUnitName + `"}}, not json`
 
 // DamageJob replaces the stored body of the job id with text that is not JSON,
 // with direct SQL in the database of the in-process server. The row then has

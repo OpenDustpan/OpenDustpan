@@ -233,7 +233,7 @@ The answer has the header `Cache-Control: no-store`.
 | 403 | `gate.rule-failed` | The server cannot evaluate an access limit |
 | 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
 | 409 | `job.base-commit-gone` | The Git host does not have the base commit, or the connection cannot see the repository. Check the connection, then start a new job. |
-| 409 | `job.damaged` | The server cannot read the stored job |
+| 409 | `job.damaged` | The server cannot read the stored job. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
 | 429 | `job.too-many-edits` | The server reads the values of 5 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
@@ -412,7 +412,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 409 | `job.plan-changed` | The plan binding is not the binding of the stored plan |
 | 409 | `job.plan-stale` | The stored plan is too old, the server redacted it, or no plan exists |
 | 409 | `job.conflict` | The job changed while the request ran: read the job again |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 413 | `request.body-too-large` | The body has more than 16 KiB |
 | 422 | `job.invalid` | The verdict is not `approve` or `reject`, the comment is not valid, or a text of `planBinding` is too long |
 
@@ -521,7 +521,7 @@ of a chunk that failed its check.
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
@@ -599,7 +599,7 @@ the values that the list leaves out because it is full. A list holds 200 values.
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
 | 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part. Wait until the phase ends. If it failed, read its log |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period. Start a new job |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values. Read the log of the plan phase |
 | 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing. Read the log of the plan phase |
