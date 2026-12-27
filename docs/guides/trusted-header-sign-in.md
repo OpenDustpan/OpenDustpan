@@ -124,15 +124,56 @@ a proxy of a sound provider that reads the same header. It also does this for a
 damaged provider with `"enabled": false`. It writes an ERROR line and one audit
 entry with the reason.
 
-A damaged provider is not a way to sign in. While the password sign-in is off,
-the server refuses each change that takes away the last sound provider. It also
-refuses to restore a backup that has the password sign-in off and only damaged
-providers.
+A damaged provider is not a way to sign in. While the setting
+`signIn.localPassword.enabled` is `false`, the server refuses each change that
+takes away the last sound provider. It also refuses to restore a backup that has
+this setting at `false` and only damaged providers. When the setting is empty (the
+default), the server does not refuse these changes, but the password sign-in stays
+off while an enabled damaged provider is there. So repair or
+disable the damaged provider before you disable the last sound one.
+
+A damaged provider does not turn the password sign-in on. It still counts as an
+identity provider of the installation, so damage alone never makes a password
+enough. When the damaged provider is the only one, an administrator has three
+ways in:
+
+1. A break-glass account signs in with its passkey.
+2. A local user with the role `site-administrator` signs in with a passkey.
+3. An operator on the server host makes a temporary administrator. The recovery
+   mode `none` and `DUSTPAN_DISABLE_HOST_RECOVERY` turn this way off. With
+   SQLite, stop the server first and start it again after the command:
+
+   ```sh
+   opendustpan host create-temp-admin --database "$DUSTPAN_DATABASE" \
+     --reason "The only sign-in provider is damaged" recovery-alice
+   ```
+
+   The command prints a token. See [Host recovery](host-recovery.md). An access
+   token never gives a fresh sign-in. So when the setting `freshAuthEnabled` is
+   on, the change of the provider answers 403 with `mfa.fresh-step-required`.
+   Then do these steps:
+
+   1. Start the server with `--fresh-auth-enabled=false`.
+   2. Repair the provider with the token.
+   3. Start the server without this option.
+
+   With this option, the server writes the WARN line `fresh authentication:
+   locked off` at each start. The audit entry of the start names the setting,
+   its value and its source.
+
+Each of them can repair the provider. The ERROR line and the audit entry name
+the command of the third way. Only the audit entry names the provider.
+
+No change repairs a damaged `mode`. Make a sound provider with another ID, then
+disable the damaged one. While `signIn.localPassword.enabled` is `false`, the
+server refuses to disable the damaged provider when no sound provider is there.
+It answers 409 with `local-user.no-sign-in-path`.
 
 The API gives the reason in `damage`, also when `enabled` is true. It names the
 settings that it cannot read in `unreadable`, for example
-`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`, or
-send a `DELETE` for the provider.
+`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`. If
+you do not need the provider, set `"enabled": false`. A `DELETE` works only when
+no person has a sign-in identity of the provider.
 
 A removed header writes a denied audit entry. Its reason starts with
 `sign-in.untrusted-proxy` and names the provider and the address of the

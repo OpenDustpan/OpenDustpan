@@ -147,6 +147,8 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 	t.Parallel()
 
 	oidc := storedProvider("beta", session.ModeOIDC, true)
+	damaged := storedProvider("beta", session.ModeOIDC, true)
+	damaged.Unreadable = []string{session.SettingScopes}
 	none := stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: nil}
 
 	cases := []struct {
@@ -168,6 +170,13 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 			localuser.ProviderID,
 			session.FreshPassword,
 			noFactorText,
+		},
+		{
+			"a password while the only stored provider is damaged",
+			stepConfigs{
+				ProviderConfigStore: nil, byID: nil, list: []session.ProviderConfig{damaged}, getErr: nil, listErr: nil,
+			},
+			localuser.ProviderID, session.FreshPassword, noFactorText,
 		},
 		{
 			"a password when the stored providers cannot be read",
