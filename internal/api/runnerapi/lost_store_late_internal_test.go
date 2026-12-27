@@ -32,6 +32,9 @@ func (b brokenJobs) Get(context.Context, job.ID) (job.Job, error) {
 	return none, b.err
 }
 
+// errDamagedRow is an error of the store that is no outage.
+var errDamagedRow = errors.New("damaged row")
+
 // TestLostPhaseWhileTheStoreIsLost proves that a store that does not answer gives no
 // final refusal of the claim. Each other error of the two reads keeps the lost claim.
 //
@@ -39,24 +42,27 @@ func (b brokenJobs) Get(context.Context, job.ID) (job.Job, error) {
 func TestLostPhaseWhileTheStoreIsLost(t *testing.T) {
 	t.Parallel()
 
-	other := errors.New("damaged row")
-
 	for name, tt := range map[string]struct {
 		sessions runner.SessionStore
 		jobs     JobReader
 		want     error
 	}{
 		"ended session, outage": {
-			brokenEndedSessions{SessionStore: nil, err: namespace.ErrUnavailable}, restoredJobs{removed: false},
-			namespace.ErrUnavailable,
+			sessions: brokenEndedSessions{SessionStore: nil, err: namespace.ErrUnavailable},
+			jobs:     restoredJobs{removed: false}, want: namespace.ErrUnavailable,
 		},
 		"ended session, other error": {
-			brokenEndedSessions{SessionStore: nil, err: other}, restoredJobs{removed: false}, runner.ErrClaimLost,
+			sessions: brokenEndedSessions{SessionStore: nil, err: errDamagedRow},
+			jobs:     restoredJobs{removed: false}, want: runner.ErrClaimLost,
 		},
 		"job, outage": {
-			endedSessions{SessionStore: nil}, brokenJobs{err: namespace.ErrUnavailable}, namespace.ErrUnavailable,
+			sessions: endedSessions{SessionStore: nil},
+			jobs:     brokenJobs{err: namespace.ErrUnavailable}, want: namespace.ErrUnavailable,
 		},
-		"job, other error": {endedSessions{SessionStore: nil}, brokenJobs{err: other}, runner.ErrClaimLost},
+		"job, other error": {
+			sessions: endedSessions{SessionStore: nil},
+			jobs:     brokenJobs{err: errDamagedRow}, want: runner.ErrClaimLost,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
