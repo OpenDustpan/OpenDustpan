@@ -286,6 +286,10 @@ A change of only the signing keys of a webhook destination SHALL suspend no subs
 - **WHEN** a delivery to a destination is pending, its subscription moves to another destination, the URL of the first destination changes, and the subscription moves back
 - **THEN** the delivery is skipped, and nothing goes to the new URL
 
+#### Scenario: A new URL while the server routes a notification
+- **WHEN** the server reads the subscriptions for a notification and the URL changes before the server stores the delivery
+- **THEN** the server stores no delivery from the old subscription and routes the notification again, also when the creator approves the new URL at once
+
 #### Scenario: A key and the URL change together
 - **WHEN** one write changes the URL and a signing key
 - **THEN** the subscriptions suspend and the pending deliveries skip

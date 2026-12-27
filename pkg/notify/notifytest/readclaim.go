@@ -271,7 +271,7 @@ func testSinkChangeSkipsMoved(t *testing.T, h Harness) {
 	}
 
 	move("snk-2")
-	changeTarget(t, h, fence, "alice")
+	changeTarget(t, h, fence)
 	move("snk-1")
 
 	checkNoClaim(t, h, "a subscription that moved away and back", d, notify.ErrConflict)

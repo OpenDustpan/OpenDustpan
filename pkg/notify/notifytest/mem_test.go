@@ -446,7 +446,9 @@ func (m *memStore) Subscriptions(_ context.Context, scope notify.Scope) ([]notif
 	return out, nil
 }
 
-func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify.Delivery) error {
+func (m *memStore) Enqueue(
+	_ context.Context, fence namespace.Fence, ds []notify.Delivery, routed []notify.Subscription,
+) error {
 	if len(ds) == 0 {
 		return nil
 	}
@@ -465,6 +467,10 @@ func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify
 		add := map[string]notify.Delivery{}
 
 		for i := range ds {
+			if err := checkRouted(m.subs, ds[i], routed); err != nil {
+				return err
+			}
+
 			skip, err := m.check(ds[i], add)
 			if err != nil {
 				return err
@@ -481,6 +487,19 @@ func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify
 
 		return nil
 	}), notify.ErrInvalid)
+}
+
+// checkRouted returns ErrConflict when the stored subscription of d is not in
+// routed with its stored version.
+func checkRouted(subs map[string]notify.Subscription, d notify.Delivery, routed []notify.Subscription) error {
+	stored, ok := subs[d.Subscription]
+	if !ok || !stored.Scope.SameID(d.Scope) || slices.ContainsFunc(routed, func(s notify.Subscription) bool {
+		return s.ID == stored.ID && s.Version == stored.Version
+	}) {
+		return nil
+	}
+
+	return fmt.Errorf("enqueue %s: %w: the subscription changed", d.ID, notify.ErrConflict)
 }
 
 // newDelivery returns ErrInvalid for a delivery that fails Validate or is
