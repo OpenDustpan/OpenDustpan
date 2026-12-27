@@ -1250,7 +1250,7 @@ func (h *Handler) recordSweepFailure(
 ) error {
 	rule := runner.AuditRule{Action: actionStepSweepFailed, Kind: audit.KindChange}
 
-	return h.recordStepReport(r, stepReportKey(c, rule.Action, step),
+	return h.recordStepReport(r, stepReportKey(c, sp, rule.Action, step),
 		func(ctx context.Context, suppressed int) error {
 			e := h.entry(r, sp.pool.Namespace, c.session.Runner, rule, h.now())
 			e.Outcome = audit.OutcomeFailure
@@ -1598,7 +1598,7 @@ func (h *Handler) recordHelperDenials(
 
 	rule := runner.AuditRule{Action: actionHelperDenied, Kind: audit.KindChange}
 
-	return h.recordStepReport(r, stepReportKey(c, rule.Action, step),
+	return h.recordStepReport(r, stepReportKey(c, sp, rule.Action, step),
 		func(ctx context.Context, suppressed int) error {
 			e := h.entry(r, sp.pool.Namespace, c.session.Runner, rule, h.now())
 			e.Outcome = audit.OutcomeDenied

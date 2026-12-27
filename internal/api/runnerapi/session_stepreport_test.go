@@ -150,6 +150,48 @@ func TestRepeatedStepEndWritesOneEntry(t *testing.T) {
 	}
 }
 
+// TestHeldStepReportsNameTheJob proves that the entry for the ends that wrote nothing
+// names the job of the session, when the launcher does not send that end again.
+//
+// Removal tests: make the key with no job, or drop the job in handoffPendingEntry.
+func TestHeldStepReportsNameTheJob(t *testing.T) {
+	t.Parallel()
+
+	for name, rep := range stepReports() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := newFakeClock()
+			l, log, _ := newStepReportEnv(t, rep.action, denylimit.New(limiterConfig(0, clock.Now)))
+
+			for range 3 {
+				l.expect(t, "end", rep.end(l, "init"), http.StatusNoContent, "")
+			}
+
+			clock.Advance(2 * denylimit.DefaultWindow)
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil), http.StatusNoContent, "")
+			l.expect(t, "end of another step", rep.end(l, "plan"), http.StatusNoContent, "")
+
+			var held []audit.Entry
+
+			for _, e := range log.entriesOf(rep.action) {
+				if e.Namespace == audit.ServerScope {
+					held = append(held, e)
+				}
+			}
+
+			if len(held) != 1 || !strings.HasPrefix(held[0].Reason, "2 further refusals") ||
+				!strings.HasSuffix(held[0].Object, ":init") {
+				t.Fatalf("entries for the held ends = %+v, want one for 2 ends of the step init", held)
+			}
+
+			if held[0].JobID == "" || held[0].JobID != l.e.work.Job {
+				t.Errorf("job of the entry = %q, want %q", held[0].JobID, l.e.work.Job)
+			}
+		})
+	}
+}
+
 // TestStepEndReportKeys proves that two steps of one session, and two reports
 // of one step, do not use up the entry of each other.
 //

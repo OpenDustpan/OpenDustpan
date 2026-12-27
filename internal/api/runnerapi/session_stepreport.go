@@ -17,12 +17,13 @@ import (
 const stepReportKeyKind = "runner:step-report"
 
 // stepReportKey returns the limiter key of the report with the action, for one
-// step of the session of c. A held count goes to the installation log.
-func stepReportKey(c *call, action identity.Action, step string) denylimit.Key {
+// step of the session of c. A held count goes to the installation log, with the job
+// of the claim.
+func stepReportKey(c *call, sp *sessionPhase, action identity.Action, step string) denylimit.Key {
 	return denylimit.Key{
 		Principal: c.session.ID, Action: string(action), Kind: stepReportKeyKind + ":" + step,
 		Scope: handoffScope(""),
-	}
+	}.ForJob(string(sp.claim.Job))
 }
 
 // recordStepReport calls write, which appends the entries of one report of a

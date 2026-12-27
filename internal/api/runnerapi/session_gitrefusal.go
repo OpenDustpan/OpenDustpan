@@ -87,7 +87,7 @@ func (h *Handler) recordStepGitRefusals(
 		return nil
 	}
 
-	return h.recordStepReport(r, stepReportKey(c, source.ActionFetch, step),
+	return h.recordStepReport(r, stepReportKey(c, sp, source.ActionFetch, step),
 		func(ctx context.Context, suppressed int) error {
 			return h.appendGitRefusals(ctx, r, c, sp,
 				&gitRefusalReport{step: step, refusals: refusals, suppressed: suppressed})

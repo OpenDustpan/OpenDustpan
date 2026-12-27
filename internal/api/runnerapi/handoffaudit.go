@@ -190,6 +190,7 @@ func (h *Handler) handoffPendingEntry(r *http.Request, p *denylimit.Pending) aud
 	e.Action = refusal.Clean(p.Key.Action, audit.MaxReasonLen)
 	e.Object = refusal.Clean(p.Key.Kind, audit.MaxReasonLen)
 	e.Outcome = audit.OutcomeDenied
+	e.JobID = p.Key.Job()
 	e.Reason = p.Reason()
 
 	return e
