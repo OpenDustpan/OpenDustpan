@@ -23,7 +23,7 @@ The bug class is: the cleanup deletes the key of an item that exists. Then nobod
 - **The delete reads the records itself.** `DeleteGarbage` asks the store again before its first delete. So no caller deletes from an old answer.
 - **The built-in stores must have the port.** It is part of `dustpan.StorePorts`, so a store without it does not compile.
 
-The second read is needed. A restore can start and end between step 3 and step 4, and its rows can name a blob that was an orphan before. After step 4 no restore can apply data until the lease ends.
+The second read is needed. A restore can start and end between step 3 and step 4, and its rows can name a blob that was an orphan before. After step 4 no restore can apply data until the lease ends. One limit stays, as for each delete under this lease: when the machine of the server is suspended between a check and a delete, a restore can start and end in that time, and the delete still runs after it.
 
 ## Security layers
 

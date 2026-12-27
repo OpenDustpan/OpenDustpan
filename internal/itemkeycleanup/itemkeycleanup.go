@@ -79,9 +79,8 @@ type Config struct {
 	Logger     *slog.Logger
 	// Now is the clock of the server. It times the leases.
 	Now func() time.Time
-	// Clock is the clock of the database. The age of a blob counts from it, as the
-	// store ends a late write of an item key by the same clock. So the wrong clock
-	// of one server cannot make a young blob look old.
+	// Clock is the clock of the database. The age of a blob counts from it, so the
+	// wrong clock of one server cannot make a young blob look old.
 	Clock blob.DatabaseClock
 	// OnDeleteWait receives the reason of each refused lease. Nil counts nothing.
 	OnDeleteWait blobguard.WaitCounter
