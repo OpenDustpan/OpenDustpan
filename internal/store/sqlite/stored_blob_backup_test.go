@@ -25,6 +25,11 @@ func (e storedDigestEraser) EraseLogChunkDigests(ctx context.Context) error {
 	return e.erase(ctx, `UPDATE job_log_chunks SET stored_size = 0, stored_md5 = X''`)
 }
 
+// SetPlainLogChunkDigests implements storetest.StoredDigestEraser.
+func (e storedDigestEraser) SetPlainLogChunkDigests(ctx context.Context) error {
+	return e.erase(ctx, `UPDATE job_log_chunks SET stored_size = size, stored_md5 = zeroblob(16)`)
+}
+
 // EraseRegistryReleaseFiles implements storetest.StoredDigestEraser.
 func (e storedDigestEraser) EraseRegistryReleaseFiles(ctx context.Context) error {
 	return e.erase(ctx, `UPDATE registry_releases SET stored_files_json = ''`)
@@ -117,11 +122,12 @@ func newStoredBlobRig(t *testing.T, in storetest.StoredBlobBackupInput) *storete
 			},
 			Records: jobs, ItemKeys: st.Store, Blobs: live, Wrapper: in.Key,
 		}),
-		Registry: st.Registry(),
-		Keys:     st.Store,
-		Backups:  backups,
-		Restores: restores,
-		Eraser:   storedDigestEraser{path: st.path},
+		Registry:   st.Registry(),
+		Redactions: jobs,
+		Keys:       st.Store,
+		Backups:    backups,
+		Restores:   restores,
+		Eraser:     storedDigestEraser{path: st.path},
 	}
 }
 
