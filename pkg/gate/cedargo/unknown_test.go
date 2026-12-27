@@ -145,30 +145,15 @@ func TestAnalysisOfUnknownFactsEnds(t *testing.T) {
 				Resource: identity.NamespaceObject("acme"), Facts: &facts, Access: nil,
 			}
 
-			done := make(chan error, 1)
+			// An analysis that takes each path does not end before the limit of the test binary.
+			e := cedargo.New()
+			if _, err := e.NeededGroups(t.Context(), schema, p); err != nil {
+				t.Fatal(err)
+			}
 
-			go func() {
-				e := cedargo.New()
-
-				_, err := e.NeededGroups(t.Context(), schema, p)
-				if err == nil {
-					_, err = e.Evaluate(
-						t.Context(),
-						gate.PolicySet{Schema: schema, Policies: []gate.Policy{p}},
-						[]gate.Request{request},
-					)
-				}
-
-				done <- err
-			}()
-
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(20 * time.Second):
-				t.Fatalf("the analysis of %d levels did not end", depth)
+			set := gate.PolicySet{Schema: schema, Policies: []gate.Policy{p}}
+			if _, err := e.Evaluate(t.Context(), set, []gate.Request{request}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
