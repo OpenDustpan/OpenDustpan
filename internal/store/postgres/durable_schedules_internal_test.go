@@ -74,19 +74,7 @@ func TestSetScheduleIntervalLocksTheRow(t *testing.T) {
 		done <- got
 	}()
 
-	const waiting = "SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-
-	for blocked := 0; blocked == 0; {
-		if err = tx.QueryRow(t.Context(), waiting).Scan(&blocked); err != nil {
-			t.Fatalf("count the calls that wait: %v", err)
-		}
-
-		select {
-		case r := <-done:
-			t.Fatalf("the call ended before the other write: %v, %v", r.replaced, r.err)
-		default:
-		}
-	}
+	WaitUntilBlocked(t, tx, done)
 
 	if err = tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the other write: %v", err)
