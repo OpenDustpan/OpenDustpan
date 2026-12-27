@@ -7489,7 +7489,7 @@ type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTime
 type pkg/launcher/proxy.Proxy struct{}
 type pkg/launcher/proxy.Reason string
 type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy/proxyrecord.RecordPart; Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
-type pkg/launcher/proxy.Records interface{End(missing int64) error; Write(recs []pkg/launcher/proxy.Record) error}
+type pkg/launcher/proxy.Records interface{End(missing int64) error; Stopped(err error) error; Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Server struct{Host string; Port int}
 type pkg/launcher/proxy.StateConn interface{RequestAnswered(); RequestBegan(); net.Conn}
