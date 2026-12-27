@@ -123,7 +123,7 @@ func namedTemplate(first string) audit.Entry {
 	return e
 }
 
-// nameTemplate returns e with the name name of a principal of acme.
+// nameTemplate returns e as the entry of a principal of acme with that name.
 func nameTemplate(t *testing.T, e audit.Entry, name string) audit.Entry {
 	t.Helper()
 
