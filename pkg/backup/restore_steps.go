@@ -1856,8 +1856,9 @@ func (w restoreWriter) Actor() string {
 // last event of a longer list holds the count of the others.
 const maxLeftJobs = 100
 
-// recordLeftJobs stores an audit event of the restore for each job that a
-// forced enter left, and writes one log line for each. The events survive the
+// recordLeftJobs stores an audit event of the restore for each job that still
+// changes resources after a forced enter, or when maintenance mode was on
+// already, and writes one log line for each. The events survive the
 // swap, which replaces the audit log and the jobs. A second call with the same
 // jobs changes nothing.
 func (s *RestoreService) recordLeftJobs(

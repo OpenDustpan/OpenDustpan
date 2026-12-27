@@ -672,7 +672,7 @@ func (m *restoreServiceMaintenance) EnterWith(
 	}
 
 	if state == maintenance.StateMaintenance {
-		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: m.left}, nil
 	}
 
 	var canceled []string

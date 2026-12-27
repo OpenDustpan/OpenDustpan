@@ -81,6 +81,50 @@ func wantRefusedEntry(t *testing.T, appends []audit.Entry, job, text string, ful
 	}
 }
 
+// TestRestoreInMaintenanceModeNamesTheJobs proves that a restore without force
+// that finds maintenance mode on names each job that still runs in its audit
+// events.
+func TestRestoreInMaintenanceModeNamesTheJobs(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetup(t)
+	setup.maint.state = maintenance.StateMaintenance
+	setup.maint.left = []string{"job job-1 of opentofu:acme/network (phase apply)"}
+
+	id, err := startRestoreOf(t, setup, plainRestore())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	if row := runRestoreOnce(t, setup, id); row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	if got := jobEvents(t, setup, id); !slices.Equal(got, setup.maint.left) {
+		t.Fatalf("events of the jobs = %v, want %v", got, setup.maint.left)
+	}
+}
+
+// jobEvents returns the names of the jobs in the audit events of the restore.
+func jobEvents(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID) []string {
+	t.Helper()
+
+	events, err := setup.live.RestoreEvents(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the events: %v", err)
+	}
+
+	var jobs []string
+
+	for _, event := range events {
+		if _, name, ok := strings.Cut(event, "the result and the state can be lost of: "); ok {
+			jobs = append(jobs, name)
+		}
+	}
+
+	return jobs
+}
+
 // TestForcedRestoreBoundsTheJobEvents proves that a restore with force writes
 // one audit event for each job that still ran, and one event with the count of
 // the jobs after the first 100.
@@ -104,19 +148,7 @@ func TestForcedRestoreBoundsTheJobEvents(t *testing.T) {
 		t.Fatalf("restore = %q (%s), want succeeded", row.State, row.Error)
 	}
 
-	events, err := setup.live.RestoreEvents(t.Context(), id)
-	if err != nil {
-		t.Fatalf("read the events: %v", err)
-	}
-
-	var jobs []string
-
-	for _, event := range events {
-		if _, name, ok := strings.Cut(event, "the result and the state can be lost of: "); ok {
-			jobs = append(jobs, name)
-		}
-	}
-
+	jobs := jobEvents(t, setup, id)
 	if want := append(slices.Clone(left[:100]), "3 more jobs"); !slices.Equal(jobs, want) {
 		t.Fatalf("events of the jobs = %d %v, want %d", len(jobs), jobs, len(want))
 	}

@@ -321,11 +321,11 @@ func (s *Service) Get(ctx context.Context) (State, error) {
 // resources stops an enter without force too. With force, no job stops the
 // enter, also when the server cannot read the jobs: a restore can be the
 // repair of a damaged job row. The result names the jobs that still run.
-// Entering twice keeps maintenance
-// mode: the result holds only what this call canceled, empty otherwise.
+// Entering twice keeps maintenance mode: the result holds what this call
+// canceled, if anything, and the jobs that still run.
 //
 // Enter holds the service mutex, so two concurrent enters cannot cancel the
-// same work twice: the second one sees maintenance mode and answers empty.
+// same work twice: the second one sees maintenance mode and cancels nothing.
 // The write is a compare-and-set on normal, so two enters on different
 // instances cannot both win: the loser re-reads, sees maintenance, and
 // answers what it canceled, if anything. When the re-read finds normal (a
@@ -727,8 +727,8 @@ func (w activeWork) names() []string {
 	return out
 }
 
-// JobsUnknown is the text of EnterResult.Left for a forced enter that could
-// not list the jobs.
+// JobsUnknown is the text of EnterResult.Left when the server could not list
+// the jobs that still run.
 const JobsUnknown = "the jobs are unknown: the server could not list them"
 
 // blockingWork returns the work that stops an enter, and the references of

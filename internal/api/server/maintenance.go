@@ -75,8 +75,8 @@ type enterMaintenanceRequest struct {
 }
 
 // enterMaintenanceResponse answers an enter: the state, the unit references
-// it canceled, empty when it canceled none, and the jobs that
-// changed resources when a forced enter went on, empty when there is none.
+// it canceled, empty when it canceled none, and the jobs that still change
+// resources, empty when there is none.
 // Each of these jobs can lose its result and its state.
 type enterMaintenanceResponse struct {
 	State    string   `json:"state"`
@@ -146,7 +146,7 @@ func (h *Handler) enterMaintenance(
 		left = []string{}
 	}
 
-	// An enter that found maintenance mode on changed nothing and lists no job.
+	// An enter that found maintenance mode on changed nothing, so it has no entry.
 	if req.Force && res.Entered {
 		h.appendForcedEnter(r, p, left)
 	}

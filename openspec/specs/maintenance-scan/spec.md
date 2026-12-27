@@ -16,7 +16,7 @@ The scan of the active work SHALL read the running updates of a namespace with o
 
 ### Requirement: A job that changes resources stops the entry
 
-The entry of maintenance mode without `force` SHALL answer 409 with the error code `maintenance.active-work` while a job is `running` or `canceling` in a phase that changes resources. The answer SHALL name each such job with its unit and its phase, and SHALL give the ways out. A restore without `--force` and the approval of a change of the audit chain SHALL follow the same rule. A plan phase, and a job that no executor has claimed, SHALL NOT stop the entry.
+The entry of maintenance mode without `force`, from normal mode, SHALL answer 409 with the error code `maintenance.active-work` while a job is `running` or `canceling` in a phase that changes resources. The answer SHALL name each such job with its unit and its phase, and SHALL give the ways out. A restore without `--force` and the approval of a change of the audit chain SHALL follow the same rule. A plan phase, and a job that no executor has claimed, SHALL NOT stop the entry.
 
 #### Scenario: An apply runs
 - **WHEN** an operator enters maintenance mode without `force` while a runner holds an apply phase
@@ -40,7 +40,7 @@ The entry of maintenance mode without `force` SHALL answer 409 with the error co
 
 ### Requirement: A forced entry names the jobs that it leaves
 
-The entry with `force` SHALL go on while a job changes resources. The answer SHALL name each such job in `jobsLeft`, and the audit log SHALL hold one entry of the installation that names who entered and the jobs. An entry that finds maintenance mode on SHALL write no such audit entry. A restore with `--force` SHALL write one audit entry for each such job.
+The entry with `force` SHALL go on while a job changes resources. The answer SHALL name each such job in `jobsLeft`, and the audit log SHALL hold one entry of the installation that names who entered and the jobs. An entry that finds maintenance mode on SHALL write no such audit entry. A restore with `--force`, or one that finds maintenance mode on, SHALL write one audit entry for each such job.
 
 #### Scenario: Force during an apply
 - **WHEN** an operator enters maintenance mode with `force` while a runner holds an apply phase

@@ -341,7 +341,7 @@ the data of a job that still runs. So examine `jobsLeft` before you start a
 restore. If it names a job, leave maintenance mode, wait until the job ends, and
 enter it again without `force`.
 
-An enter that fails moves back to normal mode. If the database does not answer
+An enter that fails after it started maintenance mode moves back to normal mode. If the database does not answer
 at that moment, maintenance mode can stay on after the error. Read
 `GET /api/dustpan/v1/maintenance` before you try again.
 
