@@ -869,7 +869,9 @@ func (f *Fetcher) fetchWithRetry(ctx context.Context, url string, dst *os.File) 
 			return sum, nil
 		}
 
-		if !again.allowed {
+		// The end of ctx says nothing about the host, so neither return below
+		// keeps the error: a later caller starts a new series.
+		if !again.allowed || ctx.Err() != nil {
 			return "", err
 		}
 
@@ -882,7 +884,6 @@ func (f *Fetcher) fetchWithRetry(ctx context.Context, url string, dst *os.File) 
 			return "", err
 		}
 
-		// The end of ctx says nothing about the host, so the error is not kept.
 		if waitErr := f.waitForRetry(ctx, wait); waitErr != nil {
 			return "", fmt.Errorf("%w (tries: %d, waited: %s): %w", err, tries, waited, waitErr)
 		}
@@ -966,6 +967,24 @@ func askedWait(value string, now time.Time) time.Duration {
 	return min(max(date.Sub(now), 0), longestRetryAfter)
 }
 
+// localWriter writes to dst and records a failure, so that a full disk is not
+// taken for an error of the host.
+type localWriter struct {
+	dst    io.Writer
+	failed bool
+}
+
+func (w *localWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if err != nil {
+		w.failed = true
+
+		return n, fmt.Errorf("write file: %w", err)
+	}
+
+	return n, nil
+}
+
 // fetchTo streams url into dst and returns the sha256 of what was written.
 // After an error, retry says whether the error may not happen again: a network
 // error or an answer with a status of mayPass.
@@ -995,8 +1014,13 @@ func (f *Fetcher) fetchTo(ctx context.Context, url string, dst io.Writer) (strin
 	}
 
 	hash := sha256.New()
+	local := &localWriter{dst: dst, failed: false}
 
-	if _, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(resp.Body, maxArchiveBytes)); err != nil {
+	if _, err := io.Copy(io.MultiWriter(local, hash), io.LimitReader(resp.Body, maxArchiveBytes)); err != nil {
+		if local.failed {
+			return "", never, fmt.Errorf("write the download of %s: %w", url, err)
+		}
+
 		return "", later, fmt.Errorf("download %s: %w", url, err)
 	}
 

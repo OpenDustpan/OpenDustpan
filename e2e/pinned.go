@@ -6,17 +6,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
 )
-
-// PluginCacheDir returns the directory of the plugin archives in the cache
-// directory cache.
-func PluginCacheDir(cache string) string {
-	return filepath.Join(cache, "pulumi-plugins")
-}
 
 // PinnedVersions returns each version of t that the suite can select without
 // a request for the newest release: the default versions and the versions of
@@ -30,38 +24,49 @@ func (t Tool) PinnedVersions() []string {
 
 // FetchPinned puts each pinned archive of the suite into the cache directory
 // cache: the CLIs, the providers and the plugins. An archive that is there and
-// matches its sum needs no request. CI saves the cache after this, so that a
-// cache entry holds all archives and not only those of one job.
+// matches its sum needs no request. A CI job that saves the cache after this saves
+// all archives and not only those that its own tests use.
 func FetchPinned(ctx context.Context, client *http.Client, cache string) error {
 	fetcher := newFetcher(client, cache)
-	plugins := newFetcher(client, PluginCacheDir(cache))
 
 	for _, newTool := range []func() Tool{Pulumi, OpenTofu, Terragrunt} {
-		tool := newTool()
-
-		for _, version := range tool.PinnedVersions() {
-			cli, err := fetcher.Install(ctx, tool, version)
-			if err != nil {
-				return fmt.Errorf("fetch %s %s: %w", tool.Name, version, err)
-			}
-
-			if tool.Name != ToolPulumi {
-				continue
-			}
-
-			if _, err := plugins.YAMLPlugin(ctx, cli); err != nil {
-				return fmt.Errorf("fetch the YAML plugin for %s: %w", version, err)
-			}
+		if err := fetchPinnedTool(ctx, fetcher, newTool()); err != nil {
+			return err
 		}
 	}
 
-	if _, err := plugins.TerraformPlugin(ctx); err != nil {
-		return fmt.Errorf("fetch the terraform plugin: %w", err)
+	// The tests with this plugin run on Linux only, and it has pinned sums for
+	// Linux only.
+	if runtime.GOOS == linuxOS {
+		if _, err := fetcher.TerraformPlugin(ctx); err != nil {
+			return fmt.Errorf("fetch the terraform plugin: %w", err)
+		}
 	}
 
 	mirror := &ProviderMirror{Client: client, CacheDir: cache, ReleaseURL: "", Pins: nil, fetcher: fetcher}
 	if err := mirror.Fill(ctx); err != nil {
 		return fmt.Errorf("fill the provider mirror: %w", err)
+	}
+
+	return nil
+}
+
+// fetchPinnedTool fetches each pinned version of tool, and the YAML plugin for
+// a version of the Pulumi CLI that does not ship it.
+func fetchPinnedTool(ctx context.Context, fetcher *Fetcher, tool Tool) error {
+	for _, version := range tool.PinnedVersions() {
+		cli, err := fetcher.Install(ctx, tool, version)
+		if err != nil {
+			return fmt.Errorf("fetch %s %s: %w", tool.Name, version, err)
+		}
+
+		if tool.Name != ToolPulumi {
+			continue
+		}
+
+		if _, err := fetcher.YAMLPlugin(ctx, cli); err != nil {
+			return fmt.Errorf("fetch the YAML plugin for %s: %w", version, err)
+		}
 	}
 
 	return nil

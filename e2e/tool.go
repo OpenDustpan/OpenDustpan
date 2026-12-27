@@ -26,6 +26,9 @@ const (
 	ToolTerragrunt = "terragrunt"
 )
 
+// linuxOS is the value of runtime.GOOS on Linux.
+const linuxOS = "linux"
+
 const (
 	maxSmallBody   = 1 << 20
 	checksumFields = 2
@@ -295,7 +298,7 @@ func (t Tool) ArchiveBinaryName(version string) string {
 // ArchiveName returns the release archive of version for this machine.
 func (t Tool) ArchiveName(version string) (string, error) {
 	switch {
-	case runtime.GOOS != "linux" && runtime.GOOS != "darwin",
+	case runtime.GOOS != linuxOS && runtime.GOOS != "darwin",
 		runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64":
 		return "", fmt.Errorf("%w: %s/%s", ErrUnsupportedPlatform, runtime.GOOS, runtime.GOARCH)
 	default:

@@ -92,5 +92,12 @@ func (f *Fetcher) pulumiPlugin(
 		return "", fmt.Errorf("fetch %s: %w", file, err)
 	}
 
-	return filepath.Join(f.CacheDir, file), nil
+	// The CLI runs in the directory of its project, so --file needs an absolute
+	// path.
+	archive, err := filepath.Abs(filepath.Join(f.CacheDir, file))
+	if err != nil {
+		return "", fmt.Errorf("find %s: %w", file, err)
+	}
+
+	return archive, nil
 }

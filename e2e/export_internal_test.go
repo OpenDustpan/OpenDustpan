@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"io"
 	"maps"
 	"path/filepath"
 	"time"
@@ -22,6 +23,14 @@ func SetMirrorFetcher(m *ProviderMirror, f *Fetcher) {
 // InstallFetcher returns the Fetcher that installed the CLI of i.
 func InstallFetcher(i Install) *Fetcher {
 	return i.fetcher
+}
+
+// FetchMayRetry downloads url to dst, and reports the error and whether the
+// Fetcher tries again after it.
+func FetchMayRetry(ctx context.Context, f *Fetcher, url string, dst io.Writer) (bool, error) {
+	_, again, err := f.fetchTo(ctx, url, dst)
+
+	return again.allowed, err
 }
 
 // RetryAfter returns the wait that value of a Retry-After header asks for.

@@ -194,6 +194,62 @@ func TestFetchCanceledSeriesIsNotKept(t *testing.T) {
 	}
 }
 
+// A test that ends during the last request does not decide for the others either.
+func TestFetchCanceledRequestIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	const lastTry = 8
+
+	archive := validArchive(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	fetcher, tool, downloads := releaseWith(t, archive, "", func(w http.ResponseWriter, n int32) {
+		if n == lastTry {
+			cancel()
+		}
+
+		refuseFirst(t, lastTry, archive)(w, n)
+	})
+	noPause(fetcher)
+
+	if _, err := fetcher.Install(ctx, tool, fakeVersion); err == nil {
+		t.Fatal("got no error from a canceled series")
+	}
+
+	if _, err := fetcher.Install(t.Context(), tool, fakeVersion); err != nil {
+		t.Fatalf("next caller: %v", err)
+	}
+
+	if got := downloads.Load(); got != lastTry+1 {
+		t.Errorf("archive requested %d times, want %d", got, lastTry+1)
+	}
+}
+
+var errDiskFull = errors.New("no space left")
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errDiskFull }
+
+// A failure to write the file is not a failure of the host.
+func TestFetchDoesNotRetryLocalWrite(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		serveFull(t, w, []byte("archive"))
+	}))
+	t.Cleanup(ts.Close)
+
+	fetcher := &e2e.Fetcher{Client: ts.Client(), CacheDir: t.TempDir()}
+
+	again, err := e2e.FetchMayRetry(t.Context(), fetcher, ts.URL, fullDisk{})
+	if !errors.Is(err, errDiskFull) || again {
+		t.Errorf("got error %v, retry %t; want the error of the disk and no retry", err, again)
+	}
+}
+
 // The provider mirror of each CLI call is new. The Fetcher of the installed CLI
 // carries the failed downloads from one to the next.
 func TestProviderMirrorSharesFailure(t *testing.T) {

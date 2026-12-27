@@ -223,6 +223,8 @@ func tofuRootTool(t *testing.T, run *rootToolRun, cli e2e.Install) toolSource {
 	defer cancel()
 
 	mirror := &e2e.ProviderMirror{Client: http.DefaultClient, CacheDir: cache, ReleaseURL: "", Pins: nil}
+	e2e.SetMirrorFetcher(mirror, e2e.InstallFetcher(cli))
+
 	if err = mirror.Fill(ctx); err != nil {
 		t.Fatalf("fill the provider mirror: %v", err)
 	}
