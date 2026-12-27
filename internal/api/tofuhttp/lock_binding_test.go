@@ -429,6 +429,10 @@ func TestUnlockOfALockThatChanged(t *testing.T) {
 			"a person", "bind-token-a",
 			refusedBy(lockOf("lock-2", "bob", "job-b"), workspace.ErrLockMismatch), false,
 		},
+		{
+			"a person and the same ID", "bind-token-a",
+			refusedBy(lockOf(lockOne, "bob", ""), workspace.ErrLockedByOther), false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
