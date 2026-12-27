@@ -367,6 +367,7 @@ func (options principalHandlerOptions) withPolicy(
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1724,6 +1725,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Principals:         svc,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1829,6 +1831,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Principals:         newTestPrincipals(t),
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1901,6 +1904,10 @@ func (allowAllReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ 
 }
 
 func (allowAllReach) GroupTrustCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
+func (allowAllReach) GroupTrustEndCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 

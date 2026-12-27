@@ -12,10 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -774,6 +777,47 @@ func TestNewServerRequiresPorts(t *testing.T) {
 
 			checkMissingOption(t, full, tc.drop, tc.name)
 		})
+	}
+}
+
+// countedFactsStore counts the calls of SetSignInFacts.
+type countedFactsStore struct {
+	*sqlite.Store
+
+	calls atomic.Int32
+}
+
+// SetSignInFacts counts the call and gives the facts to the store.
+func (s *countedFactsStore) SetSignInFacts(facts signinpath.Facts) {
+	s.calls.Add(1)
+	s.Store.SetSignInFacts(facts)
+}
+
+// TestRefusedServerSetsNoSignInFacts proves that a server that is refused does
+// not change the store, which another server can use, and that a server that
+// starts sets the facts one time.
+func TestRefusedServerSetsNoSignInFacts(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, authn := requireServerPorts(t)
+	counted := &countedFactsStore{Store: st, calls: atomic.Int32{}}
+	full := fullServerOptions(t, st, blobs, authn)
+	full[1] = dustpan.WithNamespaceStore(counted)
+
+	for drop := 2; drop <= 11; drop++ {
+		checkMissingOption(t, full, drop, strconv.Itoa(drop))
+	}
+
+	if got := counted.calls.Load(); got != 0 {
+		t.Fatalf("refused servers set the facts %d times, want 0", got)
+	}
+
+	if _, err := dustpan.NewServer(full...); err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	if got := counted.calls.Load(); got != 1 {
+		t.Fatalf("one server set the facts %d times, want 1", got)
 	}
 }
 

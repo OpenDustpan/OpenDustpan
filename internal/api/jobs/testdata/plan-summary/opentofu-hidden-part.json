@@ -11,7 +11,7 @@
   "expiresAt": "2026-10-20T10:00:00Z",
   "counts": {
     "create": 1,
-    "update": 0,
+    "update": 1,
     "replace": 0,
     "delete": 0,
     "read": 0,
@@ -21,7 +21,7 @@
     "unknown": 0
   },
   "needsAttention": 0,
-  "unknownValues": 2,
+  "unknownValues": 3,
   "notListed": {
     "outputs": 0,
     "drift": 0
@@ -57,6 +57,28 @@
         }
       ],
       "unknownValues": 2,
+      "valuesOmitted": 0
+    },
+    {
+      "address": "example_server.main",
+      "type": "example_server",
+      "kind": "update",
+      "importing": false,
+      "needsAttention": false,
+      "values": [
+        {
+          "path": "/disk",
+          "before": {
+            "state": "value",
+            "value": "small"
+          },
+          "after": {
+            "state": "unknown",
+            "hiddenPart": true
+          }
+        }
+      ],
+      "unknownValues": 1,
       "valuesOmitted": 0
     }
   ]

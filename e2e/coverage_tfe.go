@@ -77,7 +77,15 @@ func (rcoverageWorkspaces coverageWorkspaces) ReadStateForClaim(
 	return rcoverageWorkspaces.Current(ctx, id)
 }
 
-func (coverageWorkspaces) Delete(_ context.Context, _ workspace.Ref, _ audit.Entry) error {
+func (coverageWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return 0, workspace.ErrNotFound
+}
+
+func (coverageWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	return workspace.CheckedState{}, workspace.ErrNotFound
+}
+
+func (coverageWorkspaces) ForceDelete(context.Context, workspace.Ref, workspace.CheckedState, audit.Entry) error {
 	return workspace.ErrNotFound
 }
 
