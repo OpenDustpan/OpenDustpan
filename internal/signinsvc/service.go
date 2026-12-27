@@ -770,8 +770,15 @@ func (s *Service) startOrPend(
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: at, PrincipalID: person, Provider: req.Provider.ID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Reason: "", Alert: nil,
+		AuthTime:    at,
+		PrincipalID: person,
+		Provider:    req.Provider.ID,
+		SourceIP:    e.SourceIP,
+		UserAgent:   e.UserAgent,
+		Generation:  0,
+		Stored:      req.Provider.Stored,
+		Reason:      "",
+		Alert:       nil,
 	})
 
 	return s.started(ctx, req, a.Subject, &out)

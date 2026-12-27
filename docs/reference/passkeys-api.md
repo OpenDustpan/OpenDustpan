@@ -272,7 +272,9 @@ name gives 401:
 
 | Status | Error code | Cause |
 | --- | --- | --- |
-| 401 | `mfa.second-factor-failed` | The one answer for each refusal. The audit log has the cause |
+| 401 | `mfa.second-factor-failed` | The factor or the pending sign-in is not valid. The audit log has the cause |
+| 403 | `sign-in.other-site` | The request comes from another site |
+| 415 | `request.content-type-unsupported` | The finish needs the media type `application/json` |
 | 429 | `auth.rate-limited` | The source address used its budget. The header `Retry-After` has whole seconds |
 | 503 | `mfa.unavailable` | A store cannot answer. The sign-in gets no session |
 

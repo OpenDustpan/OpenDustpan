@@ -116,7 +116,6 @@ func signInCondition(cfg *settings, policies *session.Policies) consolesignin.Co
 func newSignIn(
 	cfg *settings, policies *session.Policies, tokens *accesstoken.Service, gates signInGates,
 ) (*serverapi.SignIn, error) {
-	stores, stored := cfg.namespaceStore.(providerStores)
 	if !signInCondition(cfg, policies).On() {
 		return nil, nil //nolint:nilnil // No provider is a valid setup: the sign-in routes stay unmounted.
 	}
@@ -175,17 +174,29 @@ func newSignIn(
 		return nil, err
 	}
 
-	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores, base)
-		if adminErr != nil {
-			return nil, adminErr
-		}
-
-		in.Admin = admin
-		in.Stored = storedProvidersOf(cfg, admin, base)
+	if err := setStoredSignInProviders(cfg, in, base); err != nil {
+		return nil, err
 	}
 
 	return in, nil
+}
+
+// setStoredSignInProviders connects provider administration when the store supports it.
+func setStoredSignInProviders(cfg *settings, in *serverapi.SignIn, base string) error {
+	stores, ok := cfg.namespaceStore.(providerStores)
+	if !ok {
+		return nil
+	}
+
+	admin, err := newProviderAdmin(cfg, stores, base)
+	if err != nil {
+		return err
+	}
+
+	in.Admin = admin
+	in.Stored = storedProvidersOf(cfg, admin, base)
+
+	return nil
 }
 
 // newSignInSessions returns the session service of the console sign-in

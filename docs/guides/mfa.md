@@ -176,6 +176,8 @@ turns it off, and a password alone then gives a session. See
 | Answer | Cause | What to do |
 | --- | --- | --- |
 | `401` `mfa.second-factor-failed` | The factor is wrong, the pending sign-in is over, or the factors are locked. The audit log has the cause. | Sign in again with the password. |
+| `403` `sign-in.other-site` | The request comes from another site. | Open the server at its public URL. |
+| `415` `request.content-type-unsupported` | The request has the wrong media type. | Send the second factor as `application/json`. |
 | `403` `local-user.second-factor-required` | An identity provider exists, and `mfa.enabled` is `false`. | Set `mfa.enabled` to `true`. |
 | `429` | The source address used its budget. | Wait for the time in `Retry-After`. |
 | `503` `mfa.unavailable` | The server cannot read a policy, a factor or a store. It gives no session. | Read the server log, then try again. |
