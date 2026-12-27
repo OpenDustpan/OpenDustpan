@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"reflect"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -17,9 +18,9 @@ const (
 
 // devJobBody is the stored body of a job that the dev person devJobStarter
 // started and the dev person devJobApprover approved, on a gate that needs one
-// approval.
+// approval. It is a plan, because a restore ends an open apply.
 const devJobBody = `{"spec":{"unit":{"tool":"opentofu","namespace":"acme","name":"net","unitID":"unt-dev"},` +
-	`"operation":"apply","purpose":"","executor":"","location":{"connection":"","repository":"","ref":"",` +
+	`"operation":"plan","purpose":"","executor":"","location":{"connection":"","repository":"","ref":"",` +
 	`"directory":"","revision":""},"steps":[],"pool":"","profile":"","edits":[],"delivery":""},` +
 	`"reason":"","phases":[{"kind":"plan","operation":"","claims":0,"executor":"","steps":[],"stateVersion":"",` +
 	`"plan":null,"gates":[{"type":"approval","name":"","approvals":1,"groups":[],"groupIds":[],"allowSelf":false,` +
@@ -85,19 +86,21 @@ func checkDevJobAfterStrip(t *testing.T, dst DevDataStore) {
 		t.Fatal("job job-dev is gone after the strip")
 	}
 
-	if body := textOf(mine, "body"); body != devJobBody {
-		t.Fatalf("job body after the strip = %s, want the body unchanged: %s", body, devJobBody)
+	if state := textOf(mine, "state"); state != string(job.StateQueued) {
+		t.Fatalf("state of the job after the strip = %q, want %q", state, job.StateQueued)
 	}
 
-	row := jobstore.Row{
-		ID: "job-dev", Namespace: "acme", NamespaceID: "", UnitID: "unt-dev", Seq: 1000, State: job.StateQueued,
-		Wait: job.WaitNone, Phase: 0, Changes: false, Operation: "", Key: "", Version: 1, Body: textOf(mine, "body"),
-		CreatedMs: 1, UpdatedMs: 1, StateChangedMs: 1,
+	got, want := decodeDevJob(t, textOf(mine, "body")), decodeDevJob(t, devJobBody)
+
+	// A restore marks each open job. The mark is the only change.
+	if got.Restored == nil {
+		t.Fatal("the open job has no mark of the restore")
 	}
 
-	got, err := jobstore.Decode(&row)
-	if err != nil {
-		t.Fatalf("decode the job after the strip: %v", err)
+	got.Restored = nil
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("job after the strip = %+v, want it unchanged: %+v", got, want)
 	}
 
 	if got.StartedBy != devJobStarter || len(got.Phases) != 1 || len(got.Phases[0].Approvals) != 1 ||
@@ -117,4 +120,22 @@ func checkDevJobAfterStrip(t *testing.T, dst DevDataStore) {
 	if s := job.GatesStatus(gates, approvals, got.StartedBy, dev, true); s != job.GateOpen {
 		t.Fatalf("status of the dev approval on a dev installation = %s, want %s", s, job.GateOpen)
 	}
+}
+
+// decodeDevJob returns the job job-dev with the stored body.
+func decodeDevJob(t *testing.T, body string) job.Job {
+	t.Helper()
+
+	row := jobstore.Row{
+		ID: "job-dev", Namespace: "acme", NamespaceID: "", UnitID: "unt-dev", Seq: 1000, State: job.StateQueued,
+		Wait: job.WaitNone, Phase: 0, Changes: false, Operation: "", Key: "", Version: 1, Body: body,
+		CreatedMs: 1, UpdatedMs: 1, StateChangedMs: 1,
+	}
+
+	j, err := jobstore.Decode(&row)
+	if err != nil {
+		t.Fatalf("decode the job after the strip: %v", err)
+	}
+
+	return j
 }
