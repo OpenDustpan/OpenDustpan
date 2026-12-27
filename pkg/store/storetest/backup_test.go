@@ -530,7 +530,7 @@ func (s *fakeBackupStore) RenameStack(
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *fakeBackupStore) CreateUpdate(
-	_ context.Context, u stack.Update, _ stack.UpdateKey, fence namespace.Fence,
+	_ context.Context, u stack.Update, _ secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -385,6 +385,12 @@ active, sends to the destination of the delivery, and has the principal of the
 delivery as `createdBy`. The audit entry of an accepted call names the
 ID of the destination in the change `sink`.
 
+Read `sinkHost` in the history first. It is the current host of the
+destination, so it can be newer than the delivery. The answer of an accepted
+call is 200 with the delivery, now `pending`, and the same `sinkHost`. When the
+URL changes after that, the server skips the delivery. A delivery to an `email`
+destination shows no `sinkHost`.
+
 A delivery allows at most 15 manual redeliveries. The wait after each
 redelivery follows the retry schedule of the server: 30 seconds after the
 first, doubled for each further redelivery, up to 1 hour. The delivery resource

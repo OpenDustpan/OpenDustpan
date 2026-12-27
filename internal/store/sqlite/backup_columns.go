@@ -402,6 +402,8 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"principal_kind",
 				backupColJobID,
 				backupColReason,
+				"subject_name",
+				"subject_namespace",
 			},
 		},
 	}
@@ -1092,6 +1094,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				backupColName,
 			},
 		},
 		{

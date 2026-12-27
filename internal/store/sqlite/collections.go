@@ -357,29 +357,29 @@ func collectionFromRow(id, ns, name string, createdAtMs int64) collection.Collec
 // as the delete, so a deleted collection leaves no grant that a re-created
 // name could inherit.
 func (s *Store) revokeCollectionGrants(ctx context.Context, q *db.Queries, id string, e audit.Entry) error {
-	ids, err := q.GrantIDsOnTarget(ctx, collectionTargetPrefix+id)
+	grants, err := q.GrantRefsOnTarget(ctx, collectionTargetPrefix+id)
 	if err != nil {
 		return fmt.Errorf("list collection grants: %w", err)
 	}
 
-	for _, gid := range ids {
+	for _, g := range grants {
 		ge := e
-		ge.Object = "grant:" + gid
-		ge.ObjectID = gid
+		ge.Object = access.GrantRowRef(g.ID, g.Subject, g.Role, g.Object)
+		ge.ObjectID = g.ID
 
 		if _, err := appendAuditEntry(ctx, q, ge); err != nil {
-			return fmt.Errorf("audit revoke of grant %s: %w", gid, err)
+			return fmt.Errorf("audit revoke of grant %s: %w", g.ID, err)
 		}
 
 		n, err := q.RevokeGrant(ctx, db.RevokeGrantParams{
-			RevokedAtMs: nullMillis(codec.Millis(e.At)), RevokedBy: e.Subject, ID: gid,
+			RevokedAtMs: nullMillis(codec.Millis(e.At)), RevokedBy: e.Subject, ID: g.ID,
 		})
 		if err != nil {
-			return fmt.Errorf("revoke grant %s: %w", gid, err)
+			return fmt.Errorf("revoke grant %s: %w", g.ID, err)
 		}
 
 		if n == 0 {
-			return fmt.Errorf("revoke grant %s: %w", gid, access.ErrNotFound)
+			return fmt.Errorf("revoke grant %s: %w", g.ID, access.ErrNotFound)
 		}
 	}
 

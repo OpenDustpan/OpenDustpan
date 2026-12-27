@@ -32,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
@@ -126,7 +127,7 @@ func newMemUpdateStore() *memUpdateStore {
 }
 
 func (m *memUpdateStore) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, _ namespace.Fence,
 ) error {
 	if err := m.refusePlacement(u.Ref); err != nil {
 		return err
@@ -137,13 +138,12 @@ func (m *memUpdateStore) CreateUpdate(
 		return err
 	}
 
-	item, err := key.RefFor(u.Ref.Namespace, st.ID, u.ID)
+	item, err := stack.UpdateItem(u.Ref.Namespace, st.ID, u.ID)
 	if err != nil {
 		return err
 	}
 
-	// The fake has no transaction: a sealer of the tests needs none.
-	if _, err := key.NewKey(ctx, nil, item, fence); err != nil {
+	if err := key.CheckItem(item); err != nil {
 		return err
 	}
 

@@ -33,6 +33,7 @@ func TestOutputsNeededByALaterPhase(t *testing.T) {
 			Kind: kind, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
+			Waits: 0,
 		}
 	}
 

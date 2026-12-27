@@ -22,6 +22,22 @@ server does not remove the lock. To remove it, use `tofu force-unlock`,
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
 namespace `dev`.
 
+## Identify a local OpenTofu lock
+
+When you use a stored access token to lock a workspace through the TFE API,
+the server sets the reason to `local-without-wrapper`. This replaces the reason
+in the request. A script that uses the same type of token gets the same label.
+
+Read `GET /api/v2/workspaces/{id}` to see the lock. Check `lock-holder`,
+`lock-id` and `lock-reason` in the workspace attributes. If another local
+caller tries to lock the workspace, the server returns HTTP 409. The detail
+names the holder. For a current local lock, `errors[0].meta.lockID` gives the
+lock ID. A job token cannot see that ID in the error.
+
+Use a separate token for each client. The lock ID in the error does not give
+permission to unlock. Check that the holder has stopped before you force an
+unlock.
+
 ## When the notification comes
 
 The server runs the check once each minute. One instance runs each check,

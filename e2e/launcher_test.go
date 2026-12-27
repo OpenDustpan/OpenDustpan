@@ -35,6 +35,10 @@ const memoryDir = "/dev/shm"
 // the suite is not process 1, so it selects the mode subreaper.
 const subreaperNote = "dustpan-launcher: cleanup mode subreaper: a process of a step can stay after a crash of the launcher.\n"
 
+// noCodeNote is the line that the launcher writes in the log of the first step of a job
+// that names no commit.
+const noCodeNote = "dustpan-launcher: the job has no code: the steps run in an empty directory\n"
+
 // TestLauncher drives the real launcher binary against the server of each
 // store: a fake runner claims the phase of a started job and hands the
 // handoff token to the launcher on a pipe. The launcher runs the steps of
@@ -101,7 +105,7 @@ func onePhase(t *testing.T, env *e2e.Env, bin string) {
 	// The default plan steps of OpenTofu run the program "tofu", which is a
 	// link to echo here: the log holds the arguments of the step after the
 	// lines of the launcher.
-	want := subreaperNote + "init -input=false\n"
+	want := subreaperNote + noCodeNote + "init -input=false\n"
 	if got := env.JobStepLog(t.Context(), t, e2e.Namespace, c.job, "init"); got != want {
 		t.Fatalf("stored log of init = %q, want %q", got, want)
 	}
