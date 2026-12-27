@@ -76,6 +76,10 @@ type providerResponse struct {
 	// backup. Such a provider cannot sign a person in. PATCH it with
 	// {"enabled": false} to disable it.
 	IssuerRefused bool `json:"issuerRefused"`
+	// OffReason tells why a provider of the configuration of the server is
+	// off: "issuer-not-recorded" or "issuer-changed". It is absent for a
+	// provider that is on, and for a provider of the API.
+	OffReason string `json:"offReason,omitempty"`
 	// Unreadable names the settings of a stored provider whose stored value the
 	// server cannot read: "scopes" or "header.trustedProxies". It is empty for a
 	// provider with no such setting. A provider with one cannot sign a person in.
@@ -241,12 +245,12 @@ func (h *Handler) listSignInProviders(w http.ResponseWriter, r *http.Request, _ 
 	static := make(map[string]providerResponse, len(h.signIn.providers)+len(h.signIn.passwordProviders))
 
 	for id := range h.signIn.providers {
-		static[id] = staticProviderOf(h.signIn.providers[id])
+		static[id] = staticProviderOf(h.signIn.providers[id], h.signIn.offReason(id))
 	}
 
 	for id := range h.signIn.passwordProviders {
 		p := h.signIn.passwordProviders[id]
-		static[id] = passwordProviderOf(&p)
+		static[id] = passwordProviderOf(&p, h.signIn.offReason(id))
 	}
 
 	for _, id := range slices.Sorted(maps.Keys(static)) {
@@ -269,14 +273,14 @@ func (h *Handler) readSignInProvider(w http.ResponseWriter, r *http.Request, _ i
 	id := r.PathValue("id")
 
 	if p, ok := h.signIn.providers[id]; ok {
-		h.writeJSON(ctx, w, http.StatusOK, staticProviderOf(p))
+		h.writeJSON(ctx, w, http.StatusOK, staticProviderOf(p, h.signIn.offReason(id)))
 
 		return
 	}
 
 	if p, ok := h.signIn.passwordProviders[id]; ok {
 		w.Header().Set("Cache-Control", "no-store")
-		h.writeJSON(ctx, w, http.StatusOK, passwordProviderOf(&p))
+		h.writeJSON(ctx, w, http.StatusOK, passwordProviderOf(&p, h.signIn.offReason(id)))
 
 		return
 	}
@@ -557,6 +561,7 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 			p.SealedSecret,
 		) > 0,
 		IssuerRefused:    false,
+		OffReason:        "",
 		Unreadable:       append([]string{}, p.Unreadable...),
 		Damage:           "",
 		Mode:             string(p.Mode),
@@ -691,7 +696,7 @@ func (c *providerClaimsChange) email() string {
 
 // staticProviderOf returns the wire form of a provider of the
 // configuration of the server.
-func staticProviderOf(p SignInProvider) providerResponse {
+func staticProviderOf(p SignInProvider, off ProviderOffReason) providerResponse {
 	return providerResponse{
 		CreatedAt:        nil,
 		UpdatedAt:        nil,
@@ -703,9 +708,10 @@ func staticProviderOf(p SignInProvider) providerResponse {
 		Scopes:           nonNilRanges(p.Scopes),
 		Version:          0,
 		AutoCreate:       p.AutoCreate,
-		Enabled:          true,
+		Enabled:          off == ProviderOn,
 		ClientSecretSet:  true,
 		IssuerRefused:    false,
+		OffReason:        string(off),
 		Unreadable:       []string{},
 		Damage:           "",
 		Mode:             string(session.ModeOIDC),
