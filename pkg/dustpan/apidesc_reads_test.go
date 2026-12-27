@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -8,7 +9,12 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -37,10 +43,10 @@ var undescribedQueryReads = map[string][]string{
 // package declares it. A typo or a missing WithQuery fails here, with no test
 // request, and not only when a test reaches the branch of the read.
 //
-// The adapters share most of their imports, so one source importer
-// type-checks each imported package one time for all of them. The importer is
-// not safe for concurrent use, so the reads of each adapter come before its
-// parallel subtest.
+// The imports of the adapters come from the export data of the compiler, and
+// one importer reads each package one time for all of them. The importer is not
+// safe for concurrent use, so the reads of each adapter come before its parallel
+// subtest.
 func TestQueryReadsNameDeclaredQueries(t *testing.T) {
 	t.Parallel()
 
@@ -49,7 +55,7 @@ func TestQueryReadsNameDeclaredQueries(t *testing.T) {
 	served := srv.Operations()
 
 	fset := token.NewFileSet()
-	imp := importer.ForCompiler(fset, "source", nil)
+	imp := exportDataImporter(t, fset, packages)
 
 	checked := 0
 
@@ -123,9 +129,72 @@ func (q queryRead) problem(allowed []string, pkgPath string) string {
 		"add it with WithQuery, then run %s", q.pos, q.method, *q.name, pkgPath, apidesc.FixCommand)
 }
 
+// exportDataImporter returns an importer for the imports of the packages. It
+// reads the export data that the compiler wrote, and not the sources: to
+// type-check the sources of each import takes about two minutes under the race
+// detector. The go command gets the -race flag of this test binary, so that it
+// finds the packages that the build of the test compiled.
+func exportDataImporter(t *testing.T, fset *token.FileSet, packages map[string]string) types.Importer {
+	t.Helper()
+
+	args := []string{"list", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}
+	if raceEnabled(t) {
+		args = append(args, "-race")
+	}
+
+	args = append(args, "--")
+	args = append(args, slices.Sorted(maps.Values(packages))...)
+
+	var stderr strings.Builder
+
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("list the imports of the adapters: %v\n%s", err, stderr.String())
+	}
+
+	files := map[string]string{}
+
+	for line := range strings.Lines(string(out)) {
+		path, file, found := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !found {
+			t.Fatalf("go list printed %q, want a path and a file", line)
+		}
+
+		files[path] = file
+	}
+
+	return importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		file := files[path]
+		if file == "" {
+			return nil, fmt.Errorf("%w: %s", errNoExportData, path)
+		}
+
+		return os.OpenInRoot(filepath.Dir(file), filepath.Base(file))
+	})
+}
+
+// errNoExportData reports an import that go list printed without export data.
+var errNoExportData = errors.New("no export data")
+
+// raceEnabled reports if this test binary has the race detector.
+func raceEnabled(t *testing.T) bool {
+	t.Helper()
+
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		t.Fatal("the test binary has no build information")
+	}
+
+	return slices.ContainsFunc(info.Settings, func(s debug.BuildSetting) bool {
+		return s.Key == "-race" && s.Value == "true"
+	})
+}
+
 // queryReads type-checks the non-test source of the package with the importer
-// imp, which reads its sources into fset, and returns the calls of Get, Has and
-// All on apidesc.Query.
+// imp, and returns the calls of Get, Has and All on apidesc.Query.
 func queryReads(t *testing.T, fset *token.FileSet, imp types.Importer, pkgPath string) []queryRead {
 	t.Helper()
 

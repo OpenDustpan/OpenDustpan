@@ -499,6 +499,11 @@ revision, and can hold a reason:
 The answer is 201 with the profile and the new revision, as for a save. The
 audit entry holds the change `rollback to` with the revision.
 
+A caller with no `profile:read` on the profile gets 403 `access.denied` for each
+import or read of the document that the save checks refuse. The answer is the
+same for each cause. So it does not show if a profile exists that the caller
+cannot open.
+
 | Answer | When |
 | --- | --- |
 | 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses |

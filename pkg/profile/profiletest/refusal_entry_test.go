@@ -69,7 +69,9 @@ func deleteProfile(t *testing.T, fx openFixture, name string) error {
 
 func isFresh() error { return nil }
 
-// refusedChanges returns one call for each refusal of a change.
+// refusedChanges returns one call for each refusal of a change whose answer stays
+// the refusal when its entry has a fault. A save that the checks of its reads
+// refuse answers the fault: TestSaveRefusalNeedsItsEntry covers it.
 func refusedChanges() []refusedCall {
 	unflag := func(t *testing.T, fx openFixture) {
 		t.Helper()
@@ -97,18 +99,6 @@ func refusedChanges() []refusedCall {
 				return err
 			},
 			want: identity.ErrDenied, action: open,
-		},
-		{
-			name:  "a save that makes an import cycle",
-			setup: func(t *testing.T, fx openFixture) { t.Helper(); chain(t, fx, "a", "b") },
-			call: func(t *testing.T, fx openFixture) error {
-				t.Helper()
-
-				_, err := saveAs(t, fx, "admin", "b", importDoc("a"))
-
-				return err
-			},
-			want: profile.ErrImportCycle, action: write,
 		},
 		{
 			name:  "a delete of a profile in use",
@@ -222,7 +212,6 @@ func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
 	calls := map[string]refusedCall{
 		"reveal": refusedReveals()[0],
 		"open":   {name: "", setup: nil, call: openRootDenied, want: identity.ErrDenied, action: open},
-		"save":   refusedChanges()[2],
 		"tag": {
 			name: "", setup: nil,
 			call: func(t *testing.T, fx openFixture) error {
