@@ -162,7 +162,7 @@ func TestFailedDropDoesNotFailTheTest(t *testing.T) {
 		t.Fatalf("a failed drop failed the test: %v", rec.errors)
 	}
 
-	if len(rec.logs) != 1 || !strings.Contains(rec.logs[0], "drop the clone") {
+	if len(rec.logs) != 1 || !strings.Contains(rec.logs[0], "drop the test database") {
 		t.Fatalf("logs: got %v, want one line about the drop", rec.logs)
 	}
 
@@ -316,6 +316,78 @@ func TestDropSchemaAtCleanupDropsBothSchemas(t *testing.T) {
 	if got := countSchemas(t, base, schemas); got != 0 {
 		t.Fatalf("schemas after the cleanup: got %d, want 0", got)
 	}
+}
+
+// TestEmptyURLSharesNoLock checks that a session in the shared database cannot hold up a
+// test in its own one, that the schema is empty, and that the cleanup drops the database.
+func TestEmptyURLSharesNoLock(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("%s is not set", envURL)
+	}
+
+	// A key of this test only, so that it holds up no migration of another test.
+	const key = 0x70677465
+
+	ctx := t.Context()
+
+	// The connection closes before t ends, so the lock ends with the test.
+	holder := connect(t, base)
+	if _, err := holder.Exec(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
+		t.Fatalf("take the lock: %v", err)
+	}
+
+	rec := newRecorder(t)
+	conn := connect(t, pgtest.EmptyURL(rec, base))
+
+	var (
+		name   string
+		free   bool
+		tables int
+	)
+
+	err := conn.QueryRow(ctx, "SELECT current_database(), pg_try_advisory_lock($1), "+
+		"(SELECT count(*) FROM pg_tables WHERE schemaname = current_schema())", key).Scan(&name, &free, &tables)
+	if err != nil || !free || tables != 0 {
+		t.Fatalf("free = %t, tables = %d, error = %v; want a free lock in an empty schema", free, tables, err)
+	}
+
+	if closeErr := conn.Close(ctx); closeErr != nil {
+		t.Fatalf("close: %v", closeErr)
+	}
+
+	rec.runCleanups()
+
+	var left int
+
+	err = holder.QueryRow(ctx, "SELECT count(*) FROM pg_database WHERE datname = $1", name).Scan(&left)
+	if err != nil {
+		t.Fatalf("list the databases: %v", err)
+	}
+
+	if left != 0 {
+		t.Errorf("the database %s is still there: %v", name, rec.logs)
+	}
+}
+
+// connect opens a connection to url and closes it when the test ends.
+func connect(t *testing.T, url string) *pgx.Conn {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.WithoutCancel(t.Context())); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	})
+
+	return conn
 }
 
 // createTables makes a table with an index in each schema of schemas.

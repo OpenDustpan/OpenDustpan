@@ -63,6 +63,14 @@ func startHealthServer(t *testing.T, args ...string) (string, func()) {
 
 	var logs lockedBuffer
 
+	// The answer of a probe names only the check that failed. The log has the
+	// reason.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("server log:\n%s", logs.String())
+		}
+	})
+
 	done := make(chan error, 1)
 
 	go func() {
@@ -455,6 +463,32 @@ func TestHealthAgainstServer(t *testing.T) {
 	healthTLSServerWithoutCert(t)
 }
 
+// healthWhenReady runs health as runHealthCommand does, and again while the
+// server is not ready or does not answer in time, for at most
+// serveStartTimeout. A server opens many database connections right after its
+// start, which needs much processor time. On a busy machine, the first
+// readiness check can then pass its own limit of 2 seconds. Each other error
+// ends the wait at once.
+func healthWhenReady(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	timeout := time.NewTimer(serveStartTimeout)
+	defer timeout.Stop()
+
+	for {
+		out, err := runHealthCommand(t, args...)
+		if !errors.Is(err, errHealthNotReady) && !errors.Is(err, context.DeadlineExceeded) {
+			return out, err
+		}
+
+		select {
+		case <-timeout.C:
+			return out, err
+		case <-time.After(serveStartPoll):
+		}
+	}
+}
+
 // healthReadyPlainServer proves health exits 0 against a running server
 // over plain HTTP.
 func healthReadyPlainServer(t *testing.T) {
@@ -467,7 +501,7 @@ func healthReadyPlainServer(t *testing.T) {
 	addr, stop := startHealthServer(t, "--database", db, "--listen", "127.0.0.1:0")
 	defer stop()
 
-	out, err := runHealthCommand(t, "--listen", addr)
+	out, err := healthWhenReady(t, "--listen", addr)
 	if err != nil {
 		t.Fatalf("health of a running server: %v", err)
 	}
@@ -500,7 +534,7 @@ func healthReadyTLSServer(t *testing.T) {
 	)
 	defer stop()
 
-	out, err := runHealthCommand(t, "--listen", addr, "--tls-cert", cert)
+	out, err := healthWhenReady(t, "--listen", addr, "--tls-cert", cert)
 	if err != nil {
 		t.Fatalf("health of a running TLS server: %v", err)
 	}

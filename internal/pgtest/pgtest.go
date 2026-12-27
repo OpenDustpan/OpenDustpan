@@ -146,14 +146,7 @@ func MigratedURLWithTimeout(tb testing.TB, base, template string, timeout time.D
 		tb.Fatalf("clone the template database: %v", err)
 	}
 
-	tb.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-
-		if err := dropDatabase(ctx, base, name); err != nil {
-			tb.Logf("drop the clone %s: %v: DropClones tries again at the end of the run", name, err)
-		}
-	})
+	dropDatabaseAtCleanup(tb, base, name, timeout)
 
 	u, err := databaseURL(base, name)
 	if err != nil {
@@ -161,6 +154,54 @@ func MigratedURLWithTimeout(tb testing.TB, base, template string, timeout time.D
 	}
 
 	return withSearchPath(u).String()
+}
+
+// EmptyURL makes a database with an empty schema on the server of base and
+// returns a URL for that schema. The database is dropped when the test ends.
+//
+// Use it for a test that migrates a store itself. The lock of a migration is
+// one lock for each database, so a store in a schema of a shared database
+// waits for the migrations of all other tests there.
+func EmptyURL(tb testing.TB, base string) string {
+	tb.Helper()
+
+	name, err := CloneName("dustpan_empty")
+	if err != nil {
+		tb.Fatalf("database name: %v", err)
+	}
+
+	noMigration := func(context.Context, string) error { return nil }
+	if buildErr := BuildTemplate(tb.Context(), base, name, noMigration); buildErr != nil {
+		tb.Fatalf("make an empty database: %v", buildErr)
+	}
+
+	dropDatabaseAtCleanup(tb, base, name, dropTimeout)
+
+	u, err := databaseURL(base, name)
+	if err != nil {
+		tb.Fatalf("%v", err)
+	}
+
+	return withSearchPath(u).String()
+}
+
+// dropDatabaseAtCleanup drops the database name on the server of base when tb
+// ends, with timeout as the time limit.
+func dropDatabaseAtCleanup(tb testing.TB, base, name string, timeout time.Duration) {
+	tb.Helper()
+
+	tb.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+
+		if err := dropDatabase(ctx, base, name); err != nil {
+			tb.Logf(
+				"drop the test database %s: %v: DropClones tries again for a clone at the end of the run",
+				name,
+				err,
+			)
+		}
+	})
 }
 
 // DropSchemaAtCleanup drops the schema name and its control schema on the
