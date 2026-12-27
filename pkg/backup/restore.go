@@ -231,6 +231,7 @@ func restoreWant(manifest Manifest, wantBlobs []BlobRef) Summary {
 		Blobs:                wantBlobs,
 		RegistryFiles:        registryFileEntriesOf(manifest.RegistryFiles),
 		Unverified:           manifest.Unverified,
+		LeftOutJobs:          noLeftOutJobs(),
 		SchemaVersion:        manifest.SchemaVersion,
 	}
 }

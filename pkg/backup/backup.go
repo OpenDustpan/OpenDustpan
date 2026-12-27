@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
@@ -454,7 +455,10 @@ type Summary struct {
 	// stored bytes (a row from an earlier version of the server). It is
 	// sorted and has no key twice. A backup never copies a blob that it cannot
 	// check.
-	Unverified    []string
+	Unverified []string
+	// LeftOutJobs names the ended jobs whose body the export left out,
+	// because the server cannot read it. A stage of a backup does not set it.
+	LeftOutJobs   LeftOutJobs
 	SchemaVersion int
 }
 
@@ -605,8 +609,13 @@ type Registry interface {
 	// durable.ErrCanceled after a cancel, and durable.ErrStepDone when the
 	// operation already recorded the step; then the attempt is already
 	// stored and nothing changes. It returns ErrNotFound if id does not
-	// exist, and ErrNotRunning if the row is not running.
-	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id ID, attempt string) error
+	// exist, and ErrNotRunning if the row is not running. It appends entries
+	// to the audit log in the same transaction, so one attempt writes them
+	// one time. It returns audit.ErrInvalidEntry for an entry that is not
+	// valid or that has another scope than audit.ServerScope.
+	RecordBackupAttempt(
+		ctx context.Context, f durable.StepFence, id ID, attempt string, entries []audit.Entry,
+	) error
 	// FailEndedBackups marks failed each running row whose operation ended
 	// failed or canceled without a finish write, for example after too many
 	// holders stopped. The error text is the last error of the operation. It

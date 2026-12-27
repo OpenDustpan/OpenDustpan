@@ -238,6 +238,10 @@ type DevStripReport struct {
 	// keys as they are. It is nil for a backup with no such blob. The restore
 	// service sets it.
 	NotHeld *BlobFindings `json:"notHeld,omitempty"`
+	// LeftOutJobs names the ended jobs whose body the restored backup left
+	// out. The job history keeps the line of each. It is nil for a backup with
+	// no such job. The restore service sets it.
+	LeftOutJobs *LeftOutJobs `json:"leftOutJobs,omitempty"`
 	// Runners is what the restore changed in the runners and the join tokens
 	// of the backup, nil when it changed none and brought back none that an
 	// operator must check. The restore service sets it.
@@ -343,6 +347,9 @@ const (
 	// and that backup found them missing or damaged. The restore leaves those
 	// live keys as they are.
 	WarnBlobsNotHeld RestoreWarningCode = "blobs-not-held"
+	// WarnJobsLeftOut says that the restored backup left out the body of ended
+	// jobs that the server of the backup could not read.
+	WarnJobsLeftOut RestoreWarningCode = "jobs-left-out"
 	// WarnRunnersActive says that a restore into an empty installation brought
 	// back runners or open join tokens as the backup holds them. The server
 	// cannot know which of them ended after the backup.
