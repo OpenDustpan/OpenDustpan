@@ -108,9 +108,11 @@ func (e *Env) storeJobCode(ctx context.Context, id string, code jobCode) (err er
 		return err
 	}
 
-	if err = blobs.Put(ctx, sourcesvc.Ref{
+	ref := sourcesvc.Ref{
 		NamespaceID: snapshot.NamespaceID, Namespace: Namespace, Snapshot: snapshot.ID, Blob: pack.Blob,
-	}, bytes.NewReader(code.pack)); err != nil {
+	}
+
+	if err = blobs.Put(ctx, ref, bytes.NewReader(code.pack)); err != nil {
 		return fmt.Errorf("store the pack: %w", err)
 	}
 
