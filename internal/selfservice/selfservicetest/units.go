@@ -91,7 +91,7 @@ var errRollback = errors.New("roll back")
 // collection unitCollection with the ID collectionID.
 func unitProvision(tool, name, collectionID string) selfservice.Provision {
 	e := entry("collection:create-unit", tool+":"+ns.String()+"/"+name)
-	e.Version = "from=none;to=" + collectionID
+	e.Version = "from=none;to=" + collectionID + ";blueprint=postgres"
 
 	return selfservice.Provision{
 		Request: "req-1", Tool: tool, Unit: name, Ref: ref(),
@@ -252,6 +252,14 @@ func testUnitInvalid(t *testing.T, h UnitTxHarness, valid *selfservice.Provision
 		{func(p *selfservice.Provision) { p.Ref.Namespace = "billing" }, namespace.ErrFenced, "a foreign request"},
 		{func(p *selfservice.Provision) { p.Entry.Namespace = "billing" }, audit.ErrInvalidEntry, "a foreign entry"},
 		{func(p *selfservice.Provision) { p.Entry.Action = "" }, audit.ErrInvalidEntry, "an entry with no action"},
+		{
+			func(p *selfservice.Provision) { p.Entry.Version = "from=none;to=col-other" },
+			audit.ErrInvalidEntry, "an entry of another collection",
+		},
+		{
+			func(p *selfservice.Provision) { p.Entry.Version = "from=none;to=" + p.CollectionID + "x" },
+			audit.ErrInvalidEntry, "an entry of a collection with a longer ID",
+		},
 		{func(p *selfservice.Provision) { p.Entry.Action = "unit:delete" }, audit.ErrInvalidEntry, "another action"},
 		{
 			func(p *selfservice.Provision) { p.Entry.Object = "opentofu:payments/other" },
@@ -279,6 +287,10 @@ func testUnitInvalid(t *testing.T, h UnitTxHarness, valid *selfservice.Provision
 		// entry with a line feed fails for a reason of its own.
 		if !strings.Contains(p.Unit, "\n") && (p.Tool != valid.Tool || p.Unit != valid.Unit) {
 			p.Entry.Object = p.Tool + ":" + ns.String() + "/" + p.Unit
+		}
+
+		if p.CollectionID != valid.CollectionID {
+			p.Entry.Version = "from=none;to=" + p.CollectionID
 		}
 
 		if _, err := provisionIn(t, h, &p); !errors.Is(err, tc.want) {
@@ -359,9 +371,9 @@ func testChangeProvisions(t *testing.T, h Harness, f fixture) {
 	}
 }
 
-// testChangeDeletedUnit deletes the unit of a create in flight. A second run of
-// the start operation makes no other unit. A new submit makes one.
-func testChangeDeletedUnit(t *testing.T, h Harness, f fixture) {
+// loseUnit makes the unit of a create, deletes it, checks that the create gets no
+// other unit, and ends the create. It returns the request.
+func loseUnit(t *testing.T, h Harness, f fixture) selfservice.Request {
 	t.Helper()
 
 	req := unmadeCreate(t, h, f)
@@ -386,31 +398,90 @@ func testChangeDeletedUnit(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("Unit() = %v, %v, want no second unit", ok, err)
 	}
 
-	kept := get(t, h).Unit.UnitID()
+	// Also a unit that exists does not take the place of the deleted one.
+	other := change(&first, selfservice.StateAccepted)
+	other.Unit = f.unit
+
+	if _, err := h.Requests.Change(t.Context(), other, f.fence, again); !errors.Is(err, selfservice.ErrUnitDeleted) {
+		t.Fatalf("Change(to another unit) = %v, want ErrUnitDeleted", err)
+	}
 
 	end := change(&first, selfservice.StateFailed)
 	end.Reason = "the unit was deleted"
 	mustChange(t, h, f, end)
 
-	// A person can restore the deleted unit, so only a create drops it.
-	req, rev := submit(t, h, submission(f, get(t, h), selfservice.OperationUpdate, "small"), f)
-	if req.Unit.UnitID() != kept {
-		t.Fatalf("unit ID after an update = %q, want %q", req.Unit.UnitID(), kept)
+	return get(t, h)
+}
+
+// testChangeDeletedUnit deletes the unit of a create in flight. No later run of
+// the start operation gets another unit. The next create makes one, and the
+// request keeps the ID of the deleted unit until then.
+func testChangeDeletedUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	failed := loseUnit(t, h, f)
+
+	next, rev := submit(t, h, submission(f, failed, selfservice.OperationCreate, "small"), f)
+	if next.Unit.UnitID() != failed.Unit.UnitID() {
+		t.Fatalf("unit ID of the new create = %q, want %q", next.Unit.UnitID(), failed.Unit.UnitID())
 	}
 
-	end.Version, end.Number = req.Version, rev.Number
-	mustChange(t, h, f, end)
-
-	next, rev := submit(t, h, submission(f, get(t, h), selfservice.OperationCreate, "small"), f)
-	if next.Unit.IsUnit() {
-		t.Fatalf("unit of the new create = %v, want none", next.Unit)
-	}
-
-	c.Version, c.Number = next.Version, rev.Number
+	c := change(&next, selfservice.StateAccepted)
+	c.Provision, c.Number = provisionOf(f, newWorkspace), rev.Number
 	mustChange(t, h, f, c)
 
-	if u := get(t, h).Unit; !u.IsUnit() || u.UnitID() == "" {
-		t.Fatalf("unit after the new create = %v, want a unit", u)
+	if u := get(t, h).Unit; u.UnitID() == "" || u.UnitID() == failed.Unit.UnitID() {
+		t.Fatalf("unit after the new create = %v, want a new unit", u)
+	}
+}
+
+// testSubmitDeletedUnit makes the unit of the next create in its submit.
+func testSubmitDeletedUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	failed := loseUnit(t, h, f)
+	s := submission(f, failed, selfservice.OperationCreate, "small")
+	s.Provision = provisionOf(f, newWorkspace)
+
+	next, _ := submit(t, h, s, f)
+	if next.Unit.UnitID() == "" || next.Unit.UnitID() == failed.Unit.UnitID() {
+		t.Fatalf("unit of the new create = %v, want a new unit", next.Unit)
+	}
+}
+
+// testChangeRestoredUnit restores the deleted unit between the next submit and
+// its start. The request keeps that unit, so its name is not in the way.
+func testChangeRestoredUnit(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	failed := loseUnit(t, h, f)
+	next, rev := submit(t, h, submission(f, failed, selfservice.OperationCreate, "small"), f)
+
+	if err := h.Domain.RestoreUnit(t.Context(), f.fence, failed.Unit); err != nil {
+		t.Fatalf("RestoreUnit() = %v", err)
+	}
+
+	c := change(&next, selfservice.StateAccepted)
+	c.Provision, c.Number = provisionOf(f, newWorkspace), rev.Number
+	mustChange(t, h, f, c)
+
+	kept := get(t, h)
+	if kept.Unit != failed.Unit {
+		t.Fatalf("unit after the restore = %v, want %v", kept.Unit, failed.Unit)
+	}
+
+	// This revision got the unit too, so a second delete ends it as well.
+	if err := h.Domain.DeleteUnit(t.Context(), f.fence, kept.Unit); err != nil {
+		t.Fatalf("DeleteUnit() = %v", err)
+	}
+
+	c.Version = kept.Version
+
+	_, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
+		entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
+	})
+	if !errors.Is(err, selfservice.ErrUnitDeleted) {
+		t.Fatalf("Change(after the second delete) = %v, want ErrUnitDeleted", err)
 	}
 }
 
@@ -452,7 +523,9 @@ func testChangeProvisionRefused(t *testing.T, h Harness, f fixture) {
 		{func(c *selfservice.RevisionChange) { c.Provision.Blueprint.Name = "x" }, selfservice.ErrInvalid, "blueprint"},
 		{func(c *selfservice.RevisionChange) { c.Provision.Version = 2 }, selfservice.ErrInvalid, "another version"},
 		{
-			func(c *selfservice.RevisionChange) { c.Provision.CollectionID = "col-old" },
+			func(c *selfservice.RevisionChange) {
+				c.Provision.CollectionID, c.Provision.Entry.Version = "col-old", "from=none;to=col-old"
+			},
 			collection.ErrCollectionChanged, "a collection that is gone",
 		},
 	} {

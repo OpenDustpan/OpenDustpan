@@ -102,15 +102,23 @@ func checkUnitToMake(fence namespace.Fence, p *selfservice.Provision) error {
 	return nil
 }
 
-// checkUnitEntry checks that e says that the unit o was made, and nothing else.
+// checkUnitEntry checks that e says that the unit o was made in the collection
+// collectionID, and nothing else. More facts can follow the collection in the
+// version, for example the blueprint.
 //
 // Defense in depth: the service builds the entry from the same unit. This check
 // does not rely on it, so that the audit log never names another unit or gives a
 // fact of an apply for a create.
-func checkUnitEntry(e *audit.Entry, o identity.Object) error {
+func checkUnitEntry(e *audit.Entry, o identity.Object, collectionID string) error {
 	if e.Action != string(identity.ActionCollectionCreateUnit) || e.Object != o.String() ||
 		e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange {
 		return fmt.Errorf("%w: the entry does not say that the unit %s was made", audit.ErrInvalidEntry, o)
+	}
+
+	placed := "from=none;to=" + collectionID
+	if e.Version != placed && !strings.HasPrefix(e.Version, placed+";") {
+		return fmt.Errorf("%w: the entry does not name the collection %s of the unit %s",
+			audit.ErrInvalidEntry, collectionID, o)
 	}
 
 	if err := selfservice.CheckAppliedEntry([]audit.Entry{*e}, nil); err != nil {
@@ -133,7 +141,7 @@ func writeUnit(
 		return none, fmt.Errorf("%w: %w", selfservice.ErrUnitName, err)
 	}
 
-	if entryErr := checkUnitEntry(&e, o); entryErr != nil {
+	if entryErr := checkUnitEntry(&e, o, p.CollectionID); entryErr != nil {
 		return none, entryErr
 	}
 

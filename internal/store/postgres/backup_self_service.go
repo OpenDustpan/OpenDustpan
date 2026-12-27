@@ -49,6 +49,7 @@ func pgCopySelfServiceTables() []pgCopyTable {
 				"unit_name",
 				pgColUnitTool,
 				pgColUnitID,
+				"unit_revision",
 				"quota_scopes_json",
 				"last_revision",
 				"applied_revision",
@@ -220,7 +221,7 @@ func checkStagedSelfServiceRequests(ctx context.Context, pool pgQuerier, staging
 func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, staging string) error {
 	query := "SELECT n.name, v.number, a.state, " +
 		"r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id, " +
-		"r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, " +
+		"r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, " +
 		"r.updated_at_ms " +
 		"FROM " + stagingTable(staging, "self_service_requests") + " AS r " +
 		"LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = r.namespace_id " +
@@ -247,6 +248,7 @@ func checkStagedSelfServiceRequestRows(ctx context.Context, pool pgQuerier, stag
 			&s.Row.UnitName,
 			&s.Row.UnitTool,
 			&s.Row.UnitID,
+			&s.Row.UnitRevision,
 			&s.Row.QuotaScopesJSON,
 			&s.Row.LastRevision,
 			&s.Row.AppliedRevision,

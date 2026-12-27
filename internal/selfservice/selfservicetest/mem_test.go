@@ -46,7 +46,12 @@ type memDB struct {
 	quota     quotaState
 	// collections holds the collections by their ID.
 	collections map[string]collection.Ref
-	nextID      int
+	// deleted holds the units that a person deleted, by their unit ID.
+	deleted map[string]ownedUnit
+	// gotUnit holds the number of the last revision that got the unit of a request.
+	gotUnit  map[selfservice.RequestID]int
+	nextID   int
+	nextUnit int
 }
 
 // quotaState is the counter that shares the database of the stores. The
@@ -91,7 +96,10 @@ func newMemDB() *memDB {
 			requests: map[quota.Key][]time.Time{},
 		},
 		collections: map[string]collection.Ref{},
+		deleted:     map[string]ownedUnit{},
+		gotUnit:     map[selfservice.RequestID]int{},
 		nextID:      0,
+		nextUnit:    0,
 	}
 }
 
@@ -105,13 +113,14 @@ type ownedUnit struct {
 // memUnitTx is the selfservice.UnitTx of the reference wiring, on the copy of
 // the units that one write changes. entries are the entries of the new units.
 type memUnitTx struct {
+	db          *memDB
 	units       map[string]ownedUnit
 	collections map[string]collection.Ref
 	entries     []audit.Entry
 }
 
 func newUnitTx(m *memDB, units map[string]ownedUnit) *memUnitTx {
-	return &memUnitTx{units: units, collections: m.collections, entries: nil}
+	return &memUnitTx{db: m, units: units, collections: m.collections, entries: nil}
 }
 
 // checkProvision checks the fields of p and its collection.
@@ -193,9 +202,12 @@ func (tx *memUnitTx) Provision(_ context.Context, p *selfservice.Provision) (ide
 		return identity.Object{}, err
 	}
 
-	if err := checkUnitEntry(&p.Entry, o); err != nil {
+	if err := checkUnitEntry(&p.Entry, o, p.CollectionID); err != nil {
 		return identity.Object{}, err
 	}
+
+	tx.db.nextUnit++
+	o = o.WithUnitID("id-" + strconv.Itoa(tx.db.nextUnit) + "-" + p.Unit)
 
 	key := unitKey(p.Ref.Namespace, p.Tool, p.Unit)
 	if _, ok := tx.units[key]; ok {
@@ -211,9 +223,12 @@ func (tx *memUnitTx) Provision(_ context.Context, p *selfservice.Provision) (ide
 }
 
 // checkUnitEntry checks that e says that o was made.
-func checkUnitEntry(e *audit.Entry, o identity.Object) error {
+func checkUnitEntry(e *audit.Entry, o identity.Object, collectionID string) error {
+	placed := "from=none;to=" + collectionID
+
 	if e.Action != string(identity.ActionCollectionCreateUnit) || e.Object != o.String() ||
-		e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange {
+		e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange ||
+		e.Version != placed && !strings.HasPrefix(e.Version, placed+";") {
 		return fmt.Errorf("provision: %w", audit.ErrInvalidEntry)
 	}
 
@@ -225,7 +240,20 @@ func (m *memDB) DeleteUnit(_ context.Context, _ namespace.Fence, u identity.Obje
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	delete(m.units, unitKey(u.Namespace(), u.Tool(), u.UnitName()))
+	key := unitKey(u.Namespace(), u.Tool(), u.UnitName())
+	m.deleted[u.UnitID()] = m.units[key]
+	delete(m.units, key)
+
+	return nil
+}
+
+// RestoreUnit implements selfservicetest.Domain.
+func (m *memDB) RestoreUnit(_ context.Context, _ namespace.Fence, u identity.Object) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.units[unitKey(u.Namespace(), u.Tool(), u.UnitName())] = m.deleted[u.UnitID()]
+	delete(m.deleted, u.UnitID())
 
 	return nil
 }
@@ -428,6 +456,8 @@ type submitRows struct {
 	req        selfservice.Request
 	rev        selfservice.Revision
 	supersedes bool
+	// gotUnit is true when the new revision got the unit.
+	gotUnit bool
 }
 
 // checkSubmission checks the fields of s that need no stored row.
@@ -1112,7 +1142,7 @@ func (m *memDB) checkVersion(s *selfservice.Submission) error {
 
 // rowsOf checks s against the stored rows and returns the rows to write.
 func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
-	rows := submitRows{last: nil, req: s.Request, rev: s.Revision, supersedes: s.Supersedes != 0}
+	rows := submitRows{last: nil, req: s.Request, rev: s.Revision, supersedes: s.Supersedes != 0, gotUnit: false}
 	rows.rev.KeyID = ident.NewID("")
 
 	if err := checkSubmission(s); err != nil {
@@ -1148,19 +1178,9 @@ func (m *memDB) rowsOf(s *selfservice.Submission) (submitRows, error) {
 		have.QuotaKeys = rows.req.QuotaKeys
 	}
 
-	rows.req, rows.last = m.withoutDeletedUnit(have, rows.rev.Operation), &last
+	rows.req, rows.last = have, &last
 
 	return rows, nil
-}
-
-// withoutDeletedUnit returns req for a submit of op. A new create makes a new
-// unit in place of a deleted one.
-func (m *memDB) withoutDeletedUnit(req selfservice.Request, op selfservice.Operation) selfservice.Request {
-	if op == selfservice.OperationCreate && !hasUnit(m.units, req.Unit) {
-		req.Unit = identity.Object{}
-	}
-
-	return req
 }
 
 // supersede gives the reservation of a superseded create to the new
@@ -1196,9 +1216,20 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 		}
 
 		u := rows.req.Unit
-		rows.req.Unit = identity.Object{}
+		rows.req.Unit, rows.gotUnit = identity.Object{}, true
 
 		return m.setUnit(&rows.req, u, tx.units)
+	}
+
+	kept, err := m.keepsUnit(&rows.req, s.Provision.Tool, rows.req.Last+1, tx.units)
+	if err != nil {
+		return err
+	}
+
+	rows.gotUnit = true
+
+	if kept {
+		return nil
 	}
 
 	p := *s.Provision
@@ -1209,11 +1240,32 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 		return err
 	}
 
-	if rows.last == nil {
-		rows.req.Unit = identity.Object{}
+	return m.setUnit(&rows.req, u, tx.units)
+}
+
+// keepsUnit reports whether req keeps its unit for the revision number, which
+// makes a unit of tool. A revision that got a unit gets no other one.
+func (m *memDB) keepsUnit(
+	req *selfservice.Request, tool string, number int, units map[string]ownedUnit,
+) (bool, error) {
+	switch {
+	case !req.Unit.IsUnit():
+		return false, nil
+	case !hasUnit(units, req.Unit):
+		return false, m.checkUnitLost(req, number)
+	case req.Unit.Tool() != tool:
+		return false, fmt.Errorf("%w: a unit of another tool", selfservice.ErrInvalid)
+	default:
+		return true, nil
+	}
+}
+
+func (m *memDB) checkUnitLost(req *selfservice.Request, number int) error {
+	if m.gotUnit[req.ID] == number {
+		return fmt.Errorf("another unit: %w", selfservice.ErrUnitDeleted)
 	}
 
-	return m.setUnit(&rows.req, u, tx.units)
+	return nil
 }
 
 // hasUnit reports whether o is one of units, by its unit ID.
@@ -1308,6 +1360,10 @@ func (m *memDB) commit(rows *submitRows, units map[string]ownedUnit, q quotaStat
 	if rows.last != nil && rows.supersedes {
 		rows.last.State, rows.last.UpdatedAt = selfservice.StateSuperseded, rev.CreatedAt
 		m.revisions[selfservice.RevisionKey(rows.last.Request, rows.last.Number)] = *rows.last
+	}
+
+	if rows.gotUnit {
+		m.gotUnit[req.ID] = rev.Number
 	}
 
 	m.units = units
@@ -1417,7 +1473,7 @@ func (m *memDB) changeUnit(
 ) error {
 	switch {
 	case c.Provision == nil && c.Unit.IsUnit():
-		return m.setUnit(req, c.Unit, m.units)
+		return m.recordUnit(req, c.Unit, rev.Number)
 	case c.Provision == nil:
 		return nil
 	case c.Unit.IsUnit() || c.To.Terminal():
@@ -1425,6 +1481,23 @@ func (m *memDB) changeUnit(
 	}
 
 	return m.provisionUnit(ctx, req, rev, c.Provision)
+}
+
+// recordUnit records the unit u that the revision number got.
+func (m *memDB) recordUnit(req *selfservice.Request, u identity.Object, number int) error {
+	if req.Unit.IsUnit() && req.Unit.UnitID() != u.UnitID() && !hasUnit(m.units, req.Unit) {
+		if err := m.checkUnitLost(req, number); err != nil {
+			return err
+		}
+	}
+
+	if err := m.setUnit(req, u, m.units); err != nil {
+		return err
+	}
+
+	m.gotUnit[req.ID] = number
+
+	return nil
 }
 
 // provisionUnit makes the unit asked and records it on req.
@@ -1439,14 +1512,13 @@ func (m *memDB) provisionUnit(
 		return fmt.Errorf("%w: not the unit of the create", selfservice.ErrInvalid)
 	}
 
-	if req.Unit.IsUnit() {
-		if req.Unit.Tool() != p.Tool {
-			return fmt.Errorf("%w: a unit of another tool", selfservice.ErrInvalid)
-		}
+	kept, err := m.keepsUnit(req, p.Tool, rev.Number, m.units)
+	if err != nil {
+		return err
+	}
 
-		if !hasUnit(m.units, req.Unit) {
-			return fmt.Errorf("change: %w", selfservice.ErrUnitDeleted)
-		}
+	if kept {
+		m.gotUnit[req.ID] = rev.Number
 
 		return nil
 	}
@@ -1461,7 +1533,7 @@ func (m *memDB) provisionUnit(
 
 	keepEntries(m, tx)
 
-	return m.setUnit(req, u, m.units)
+	return m.recordUnit(req, u, rev.Number)
 }
 
 // startQuota starts the quota operation of rev, a create that ended.

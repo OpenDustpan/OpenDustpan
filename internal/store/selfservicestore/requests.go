@@ -430,8 +430,6 @@ func (w *submit) build(context.Context) error {
 			w.req.QuotaScopesJSON = scopes
 		}
 
-		dropDeletedUnit(&w.req, w.s.Revision.Operation)
-
 		w.req.LastRevision++
 		w.req.Version++
 		w.req.UpdatedAtMs = now
@@ -442,24 +440,27 @@ func (w *submit) build(context.Context) error {
 		}
 
 		w.req = RequestRow{
-			Namespace: ref.Namespace.String(), ID: ident.NewID(selfservice.RequestIDPrefix), Blueprint: ref.Blueprint,
-			Name: ref.Name, HomeJSON: home, Ensure: "", UnitName: w.s.Request.UnitName, UnitTool: "", UnitID: "",
-			UnitCurrentName: "", QuotaScopesJSON: scopes, LastRevision: 1, AppliedRevision: 0, Version: 1,
-			CreatedAtMs: now, UpdatedAtMs: now,
+			Namespace:       ref.Namespace.String(),
+			ID:              ident.NewID(selfservice.RequestIDPrefix),
+			Blueprint:       ref.Blueprint,
+			Name:            ref.Name,
+			HomeJSON:        home,
+			Ensure:          "",
+			UnitName:        w.s.Request.UnitName,
+			UnitTool:        "",
+			UnitID:          "",
+			UnitCurrentName: "",
+			UnitRevision:    0,
+			QuotaScopesJSON: scopes,
+			LastRevision:    1,
+			AppliedRevision: 0,
+			Version:         1,
+			CreatedAtMs:     now,
+			UpdatedAtMs:     now,
 		}
 	}
 
 	return w.buildRevision(ref, now)
-}
-
-// dropDeletedUnit takes a deleted unit off r for a submit of op, so that a new
-// create makes a new
-// unit in its place. Only a submit does this, so a second run of an earlier start
-// operation never makes a second unit.
-func dropDeletedUnit(r *RequestRow, op selfservice.Operation) {
-	if op == selfservice.OperationCreate && r.UnitCurrentName == "" {
-		r.UnitTool, r.UnitID = "", ""
-	}
 }
 
 // buildRevision makes the row of the new revision. A new revision has no job
@@ -674,18 +675,22 @@ func (w *submit) provision(ctx context.Context) error {
 }
 
 // provisionUnit makes the empty unit p of r and records it on r. A request that
-// has a unit keeps it, under each name that it has now. When someone deleted that
-// unit, the create fails: a second unit would leave the deleted one with no
-// request, and a restore could bring it back.
+// has a unit keeps it, under each name that it has now. When someone deleted the
+// unit after this revision got it, the create fails, so that a second run of the
+// start never makes a second unit. A later create makes a new unit in place of a
+// deleted one. Until then r keeps the ID of the deleted unit, because a person can
+// restore that unit.
 func provisionUnit(ctx context.Context, tx RequestTx, r *RequestRow, asked *selfservice.Provision) error {
-	if r.UnitID != "" {
-		if r.UnitCurrentName == "" {
-			return fmt.Errorf("%w: request %s, unit %s", selfservice.ErrUnitDeleted, r.ID, r.UnitID)
-		}
+	if err := checkUnitLost(r); err != nil {
+		return err
+	}
 
+	if r.UnitCurrentName != "" {
 		if r.UnitTool != asked.Tool {
 			return fmt.Errorf("%w: request %s has a unit of the tool %q", selfservice.ErrInvalid, r.ID, r.UnitTool)
 		}
+
+		r.UnitRevision = r.LastRevision
 
 		return nil
 	}
@@ -703,6 +708,16 @@ func provisionUnit(ctx context.Context, tx RequestTx, r *RequestRow, asked *self
 	}
 
 	return setUnit(ctx, tx, r, u)
+}
+
+// checkUnitLost refuses another unit for a revision that got a unit which someone
+// deleted. UnitCurrentName is empty when the inventory has the unit no more.
+func checkUnitLost(r *RequestRow) error {
+	if r.UnitID != "" && r.UnitCurrentName == "" && r.UnitRevision == r.LastRevision {
+		return fmt.Errorf("%w: request %s, unit %s", selfservice.ErrUnitDeleted, r.ID, r.UnitID)
+	}
+
+	return nil
 }
 
 // setUnit sets the unit of r to u. The unit must be in the namespace of r,
@@ -739,12 +754,17 @@ func setUnit(ctx context.Context, tx RequestTx, r *RequestRow, u identity.Object
 		return fmt.Errorf("%w: another request owns the unit %q", selfservice.ErrUnitName, u)
 	}
 
-	// UnitCurrentName is empty when the inventory has the unit no more.
-	if r.UnitID != u.UnitID() && r.UnitCurrentName != "" {
-		return fmt.Errorf("%w: request %s owns the unit %s", selfservice.ErrInvalid, r.ID, r.UnitCurrentName)
+	if r.UnitID != u.UnitID() {
+		if lost := checkUnitLost(r); lost != nil {
+			return lost
+		}
+
+		if r.UnitCurrentName != "" {
+			return fmt.Errorf("%w: request %s owns the unit %s", selfservice.ErrInvalid, r.ID, r.UnitCurrentName)
+		}
 	}
 
-	r.UnitTool, r.UnitID = u.Tool(), u.UnitID()
+	r.UnitTool, r.UnitID, r.UnitRevision = u.Tool(), u.UnitID(), r.LastRevision
 
 	return nil
 }

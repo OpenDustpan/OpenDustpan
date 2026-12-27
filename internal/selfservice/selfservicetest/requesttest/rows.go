@@ -224,9 +224,19 @@ func testUnitIndex(t *testing.T, h *Harness) {
 	submit(t, h, create(name))
 	submit(t, h, create("second"))
 
-	err := h.Apply(t.Context(), requests+`unit_tool = 'opentofu', unit_id = 'ws-1'`)
+	err := h.Apply(t.Context(), requests+`unit_tool = 'opentofu', unit_id = 'ws-1', unit_revision = 1`)
 	if err == nil {
 		t.Error("the table took one unit for two requests")
+	}
+
+	for _, update := range []string{
+		"unit_tool = 'opentofu', unit_id = 'ws-1', unit_revision = 0 WHERE name = 'second'",
+		"unit_tool = 'opentofu', unit_id = 'ws-1', unit_revision = 2 WHERE name = 'second'",
+		"unit_revision = 1 WHERE name = 'second'",
+	} {
+		if err = h.Apply(t.Context(), requests+update); err == nil {
+			t.Errorf("the table took %s", update)
+		}
 	}
 }
 

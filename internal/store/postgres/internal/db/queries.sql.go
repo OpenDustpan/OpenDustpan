@@ -13390,7 +13390,7 @@ func (q *Queries) GetSelfServiceBlueprintVersionOfDraft(ctx context.Context, arg
 
 const getSelfServiceRequest = `-- name: GetSelfServiceRequest :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -13416,6 +13416,7 @@ type GetSelfServiceRequestRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -13440,6 +13441,7 @@ func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceR
 		&i.UnitName,
 		&i.UnitTool,
 		&i.UnitID,
+		&i.UnitRevision,
 		&i.QuotaScopesJson,
 		&i.LastRevision,
 		&i.AppliedRevision,
@@ -13453,7 +13455,7 @@ func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceR
 
 const getSelfServiceRequestByID = `-- name: GetSelfServiceRequestByID :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -13478,6 +13480,7 @@ type GetSelfServiceRequestByIDRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -13501,6 +13504,7 @@ func (q *Queries) GetSelfServiceRequestByID(ctx context.Context, arg GetSelfServ
 		&i.UnitName,
 		&i.UnitTool,
 		&i.UnitID,
+		&i.UnitRevision,
 		&i.QuotaScopesJson,
 		&i.LastRevision,
 		&i.AppliedRevision,
@@ -13514,7 +13518,7 @@ func (q *Queries) GetSelfServiceRequestByID(ctx context.Context, arg GetSelfServ
 
 const getSelfServiceRequestOfUnit = `-- name: GetSelfServiceRequestOfUnit :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -13541,6 +13545,7 @@ type GetSelfServiceRequestOfUnitRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -13563,6 +13568,7 @@ func (q *Queries) GetSelfServiceRequestOfUnit(ctx context.Context, arg GetSelfSe
 		&i.UnitName,
 		&i.UnitTool,
 		&i.UnitID,
+		&i.UnitRevision,
 		&i.QuotaScopesJson,
 		&i.LastRevision,
 		&i.AppliedRevision,
@@ -18539,14 +18545,14 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 
 const insertSelfServiceRequest = `-- name: InsertSelfServiceRequest :exec
 INSERT INTO self_service_requests (
-    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, unit_revision, quota_scopes_json,
     last_revision, applied_revision, version, created_at_ms, updated_at_ms
 )
 VALUES (
     $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
     $4, $5, $6, $7, $8,
     $9, $10, $11, $12,
-    $13, $14, $15
+    $13, $14, $15, $16
 )
 `
 
@@ -18560,6 +18566,7 @@ type InsertSelfServiceRequestParams struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -18580,6 +18587,7 @@ func (q *Queries) InsertSelfServiceRequest(ctx context.Context, arg InsertSelfSe
 		arg.UnitName,
 		arg.UnitTool,
 		arg.UnitID,
+		arg.UnitRevision,
 		arg.QuotaScopesJson,
 		arg.LastRevision,
 		arg.AppliedRevision,
@@ -26388,7 +26396,7 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 
 const listSelfServiceRequests = `-- name: ListSelfServiceRequests :many
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -26426,6 +26434,7 @@ type ListSelfServiceRequestsRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -26463,6 +26472,7 @@ func (q *Queries) ListSelfServiceRequests(ctx context.Context, arg ListSelfServi
 			&i.UnitName,
 			&i.UnitTool,
 			&i.UnitID,
+			&i.UnitRevision,
 			&i.QuotaScopesJson,
 			&i.LastRevision,
 			&i.AppliedRevision,
@@ -35135,16 +35145,18 @@ func (q *Queries) UpdateSelfServiceBlueprintDraft(ctx context.Context, arg Updat
 const updateSelfServiceRequest = `-- name: UpdateSelfServiceRequest :execrows
 UPDATE self_service_requests
 SET ensure = $1, unit_tool = $2, unit_id = $3,
-    quota_scopes_json = $4, last_revision = $5,
-    applied_revision = $6, version = version + 1, updated_at_ms = $7
-WHERE self_service_requests.id = $8 AND version = $9
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $10)
+    unit_revision = $4, quota_scopes_json = $5,
+    last_revision = $6,
+    applied_revision = $7, version = version + 1, updated_at_ms = $8
+WHERE self_service_requests.id = $9 AND version = $10
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $11)
 `
 
 type UpdateSelfServiceRequestParams struct {
 	Ensure          string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -35161,6 +35173,7 @@ func (q *Queries) UpdateSelfServiceRequest(ctx context.Context, arg UpdateSelfSe
 		arg.Ensure,
 		arg.UnitTool,
 		arg.UnitID,
+		arg.UnitRevision,
 		arg.QuotaScopesJson,
 		arg.LastRevision,
 		arg.AppliedRevision,

@@ -189,6 +189,7 @@ func layerTx(state selfservice.RevisionState) *permissiveTx {
 			UnitTool:        "",
 			UnitID:          "",
 			UnitCurrentName: "",
+			UnitRevision:    0,
 			QuotaScopesJSON: "[]",
 			LastRevision:    1,
 			AppliedRevision: 0,
@@ -236,6 +237,38 @@ func TestGetByIDChecksTheRow(t *testing.T) {
 	for _, id := range []selfservice.RequestID{"", "req-", "req-1/2", "req-%", "x"} {
 		if _, err := closed.GetByID(t.Context(), "payments", id); !errors.Is(err, selfservice.ErrNotFound) {
 			t.Errorf("GetByID(%q) = %v, want ErrNotFound and no transaction", id, err)
+		}
+	}
+}
+
+// TestRequestStoreChecksTheUnitRevision proves that the shared code alone refuses
+// a row whose unit and unit revision do not agree.
+func TestRequestStoreChecksTheUnitRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		id string
+		n  int64
+		ok bool
+	}{
+		{"", 0, true},
+		{"ws-1", 1, true},
+		{"", 1, false},
+		{"ws-1", 0, false},
+		{"ws-1", 2, false},
+		{"ws-1", -1, false},
+	} {
+		tx := layerTx(selfservice.StateRunning)
+		tx.req.UnitID, tx.req.UnitRevision = tc.id, tc.n
+
+		if tc.id != "" {
+			tx.req.UnitTool = "opentofu"
+			tx.req.UnitName = "databases-orders-db"
+		}
+
+		_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: tx}).GetByID(t.Context(), "payments", "req-1")
+		if (err == nil) != tc.ok {
+			t.Errorf("GetByID(unit %q of revision %d) = %v, want ok %v", tc.id, tc.n, err, tc.ok)
 		}
 	}
 }

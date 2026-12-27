@@ -55,19 +55,41 @@ func (d requestDomain) CreateUnit(
 	return u, err
 }
 
+// lifecycleEntry returns the entry of action on the unit u.
+func lifecycleEntry(fence namespace.Fence, action string, u identity.Object) audit.Entry {
+	var e audit.Entry
+
+	e.At, e.Namespace, e.Subject = time.UnixMilli(1_700_000_000_000).UTC(), fence.Namespace, "alice"
+	e.Action, e.Object, e.ObjectID = action, u.String(), u.UnitID()
+	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
+
+	return e
+}
+
+// RestoreUnit implements selfservicetest.Domain.
+func (d requestDomain) RestoreUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error {
+	d.t.Helper()
+
+	_, err := d.s.RestoreWorkspace(
+		ctx, workspace.ID(u.UnitID()), "", fence, lifecycleEntry(fence, "unit:restore", u),
+	)
+
+	return err
+}
+
 // DeleteUnit implements selfservicetest.Domain.
 func (d requestDomain) DeleteUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error {
 	d.t.Helper()
 
-	var e audit.Entry
-
-	e.At, e.Namespace, e.Subject = time.UnixMilli(1_700_000_000_000).UTC(), fence.Namespace, "alice"
-	e.Action, e.Object, e.ObjectID = "unit:delete", u.String(), u.UnitID()
-	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
-
 	return workspacetest.ForceDelete(
-		ctx, d.s, workspace.Ref{Namespace: fence.Namespace, Name: workspace.Name(u.UnitName())}, fence,
-		inventory.Deletion{Entry: e, PurgeAfter: time.UnixMilli(4_000_000_000_000).UTC()},
+		ctx,
+		d.s,
+		workspace.Ref{Namespace: fence.Namespace, Name: workspace.Name(u.UnitName())},
+		fence,
+		inventory.Deletion{
+			Entry:      lifecycleEntry(fence, "unit:delete", u),
+			PurgeAfter: time.UnixMilli(4_000_000_000_000).UTC(),
+		},
 	)
 }
 

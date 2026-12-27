@@ -47,6 +47,7 @@ func sqliteSelfServiceBackupTables() []sqliteBackupTable {
 				"unit_name",
 				backupColUnitTool,
 				backupColUnitID,
+				"unit_revision",
 				"quota_scopes_json",
 				"last_revision",
 				"applied_revision",
@@ -224,7 +225,7 @@ func checkStagedSelfServiceRequests(ctx context.Context, conn *sql.DB) error {
 func checkStagedSelfServiceRequestRows(ctx context.Context, conn *sql.DB) error {
 	const query = `SELECT n.name, v.number, a.state,
 r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms,
+r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms,
 r.updated_at_ms
 FROM self_service_requests AS r
 LEFT JOIN namespaces AS n ON n.id = r.namespace_id
@@ -255,6 +256,7 @@ LEFT JOIN self_service_revisions AS a ON a.request_id = r.id AND a.number = r.ap
 			&s.Row.UnitName,
 			&s.Row.UnitTool,
 			&s.Row.UnitID,
+			&s.Row.UnitRevision,
 			&s.Row.QuotaScopesJSON,
 			&s.Row.LastRevision,
 			&s.Row.AppliedRevision,

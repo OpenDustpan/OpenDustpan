@@ -248,8 +248,21 @@ func TestSelfServiceUnitWaitsForTheServerAuditLock(t *testing.T) {
 	}
 
 	for _, w := range writes {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err = w.Write(ctx)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		waited := make(chan error, 1)
+
+		go func() { waited <- w.Write(ctx) }()
+
+		WaitUntilBlocked(t, holder, waited)
+
+		// The write waits for the first lock, so nobody holds the namespace row.
+		_, rowErr := s.pool.Exec(t.Context(),
+			`SELECT 1 FROM namespaces WHERE name = $1 FOR UPDATE NOWAIT`, requesttest.Ours.String())
+		if rowErr != nil {
+			t.Errorf("%s took the namespace row before the lock of the scope @server: %v", w.Name, rowErr)
+		}
+
+		err = <-waited
 
 		cancel()
 
