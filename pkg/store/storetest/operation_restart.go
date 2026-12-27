@@ -77,6 +77,11 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 		checkNextClaim(t, newWorld(t))
 	})
 
+	t.Run("a runner that refused", func(t *testing.T) {
+		t.Parallel()
+		checkRestartAvoidance(t, newWorld(t))
+	})
+
 	t.Run("the counters and the signal", func(t *testing.T) {
 		t.Parallel()
 		checkRestartCounters(t, newWorld(t))
@@ -109,6 +114,36 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 
 	if err := w.Durable.Complete(t.Context(), first); !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("Complete with the claim before the restart = %v, want ErrClaimLost", err)
+	}
+}
+
+// checkRestartAvoidance proves that a runner that refused the run before can claim
+// the next run at once.
+func checkRestartAvoidance(t *testing.T, w RestartWorld) {
+	t.Helper()
+
+	c := restartClaim(t, w)
+	avoid := durable.Avoidance{Owners: []string{c.Owner}, For: time.Hour}
+
+	if err := w.Durable.ReleaseAvoiding(t.Context(), c, avoid); err != nil {
+		t.Fatalf("ReleaseAvoiding = %v", err)
+	}
+
+	other, err := w.Durable.Claim(t.Context(), durable.ClaimRequest{
+		Owner: "runner-2", Kinds: []durable.Kind{restartKind}, MaxVersions: nil, Lease: time.Hour,
+		TakeCanceled: false,
+	})
+	if err != nil {
+		t.Fatalf("Claim of the other runner = %v", err)
+	}
+
+	err = errors.Join(w.Durable.Complete(t.Context(), other.Claim), w.Restart(t.Context(), c.Operation))
+	if err != nil {
+		t.Fatalf("complete and restart = %v", err)
+	}
+
+	if next := claimRestartKind(t, w); next.Operation != c.Operation {
+		t.Fatalf("claim after the restart = %+v, want the operation %s", next, c.Operation)
 	}
 }
 

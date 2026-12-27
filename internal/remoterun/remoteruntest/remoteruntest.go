@@ -34,7 +34,10 @@ type Backend interface {
 	CreateNamespace(ctx context.Context, ns namespace.Namespace) error
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	DeleteWorkspace(
+		ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+		d inventory.Deletion,
+	) error
 	// CreateJob stores a new job.
 	CreateJob(ctx context.Context, j *job.Job, fence namespace.Fence) error
 }
@@ -993,7 +996,7 @@ func runDeletedWorkspace(t *testing.T, w *runWorld) {
 	ref := workspace.Ref{Namespace: w.acme.Namespace, Name: network}
 	deletion := inventory.Deletion{Entry: entry(w.acme), PurgeAfter: now().Add(time.Hour)}
 
-	if err := w.DeleteWorkspace(t.Context(), ref, w.acme, deletion); err != nil {
+	if err := w.DeleteWorkspace(t.Context(), ref, noState(t, w.wsAcme), w.acme, deletion); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -1005,4 +1008,17 @@ func runDeletedWorkspace(t *testing.T, w *runWorld) {
 
 	_, err = w.EndRemoteRun(t.Context(), w.end(), entry(w.acme), w.acme)
 	wantErr(t, "end run", err, remoterun.ErrNotFound)
+}
+
+// noState returns the guard of the delete of the workspace id, which has no
+// state version.
+func noState(t *testing.T, id workspace.ID) workspace.DeleteGuard {
+	t.Helper()
+
+	checked, err := workspace.NewCheckedState(id, "", workspace.ResourcesNone)
+	if err != nil {
+		t.Fatalf("checked state of %s: %v", id, err)
+	}
+
+	return workspace.DeleteGuard{State: checked, Mode: workspace.DeleteSafe}
 }
