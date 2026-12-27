@@ -147,6 +147,7 @@ func mustProvider(t *testing.T, s Store) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
+		CASServerURL: "", CASSubjectAttribute: "",
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 

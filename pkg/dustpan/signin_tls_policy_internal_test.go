@@ -81,7 +81,11 @@ func checkConfiguredProvider(t *testing.T, issuer string, policy tlspolicy.Polic
 func checkStoredProviders(t *testing.T, issuer string, policy tlspolicy.Policy, want signInOutcome) {
 	t.Helper()
 
-	stored := newStoredProviders(nil, "https://dustpan.example", nil, policy, time.Now)
+	stored := newStoredProviders(&storedProvidersConfig{
+		CASAllowed: nil,
+		Admin:      nil, HTTPClient: nil, TLS: policy, Now: time.Now, Tickets: nil, RootCAs: nil,
+		Base: "https://dustpan.example", Loopback: false,
+	})
 
 	openID, err := stored.openIDClient(storedRecord("stored", session.ModeOIDC, issuer, session.OAuthSettings{
 		AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
@@ -117,9 +121,21 @@ func storedRecord(
 	id string, mode session.ProviderMode, issuer string, settings session.OAuthSettings,
 ) *session.ProviderConfig {
 	return &session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{},
-		ID: id, Mode: mode, Issuer: issuer, DisplayName: id, ClientID: "dustpan", SealedSecret: nil,
-		Scopes: nil, OAuth: settings, Version: 1, AutoCreate: false, Enabled: true,
+		CreatedAt:           time.Time{},
+		UpdatedAt:           time.Time{},
+		ID:                  id,
+		Mode:                mode,
+		Issuer:              issuer,
+		DisplayName:         id,
+		ClientID:            "dustpan",
+		SealedSecret:        nil,
+		Scopes:              nil,
+		OAuth:               settings,
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		Version:             1,
+		AutoCreate:          false,
+		Enabled:             true,
 	}
 }
 

@@ -458,17 +458,19 @@ type ForgeLinkRequest struct {
 }
 
 type GateBreakGlassPass struct {
-	ID            string
-	NamespaceID   string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	ExpiresAtMs   int64
-	UsedAtMs      int64
-	UsedRecordID  string
+	ID              string
+	NamespaceID     string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	ExpiresAtMs     int64
+	UsedAtMs        int64
+	UsedRecordID    string
+	FinalGates      bool
+	UnansweredGates bool
 }
 
 type GateObject struct {
@@ -1693,24 +1695,26 @@ type SignInFailure struct {
 }
 
 type SignInProvider struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       bool
-	Enabled          bool
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
+	ProviderID          string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          bool
+	Enabled             bool
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	Mode                string
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
 }
 
 type SignInRequest struct {

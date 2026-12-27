@@ -648,7 +648,7 @@ func checkConnSettings(t *testing.T, name string, ht *http.Transport) {
 	}
 }
 
-// TestTransportLimits checks that each client of the transport has a time limit, pings a
+// TestTransportLimits checks that each client of the transport has its time limit, pings a
 // silent connection, and asks for the TLS version of the policy also for the connection to
 // the server after a CONNECT.
 func TestTransportLimits(t *testing.T) {
@@ -677,6 +677,11 @@ func TestTransportLimits(t *testing.T) {
 
 			return err
 		}
+		download := func() error {
+			_, err := tr.Download(t.Context(), getFrom("/x"), io.Discard, 1)
+
+			return err
+		}
 
 		for name, tc := range map[string]struct {
 			ht   *http.Transport
@@ -686,6 +691,8 @@ func TestTransportLimits(t *testing.T) {
 			"client": {tr.tr, do(false), callTimeout},
 			"once":   {tr.onceTr, do(true), callTimeout},
 			"stream": {tr.tr, stream, streamTimeout},
+			// Only the context ends a download: a large source needs more time than a call.
+			"download": {tr.tr, download, 0},
 		} {
 			if got, err := timeLimit(tc.ht, tc.call); got != tc.want || err == nil {
 				t.Errorf("%s: time limit = %s, %v, want %s and the error of the test", name, got, err, tc.want)

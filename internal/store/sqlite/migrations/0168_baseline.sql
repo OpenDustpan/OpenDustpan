@@ -663,7 +663,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -854,6 +854,8 @@ CREATE TABLE gate_break_glass_passes (
     expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms - issued_at_ms = 900000),
     used_at_ms     INTEGER NOT NULL DEFAULT 0,
     used_record_id TEXT    NOT NULL DEFAULT '',
+    final_gates    INTEGER NOT NULL CHECK (final_gates IN (0, 1)),
+    unanswered_gates INTEGER NOT NULL CHECK (unanswered_gates IN (0, 1)),
     CHECK ((used_at_ms = 0) = (used_record_id = ''))
 ) STRICT;
 

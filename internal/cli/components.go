@@ -48,6 +48,7 @@ var componentOnly = map[string]string{
 	"oidc-client-id":                  ComponentAPI,
 	"oidc-scopes":                     ComponentAPI,
 	"oidc-no-auto-create":             ComponentAPI,
+	"cas-allowed-ranges":              ComponentAPI,
 	"ldap-url":                        ComponentAPI,
 	"ldap-provider":                   ComponentAPI,
 	"ldap-display-name":               ComponentAPI,

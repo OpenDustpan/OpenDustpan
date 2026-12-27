@@ -324,8 +324,12 @@ func SourceOf(kind session.MethodKind) (principal.Source, bool) {
 		return principal.SourceLDAP, true
 	}
 
-	// SAML, CAS and the trusted header get their source with the first
-	// adapter of the method. The local methods make no principal here. An
+	if kind == session.MethodCAS {
+		return principal.SourceCAS, true
+	}
+
+	// SAML and the trusted header get their source with the first adapter of
+	// the method. The local methods make no principal here. An
 	// empty or unknown kind has no source.
 	return "", false
 }

@@ -38,6 +38,8 @@ const (
 	kindDirectory
 	// kindModule is a submodule. It is an empty directory.
 	kindModule
+	// kindPointer is a file that is a Git LFS pointer. Only the write of the files finds it.
+	kindPointer
 )
 
 // kindOf returns the kind of a mode of a tree. Git writes the first five modes.
@@ -321,6 +323,8 @@ func (p *planner) checkObject(e *entry) error {
 		return p.count(e)
 	case kindFile, kindExecutable:
 		return p.count(e)
+	case kindPointer:
+		return p.refuse(e, "no mode of a tree gives its kind")
 	default:
 		return p.refuse(e, "its mode is not known")
 	}

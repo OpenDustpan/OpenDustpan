@@ -22,8 +22,9 @@ const (
 	MaxCredentialFileBytes = 64 << 10
 	// MaxCredentialBytes is the largest total content of the files of a step.
 	MaxCredentialBytes = 1 << 20
-	// MaxHelperRequest is the longest request line of the helper socket.
-	MaxHelperRequest = 1 << 10
+	// MaxHelperRequest is the longest request line of the helper socket. It
+	// has room for the longest host and the longest path of a git request.
+	MaxHelperRequest = 2 << 10
 	// HelperReadTimeout is the longest wait for a full request line.
 	HelperReadTimeout = 5 * time.Second
 	// MaxHelperConns is the most connections that the helper socket holds open.
@@ -55,6 +56,11 @@ var ErrNoCredentials = errors.New("no credential for this host")
 // that runner.HelperRune does not allow. Such a value could add a line to
 // the git configuration, or git could read it as another value.
 var ErrUnsafeHelper = errors.New("git credential helper holds a character that is not allowed")
+
+// ErrUnsafeGitHost reports a host of a git credential that is empty or holds
+// a character that a host does not have. Such a value could add a line to the
+// git configuration.
+var ErrUnsafeGitHost = errors.New("host of the git credential is empty or holds a character that is not allowed")
 
 // Files of the credentials on the memory-backed volume. The launcher writes
 // each with mode 0600 before a step of the role tool, and deletes the
@@ -195,6 +201,37 @@ func GitConfig(helper string) ([]byte, error) {
 	return fmt.Appendf(nil, "[credential]\n\thelper =\n\thelper = %s\n", name), nil
 }
 
+// ForgeGitConfig returns the git configuration of a step in the git
+// credential mode forge: the configuration of GitConfig for HelperGit, and
+// credential.useHttpPath for host, the host of the git credential with its
+// port. With that setting git sends the path of the repository to the helper.
+// The launcher gives no credential to a request with no path. The setting is
+// for host only, so git sends no path for another host. It returns
+// ErrUnsafeGitHost, and no configuration, for a host that is empty or holds a
+// character that a host does not have.
+func ForgeGitConfig(host string) ([]byte, error) {
+	// Defense in depth: the launcher drops a credential whose host is not a
+	// host name; this check stays so that a caller that skips it cannot add a
+	// line or a section to the git configuration.
+	if host == "" || strings.ContainsFunc(host, func(r rune) bool { return !gitHostRune(r) }) {
+		return nil, fmt.Errorf("write git configuration: %w", ErrUnsafeGitHost)
+	}
+
+	b, err := GitConfig(HelperGit)
+	if err != nil {
+		return nil, err
+	}
+
+	return fmt.Appendf(b, "[credential \"https://%s\"]\n\tuseHttpPath = true\n", host), nil
+}
+
+// gitHostRune reports whether r is a character of a host name or an IP
+// address, with an optional port.
+func gitHostRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+		strings.ContainsRune(".-:[]", r)
+}
+
 // TokenSource is the port through which a helper process asks the
 // launcher for a credential during a tool step. The launcher answers on
 // SocketHelper, and only while the step of the role tool runs.
@@ -204,9 +241,11 @@ type TokenSource interface {
 	Token(ctx context.Context, host string) (string, error)
 	// GitToken returns a short-lived read-only token of the forge
 	// connection of the job, for the git credential helper of the mode
-	// forge. It returns ErrNoCredentials for a host that is not a host of
-	// the forge connection, and for every host in the mode none or custom.
-	GitToken(ctx context.Context, host string) (string, error)
+	// forge. repositoryPath is the path of the git request. It returns
+	// ErrNoCredentials for a host that is not the host of the repository of
+	// the job, for a path that does not name that repository, and for every
+	// request in the mode none or custom.
+	GitToken(ctx context.Context, host, repositoryPath string) (string, error)
 }
 
 // Masker hides the secret values of a phase in the log of each step. The

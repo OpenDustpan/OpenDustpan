@@ -56,12 +56,15 @@ func (issuerChangedError) Unwrap() error { return ErrIssuerChanged }
 // identifies its people. For an OpenID provider that is its Issuer. For a
 // plain OAuth 2.0 provider, Issuer is empty, and its UserinfoURL identifies
 // its people instead. For an LDAP provider, Issuer is empty and DirectoryURL,
-// the URL of its directory, identifies its people.
+// the URL of its directory, identifies its people. For a CAS provider, only
+// CASServerURL and CASSubjectAttribute are set, and both identify its people.
 type Provider struct {
-	ID           string
-	Issuer       string
-	UserinfoURL  string
-	DirectoryURL string
+	ID                  string
+	Issuer              string
+	UserinfoURL         string
+	DirectoryURL        string
+	CASServerURL        string
+	CASSubjectAttribute string
 }
 
 // directoryBindingPrefix starts the binding of an LDAP provider, so that the
@@ -77,8 +80,13 @@ const subjectBindingSuffix = "#sub"
 // URL in the form of NormalizeEndpoint, then "#sub", or for an LDAP provider
 // "ldap:" and the directory URL in the form of NormalizeDirectoryURL.
 // BindProviders checks the directory URL before it calls binding, so the
-// fallback to the raw text is not reachable there.
+// fallback to the raw text is not reachable there. For a CAS provider it is
+// "cas:", the server URL, "#" and the subject attribute.
 func (p Provider) binding() string {
+	if p.hasCAS() {
+		return casBinding(p.CASServerURL, p.CASSubjectAttribute)
+	}
+
 	if p.DirectoryURL != "" {
 		n, err := NormalizeDirectoryURL(p.DirectoryURL)
 		if err != nil {
@@ -131,6 +139,10 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 			continue
 		}
 
+		if p.hasCAS() {
+			return casChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
+		}
+
 		if p.DirectoryURL != "" {
 			return directoryChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
 		}
@@ -145,9 +157,19 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 	return nil
 }
 
-// checkProviderText refuses a provider whose directory URL or issuer has a
-// form that the server never records.
+// checkProviderText refuses a provider whose directory URL, issuer or CAS
+// settings have a form that the server never records.
 func checkProviderText(p Provider) error {
+	// Defense in depth: ProviderConfig.Validate checks the CAS settings of a
+	// stored provider. This check stays so that a caller of the session layer
+	// cannot bind a provider to a CAS server URL with user information or to
+	// no subject attribute. It does not rely on that check.
+	if p.hasCAS() {
+		if err := validateCAS(p.CASServerURL, p.CASSubjectAttribute); err != nil {
+			return fmt.Errorf("sign-in provider %q: %w", p.ID, err)
+		}
+	}
+
 	// Defense in depth: ldapauth.parseURL checks the directory URL when
 	// the server starts. This check stays so that a caller of the session
 	// layer cannot bind a provider to a URL with user information, a

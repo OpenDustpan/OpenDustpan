@@ -414,6 +414,8 @@ CREATE TABLE gate_break_glass_passes (
     expires_at_ms bigint NOT NULL,
     used_at_ms bigint DEFAULT 0 NOT NULL,
     used_record_id text DEFAULT ''::text NOT NULL,
+    final_gates boolean NOT NULL,
+    unanswered_gates boolean NOT NULL,
     CONSTRAINT gate_break_glass_passes_check CHECK (((expires_at_ms - issued_at_ms) = 900000)),
     CONSTRAINT gate_break_glass_passes_check1 CHECK (((used_at_ms = 0) = (used_record_id = ''::text))),
     CONSTRAINT gate_break_glass_passes_id_check CHECK ((id ~ '^bgp-[a-z0-9]{20}$'::text))
@@ -1911,7 +1913,9 @@ CREATE TABLE sign_in_providers (
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text]))),
+    cas_server_url text DEFAULT ''::text NOT NULL,
+    cas_subject_attribute text DEFAULT ''::text NOT NULL,
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text, 'cas'::text]))),
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'namespace-principal', 'scim-token', 'sign-in', 'system', 'token'))
 );
 

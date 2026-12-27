@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // clock is a settable clock.
@@ -211,7 +212,14 @@ func TestPerPrincipalBoundUsesTheAggregateKey(t *testing.T) {
 	writes := 0
 
 	for i := range 50 {
-		d := l.Allow(denylimit.Key{Principal: "bo", Action: "unit:write", Kind: "unit", Scope: fmt.Sprintf("ns%d", i)})
+		d := l.Allow(
+			denylimit.Key{
+				Principal: "bo",
+				Action:    "unit:write",
+				Kind:      "unit",
+				Scope:     namespace.Name(fmt.Sprintf("ns%d", i)),
+			},
+		)
 		if d.Write {
 			writes++
 		}
@@ -466,7 +474,7 @@ func floodJob(l *denylimit.Limiter, job string, n int) int {
 
 	for i := range n {
 		k := key("bo")
-		k.Scope = fmt.Sprintf("scope-%d", i)
+		k.Scope = namespace.Name(fmt.Sprintf("scope-%d", i))
 
 		if l.Allow(k.ForJob(job)).Write {
 			written++
