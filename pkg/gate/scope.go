@@ -152,11 +152,17 @@ func (s Scope) UnitID() string {
 // live object of the name must have. A write at the scope then fails with
 // ErrCollectionNotFound or ErrUnitNotFound when another object holds the name, so a write
 // never reaches a new object that took the name after the caller read the ID. The key and
-// the reads do not change. It returns ErrInvalid for an ID that is not valid, and for a
-// scope of another level.
+// the reads do not change. It returns ErrInvalid for an ID that is not valid, for a
+// scope of WithUnitID, and for a scope of another level.
 func (s Scope) Expect(id string) (Scope, error) {
 	if s.level != LevelUnit && s.level != LevelCollection {
 		return Scope{}, fmt.Errorf("%w: %s is not a collection scope or a unit scope", ErrInvalid, s)
+	}
+
+	// Defense in depth: the store refuses a write at a scope with a unit ID too. This check
+	// stays so that Expect never removes that ID and makes the scope writable.
+	if s.UnitID() != "" {
+		return Scope{}, fmt.Errorf("%w: %s names a unit by its ID", ErrInvalid, s)
 	}
 
 	if !validUnitID(id) {
