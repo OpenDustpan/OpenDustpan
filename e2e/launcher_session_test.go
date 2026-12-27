@@ -211,14 +211,19 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	wantInvalid(t, "end a step that never began", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), badEnd)
 	})
 	wantInvalid(t, "report a success with no step record", func() (int, []byte) {
-		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return r.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		)
 	})
 	wantInvalid(t, "store a chunk for a step that never began", func() (int, []byte) {
 		return r.launcher.PutLog(ctx, t, pathOf(protocol.PathSessionLog, step, 0), chunk)
@@ -249,7 +254,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 	wrongEnd := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 1, LogSHA256: strings.Repeat("0", len(sum)),
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 	endPath := pathOf(protocol.PathSessionStepEnd, step, 0)
 	if status, body := r.launcher.Post(ctx, t, endPath, wrongEnd); status != http.StatusConflict {
@@ -260,7 +265,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 1, LogSHA256: sum,
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	})
 }
@@ -288,7 +293,7 @@ func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []proto
 			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step.Name, 0), protocol.StepEnd{
 				ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		})
 	}
@@ -301,7 +306,7 @@ func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason strin
 
 	r.endsTheOtherSteps(ctx, t)
 
-	finish := protocol.Finish{Succeeded: true, Message: reason}
+	finish := protocol.Finish{Succeeded: true, Message: reason, ResourcesLeft: nil, LeaseLost: false}
 
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, finish)

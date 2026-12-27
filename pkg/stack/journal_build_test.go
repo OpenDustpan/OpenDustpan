@@ -470,6 +470,7 @@ func newBuildFixtureGuarded(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          guard,
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            store,
 		Checkpoints:        checkpoints,
 		Events:             store,
@@ -708,6 +709,12 @@ func (r cliVersionReplayer) Replay(
 
 func (r cliVersionReplayer) WithCLIVersion(version string) struct{ stack.JournalReplayer } {
 	return struct{ stack.JournalReplayer }{JournalReplayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
+}
+
+func (r cliVersionReplayer) WithBaseFeatures(features []string) struct{ stack.JournalReplayer } {
+	return struct{ stack.JournalReplayer }{
+		JournalReplayer: cliVersionReplayer{inner: r.inner.WithBaseFeatures(features)},
+	}
 }
 
 // TestJournalBuildNamesTheCLIVersion checks that the build gives the CLI

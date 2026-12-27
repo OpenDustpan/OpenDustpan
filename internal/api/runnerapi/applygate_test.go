@@ -176,7 +176,7 @@ func TestApplyClaimGateOverRealRegistry(t *testing.T) {
 
 	broken, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: w.spaces, Versions: &testClaimVersions{versions: nil}, Deleted: w.deleted,
-		Store: downClaims{ClaimStore: w.store}, Manual: nil, Now: nil, Lease: 0,
+		Store: downClaims{ClaimStore: w.store}, Manual: nil, CheckApplyJob: nil, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -337,7 +337,7 @@ func wantDenialEntryOnFinish(t *testing.T, w *claimWorld, gate job.ApplyClaimGat
 		t.Fatalf("NewApplyClaimer: %v", err)
 	}
 
-	finishErr := claimer.Finish(t.Context(), pc, job.Outcome{Succeeded: true, Message: ""})
+	finishErr := claimer.Finish(t.Context(), pc, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	if !errors.Is(finishErr, job.ErrApplyClaimRequired) {
 		t.Fatalf("Finish = %v, want ErrApplyClaimRequired", finishErr)
 	}

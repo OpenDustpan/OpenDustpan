@@ -66,17 +66,9 @@ func (r *phaseRun) openToolHelper(
 		return nil, fmt.Errorf("%w: the server URL of the job is not valid", ErrStepRefused)
 	}
 
-	var creds protocol.CredentialsResponse
-
-	ask := func() error {
-		got, callErr := r.sess.Credentials(ctx, step.Name)
-		creds = got
-
-		return callErr
-	}
-
-	if err = r.retry(ctx, ask); err != nil {
-		return nil, fmt.Errorf("ask for the credentials: %w", err)
+	creds, err := r.askCredentials(ctx, step.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	// The git token goes to the masks first: no later line of this function
@@ -118,6 +110,30 @@ func (r *phaseRun) openToolHelper(
 	return &toolHelper{server: helper}, nil
 }
 
+// askCredentials asks the server for the credentials of the step and adds their
+// tokens to the mask of the log. It refuses a token that the log cannot mask.
+func (r *phaseRun) askCredentials(ctx context.Context, step string) (protocol.CredentialsResponse, error) {
+	var creds protocol.CredentialsResponse
+
+	ask := func() error {
+		var err error
+
+		creds, err = r.sess.Credentials(ctx, step)
+
+		return err
+	}
+
+	if err := r.retry(ctx, ask); err != nil {
+		return creds, fmt.Errorf("ask for the credentials: %w", err)
+	}
+
+	if err := r.mask.addCredentials(&creds); err != nil {
+		return creds, fmt.Errorf("read the credentials: %w", err)
+	}
+
+	return creds, nil
+}
+
 // closeHelperAfter closes the helper after a failure and returns the failure.
 func closeHelperAfter(h *helperServer, cause error) error {
 	if _, err := h.Close(); err != nil {
@@ -128,7 +144,8 @@ func closeHelperAfter(h *helperServer, cause error) error {
 }
 
 // closeToolHelper closes the helper of a step that ended: no new connection,
-// no open connection. It keeps the denials for the step end. A failed close
+// no open connection. It keeps the denials and the refused git requests for the
+// step end, and logs each refused git request. A failed close
 // fails the step that has no other failure. The removal of the directory of
 // the step runs after this, so no connection can open the socket again.
 func (r *phaseRun) closeToolHelper(
@@ -142,7 +159,15 @@ func (r *phaseRun) closeToolHelper(
 
 	r.mu.Lock()
 	r.helperDenials = denials
+	r.gitRefusals = tool.server.gitRefusals()
+	refusals := r.gitRefusals
 	r.mu.Unlock()
+
+	for _, g := range refusals {
+		r.log.WarnContext(ctx, "refused a git request of a step", slog.String("step", step.Name),
+			slog.String("reason", string(g.Reason)), slog.String("repository", g.Repository),
+			slog.Int64("count", g.Count))
+	}
 
 	if err == nil {
 		return res
@@ -167,4 +192,16 @@ func (r *phaseRun) takeHelperDenials() []protocol.HelperDenial {
 	r.helperDenials = nil
 
 	return d
+}
+
+// takeGitRefusals returns the refused git requests of the step that just
+// ended, and clears them.
+func (r *phaseRun) takeGitRefusals() []protocol.GitRefusal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	g := r.gitRefusals
+	r.gitRefusals = nil
+
+	return g
 }

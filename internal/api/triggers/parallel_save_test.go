@@ -44,13 +44,13 @@ type pairedWrites struct {
 	ready chan struct{}
 }
 
-func (p *pairedWrites) Put(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+func (p *pairedWrites) PutWithPool(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	if p.calls.Add(1) == 2 {
 		close(p.ready)
 	}
 	select {
 	case <-p.ready:
-		return p.Store.Put(ctx, tr, f, e)
+		return p.Store.PutWithPool(ctx, tr, f, e)
 	case <-ctx.Done():
 		return fmt.Errorf("wait for both saves: %w", ctx.Err())
 	}
@@ -265,6 +265,7 @@ func checkSavedGraph(t *testing.T, db saveDatabase, unit, source unitRef, id str
 	want := trigger.Trigger{
 		ID: trigger.ID(id), Unit: target, Source: upstream, Enabled: true, Kind: trigger.KindFollows,
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: ada, LastSaverID: "prn-" + ada, RunAsID: "",
+		Paths: trigger.StoredPaths(""),
 	}
 	if rows[0] != want {
 		t.Errorf("saved row = %+v, want %+v", rows[0], want)

@@ -11,8 +11,8 @@ import (
 	"opendustpan.org/opendustpan/e2e"
 )
 
-// TestClaimRefusesAStoredApply proves that a runner gets no phase of an apply job
-// that the start did not check, on a server of each store. The test writes the
+// TestClaimRefusesAStoredApply proves that a runner gets no phase of an apply job or
+// of a destroy job that the start did not check, on a server of each store. The test writes the
 // job in the database, as a restore or a server of another version could. The
 // claim fails the job, because the server cannot give the code of the job to the
 // runner and cannot check the claim on the resources.
@@ -20,23 +20,29 @@ func TestClaimRefusesAStoredApply(t *testing.T) {
 	t.Parallel()
 
 	for _, store := range databasesUnderTest(t) {
-		t.Run(string(store), func(t *testing.T) {
-			t.Parallel()
+		for name, change := range map[string]func(*e2e.Env, string){
+			"apply":   func(env *e2e.Env, id string) { env.AddApplyPhase(t.Context(), t, id) },
+			"destroy": func(env *e2e.Env, id string) { env.AddDestroyPhase(t.Context(), t, id) },
+		} {
+			t.Run(string(store)+"/"+name, func(t *testing.T) {
+				t.Parallel()
 
-			claimRefusesAStoredApply(t, store)
-		})
+				claimRefusesAStoredChange(t, store, change)
+			})
+		}
 	}
 }
 
-// claimRefusesAStoredApply is TestClaimRefusesAStoredApply on one store.
-func claimRefusesAStoredApply(t *testing.T, store e2e.Store) {
+// claimRefusesAStoredChange is TestClaimRefusesAStoredApply on one store, for a stored
+// plan job that change makes a job that changes resources.
+func claimRefusesAStoredChange(t *testing.T, store e2e.Store, change func(env *e2e.Env, id string)) {
 	t.Helper()
 
 	ctx := t.Context()
 	env := e2e.NewEnvWithRealTimeSignIn(ctx, t, e2e.NoCLI(), store)
 
 	plan := startAPlanInAPool(t, env)
-	env.AddApplyPhase(ctx, t, plan.job)
+	change(env, plan.job)
 
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, plan.pool, "builder-1")
 	if work := fake.Poll(ctx, t, pollWait); work != nil {

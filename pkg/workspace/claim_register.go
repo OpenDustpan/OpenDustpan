@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -62,6 +63,12 @@ var (
 	// ErrClaimEnded reports a use of a claim that already ended. The server
 	// refuses the request.
 	ErrClaimEnded = errors.New("claim already ended")
+	// ErrClaimNoApply reports a claim of a job that has no apply phase. A claim
+	// reserves the resources of an apply, so such a job would only block the
+	// applies of others. It wraps identity.ErrDenied. The server answers 403 and
+	// stores no claim. Code rule: only a job with an apply phase registers an
+	// apply claim.
+	ErrClaimNoApply = fmt.Errorf("%w: the job has no apply phase", identity.ErrDenied)
 	// ErrClaimRequired reports an apply of a job that has no accepted claim:
 	// its claim ended, or it has none. The server answers 409. Code rule: the
 	// apply of an OpenTofu job needs an accepted claim, the apply of a Pulumi
@@ -247,7 +254,7 @@ type RegisterClaimRequest struct {
 }
 
 // ClaimRegistryConfig holds the dependencies of a ClaimRegistry. Every
-// port but Deleted and Manual is required.
+// port but Deleted, Manual and CheckApplyJob is required.
 type ClaimRegistryConfig struct {
 	// Workspaces reads the workspace of a claim.
 	Workspaces ClaimWorkspaces
@@ -259,6 +266,13 @@ type ClaimRegistryConfig struct {
 	// Manual refuses a claim on a workspace that a manual lock covers.
 	// Nil turns the check off.
 	Manual ManualLocks
+	// CheckApplyJob returns nil when the job jobID holds the workspace id and has
+	// an apply phase. It returns an error that matches ErrClaimNoApply for a job
+	// with no apply phase, and an error that wraps identity.ErrDenied for a job
+	// that does not exist, that ended or that holds another unit. Any other error
+	// means that the answer is not known, and it refuses the claim too. Nil refuses
+	// each claim of a job, because the registry then cannot know if the job applies.
+	CheckApplyJob func(ctx context.Context, jobID string, id ID) error
 	// Store persists the claims. It is required: the registry has no
 	// default store, so a server never holds claims in memory by accident.
 	Store ClaimStore
@@ -280,6 +294,7 @@ type ClaimRegistry struct {
 	versions   ClaimVersions
 	deleted    ClaimDeleted
 	manual     ManualLocks
+	applyJob   func(ctx context.Context, jobID string, id ID) error
 	store      ClaimStore
 }
 
@@ -312,6 +327,7 @@ func NewClaimRegistry(cfg ClaimRegistryConfig) (*ClaimRegistry, error) {
 		versions:   cfg.Versions,
 		deleted:    cfg.Deleted,
 		manual:     cfg.Manual,
+		applyJob:   cfg.CheckApplyJob,
 		store:      cfg.Store,
 	}, nil
 }
@@ -343,7 +359,9 @@ func NormalizeClaimAddresses(addresses []string) []string {
 // workspace, ErrClaimDeleted for a deleted workspace, ErrClaimLocked for
 // a locked workspace, ErrClaimBadBase for an unknown base, an
 // OverlapError for a shared address, a TouchedBaseError for a base that
-// a later version touched, or namespace.ErrFenced for a stale fence.
+// a later version touched, or namespace.ErrFenced for a stale fence. For the
+// claim of a job it also returns ErrClaimNoApply when the job has no apply
+// phase, and identity.ErrDenied when the job cannot hold the workspace.
 func (r *ClaimRegistry) Register(
 	ctx context.Context, req *RegisterClaimRequest, fence namespace.Fence,
 ) (Claim, error) {
@@ -517,11 +535,21 @@ func (r *ClaimRegistry) ExpireLeases(ctx context.Context, fence namespace.Fence,
 // an error that matches ErrClaimNotFound for a claim that does not exist on the
 // workspace or that another principal registered, ErrClaimEnded for a claim
 // that ended or whose lease ended, and ErrClaimInvalid for a claim of a job,
-// which has no lease.
+// which has no lease. It returns ErrClaimNotFound for a principal with a mark of
+// a job token.
 func (r *ClaimRegistry) Renew(
-	ctx context.Context, ws ID, claimID, principal string, fence namespace.Fence,
+	ctx context.Context, ws ID, claimID string, principal *identity.Principal, fence namespace.Fence,
 ) (Claim, error) {
-	renewal := ClaimRenewal{Workspace: ws, ClaimID: claimID, Principal: principal, Now: r.now(), Lease: r.lease}
+	// Defense in depth: the handler refuses a job token too. This check stays
+	// because a job token has the subject of the person who started the job, so
+	// the store cannot tell the two apart.
+	if principal.ClaimsJob() {
+		return Claim{}, fmt.Errorf("%w: a job token renews no claim", ErrClaimNotFound)
+	}
+
+	renewal := ClaimRenewal{
+		Workspace: ws, ClaimID: claimID, Principal: principal.Subject, Now: r.now(), Lease: r.lease,
+	}
 
 	claim, err := r.store.RenewClaim(ctx, fence, renewal)
 	if errors.Is(err, ErrNotFound) {
@@ -764,12 +792,42 @@ func (r *ClaimRegistry) checkRequest(
 		return checkedRequest{}, err
 	}
 
+	if err := r.checkApplyJob(ctx, req); err != nil {
+		return checkedRequest{}, err
+	}
+
 	base, baseErr := r.checkBase(ctx, w, req.Base)
 	if baseErr != nil {
 		return checkedRequest{}, baseErr
 	}
 
 	return checkedRequest{workspace: w, normalized: normalized, base: base}, nil
+}
+
+// checkApplyJob refuses the claim of a job that has no apply phase. A claim with
+// no job, the claim of the local wrapper, passes.
+//
+// Defense in depth: the handler checks the job too. This check does not rely on
+// it, so a new caller of the registry cannot store a claim for a job that never
+// applies.
+func (r *ClaimRegistry) checkApplyJob(ctx context.Context, req *RegisterClaimRequest) error {
+	if r.applyJob == nil {
+		if req.ViaJobToken || req.JobID != "" {
+			return fmt.Errorf("%w: the registry cannot read the job", identity.ErrDenied)
+		}
+
+		return nil
+	}
+
+	if req.JobID == "" {
+		return nil
+	}
+
+	if err := r.applyJob(ctx, req.JobID, req.WorkspaceID); err != nil {
+		return fmt.Errorf("claim of job %s: %w", req.JobID, err)
+	}
+
+	return nil
 }
 
 // checkRegistration checks the workspace of a register call: the fence

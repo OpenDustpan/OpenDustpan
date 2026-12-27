@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
+	"opendustpan.org/opendustpan/internal/runnersvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -124,14 +125,22 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		deleted = d
 	}
 
+	// Without a job store the server issues no job token, so no job registers a
+	// claim. The registry then refuses each claim of a job token.
+	var checkApplyJob func(context.Context, string, workspace.ID) error
+	if cfg.jobStore != nil {
+		checkApplyJob = applyJobs{jobs: cfg.jobStore}.CheckApplyJob
+	}
+
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: cfg.workspaceStore,
-		Versions:   cfg.stateStore,
-		Deleted:    deleted,
-		Manual:     manual,
-		Store:      store,
-		Now:        cfg.now,
-		Lease:      cfg.claimTiming.lease,
+		Workspaces:    cfg.workspaceStore,
+		Versions:      cfg.stateStore,
+		Deleted:       deleted,
+		Manual:        manual,
+		CheckApplyJob: checkApplyJob,
+		Store:         store,
+		Now:           cfg.now,
+		Lease:         cfg.claimTiming.lease,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim registry: %w", err)
@@ -288,6 +297,42 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireOtherRunners gives the claimer the runners of the server, so that a phase
+// that a runner refused goes first to another runner. A server with no runner
+// stores has no runner that refuses a phase.
+func wireOtherRunners(cfg *settings, claimer job.Claimer) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok || cfg.runners == nil {
+		return nil
+	}
+
+	if err := dc.UseOtherRunners(runnersvc.NewOtherRunners(cfg.runners, cfg.now)); err != nil {
+		return fmt.Errorf("give the claimer the other runners: %w", err)
+	}
+
+	return nil
+}
+
+// wireRemainingResources gives the claimer the count of the resources that a destroy
+// left. A server that has no reader of the state of a tool is an error, not a skip: the
+// claimer would end each destroy job failed.
+func wireRemainingResources(cfg *settings, svc services, claimer job.Claimer) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok || svc.updates == nil || svc.workspaces == nil {
+		return errNoRemainingResources
+	}
+
+	count := unitResources{
+		units: jobUnits{facts: newInventoryFacts(cfg)}, stacks: svc.updates, workspaces: svc.workspaces,
+	}
+
+	if err := dc.UseRemainingResources(count); err != nil {
+		return fmt.Errorf("give the claimer the count of the remaining resources: %w", err)
+	}
+
+	return nil
+}
+
 // newJobClaimer builds the claimer of runner jobs with its apply gate, and
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
@@ -320,6 +365,14 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	if err := wireOtherRunners(cfg, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
+	}
+
+	if err := wireRemainingResources(cfg, svc, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	return jobClaiming{claimer: claimer, blocker: blocker}, nil
@@ -389,17 +442,22 @@ func newRunnerHandler(
 		forges = svc.forgeSvc
 	}
 
-	handler, err := runnerapi.NewHandler(runnerapi.Config{
+	config := runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
 		ServerURL: publicURL, Now: cfg.now, PollInterval: 0, Stopping: cfg.pollStop.ch,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
-		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
+		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: nil, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
 		Claims: claims, JobBlocker: blocker, Forges: forges,
-	})
+	}
+	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
+		return nil, sourceErr
+	}
+
+	handler, err := runnerapi.NewHandler(config)
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)
 	}
@@ -482,6 +540,10 @@ var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of 
 var errClaimerNoApplyGate = errors.New(
 	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
 )
+
+// errNoRemainingResources is the error of a server that runs jobs and cannot count the
+// resources that a destroy left.
+var errNoRemainingResources = errors.New("the server cannot count the resources that a destroy job leaves")
 
 // errClaimerNoDenialAudit is the error of a server whose namespace store has no
 // audit log for the denied applies of the job layer.

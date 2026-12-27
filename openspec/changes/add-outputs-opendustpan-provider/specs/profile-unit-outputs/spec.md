@@ -54,6 +54,14 @@ The server SHALL store the stable ID of each source unit with the revision, and 
 - **WHEN** a person rolls a profile back and does not hold `unit:read-outputs` on a source unit that exists
 - **THEN** the rollback answers 403, stores no revision and writes a denied audit entry
 
+#### Scenario: Rollback with a deleted source
+- **WHEN** a person rolls a profile back, a source unit is deleted and a restore can still bring it back, and the person does not hold `unit:read-outputs` on it
+- **THEN** the rollback answers 403, stores no revision and writes a denied audit entry
+
+#### Scenario: Rollback to a revision that nobody checked
+- **WHEN** the text of the revision has a block that a save refuses, or a source that the revision does not hold
+- **THEN** the rollback answers 400, stores no revision and writes a failed audit entry
+
 ### Requirement: An attach checks the source units
 The server SHALL refuse an attach and a re-authorize when the caller does not hold `unit:read-outputs` on each source unit of the profile and of each profile that it imports.
 

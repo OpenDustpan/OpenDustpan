@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
@@ -42,7 +43,7 @@ func testLastAdministrators(t *testing.T, s Store) {
 		}},
 		{name: "bob has another role", want: []string{alicePrincipalID}, seed: func(t *testing.T, s Store) {
 			t.Helper()
-			mustPrincipal(t, s, bobPrincipalID, "bob")
+			mustPerson(t, s, bobPrincipalID, "bob")
 			mustRoleGrant(t, s, "grt-bob-audit", bobPrincipalID, access.RoleAuditor)
 		}},
 		{
@@ -57,18 +58,20 @@ func testLastAdministrators(t *testing.T, s Store) {
 			want: []string{bobPrincipalID},
 			seed: func(t *testing.T, s Store) {
 				t.Helper()
-				mustRecord(t, s, bobPrincipalID, "bob", minuteLater)
+				mustRecord(t, s, bobPrincipalID, "corp:bob", minuteLater)
 				mustGroupMember(t, s, "grp-bob", bobPrincipalID)
 				mustTimedGrant(t, s, "grt-bob", access.Subject{Kind: access.SubjectGroup, ID: "grp-bob"}, nil)
 			},
 		},
 		{name: "carol is a site administrator by a group", want: nil, seed: func(t *testing.T, s Store) {
 			t.Helper()
-			mustPrincipal(t, s, carolPrincipalID, "carol")
+			mustPerson(t, s, carolPrincipalID, "carol")
 			mustGroupMember(t, s, "grp-admins", carolPrincipalID)
 			mustTimedGrant(t, s, "grt-admins", access.Subject{Kind: access.SubjectGroup, ID: "grp-admins"}, nil)
 		}},
 	}
+
+	mustProvider(t, s)
 
 	for _, step := range steps {
 		step.seed(t, s)
@@ -84,7 +87,8 @@ func testLastAdministratorWindow(t *testing.T, s Store) {
 	end := at(minuteBase).Add(tempadmin.Lifetime)
 	alice := []string{alicePrincipalID}
 
-	mustPrincipal(t, s, bobPrincipalID, "bob")
+	mustProvider(t, s)
+	mustPerson(t, s, bobPrincipalID, "bob")
 	mustGrant(t, s, "grt-bob", bobPrincipalID)
 	disableBySweep(t, s, bobPrincipalID)
 
@@ -132,6 +136,33 @@ func checkLast(t *testing.T, s Store, name string, w window, want []string) {
 	}
 }
 
+// mustProvider stores the enabled identity provider of the persons of mustPerson.
+func mustProvider(t *testing.T, s Store) {
+	t.Helper()
+
+	p := session.ProviderConfig{
+		CreatedAt: at(0), UpdatedAt: at(0), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://corp.idp.example",
+		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
+			EmailClaim: "",
+		},
+		CASServerURL: "", CASSubjectAttribute: "",
+		Version: 1, AutoCreate: true, Enabled: true,
+	}
+
+	if err := s.CreateProviderConfig(t.Context(), p, entry("sign-in-provider:corp")); err != nil {
+		t.Fatalf("create the identity provider: %v", err)
+	}
+}
+
+// mustPerson creates a person who can sign in with the provider of
+// mustProvider.
+func mustPerson(t *testing.T, s Store, id, name string) {
+	t.Helper()
+	mustPrincipal(t, s, id, "corp:"+name)
+}
+
 // principalSubject returns the subject of a grant of the principal id.
 func principalSubject(id string) access.Subject {
 	return access.Subject{Kind: access.SubjectPrincipal, ID: id}
@@ -170,25 +201,13 @@ func testLastAdministratorNoAccess(t *testing.T, s Store) {
 	mustGrant(t, s, "grt-alice", alicePrincipalID)
 
 	zero := namespace.Fence{Namespace: "", FailoverVersion: 0}
+	period := window{now: at(minuteBase), until: at(minuteBase).Add(tempadmin.Lifetime)}
 
 	for _, tc := range []noAccessCase{
-		{name: "a service", seed: func(t *testing.T, s Store) {
-			t.Helper()
-
-			p := principal.Principal{
-				BreakGlass: false, CreatedAt: at(0), UpdatedAt: at(0), DisabledAt: time.Time{}, ID: "prn-service",
-				Subject: "service", DisplayName: "Service", Kind: principal.KindService, Source: principal.SourceLocal,
-				Namespace: "", GroupCount: 0,
-			}
-			if err := s.CreatePrincipal(t.Context(), p, entry(principal.Ref(p.ID))); err != nil {
-				t.Fatalf("create the service: %v", err)
-			}
-
-			mustGrant(t, s, "grt-service", p.ID)
-		}},
+		{name: "a service", seed: seedServiceAdministrator},
 		{name: "a grant that somebody revoked", seed: func(t *testing.T, s Store) {
 			t.Helper()
-			mustPrincipal(t, s, "prn-revoked", "revoked")
+			mustPerson(t, s, "prn-revoked", "revoked")
 			mustGrant(t, s, "grt-revoked", "prn-revoked")
 
 			if err := s.RevokeGrant(t.Context(), "grt-revoked", zero, entry("grant:grt-revoked"), nil); err != nil {
@@ -197,7 +216,7 @@ func testLastAdministratorNoAccess(t *testing.T, s Store) {
 		}},
 		{name: "a deleted person", seed: func(t *testing.T, s Store) {
 			t.Helper()
-			mustPrincipal(t, s, "prn-deleted", "deleted")
+			mustPerson(t, s, "prn-deleted", "deleted")
 			mustGrant(t, s, "grt-deleted", "prn-deleted")
 
 			if err := s.DeletePrincipal(t.Context(), "prn-deleted", entry(principal.Ref("prn-deleted"))); err != nil {
@@ -222,18 +241,45 @@ func testLastAdministratorNoAccess(t *testing.T, s Store) {
 			}
 		}},
 		{name: "a grant on a namespace", seed: seedNamespaceGrant},
+		{name: "a person who cannot sign in", seed: func(t *testing.T, s Store) {
+			t.Helper()
+			mustPrincipal(t, s, "prn-nowhere", "nowhere:person")
+			mustGrant(t, s, "grt-nowhere", "prn-nowhere")
+		}},
 	} {
 		tc.seed(t, s)
-		checkLast(t, s, tc.name, window{now: at(minuteBase), until: at(minuteBase).Add(tempadmin.Lifetime)},
-			[]string{alicePrincipalID})
+		checkLast(t, s, tc.name, period, []string{alicePrincipalID})
 	}
+
+	// The provider comes last. With it, a removal in a case above is a removal of
+	// the last site administrator who can sign in, which the store refuses.
+	// Without it, no case proves that the row itself does not count.
+	mustProvider(t, s)
+	checkLast(t, s, "each row, with an identity provider", period, []string{alicePrincipalID})
+}
+
+// seedServiceAdministrator gives a service principal the role of a site
+// administrator. A service principal cannot sign in to the console.
+func seedServiceAdministrator(t *testing.T, s Store) {
+	t.Helper()
+
+	p := principal.Principal{
+		BreakGlass: false, CreatedAt: at(0), UpdatedAt: at(0), DisabledAt: time.Time{}, ID: "prn-service",
+		Subject: "corp:service", DisplayName: "Service", Kind: principal.KindService, Source: principal.SourceLocal,
+		Namespace: "", GroupCount: 0,
+	}
+	if err := s.CreatePrincipal(t.Context(), p, entry(principal.Ref(p.ID))); err != nil {
+		t.Fatalf("create the service: %v", err)
+	}
+
+	mustGrant(t, s, "grt-service", p.ID)
 }
 
 // seedNamespaceGrant gives a person the role of a site administrator on one
 // namespace. The grant gives nothing on the installation.
 func seedNamespaceGrant(t *testing.T, s Store) {
 	t.Helper()
-	mustPrincipal(t, s, "prn-narrow", "narrow")
+	mustPerson(t, s, "prn-narrow", "narrow")
 
 	var ns namespace.Namespace
 
@@ -258,7 +304,7 @@ func seedNamespaceGrant(t *testing.T, s Store) {
 // and gives the group the role of a site administrator.
 func mustAdminGroup(t *testing.T, s Store, name string) {
 	t.Helper()
-	mustPrincipal(t, s, "prn-"+name, name)
+	mustPerson(t, s, "prn-"+name, name)
 	mustGroupMember(t, s, "grp-"+name, "prn-"+name)
 	mustTimedGrant(t, s, "grt-"+name, access.Subject{Kind: access.SubjectGroup, ID: "grp-" + name}, nil)
 }

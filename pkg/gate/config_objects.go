@@ -222,6 +222,11 @@ func (s *ConfigService) PutAccessLimit(
 		return AccessLimit{}, err
 	}
 
+	others, err := s.checkNoLockout(ctx, l, caller)
+	if err != nil {
+		return AccessLimit{}, err
+	}
+
 	object := l.Scope.Key() + "/access-limits/" + string(l.ID)
 
 	fence, entry, err := s.prepare(ctx, l.Scope, e, object, writeSetAccessLimit)
@@ -231,7 +236,7 @@ func (s *ConfigService) PutAccessLimit(
 
 	entry.Changes = putChanges("access-limit/"+string(l.ID), prev)
 
-	version, err := s.store.AccessLimits().Put(ctx, l, prev, fence, entry)
+	version, err := s.store.AccessLimits().PutChecked(ctx, l, CheckedWrite{Prev: prev, Others: others}, fence, entry)
 	if err != nil {
 		return AccessLimit{}, fmt.Errorf("store the access limit: %w", err)
 	}
@@ -308,15 +313,16 @@ func (s *ConfigService) deleteObject(ctx context.Context, ref ObjectRef, e audit
 func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
 	version := SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
 
-	if err := s.checkPolicy(ctx, Schema{Version: version, PathSets: nil}, gatePolicy(&g)); err != nil {
+	reads, err := s.checkGateReads(ctx, version, gatePolicy(&g))
+	if err != nil {
 		return Gate{}, err
 	}
 
 	g.CheckedWith = CheckedWith{Engine: s.engine.Version(), Schema: version}
-	// The caller never sets these two. The state is computed at load, and no
-	// path set can be read until the path sets have a route.
+	// The caller never sets these two. The state is computed at load, and the
+	// reads come from the policy.
 	g.State = ""
-	g.Reads = nil
+	g.Reads = reads
 
 	return g, nil
 }
@@ -376,7 +382,7 @@ func validateGate(g Gate) error {
 		return err
 	}
 
-	if _, err := ParseMode(string(g.Mode)); err != nil {
+	if err := g.Mode.validate(); err != nil {
 		return err
 	}
 
@@ -415,13 +421,17 @@ func validateAccessLimit(l AccessLimit) error {
 }
 
 // validateReason checks the reason of a write that makes a final gate weaker.
+// The audit entry shows the reason in one line, so the reason holds no hidden
+// character except the tab. A reason with the character U+FFFD comes from text
+// that is not valid, so it is refused too.
 func validateReason(reason string) error {
 	if len(reason) > MaxReasonBytes {
 		return fmt.Errorf("%w: the reason is %d bytes, above %d", ErrInvalid, len(reason), MaxReasonBytes)
 	}
 
-	if strings.ContainsAny(reason, "\x00\r\n") {
-		return fmt.Errorf("%w: the reason holds a control character", ErrInvalid)
+	if hasControl(strings.ReplaceAll(reason, "\t", " ")) {
+		return fmt.Errorf("%w: the reason holds a hidden character, for example a control character or a line break",
+			ErrInvalid)
 	}
 
 	return nil

@@ -1,15 +1,15 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"sync/atomic"
 	"time"
 
-	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/oauth"
@@ -77,7 +77,7 @@ type SignInLimiter interface {
 }
 
 // SignInProvider is one redirect provider of the console sign-in: OpenID
-// Connect or plain OAuth 2.0. Method is its sign-in method, for example an
+// Connect, plain OAuth 2.0 or CAS. Method is its sign-in method, for example an
 // *oauth.Method. ID is part of the subject of each principal that signs in
 // through it, so it must never change after the first sign-in. AutoCreate
 // makes a principal at the first sign-in of a person; with false, an
@@ -101,7 +101,7 @@ type SignInProvider struct {
 
 // SignIn configures the console sign-in. Sessions is required. A nil
 // Limiter sets no failure limit. Origins are the origins that may send a
-// request with the session cookie: the origin of the public URL and each
+// request with the session cookie: the origin of the public URL first, and each
 // allowed origin of the console.
 //
 // Providers are the providers of the configuration of the server. Stored
@@ -117,6 +117,9 @@ type SignIn struct {
 	Stored    StoredProviders
 	Admin     *session.ProviderAdmin
 	Providers []SignInProvider
+	// CASAllowedRanges are the private-network ranges that a CAS server can be
+	// in. The answer of a CAS provider shows them.
+	CASAllowedRanges []string
 	// PasswordProviders are the providers of the configuration that check a
 	// user name and a password at a directory. Their route needs
 	// PasswordLimiter too.
@@ -163,7 +166,8 @@ type SignIn struct {
 type StoredProviders interface {
 	// Provider returns the enabled stored provider id. It returns false
 	// for an ID with no enabled stored provider, and an error when the
-	// store or the client secret fails.
+	// store fails. A provider that is stored and enabled, but whose method the
+	// server cannot make, is session.ErrMethodUnavailable.
 	Provider(ctx context.Context, id string) (SignInProvider, bool, error)
 }
 
@@ -181,7 +185,9 @@ type signInState struct {
 	passkeyFailures SignInLimiter
 	stored          StoredProviders
 	admin           *session.ProviderAdmin
-	providers       map[string]SignInProvider
+	// casAllowedRanges are the ranges that the answer of a CAS provider shows.
+	casAllowedRanges []string
+	providers        map[string]SignInProvider
 	// passwordProviders are the password providers of the configuration,
 	// by ID.
 	passwordProviders map[string]PasswordProvider
@@ -190,6 +196,11 @@ type signInState struct {
 	devAdmin          identity.Principal
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
+	// origins are the allowed origins of the console, and the first one is the
+	// origin of the public URL. The records of a refused origin name it.
+	origins []string
+	// otherSite bounds the log lines of the sign-ins from another site.
+	otherSite *otherSiteLog
 	// methods finds the sign-in method of a session.
 	methods sessionauth.StepMethods
 }
@@ -269,18 +280,21 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 	}
 
 	return &signInState{
-		service:       cfg.Service,
-		sessions:      cfg.Sessions,
-		limiter:       cfg.Limiter,
-		passwords:     cfg.PasswordLimiter,
-		passkeys:      cfg.Passkeys,
-		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
+		service:          cfg.Service,
+		sessions:         cfg.Sessions,
+		casAllowedRanges: cfg.CASAllowedRanges,
+		limiter:          cfg.Limiter,
+		passwords:        cfg.PasswordLimiter,
+		passkeys:         cfg.Passkeys,
+		passkeySignIn:    cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
 		passkeyFailures:   cfg.PasskeyLimiter,
 		stored:            cfg.Stored,
 		admin:             cfg.Admin,
 		providers:         providers,
 		passwordProviders: passwordProviders,
 		checker:           checker,
+		origins:           slices.Clone(cfg.Origins),
+		otherSite:         &otherSiteLog{next: atomic.Int64{}},
 		sealer:            cfg.Sealer,
 		methods:           cfg.StepMethod,
 		devCode:           cfg.DevCode,
@@ -311,7 +325,7 @@ func (h *Handler) signInRoutes() []Route {
 			ActionsFor: nil, OpaqueDenial: false, Serve: h.readSession,
 		},
 		{
-			Method: http.MethodPost, Path: signOutPath, Scope: ScopeAuthorized, Actions: self, Resolve: resolveCaller,
+			Method: http.MethodPost, Path: signOutPath, Scope: ScopeSignOut, Actions: self, Resolve: resolveCaller,
 			ActionsFor: nil, OpaqueDenial: false, Serve: h.signOut,
 		},
 	}
@@ -335,6 +349,31 @@ func (h *Handler) failSignIn(ctx context.Context) {
 	}
 }
 
+// routeProvider returns the sign-in provider that the route of r names. It
+// returns errUnknownProvider for an ID with no enabled provider. For a stored
+// provider whose method the server cannot make, it writes a log line and an
+// audit entry of the refused sign-in, and returns errProviderDown.
+func (h *Handler) routeProvider(r *http.Request) (SignInProvider, error) {
+	ctx, id := r.Context(), r.PathValue("provider")
+
+	provider, ok, err := h.signIn.provider(ctx, id)
+
+	switch {
+	case errors.Is(err, session.ErrMethodUnavailable):
+		h.logger.WarnContext(ctx, "sign-in provider cannot start", slog.String("provider", id),
+			slog.String("error", err.Error()))
+		h.recordSignInDenial(ctx, r, "sign-in:"+id, causeProviderBuild, reasonProviderBuild)
+
+		return provider, errProviderDown
+	case err != nil:
+		return provider, err
+	case !ok:
+		return provider, errUnknownProvider
+	default:
+		return provider, nil
+	}
+}
+
 // startSignIn stores a new sign-in request, binds the browser to it with
 // the sign-in cookie, and sends the browser to the identity provider. The
 // query parameter return names where the browser goes after the sign-in:
@@ -352,9 +391,9 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 
 	h.failSignIn(ctx)
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+	provider, err := h.routeProvider(r)
+	if err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -396,15 +435,7 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	// The stored request has a max_age only when the start sent one: a
-	// fresh start of an OIDC provider sends max_age=0. A plain OAuth 2.0
-	// provider has no such parameter.
-	pending := redirect.Pending
-
-	err = h.signIn.sessions.BeginRequest(ctx, session.Begin{
-		State: state, Provider: provider.ID, Nonce: pending.Nonce, Verifier: pending.Verifier, ReturnPath: returnPath,
-		MaxAge: 0, HasMaxAge: pending.Fresh && provider.Method.Kind() == session.MethodOIDC,
-	})
+	err = h.storeSignInRequest(ctx, &provider, state, returnPath, &redirect.Pending)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -414,6 +445,24 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 	noStore(w)
 	http.SetCookie(w, browserCookie(SignInCookie, state.Reveal(), session.RequestLifetime, http.SameSiteLaxMode))
 	http.Redirect(w, r, redirect.URL, http.StatusFound)
+}
+
+// storeSignInRequest stores the sign-in request of a start, keyed by state. The
+// request has a max_age only when the start asked for a new authentication: a
+// fresh start of an OIDC provider sends max_age=0, and one of a CAS server
+// sends renew=true. The callback reads it back, so that the check of the answer
+// asks for the same. A plain OAuth 2.0 provider has no such parameter.
+func (h *Handler) storeSignInRequest(
+	ctx context.Context, provider *SignInProvider, state session.Secret, returnPath string,
+	pending *session.PendingRedirect,
+) error {
+	kind := provider.Method.Kind()
+
+	return h.signIn.sessions.BeginRequest(ctx, session.Begin{
+		State: state, Method: kind, Provider: provider.ID, Nonce: pending.Nonce, Verifier: pending.Verifier,
+		ReturnPath: returnPath, MaxAge: 0,
+		HasMaxAge: pending.Fresh && (kind == session.MethodOIDC || kind == session.MethodCAS),
+	})
 }
 
 // finishSignIn is the callback of a sign-in: it parses the callback, calls
@@ -432,10 +481,10 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 		return
 	}
 
-	provider, ok, err := h.signIn.provider(ctx, r.PathValue("provider"))
-	if err != nil || !ok {
+	provider, err := h.routeProvider(r)
+	if err != nil {
 		h.failSignIn(ctx)
-		h.writeError(ctx, w, cmp.Or(err, errUnknownProvider))
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -557,6 +606,13 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 		return binding("the sign-in request is unknown or expired")
 	}
 
+	// Only a CAS server sends a ticket. A callback of another method keeps no
+	// trace of the parameter.
+	ticket := ""
+	if provider.Method.Kind() == session.MethodCAS {
+		ticket = q.Get("ticket")
+	}
+
 	return parsedCallback{
 		err: nil, returnPath: req.ReturnPath,
 		callback: session.Callback{
@@ -564,7 +620,8 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 				StartedAt: req.CreatedAt, ProviderID: req.Provider, State: cookie.Value, Nonce: req.Nonce,
 				Verifier: req.Verifier, RequestID: "", PrincipalID: "", SignInID: "", Fresh: req.HasMaxAge,
 			},
-			State: q.Get("state"), Code: q.Get("code"), Ticket: "", ProviderError: q.Get("error"), SAMLResponse: nil,
+			State: q.Get("state"), Code: q.Get("code"), Ticket: ticket, ProviderError: q.Get("error"),
+			SAMLResponse: nil,
 		},
 	}
 }
@@ -683,6 +740,14 @@ func (h *Handler) signOut(w http.ResponseWriter, r *http.Request, p identity.Pri
 	}
 
 	e := signInEntry(r, p.Subject, session.ActionSignOut)
+
+	// The sign-out of a break-glass session is a request of the session too, and
+	// its entry holds the reason as the others do. A stored reason that is not
+	// valid stays out, so that it never keeps the session open.
+	if caller.Match.Owner.BreakGlass {
+		e.Reason, _ = caller.Match.Session.BreakGlassReason()
+	}
+
 	if err := h.signIn.sessions.SignOut(ctx, e, caller.Match.Owner.ID, caller.Match.Session.ID); err != nil {
 		h.writeError(ctx, w, err)
 
@@ -709,12 +774,18 @@ func sessionFromRequest(r *http.Request) (sessionCaller, bool) {
 
 // authenticateSession resolves the session cookie of r with the cookie
 // check that every API of the console shares.
-func (h *Handler) authenticateSession(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// scope is the scope of the route.
+func (h *Handler) authenticateSession(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	if h.signIn == nil {
 		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
-	p, caller, err := h.signIn.checker.Authenticate(r)
+	check := h.signIn.checker.Authenticate
+	if scope == ScopeSignOut {
+		check = h.signIn.checker.AuthenticateSignOut
+	}
+
+	p, caller, err := check(r)
 	if err != nil {
 		return identity.Principal{}, nil, err
 	}
@@ -789,27 +860,6 @@ func classifySignIn(err error) (failure, bool) {
 	}
 }
 
-// reasonOtherSite is the reason of the audit entry of a sign-in that the check
-// against login CSRF refused.
-const reasonOtherSite = "sign-in request of another site: not JSON, a foreign Origin or cross-site"
-
-// recordOtherSiteSignIn writes the audit entry of a sign-in that the check
-// against login CSRF refused. The request has no principal yet, so the entry
-// names actor, the sign-in route. The limiter of the denial recorder bounds
-// the entries: under a burst it writes the first refusal of each window and
-// counts the others.
-func (h *Handler) recordOtherSiteSignIn(ctx context.Context, r *http.Request, actor string) {
-	var p identity.Principal
-
-	p.Subject = actor
-
-	// The limiter keys the entry by the client address and by the actor, which
-	// is the sign-in route of a configured provider or the password route. The
-	// actor comes from the server configuration, never from the request, so the
-	// caller cannot open a new key with it. One client cannot hide the refusal
-	// of another, and a refusal of one route does not hide that of another.
-	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
-		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reasonOtherSite,
-		ReasonWithin: nil, Window: 0,
-	}, denials.KeyHint{Code: actor, ByClient: true})
-}
+// reasonProviderBuild is the audit reason of a sign-in through a stored
+// provider whose method the server cannot make.
+const reasonProviderBuild = "sign-in provider cannot start: the server log holds the cause"

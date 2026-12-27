@@ -780,7 +780,12 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
 
-	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}); err != nil {
+	routed, err := notifications.Subscriptions(ctx, d.Scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery %s: %v", d.ID, err)
 	}
 
@@ -945,10 +950,26 @@ func seedBackupGate(t *testing.T, s BackupStore, acme namespace.Namespace) {
 // seedGateRecord returns a refusal record of an access limit in ns.
 func seedGateRecord(ns namespace.Name) gate.Record {
 	return gate.Record{
-		ID: gate.NewRecordID(), Point: "", Change: gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""}, Namespace: ns,
-		At: now(), Subject: "agent-1", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
-		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "",
-		Result: gate.ResultDeny, Action: "state.read", Count: 1, LastAt: now(),
+		OnlyGateErrors: false, Access: nil,
+		SubjectID:    "",
+		ID:           gate.NewRecordID(),
+		Point:        "",
+		Change:       gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
+		Namespace:    ns,
+		At:           now(),
+		Subject:      "agent-1",
+		Schema:       gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
+		PathSets:     nil,
+		Units:        nil,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Controls:     nil,
+		BreakGlass:   "",
+		Result:       gate.ResultDeny,
+		Action:       "state.read",
+		Count:        1,
+		LastAt:       now(),
 	}
 }
 
@@ -1272,9 +1293,9 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			CreatedAt: now(), UpdatedAt: now(), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example",
 			DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"),
 			Scopes: []string{"profile"}, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
-			}, Version: 1, AutoCreate: true, Enabled: false,
+			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: true, Enabled: false,
 		}
 		if err := pc.CreateProviderConfig(ctx, p, ServerChange(now(), "sign-in-provider:corp")); err != nil {
 			t.Fatalf("create sign-in provider: %v", err)
@@ -1286,9 +1307,9 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
-				UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "name",
+				UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 				UsernameClaim: "login", EmailClaim: "email",
-			}, Version: 1, AutoCreate: false, Enabled: true,
+			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: true,
 		}
 		if err := pc.CreateProviderConfig(ctx, plain, ServerChange(now(), "sign-in-provider:hub")); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)
@@ -2071,7 +2092,7 @@ func sameBlobRef(a, b backup.BlobRef) bool {
 }
 
 // testBackupTablesCoverSchema checks that the data tables of the migrated
-// schema are exactly the tables of backup.Tables and backup.ControlTables.
+// schema are exactly the tables of the four lists of pkg/backup.
 // It reads the schema tables through the Inspector, never through the lists
 // themselves, so a migration that adds a table fails here until its author
 // adds the table to one of the lists.
@@ -2087,13 +2108,14 @@ func testBackupTablesCoverSchema(t *testing.T, newStore BackupFactory) {
 
 	want := append(backup.TablesCopy(), backup.ControlTables...)
 	want = append(want, backup.EmptiedTables...)
+	want = append(want, backup.DerivedTables()...)
 	slices.Sort(want)
 
 	got := slices.Clone(schema)
 	slices.Sort(got)
 
 	if !slices.Equal(got, want) {
-		t.Fatalf("schema tables = %q, want backup.Tables, backup.ControlTables and backup.EmptiedTables %q", got, want)
+		t.Fatalf("schema tables = %q, want each table in one list of pkg/backup: %q", got, want)
 	}
 }
 
