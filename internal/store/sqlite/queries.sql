@@ -1243,12 +1243,16 @@ JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = ? AND w.deleted_at_ms IS NULL
 ORDER BY w.name;
 
--- name: ReadWorkspacesByID :many
-SELECT sqlc.embed(w), n.id AS namespace_id,
-       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+-- name: ListStateOwners :many
+-- The workspaces of state versions for the backup, live and deleted: a backup
+-- holds the state of a deleted workspace until its retention period ends. No
+-- other read may use this query, because each other read hides a deleted
+-- workspace.
+SELECT w.id, w.namespace, n.id AS namespace_id, CAST(COALESCE(w.deleted_name, w.name) AS TEXT) AS name,
+       CAST(w.deleted_at_ms IS NOT NULL AS INTEGER) AS deleted
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
-WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids'))) AND w.deleted_at_ms IS NULL;
+WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids')));
 
 -- name: CountWorkspacePage :one
 -- The count of the live workspaces of a namespace whose name holds the
@@ -3534,12 +3538,32 @@ WHERE p.subject = ? AND p.deleted_at_ms IS NULL;
 -- The records of temporary administrators that end after now and at or before
 -- until, whose person is a site administrator now, and after whose expiry no
 -- other person is one. The holders of CountSiteAdministrators have the same
--- rule for who is a site administrator. It does not ask whether the person can
--- sign in. A person does not count after the expiry of the record
--- when the own temporary record of the person ended or ends by then, or when
--- the grant of the person ends by then.
+-- rule for who is a site administrator. A person does not count after the
+-- expiry of the record when the own temporary record of the person ended or ends
+-- by then, when the grant of the person ends by then or has a condition, or when
+-- the person cannot sign in. can_sign_in is the sign-in part of lasting in
+-- CountSiteAdministrators: change both together. A temporary administrator needs
+-- no sign-in, because the host command gives it a token. The query does not read
+-- the token: a temporary administrator with a revoked token still counts, and its
+-- own expiry gives a warning later.
 WITH admins AS (
-  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms
+  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
+    (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+        AND CAST(@configured_providers AS TEXT) = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
+        AND CASE WHEN CAST(@static_password AS TEXT) <> '' THEN CAST(@static_password AS TEXT) <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(@server_scope AS TEXT) AND st.key = CAST(@password_setting AS TEXT) AND st.value = 'false') END)
+      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND instr(p.subject, ':') > 1
+        AND (instr(CAST(@configured_providers AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    ) AS can_sign_in
   FROM principals p
   JOIN grants g ON g.role = sqlc.arg('role') AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
     AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
@@ -3561,6 +3585,8 @@ WHERE t.ended_at_ms IS NULL AND t.expires_at_ms > sqlc.arg('now_ms') AND t.expir
   AND NOT EXISTS (
     SELECT 1 FROM admins a
     WHERE (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > t.expires_at_ms)
+      AND NOT a.conditional
+      AND (a.can_sign_in OR EXISTS (SELECT 1 FROM temp_admins own WHERE own.principal_id = a.principal_id))
       AND NOT EXISTS (
         SELECT 1 FROM temp_admins o
         WHERE o.principal_id = a.principal_id
@@ -4571,9 +4597,10 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key);
 -- name: InsertGateBreakGlassPass :exec
 -- The issue of a break-glass pass. A pass ends 15 minutes after its issue.
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
-                                     issued_at_ms, expires_at_ms)
+                                     issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(holder), sqlc.arg(unit_id), sqlc.arg(operation_kind),
-        sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms));
+        sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms),
+        sqlc.arg(final_gates), sqlc.arg(unanswered_gates));
 
 -- name: UseGateBreakGlassPass :one
 -- The use of a break-glass pass, in one conditional statement: it marks the
@@ -4590,7 +4617,7 @@ WHERE id = sqlc.arg(id)
   AND used_at_ms = 0
   AND issued_at_ms <= sqlc.arg(window_start_ms)
   AND expires_at_ms > sqlc.arg(window_end_ms)
-RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms;
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates, unanswered_gates;
 
 -- name: InsertGateRecord :exec
 INSERT INTO gate_records (id, namespace_id, point, change_kind, change_id, at_ms, last_at_ms, count, refusal_key, body)

@@ -1208,6 +1208,55 @@
         ],
         "type": "object"
       },
+      "BreakGlassPass": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "finalGates": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operationKind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "unansweredGates": {
+            "type": "boolean"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "finalGates",
+          "id",
+          "issuedAt",
+          "operationKind",
+          "reason",
+          "record",
+          "unansweredGates",
+          "unit",
+          "unitID"
+        ],
+        "type": "object"
+      },
       "BulkLockUnit": {
         "properties": {
           "id": {
@@ -2667,6 +2716,16 @@
       },
       "DecisionRecord": {
         "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionRecordAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "action": {
             "type": "string"
           },
@@ -2706,11 +2765,17 @@
           "namespace": {
             "type": "string"
           },
+          "onlyGateErrors": {
+            "type": "boolean"
+          },
           "pathSets": {
             "items": {
               "$ref": "#/components/schemas/DecisionRecordPathSet"
             },
             "type": "array"
+          },
+          "principalID": {
+            "type": "string"
           },
           "requirements": {
             "items": {
@@ -2741,6 +2806,7 @@
           }
         },
         "required": [
+          "access",
           "action",
           "at",
           "autoApply",
@@ -2752,13 +2818,37 @@
           "id",
           "lastAt",
           "namespace",
+          "onlyGateErrors",
           "pathSets",
+          "principalID",
           "requirements",
           "result",
           "schema",
           "subject",
           "units",
           "warnings"
+        ],
+        "type": "object"
+      },
+      "DecisionRecordAccess": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRecordPolicy"
+            },
+            "type": "array"
+          },
+          "object": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "object"
         ],
         "type": "object"
       },
@@ -2891,6 +2981,9 @@
           "error": {
             "type": "boolean"
           },
+          "final": {
+            "type": "boolean"
+          },
           "matched": {
             "type": "boolean"
           },
@@ -2909,6 +3002,9 @@
           "skipped": {
             "type": "boolean"
           },
+          "unanswered": {
+            "type": "boolean"
+          },
           "version": {
             "format": "int64",
             "type": "integer"
@@ -2918,12 +3014,14 @@
           "brokenBy",
           "diagnostic",
           "error",
+          "final",
           "matched",
           "message",
           "mode",
           "outcome",
           "policy",
           "skipped",
+          "unanswered",
           "version"
         ],
         "type": "object"
@@ -3030,6 +3128,9 @@
           },
           "unit": {
             "type": "string"
+          },
+          "unitID": {
+            "type": "string"
           }
         },
         "required": [
@@ -3037,7 +3138,8 @@
           "digest",
           "gates",
           "result",
-          "unit"
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },
@@ -3608,6 +3710,7 @@
           "backup.still-running",
           "backup.too-many-unverified",
           "break-glass.limit-unavailable",
+          "break-glass.no-access-token",
           "break-glass.not-found",
           "break-glass.request-unrecorded",
           "break-glass.self-review",
@@ -3657,6 +3760,7 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.not-in-error",
           "gate.object-exists",
           "gate.rule-failed",
           "gate.unavailable",
@@ -4854,6 +4958,17 @@
         "required": [
           "gate",
           "pack"
+        ],
+        "type": "object"
+      },
+      "IssueBreakGlassPassRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
         ],
         "type": "object"
       },
@@ -21850,6 +21965,77 @@
           },
           {
             "action": "namespace:read-gates",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}/break-glass": {
+      "post": {
+        "operationId": "issueBreakGlassPass",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueBreakGlassPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreakGlassPass"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "namespace:break-gate-error",
             "object": "namespace"
           }
         ]

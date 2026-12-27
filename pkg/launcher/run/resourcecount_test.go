@@ -33,6 +33,7 @@ func destroyStep(script string) protocol.Step {
 func tofuConfig(t *testing.T, f *fakeServer, script string) runConfig {
 	t.Helper()
 
+	giveCode(t, f)
 	f.assignment.Tool, f.assignment.Phase = "opentofu", "apply"
 
 	dir := t.TempDir()
