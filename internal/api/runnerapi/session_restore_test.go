@@ -200,8 +200,6 @@ func TestLateReportOfAnUnknownStepKeepsNoMark(t *testing.T) {
 func TestLateReportsHaveTheRateOfTheSession(t *testing.T) {
 	t.Parallel()
 
-	const tries = 60
-
 	for _, b := range wiringBackends() {
 		for _, tc := range lateCases() {
 			if !tc.lapsed {
@@ -211,32 +209,42 @@ func TestLateReportsHaveTheRateOfTheSession(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				marks := newLateMarks()
-				s, l, _ := markedSession(t, b, tc, marks)
-
-				// The limit is for each second, so a slow machine must not reach the
-				// next one.
-				at := s.clock.now()
-				marks.stopped.Store(&at)
-
-				status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
-				checkLateAnswer(t, s, tc, status, body)
-
-				for range tries {
-					status, body = l.do(
-						l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}),
-					)
-				}
-
-				if status != http.StatusTooManyRequests {
-					t.Fatalf("report %d = %d %s, want 429", tries+1, status, body)
-				}
-
-				if levels := refusedLevels(s.logs.String()); len(levels) != tries+1 || levels[tries] != "WARN" {
-					t.Errorf("levels of the refusals = %v, want WARN for the refusal of the rate", levels)
-				}
+				sendLateReportsOverTheRate(t, b, tc)
 			})
 		}
+	}
+}
+
+// sendLateReportsOverTheRate sends one late report more than the rate of the session
+// allows, and checks the last answer and its log line.
+func sendLateReportsOverTheRate(t *testing.T, b backend, tc lateCase) {
+	t.Helper()
+
+	const tries = 60
+
+	marks := newLateMarks()
+	s, l, _ := markedSession(t, b, tc, marks)
+
+	// The limit is for each second, so a slow machine must not reach the
+	// next one.
+	at := s.clock.now()
+	marks.stopped.Store(&at)
+
+	status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+	checkLateAnswer(t, s, tc, status, body)
+
+	for range tries {
+		status, body = l.do(
+			l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}),
+		)
+	}
+
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("report %d = %d %s, want 429", tries+1, status, body)
+	}
+
+	if levels := refusedLevels(s.logs.String()); len(levels) != tries+1 || levels[tries] != "WARN" {
+		t.Errorf("levels of the refusals = %v, want WARN for the refusal of the rate", levels)
 	}
 }
 
