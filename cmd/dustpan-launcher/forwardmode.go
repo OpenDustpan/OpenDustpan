@@ -55,6 +55,11 @@ const (
 	// on the host. vsockMaxPort is the last one: the next number means "any port".
 	vsockMinPort = 1024
 	vsockMaxPort = 1<<32 - 2
+	// vsockReservedMin and vsockReservedMax limit the ports that Firecracker keeps for
+	// the connections that the host opens. Firecracker 1.19 refuses a connection of a
+	// guest to one. An earlier release can mix it up with a connection of the host.
+	vsockReservedMin = 1 << 30
+	vsockReservedMax = 1<<31 - 1
 )
 
 // errForwarder reports a forwarder that cannot be made from its command line.
@@ -103,7 +108,8 @@ func newForwarder(listen, socket string, log *slog.Logger) (*forwarder, error) {
 
 // newVsockForwarder checks the address and the port of a forwarder that reaches the
 // job proxy over a vsock port of the host. The port is a decimal number from
-// vsockMinPort to vsockMaxPort. No input selects another machine than the host.
+// vsockMinPort to vsockMaxPort that is not in the reserved range. No input selects
+// another machine than the host.
 func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error) {
 	ap, err := loopbackAddr(listen)
 	if err != nil {
@@ -111,13 +117,10 @@ func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error
 	}
 
 	n, err := strconv.ParseUint(port, 10, 32)
-	if err != nil || strconv.FormatUint(n, 10) != port || n < vsockMinPort || n > vsockMaxPort {
+	if err != nil || strconv.FormatUint(n, 10) != port || !vsockPortAllowed(n) {
 		return nil, fmt.Errorf(
-			"%w: the vsock port %q is not a number from %d to %d",
-			errForwarder,
-			port,
-			vsockMinPort,
-			uint32(vsockMaxPort),
+			"%w: the vsock port %q is not a number from %d to %d or from %d to %d",
+			errForwarder, port, vsockMinPort, vsockReservedMin-1, uint32(vsockReservedMax+1), uint32(vsockMaxPort),
 		)
 	}
 
@@ -126,6 +129,11 @@ func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error
 	return forwarderTo(ap, slog.Uint64("vsock_port", n), func(ctx context.Context) (net.Conn, error) {
 		return dialVsock(ctx, vsockPort)
 	}, log), nil
+}
+
+// vsockPortAllowed reports whether a guest can reach the vsock port n of the host.
+func vsockPortAllowed(n uint64) bool {
+	return n >= vsockMinPort && n <= vsockMaxPort && (n < vsockReservedMin || n > vsockReservedMax)
 }
 
 // forwarderTo returns the forwarder from ap to the job proxy that connect reaches.
