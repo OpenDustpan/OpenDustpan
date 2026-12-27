@@ -58,7 +58,7 @@ the same list.
 | `--disable-pulumi-journaling` | `DUSTPAN_DISABLE_PULUMI_JOURNALING` | `disable-pulumi-journaling` | (none: journaling on). Set `true` to make the Pulumi CLI save checkpoints |
 | `--max-secret-batch-bytes` | `DUSTPAN_MAX_SECRET_BATCH_BYTES` | `max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this. |
 | `--max-state-bytes` | `DUSTPAN_MAX_STATE_BYTES` | `max-state-bytes` | `33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`. |
-| `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The server can use several times this memory, because it also holds the decoded values and the answers. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. One person gets at most one half of the budget, but the only running request of a person can use more. |
+| `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The server can use several times this memory, because it also holds the decoded values and the answers. The budget covers OpenTofu state uploads as well, and the read of the state in the delete of an OpenTofu workspace. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. One person gets at most one half of the budget, but the only running request of a person can use more. |
 | `--max-plugin-spools` | `DUSTPAN_MAX_PLUGIN_SPOOLS` | `max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`. |
 | `--max-plugin-spools-per-principal` | `DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL` | `max-plugin-spools-per-principal` | `2` plugin downloads at the same time for each principal. `0` means the same as `2`. A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots gets 503 with `Retry-After`, and the other principals keep the free slots. A download with a signed URL has no principal and counts against `--max-plugin-spools` only. |
 | `--audit-chain` | `DUSTPAN_AUDIT_CHAIN` | `audit-chain` | `on`. `off` turns the chain off. A change starts the server in maintenance mode until a person approves it in the console |
@@ -108,6 +108,24 @@ With journaling on, the server refuses to complete an update with
 server does not detect a missing last batch: if the last journal batch of an
 update is never sent, complete does not refuse it. Cancel the update when its
 batches stop arriving.
+
+### A record with no text of a library
+
+The Go libraries of the server and of the commands write some lines to a log of
+their own. Such a line can hold bytes of a request or of an answer, and these
+bytes can hold a token. The server and the commands do not write that text. They
+write one warning in its place:
+
+- the message `a library wrote a line to the default log, and this record leaves out its text`.
+- `library_line`: the file and the line of the Go source, for example `transport.go:2668`.
+- `dropped`: the count of the lines before it that got no record. The limit is 10 records in one minute.
+
+A TLS handshake that fails at the server gives this record too. The record does
+not hold the reason. Read the reason in the log of the client.
+
+When a request handler panics, the server writes the ERROR line `a request handler panicked`.
+The line has the request ID, the type of the panic value and the stack. It does not
+hold the value.
 
 ## Configuration file
 
@@ -377,7 +395,7 @@ The [dev server guide](../guides/dev-server.md) shows the steps.
 | `--max-checkpoint-bytes` | `33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`. |
 | `--max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this. |
 | `--max-state-bytes` | `33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`. |
-| `--max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The server can use several times this memory, because it also holds the decoded values and the answers. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. One person gets at most one half of the budget, but the only running request of a person can use more. |
+| `--max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The server can use several times this memory, because it also holds the decoded values and the answers. The budget covers OpenTofu state uploads as well, and the read of the state in the delete of an OpenTofu workspace. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. One person gets at most one half of the budget, but the only running request of a person can use more. |
 | `--max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`. |
 | `--max-plugin-spools-per-principal` | `2` plugin downloads at the same time for each principal. `0` means the same as `2`. A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots gets 503 with `Retry-After`, and the other principals keep the free slots. A download with a signed URL has no principal and counts against `--max-plugin-spools` only. |
 | `--blob-cache-bytes` | `0`: no cache. The cache keeps only blobs that are written once: OpenTofu state versions. One blob takes at most one eighth of the cache |

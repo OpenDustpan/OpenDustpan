@@ -26,6 +26,32 @@ DUSTPAN_BLOB_STORE=s3://dustpan-state/prod ./bin/opendustpan serve
 
 An empty prefix holds objects at the top of the bucket.
 
+## Do not share a blob store between two databases
+
+**A server on a copy of a database can delete state of the original.** This
+happens when the copy uses the same bucket and prefix, or the same `--blob-dir`,
+as the original. For example, you copy the production database for a test server
+and keep its `--blob-store`.
+
+- The start of an update on the copy deletes the Pulumi checkpoints that the
+  original saved after the copy, when they are older than 1 hour.
+- The purge of a stack on the copy deletes the state of the same stack on the
+  original. The retention expiry can purge a stack or a workspace with no person.
+
+The original keeps its database rows, but it cannot read the state. The server
+does not find this case and gives no warning.
+
+Before you start a server on a copy:
+
+1. Choose a bucket or a prefix that no other server uses.
+2. Copy the blobs of the original to it, with the tool of your object store. Or
+   restore a [backup](backup-restore-upgrade.md#restore-a-backup) into a new
+   database with this blob store.
+3. Set `--blob-store` to the new place, and then start the server.
+
+Several instances of one installation share one database, so they must share one
+blob store. See [several instances](several-instances.md).
+
 ## Endpoint and region
 
 `--s3-endpoint` (`DUSTPAN_S3_ENDPOINT`) names an S3-compatible server.

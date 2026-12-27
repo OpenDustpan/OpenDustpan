@@ -128,8 +128,10 @@ func ShownValue(text json.RawMessage) PlanValue {
 }
 
 // UnknownValue returns a value that the plan leaves open until the apply.
-func UnknownValue() PlanValue {
-	return PlanValue{state: ValueUnknown, reason: "", text: nil, size: 0, hiddenPart: false}
+// hiddenPart says that the plan holds a part of the value that is not null. It
+// takes no content.
+func UnknownValue(hiddenPart bool) PlanValue {
+	return PlanValue{state: ValueUnknown, reason: "", text: nil, size: 0, hiddenPart: hiddenPart}
 }
 
 // MaskedUnknownValue returns a value that the plan leaves open until the apply
