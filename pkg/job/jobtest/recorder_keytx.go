@@ -531,7 +531,11 @@ func testEndedClaimKeyBlob(t *testing.T, h RecorderHarness) {
 	staleKeyBlobs(t, h, job.ErrClaimLost, func(t *testing.T, a *job.Assignment) {
 		t.Helper()
 
-		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "ended before the write"})
+		err := h.Claimer.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{Succeeded: false, Message: "ended before the write", ResourcesLeft: nil},
+		)
 		if err != nil {
 			t.Fatalf("Finish = %v", err)
 		}
