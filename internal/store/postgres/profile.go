@@ -609,6 +609,15 @@ func (p *Profiles) inAuditedTx(
 func (s *Store) inAuditedWrite(
 	ctx context.Context, fence namespace.Fence, es []audit.Entry, result func() any, fn func(q *db.Queries) error,
 ) error {
+	return s.inLockedProfileWrite(ctx, fence, es, result, func(locked auditlock.Tx) error {
+		return fn(locked.Queries())
+	})
+}
+
+// inLockedProfileWrite also lets fn append audit entries under the same lock.
+func (s *Store) inLockedProfileWrite(
+	ctx context.Context, fence namespace.Fence, es []audit.Entry, result func() any, fn func(auditlock.Tx) error,
+) error {
 	if len(es) == 0 {
 		return fmt.Errorf("%w: a write needs at least one audit entry", profile.ErrInvalid)
 	}
@@ -628,9 +637,7 @@ func (s *Store) inAuditedWrite(
 	last := es[len(es)-1]
 
 	return s.inFencedAuditedTxWith(ctx, fence, &last, func(locked auditlock.Tx) error {
-		q := locked.Queries()
-
-		if err := fn(q); err != nil {
+		if err := fn(locked); err != nil {
 			return err
 		}
 
@@ -640,6 +647,6 @@ func (s *Store) inAuditedWrite(
 			}
 		}
 
-		return finishCompletion(ctx, q, result())
+		return finishCompletion(ctx, locked.Queries(), result())
 	})
 }

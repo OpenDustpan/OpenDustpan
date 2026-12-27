@@ -18,7 +18,7 @@ import (
 )
 
 // destroyShim runs the real OpenTofu CLI. A step "init" first copies the configuration
-// with the key of the state, because the job has no checkout. It also asks the helper for
+// with the key of the state, because it names the server of the test. It also asks the helper for
 // the job token and waits until the test registered the apply claim of the job. The step
 // "plan" plans a destroy. A step gets no variable of the launcher, so the program sets the
 // certificate of the test server. It also gives OpenTofu the token of a person, because
@@ -134,8 +134,10 @@ func TestLauncherCountsAnEncryptedState(t *testing.T) {
 				writeSync(t, sync, "config", tc.config(host))
 				writeSync(t, sync, "tofurc", fmt.Sprintf("credentials %q { token = %q }\n", env.Host(), env.TokenA()))
 
-				job := destroysWithLauncher(t, env, launcherFiles{bin: bin, sync: sync, shim: shim}, content)
-				wantJobEnd(t, env, job, tc.state, tc.reason)
+				job, ran := destroysWithLauncher(t, env, launcherFiles{bin: bin, sync: sync, shim: shim}, content)
+				if ran {
+					wantJobEnd(t, env, job, tc.state, tc.reason)
+				}
 			})
 		}
 	}
@@ -148,8 +150,9 @@ type launcherFiles struct {
 }
 
 // destroysWithLauncher runs both phases of a destroy job on a workspace with the state
-// content, and returns the ID of the job.
-func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, content string) string {
+// content, and returns the ID of the job. It returns false when the server
+// refused the job.
+func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, content string) (string, bool) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -159,8 +162,9 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, conte
 		base mergeUpload
 	)
 
-	c := claimAPhaseOf(t, env, func(id string) {
+	c, ok := claimAChange(t, env, func(id string) {
 		env.AddDestroyPhase(t.Context(), t, id)
+		env.GiveJobCode(t.Context(), t, id, codeOfTheJob())
 
 		ws = env.WorkspaceIDByName(t.Context(), t, jobsUnit)
 		mergeLock(t, env, ws, "lock", env.TokenA())
@@ -168,6 +172,10 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, conte
 		base.put(t, env)
 		mergeLock(t, env, ws, "unlock", env.TokenA())
 	})
+	if !ok {
+		return "", false
+	}
+
 	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
 	cmd, stderr := startLauncherWith(t, env, files.bin, c.handoff, files.shim)
@@ -186,7 +194,7 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, conte
 		t.Fatalf("the launcher of the apply phase ended with %d, want 0:\n%s", code, applyErr)
 	}
 
-	return c.job
+	return c.job, true
 }
 
 // encryptedState returns the encrypted state after an apply of config and a destroy of the

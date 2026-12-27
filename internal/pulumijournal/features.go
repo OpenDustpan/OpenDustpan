@@ -14,8 +14,8 @@
 //
 // This file is derived from pkg/resource/stack/deployment.go (ApplyFeatures)
 // and sdk/go/common/apitype/core.go (the schema version constants) of
-// pulumi/pulumi at commit 128d3f2ec94e147915a6a928fdf7449d561d560e (tag
-// v3.268.0). OpenDustpan changed the input: the function reads a resourceView
+// pulumi/pulumi at commit 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag
+// v3.283.0). OpenDustpan changed the input: the function reads a resourceView
 // instead of apitype.ResourceV3, and it takes no byte string flag: the caller
 // calls markByteString. The feature names and the rules are unchanged.
 

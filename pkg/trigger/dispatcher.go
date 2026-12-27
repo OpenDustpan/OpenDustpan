@@ -441,6 +441,8 @@ func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service ident
 
 	// Defense in depth: do not rely on the record that actorOf read before
 	// the grants. The same ID must still name the subject we checked.
+	// serviceActor refuses a record whose subject does not come from its ID. The
+	// comparison does not rely on that rule or on actorOf.
 	current, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
 	if err != nil {
 		return dispatchServiceError(err)

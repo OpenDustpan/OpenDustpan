@@ -44,6 +44,9 @@ const (
 	// AuditActionDefaultsChanged is the action of a change of the unit
 	// defaults of a namespace.
 	AuditActionDefaultsChanged = "unit-defaults-changed"
+	// AuditActionCollectionDefaultsChanged is the action of a change of the
+	// unit defaults of a collection.
+	AuditActionCollectionDefaultsChanged = "collection-unit-defaults-changed"
 )
 
 var (
@@ -55,6 +58,9 @@ var (
 	// ErrUnknownUnit reports a unit that does not exist in its namespace, or
 	// whose stable unit ID and name point to different units.
 	ErrUnknownUnit = errors.New("unit not found")
+	// ErrUnknownCollection reports a collection that does not exist in its
+	// namespace, or whose stable ID and name point to different collections.
+	ErrUnknownCollection = errors.New("collection not found")
 	// ErrConflict reports that the stored version is not the version that
 	// the caller read. A writer that gets it reads the record again.
 	ErrConflict = errors.New("unit settings changed since the version that was read")

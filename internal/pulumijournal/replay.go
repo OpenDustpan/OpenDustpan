@@ -15,7 +15,7 @@
 // This file is derived from pkg/backend/journal.go (JournalReplayer.Add,
 // GenerateDeployment and the manifest of the deployment) and from
 // pkg/resource/deploy/manifest.go (NewMagic) of pulumi/pulumi at commit
-// 128d3f2ec94e147915a6a928fdf7449d561d560e (tag v3.268.0). The state migration
+// 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag v3.283.0). The state migration
 // entry is derived from pkg/backend/journal_state_migration.go
 // (applyStateMigration) at the same commit; see migration.go. OpenDustpan
 // changed the replayer in these ways, each marked in the code:
@@ -454,7 +454,7 @@ func (s *replayState) apply(ctx context.Context, entry JournalEntry) error {
 }
 
 // applyWrite applies a write entry (kind 5). The base becomes the snapshot, as
-// upstream does (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0,
+// upstream does (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0,
 // lines 295 to 298). The secrets and snippets that earlier entries set are part of
 // the base that the snapshot replaces, so they are dropped. The verifier refuses a
 // write that follows an entry that changes the records (ErrWriteOrder), so the
@@ -476,7 +476,7 @@ func (s *replayState) applyWrite(entry JournalEntry, name string) error {
 
 // applyRebuild applies a rebuilt base state entry (kind 7). The deployment of the
 // replay so far becomes the base, and the records are dropped, as upstream does in
-// backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 313
+// backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 313
 // to 329. The secrets and snippets stay, because the rebuilt
 // base holds them. The rebuilt deployment is held in memory until issue #456
 // adds a temporary blob for it.
@@ -508,7 +508,7 @@ func (s *replayState) applyRebuild(ctx context.Context, name string) error {
 
 // clearRecords drops the records that the base replaces: the resources to remove,
 // delete, replace or mark, the operation index, the incomplete operations and the
-// new resources (upstream backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 321 to 328).
+// new resources (upstream backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 321 to 328).
 func (s *replayState) clearRecords() {
 	s.toRemove = make(map[int64]struct{})
 	s.toDeleteInSnapshot = make(map[int64]struct{})
@@ -530,7 +530,7 @@ func snapshotOpener(doc []byte) OpenBase {
 // deploymentOf returns the deployment of a checkpoint document, which is the
 // document the replayer writes: the format version and the deployment. A resource
 // marked for deletion stays, with its delete mark, as upstream GenerateDeployment
-// keeps it (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 437 to 441).
+// keeps it (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 437 to 441).
 func deploymentOf(document []byte) ([]byte, error) {
 	var doc struct {
 		Deployment jsontext.Value `json:"deployment"`
@@ -1096,21 +1096,13 @@ func newManifest(now time.Time, version string) manifestJSON {
 //
 // The URN references are normalized before the first byte is written. Upstream
 // calls deployment.NormalizeURNReferences at the end of GenerateDeployment
-// (pkg/backend/journal.go, line 507). It needs the aliases of all resources, so
+// (pkg/backend/journal.go, line 509). It needs the aliases of all resources, so
 // the normalization runs over the link index of the first pass. A failure
 // therefore writes nothing.
 func (s *replayState) write(ctx context.Context, openBase OpenBase, out io.Writer, scan *baseScan, r *Replayer) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("pulumijournal: replay canceled: %w", err)
 	}
-	if s.hasRefresh {
-		rebuildIndex(scan.index, scan.final)
-	}
-	norm, err := normalizeIndex(scan.index)
-	if err != nil {
-		return err
-	}
-	scan.norm = norm
 	snap, err := s.integritySnapshot(scan, r)
 	if err != nil {
 		return err
@@ -1173,9 +1165,22 @@ func (s *replayState) writeDeployment(
 }
 
 // integritySnapshot builds the deployment that the integrity check reads from the
-// link index of the first pass, which already has the rebuild and the URN
-// normalization applied. The manifest is the manifest of the output.
+// link index of the first pass. The manifest is the manifest of the output.
+//
+// It first finishes the index as upstream GenerateDeployment does: after a refresh
+// it drops the links to the resources that the refresh removed, and then it
+// normalizes the URN references. Each integrity check gets its input here, so no
+// check can read links that the output does not have. Call it one time for each
+// scan.
 func (s *replayState) integritySnapshot(scan *baseScan, r *Replayer) (*IntegrityDeployment, error) {
+	if s.hasRefresh {
+		rebuildIndex(scan.index, scan.final)
+	}
+	norm, err := normalizeIndex(scan.index)
+	if err != nil {
+		return nil, err
+	}
+	scan.norm = norm
 	if len(scan.index) != len(scan.extras) {
 		return nil, errLinkIndex
 	}

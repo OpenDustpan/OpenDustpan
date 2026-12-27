@@ -134,6 +134,8 @@
 //	E2E_HA_BACKUP_MB     megabytes of checkpoint data that the backup step of
 //	                     TestHighAvailability writes before the kill (default 500)
 //	E2E_CACHE_DIR        where CLI archives are cached (default: user cache dir)
+//	E2E_FETCH_PINNED     "1" makes TestFetchPinnedCLIs download each pinned archive into
+//	                     that cache (make e2e-clis)
 //	E2E_REPORT_DIR       where the request log and summary are written (default: ./report)
 //	E2E_REPORT_CHECKS    where the summary, the route coverage check and the contract
 //	                     check run: empty (default) at the end of TestCLIs, "later"

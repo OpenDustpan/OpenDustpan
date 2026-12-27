@@ -380,8 +380,9 @@ func (s *Store) CancelDamaged(
 	return stored, nil
 }
 
-// cancelRow sets the row r to canceled at the version after its own, updates
-// it in the transaction tx and appends the audit entries e.
+// cancelRow ends the damaged row r as failed at the version after its own, updates
+// it in the transaction tx and appends the audit entries e. The state is not
+// canceled: nobody can read the steps of the row, so a change can have begun.
 func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -389,7 +390,7 @@ func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	}
 
 	prev := r.Version
-	r.State, r.Wait, r.Version = job.StateCanceled, job.WaitNone, prev+1
+	r.State, r.Wait, r.Version = job.StateFailed, job.WaitNone, prev+1
 	r.UpdatedMs, r.StateChangedMs = now.UnixMilli(), now.UnixMilli()
 
 	changed, err := tx.UpdateJob(ctx, *r, prev)
@@ -1150,33 +1151,40 @@ func rowOf(j *job.Job) (Row, error) {
 // names another namespace or another unit than the row.
 func jobOf(r *Row) (job.Job, error) {
 	j := job.Job{
-		ID:             r.ID,
-		NamespaceID:    r.NamespaceID,
-		Spec:           emptySpec(),
-		State:          r.State,
-		Wait:           r.Wait,
-		WaitsFor:       "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        r.Phase,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: r.Key,
-		RequestHash:    "",
-		Version:        r.Version,
-		CreatedAt:      time.UnixMilli(r.CreatedMs).UTC(),
-		UpdatedAt:      time.UnixMilli(r.UpdatedMs).UTC(),
-		StateChangedAt: time.UnixMilli(r.StateChangedMs).UTC(),
-		StartedByID:    "",
+		ID:               r.ID,
+		NamespaceID:      r.NamespaceID,
+		Spec:             emptySpec(),
+		State:            r.State,
+		Wait:             r.Wait,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          r.Phase,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   r.Key,
+		RequestHash:      "",
+		Version:          r.Version,
+		CreatedAt:        time.UnixMilli(r.CreatedMs).UTC(),
+		UpdatedAt:        time.UnixMilli(r.UpdatedMs).UTC(),
+		StateChangedAt:   time.UnixMilli(r.StateChangedMs).UTC(),
+		StartedByID:      "",
+	}
+
+	// A backup left out the body of this job. The reason says so, and the row
+	// is a damaged row in every other way.
+	if r.Body == backup.LeftOutJobBody {
+		return job.Job{}, fmt.Errorf("%w: %w: job %s", ErrDamaged, errBodyLeftOut, r.ID)
 	}
 
 	if err := decodeBody(r.Body, &j); err != nil {
@@ -1289,27 +1297,28 @@ func noJob() job.Job {
 		Spec:        emptySpec(),
 		State:       "",
 		Wait:        "", WaitsFor: "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        0,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          0,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
 	}
 }
 
@@ -1325,9 +1334,23 @@ func Decode(r *Row) (job.Job, error) {
 // CheckBackupRow is the one check of a job row of a backup. The restore calls
 // it on each staged row, and backup check calls it on each row of the backup
 // tables, so the two never disagree. It returns nil for a row that jobOf
-// reads, and a *backup.DamagedJobError with the job ID, the unit ID and the
-// reason for a row that it does not read.
+// reads, and for the row of an ended job whose body the backup left out: such
+// a job holds no unit and runs nothing. A job that did not end is refused
+// without its body, and so is a row whose job ID or unit ID is not valid. It
+// returns a *backup.DamagedJobError with the job ID, the unit ID and the reason
+// for a row that it does not read.
 func CheckBackupRow(r *Row) error {
+	if r.Body == backup.LeftOutJobBody && r.State.Terminal() {
+		// No body goes through the checks of jobOf here, so this branch checks
+		// the IDs itself: the server shows them and writes them to the audit log.
+		// An empty unit ID is allowed, as in a body.
+		if !job.ValidID(r.ID) || (r.UnitID != "" && !ident.ValidSlug(r.UnitID, maxUnitIDLength)) {
+			return backup.NewDamagedJobError(string(r.ID), r.UnitID, backup.ReasonLeftOutRowID)
+		}
+
+		return nil
+	}
+
 	if _, err := jobOf(r); err != nil {
 		return backup.NewDamagedJobError(string(r.ID), r.UnitID, DamageReason(err))
 	}

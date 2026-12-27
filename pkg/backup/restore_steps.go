@@ -570,7 +570,7 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	// The names come after the stage: it refuses a backup of another schema
 	// version with the two versions, and the names cannot be read from such a
 	// backup.
-	if nameErr := dev.nameFiles(ctx); nameErr != nil {
+	if nameErr := dev.readNames(ctx); nameErr != nil {
 		return nil, nameErr
 	}
 
@@ -586,6 +586,10 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, dropErr
 	}
 
+	if recErr := s.recordLeftOut(ctx, sc, in, dev.leftOut); recErr != nil {
+		return nil, recErr
+	}
+
 	if devErr := s.takeDevReport(ctx, dev, &stage, report); devErr != nil {
 		return nil, devErr
 	}
@@ -593,6 +597,7 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.checkOnly = in.CheckOnly
 	dev.report.Warnings = dev.warnings()
 	dev.report.NotHeld = dev.notHeld
+	dev.report.LeftOutJobs = dev.leftOut.Pointer()
 
 	return encodeStageResult(in, area, pinned, dev)
 }
@@ -711,6 +716,20 @@ func (s *RestoreService) stageInput(
 		return StagingArea{Restore: "", Token: 0}, none, err
 	}
 
+	// The stage applies the rules of a stored job to the staged rows, and refuses
+	// a damaged one. This read applies them again, and names the jobs whose body
+	// the backup left out.
+	dev.readLeftOut = func(ctx context.Context) (LeftOutJobs, error) {
+		p := attemptPrefix{id: in.BackupID, attempt: manifest.Attempt}
+
+		left, readErr := s.backups.leftOutJobs(ctx, p, manifest)
+		if readErr != nil {
+			return noLeftOutJobs(), fmt.Errorf("check the jobs of backup %s: %w", in.BackupID, readErr)
+		}
+
+		return left, nil
+	}
+
 	// A backup before an earlier restore holds no copy of the blobs that it
 	// found missing or damaged. The restore leaves those keys as they are,
 	// and its answer names them.
@@ -743,6 +762,29 @@ func (s *RestoreService) stageInput(
 	}
 
 	return area, stage, nil
+}
+
+// recordLeftOut records, as audit events of the restore, each ended job whose
+// body the backup left out. A check only run records nothing.
+func (s *RestoreService) recordLeftOut(
+	ctx context.Context, sc durable.StepContext, in restoreInput, left LeftOutJobs,
+) error {
+	if in.CheckOnly {
+		return nil
+	}
+
+	// The restore can still fail after this event, so the text says only what
+	// the backup holds.
+	head := "restore " + in.ID.String() + " reads backup " + in.BackupID.String() +
+		", which holds ended jobs without their unreadable record: "
+
+	for _, object := range left.Texts(head) {
+		if err := s.live.RecordRestoreEvent(ctx, sc.Fence, in.ID, object); err != nil {
+			return fmt.Errorf("record the left out jobs for restore %s: %w", in.ID, err)
+		}
+	}
+
+	return nil
 }
 
 // recordKeysDropped records, as an audit event of the restore and in the log,

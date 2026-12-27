@@ -18,8 +18,9 @@ const applyWord = "apply"
 // steps "apply-init" and "apply", which applies the file tfplan. The plan phase
 // and its steps stay.
 //
-// The server starts no apply job yet. The test of the stored plan starts a plan
-// job and changes it with this helper, before a runner claims the job.
+// The server starts no apply job yet. A test starts a plan job and changes it with
+// this helper, as a restored database or another server could, before a runner
+// claims the job.
 func (e *Env) AddApplyPhase(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
