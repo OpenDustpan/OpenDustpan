@@ -44,7 +44,9 @@ Out of scope:
 
 ## Open questions
 
-none. Questions that were considered:
+none
+
+Questions that were considered:
 
 - **Is the stored subject a scoped name or the ID?** The ID (ADR 449 decision 1). A scoped name gives a new principal the records of the old one.
 - **Does the create body get a field `name`?** No. The comment on the issue keeps the field `subject`, with a short name.
