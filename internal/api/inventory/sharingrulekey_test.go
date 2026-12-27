@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
@@ -108,13 +109,22 @@ func (f keyedRules) ruleOn(t *testing.T, path string) keyedPut {
 	}
 }
 
+// recorded returns the answer that w holds.
+func recorded(w *httptest.ResponseRecorder) headertest.Answer {
+	return headertest.Answer{Status: w.Code, Header: w.Header(), Body: w.Body.String()}
+}
+
 // TestRuleChangeReplay sends the change of a rule of each producer two times with
 // one key. The repeat gets the same answer, although the rule has another version
 // now, and it writes no second audit entry.
 func TestRuleChangeReplay(t *testing.T) {
 	t.Parallel()
 
-	for _, path := range []string{unitRules, rulesBase + "/collections/team/sharing-rules", rulesBase + "/sharing-rules"} {
+	for path, operation := range map[string]string{
+		unitRules: "replaceUnitSharingRule",
+		rulesBase + "/collections/team/sharing-rules": "replaceCollectionSharingRule",
+		rulesBase + "/sharing-rules":                  "replaceNamespaceSharingRule",
+	} {
 		f := newKeyedRules(t, idempotencytest.NewMemory())
 		change := f.ruleOn(t, path)
 
@@ -141,6 +151,8 @@ func TestRuleChangeReplay(t *testing.T) {
 		if n := len(f.rules.changes); n != 1 {
 			t.Errorf("PUT %s two times wrote %d audit entries, want 1", path, n)
 		}
+
+		headertest.CheckRecord(t, operation, recorded(first), recorded(again))
 	}
 }
 
