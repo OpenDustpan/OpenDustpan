@@ -743,26 +743,12 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	}
 
 	for i := range b.Gates {
-		g := &b.Gates[i]
-		scope, ok := storedGateScope(g, unit)
-		if !ok {
-			return job.Phase{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+		g, err := decodeStoredGate(&b.Gates[i], unit)
+		if err != nil {
+			return job.Phase{}, err
 		}
 
-		window, ok := storedGateWindow(g.FreshAuth)
-		if !ok {
-			return job.Phase{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
-		}
-
-		out.Gates = append(out.Gates, job.Gate{
-			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
-			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
-			Users:      g.Users,
-			UserIDs:    g.UserIDs,
-			UnitOwners: g.UnitOwners,
-			Scope:      scope,
-			FreshAuth:  window,
-		})
+		out.Gates = append(out.Gates, g)
 	}
 
 	for i := range b.Approvals {
@@ -775,6 +761,29 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	}
 
 	return out, nil
+}
+
+// decodeStoredGate checks the scope and fresh step window before restoring a gate.
+func decodeStoredGate(g *gateBody, unit identity.Object) (job.Gate, error) {
+	scope, ok := storedGateScope(g, unit)
+	if !ok {
+		return job.Gate{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+	}
+
+	window, ok := storedGateWindow(g.FreshAuth)
+	if !ok {
+		return job.Gate{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
+	}
+
+	return job.Gate{
+		Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
+		AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
+		Users:      g.Users,
+		UserIDs:    g.UserIDs,
+		UnitOwners: g.UnitOwners,
+		Scope:      scope,
+		FreshAuth:  window,
+	}, nil
 }
 
 func encodeStateVersion(v *job.StateVersion) *stateVersionBody {
