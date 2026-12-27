@@ -166,6 +166,9 @@ type Request struct {
 	// Assertion is the Assertion of the method. For ErrSubjectDisabled it
 	// holds only the provider ID, the subject and the method.
 	Assertion session.Assertion
+	// verifiedPerson is the person of the passkey that the server checked, for
+	// the entry of a refusal. It is empty for every other method.
+	verifiedPerson string
 }
 
 // LocalRequest is a sign-in that the local password completed. The
@@ -465,10 +468,11 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	a := &req.Assertion
 	ref := &Request{
-		MethodErr: nil,
-		Entry:     req.Entry,
-		Peer:      netip.Addr{},
-		Assertion: req.Assertion,
+		verifiedPerson: "",
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
 		Provider: Provider{
 			ID:         session.LocalProviderID,
 			Kind:       session.MethodLocalPassword,

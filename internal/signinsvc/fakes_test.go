@@ -161,9 +161,14 @@ func (w *world) BumpGeneration(
 	return 2, nil
 }
 
-func (w *world) Start(_ context.Context, e audit.Entry, in session.Start) (session.Session, session.Secret, error) {
+func (w *world) Start(ctx context.Context, e audit.Entry, in session.Start) (session.Session, session.Secret, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	// A store refuses a write with a context that is done.
+	if err := ctx.Err(); err != nil {
+		return session.Session{}, session.Secret{}, fmt.Errorf("start: %w", err)
+	}
 
 	if w.startErr != nil {
 		return session.Session{}, session.Secret{}, w.startErr

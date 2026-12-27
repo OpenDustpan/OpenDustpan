@@ -410,6 +410,7 @@ func newServiceBackedHandlerAt(
 			Service:          newTestSignInService(t, st, sessions, routePrincipals),
 			OnDevRefused:     nil,
 			Sealer:           testSealer(),
+			ChallengeSealer:  nil,
 			Switch:           nil,
 			Sessions:         sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},

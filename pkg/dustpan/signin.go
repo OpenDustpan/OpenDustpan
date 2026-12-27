@@ -162,6 +162,7 @@ func newSignIn(
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
 		Sealer:              nil,
+		ChallengeSealer:     nil,
 		Switch:              cfg.providerBinds,
 	}
 
@@ -264,6 +265,7 @@ func newConsoleSignIn(
 		}
 
 		signIn.Sealer = ring.Sealer()
+		signIn.ChallengeSealer = ring.StateSealer()
 	}
 
 	if cfg.sessionCookies, err = sessionCookies(signIn, cfg); err != nil {
@@ -398,9 +400,7 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 	}
 }
 
-// pruneUsedTicketsOnce deletes the expired records of used CAS tickets once. A
-// record that expired refuses nothing: its ticket is not valid at the CAS
-// server for a long time already.
+// pruneUsedTicketsOnce deletes expired records of used CAS tickets and passkey responses.
 func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
 	if s.usedTickets == nil {
 		return
@@ -410,9 +410,9 @@ func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
-		s.logger.WarnContext(ctx, "prune of the expired records of used CAS tickets failed")
+		s.logger.WarnContext(ctx, "prune of the used sign-in responses failed")
 	case n > 0:
-		s.logger.InfoContext(ctx, "pruned the expired records of used CAS tickets", slog.Int64("tickets", n))
+		s.logger.InfoContext(ctx, "pruned the used sign-in responses", slog.Int64("tickets", n))
 	default:
 	}
 }

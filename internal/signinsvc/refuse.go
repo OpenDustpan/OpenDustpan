@@ -83,6 +83,11 @@ func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 		change("reason", r.reason), change("provider", req.Provider.ID), change("method", string(req.Provider.Kind)),
 	}
 
+	if req.verifiedPerson != "" {
+		// The passkey was checked, so the entry can name its person. The
+		// Assertion can be the cause of the refusal, so it is not the source.
+		e.Changes = append(e.Changes, change("principal", req.verifiedPerson))
+	}
 	if req.Peer.IsValid() {
 		e.Changes = append(e.Changes, change("peer", req.Peer.String()))
 	}
