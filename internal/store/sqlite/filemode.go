@@ -345,17 +345,23 @@ func (s *Store) warnWideFiles(ctx context.Context, wide []WideFile) {
 }
 
 // checkLiveFiles refuses a restore while a file of the live database is not
-// private to the owner. The error names the file for the server log. It also
-// wraps the error of the backup package whose text the restore stores, so that
-// the answer of the API names the repair.
+// private to the owner. It writes the file and the repair to the server log,
+// because the restore stores a text with no path. The error also wraps the error
+// of the backup package whose text the restore stores, so that the answer of the
+// API names the repair.
 //
 // Defense in depth: privateVFS checks the database file when a step of the
 // restore opens it. That check stays, because the mode can change after this
 // one. It is weaker for the other files: the open of a wide -wal file fails
 // without ErrFileMode, and the VFS does not see the -shm file. This check covers
 // all three files and does not rely on privateVFS.
-func (s *Store) checkLiveFiles() error {
+func (s *Store) checkLiveFiles(ctx context.Context) error {
 	_, err := inspectFiles(s.widePolicy(), databaseFiles(s.path)...)
+
+	if errors.Is(err, errWideMode) || errors.Is(err, errHardLinks) {
+		s.logger.ErrorContext(ctx, "restore refused: a file of the live database is not private to the owner",
+			slog.String("repair", err.Error()))
+	}
 
 	switch {
 	case errors.Is(err, errWideMode):

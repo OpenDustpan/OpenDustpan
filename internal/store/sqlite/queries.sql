@@ -470,10 +470,13 @@ INSERT INTO updates (
 -- name: GetUpdate :one
 -- The checkpoint size is the stored uncompressed size: the checkpoints table
 -- holds one row for each update, so the join finds at most one row.
+-- read_at_ms is the clock of the database, so the lease of the update has one
+-- clock on every instance.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
        u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
-       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes,
+       CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS read_at_ms
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE u.stack_id = ? AND u.id = ?;
@@ -7353,7 +7356,7 @@ WHERE unit_id = sqlc.arg(unit_id)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
 -- name: GetUnitDefaults :one
-SELECT n.name AS namespace, d.pool, d.version, d.updated_at_ms
+SELECT n.name AS namespace, d.pool, d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
 FROM unit_defaults AS d
 JOIN namespaces AS n ON n.id = d.namespace_id
 WHERE n.name = sqlc.arg(namespace);
@@ -7361,10 +7364,10 @@ WHERE n.name = sqlc.arg(namespace);
 -- name: InsertUnitDefaults :execrows
 -- The caller checks the fence in the same transaction. A row that exists is
 -- not written: the count is 0.
-INSERT INTO unit_defaults (namespace_id, pool, version, updated_at_ms)
+INSERT INTO unit_defaults (namespace_id, pool, apply_timing, forbid_timing_override, version, updated_at_ms)
 VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(pool), 1,
-    sqlc.arg(updated_at_ms)
+    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(pool), sqlc.arg(apply_timing),
+    sqlc.arg(forbid_timing_override), 1, sqlc.arg(updated_at_ms)
 )
 ON CONFLICT (namespace_id) DO NOTHING;
 
@@ -7372,7 +7375,9 @@ ON CONFLICT (namespace_id) DO NOTHING;
 -- Replaces the row that the caller read: the version must be the one that the
 -- caller read. It sets the version one above.
 UPDATE unit_defaults
-SET pool = sqlc.arg(pool), version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+SET pool = sqlc.arg(pool), apply_timing = sqlc.arg(apply_timing),
+    forbid_timing_override = sqlc.arg(forbid_timing_override),
+    version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE version = CAST(sqlc.arg(expected) AS INTEGER)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
