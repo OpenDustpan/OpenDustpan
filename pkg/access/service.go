@@ -1463,10 +1463,6 @@ func (s *Service) revokeStored(
 	// update that commits first is visible to the check.
 	check := s.revokeCheck(caller, g, chain)
 
-	if e, err = s.withSubjectName(ctx, e, g.Subject); err != nil {
-		return Grant{}, err
-	}
-
 	if err := s.store.RevokeGrant(ctx, id, fence, grantChange(e, s.Now(), fence, GrantRef(g)), check); err != nil {
 		return Grant{}, revokeReadError(err)
 	}
@@ -1789,8 +1785,6 @@ func (s *Service) withTokenManagers(ctx context.Context, e audit.Entry, subject 
 			return e, nil
 		}
 
-		e = principal.NameInEntry(e, p.Name(), p.Namespace)
-
 		holders, err := s.TokenManagers(ctx, p.ID)
 		if err != nil {
 			return e, err
@@ -1806,27 +1800,6 @@ func (s *Service) withTokenManagers(ctx context.Context, e audit.Entry, subject 
 	default:
 		return e, nil
 	}
-}
-
-// withSubjectName returns e with the name of subject when it is a service
-// principal of a namespace. It returns e as it is for each other subject, and
-// for a principal that does not exist: the grant of such a principal can still
-// be revoked.
-func (s *Service) withSubjectName(ctx context.Context, e audit.Entry, subject Subject) (audit.Entry, error) {
-	if subject.Kind != SubjectPrincipal {
-		return e, nil
-	}
-
-	p, err := s.directory.GetPrincipal(ctx, subject.ID)
-	if errors.Is(err, principal.ErrNotFound) {
-		return e, nil
-	}
-
-	if err != nil {
-		return e, fmt.Errorf("grant subject %s: %w", subject.String(), err)
-	}
-
-	return principal.NameInEntry(e, p.Name(), p.Namespace), nil
 }
 
 // groupTokenManagers returns e with one change "tokenManagers" that lists

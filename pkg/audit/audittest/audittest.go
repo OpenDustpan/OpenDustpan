@@ -133,6 +133,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "check finds a changed subject name", test: testCheckChangedColumn("subject_name", "admin")},
 		{name: "check finds a changed subject namespace", test: testCheckChangedColumn("subject_namespace", "other")},
 		{name: "a service principal of a namespace gets its name from its row", test: testSubjectName},
+		{name: "an entry about a service principal of a namespace names it", test: testObjectName},
 		{name: "a list of an object holds only its entries, newest first", test: testListObject},
 		{name: "a list of an object holds no entry of another namespace", test: testListObjectIsolation},
 		{name: "a list of an object in the server scope", test: testListObjectServerScope},

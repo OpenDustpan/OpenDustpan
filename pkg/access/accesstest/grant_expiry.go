@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // expiryCall is one call of the access.GrantExpirer port.
@@ -213,7 +212,7 @@ func testExpireGrantNamesTheService(t *testing.T, s access.Store) {
 			values[c.Key] = c.New
 		}
 
-		got[e.ObjectID] = values[principal.EntryNameKey] + " of " + values[principal.EntryNamespaceKey]
+		got[e.ObjectID] = values[access.EntryNameKey] + " of " + values[access.EntryNamespaceKey]
 	}
 
 	if !maps.Equal(got, want) {

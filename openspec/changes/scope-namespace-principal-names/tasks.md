@@ -18,5 +18,5 @@
 
 ## 3. The entries about a principal
 
-- [x] 3.1 The entries about a service principal of a namespace, and about its grants, hold `principalName` and `principalNamespace` as changes. Check: `TestEntryAboutNamespacePrincipalNamesIt`, `TestGrantEntryNamesTheNamespacePrincipal` and the case of the expiry in `TestAccessConformance` fail without the names, the last one on SQLite and PostgreSQL.
+- [x] 3.1 The store adds `principalName` and `principalNamespace` to the entry of each successful change. Check: the case of `audittest` "an entry about a service principal of a namespace names it" fails on SQLite and PostgreSQL without the step. `TestTokenEntriesNameTheNamespacePrincipal`, `TestGrantEntryNamesTheNamespacePrincipal` and `TestEntryAboutNamespacePrincipalNamesIt` fail too.
 - [x] 3.2 `docs/guides/audit-log.md`. Check: `make docs-lint` passes.

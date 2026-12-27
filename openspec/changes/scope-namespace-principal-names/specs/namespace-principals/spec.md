@@ -62,12 +62,12 @@ An audit entry of a service principal of a namespace SHALL hold its subject, its
 
 ### Requirement: An entry about a service principal names it
 
-The entry of the create, the update, the disable, the enable and the delete of a service principal of a namespace, and of the grant, the revoke and the expiry of a role that it holds, SHALL hold its name and its namespace at the time of the entry.
+The entry of a successful change whose object names a service principal of a namespace by ID SHALL hold its name and its namespace at the time of the entry. This covers a change of the principal, of a token of it and of a grant that it holds. The store SHALL read the name in the transaction of the append and SHALL replace a name that its caller gives. The entry of a refused request SHALL hold no such name, because the caller can choose the ID in it.
 
 #### Scenario: The principal is deleted
 - **WHEN** an administrator deletes `ci-deploy` of `acme`
-- **THEN** the entry of the delete and each earlier entry about the principal show the name `ci-deploy` and the namespace `acme`
+- **THEN** the entry of the delete and each earlier entry about the principal and its tokens show the name `ci-deploy` and the namespace `acme`
 
-#### Scenario: A grant to another subject
-- **WHEN** an administrator grants a role to a person or to a group
-- **THEN** the entry holds no name of a service principal
+#### Scenario: A refused request
+- **WHEN** the server refuses a change of a principal of another namespace
+- **THEN** the entry holds the ID and no name of the principal

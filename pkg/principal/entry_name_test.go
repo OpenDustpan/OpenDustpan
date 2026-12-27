@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -56,7 +57,7 @@ func TestEntryAboutNamespacePrincipalNamesIt(t *testing.T) {
 			t.Fatalf("%s: object = %q, want %q", step, e.Object, principal.Ref(p.ID))
 		}
 
-		name, home := changeValue(e, principal.EntryNameKey), changeValue(e, principal.EntryNamespaceKey)
+		name, home := changeValue(e, access.EntryNameKey), changeValue(e, access.EntryNamespaceKey)
 		if name != "ci-deploy" || home != "acme" {
 			t.Errorf("%s: the entry names %q of %q, want ci-deploy of acme", step, name, home)
 		}
@@ -91,26 +92,5 @@ func TestEntryAboutNamespacePrincipalNamesIt(t *testing.T) {
 		}
 
 		check(step.name, step.scope)
-	}
-}
-
-// TestNameInEntryKeepsTheCaller proves that the helper adds nothing for a
-// principal with no name, and does not write into the changes of the caller.
-func TestNameInEntryKeepsTheCaller(t *testing.T) {
-	t.Parallel()
-
-	e := testEntry()
-	e.Changes = make([]audit.Change, 1, 8)
-	e.Changes[0] = audit.Change{Key: "cause", Old: nil, New: "test", Layer: "", TakesEffect: ""}
-
-	if got := principal.NameInEntry(e, "", "acme"); len(got.Changes) != 1 {
-		t.Errorf("no name: %d changes, want 1", len(got.Changes))
-	}
-
-	first := principal.NameInEntry(e, "one", "acme")
-	second := principal.NameInEntry(e, "two", "beta")
-
-	if changeValue(first, principal.EntryNameKey) != "one" || changeValue(second, principal.EntryNameKey) != "two" {
-		t.Errorf("two entries of one template share their changes: %v, %v", first.Changes, second.Changes)
 	}
 }

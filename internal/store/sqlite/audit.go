@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/auditbatch"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -466,6 +467,13 @@ func insertPlacedEntry(
 		return audit.Entry{}, err
 	}
 
+	e, err = access.NameEntryPrincipal(e, func(id string) (string, namespace.Name, error) {
+		return auditServiceName(ctx, q, id)
+	})
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
 	e = chainEntry(e, prevHash, mode)
 
 	// STRICT tables hold no boolean type, so the flag is an INTEGER 0 or 1.
@@ -535,16 +543,31 @@ func nameAuditSubject(ctx context.Context, q *db.Queries, e audit.Entry) (audit.
 		return e, nil
 	}
 
-	row, err := q.GetAuditSubjectName(ctx, db.GetAuditSubjectNameParams{ID: id, Subject: e.Subject})
+	name, ns, err := auditServiceName(ctx, q, id)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
+	return e.WithSubjectName(name, ns), nil
+}
+
+// auditServiceName returns the short name and the namespace of the service
+// principal of a namespace with the ID id, as its row holds them in the
+// transaction of the append. A deleted principal keeps its name. Each other
+// principal, and an ID with no row, has none.
+func auditServiceName(ctx context.Context, q *db.Queries, id string) (string, namespace.Name, error) {
+	row, err := q.GetAuditSubjectName(ctx, db.GetAuditSubjectNameParams{
+		ID: id, Subject: principal.NamespaceSubjectPrefix + id,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return e, nil
+		return "", "", nil
 	}
 
 	if err != nil {
-		return audit.Entry{}, fmt.Errorf("read the name of the audit subject: %w", err)
+		return "", "", fmt.Errorf("read the name of principal %q: %w", id, err)
 	}
 
-	return e.WithSubjectName(row.Name, namespace.Name(row.Namespace)), nil
+	return row.Name, namespace.Name(row.Namespace), nil
 }
 
 // auditFenceVersion answers the failover version of the namespace scope in

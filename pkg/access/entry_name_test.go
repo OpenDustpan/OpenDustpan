@@ -1,13 +1,17 @@
 package access_test
 
 import (
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
+
+// errNameRead is the error of a failed read of a name.
+var errNameRead = errors.New("read failed")
 
 // TestGrantEntryNamesTheNamespacePrincipal proves that the entries of a grant
 // and of its revoke name a subject that is a service principal of a namespace,
@@ -32,9 +36,9 @@ func TestGrantEntryNamesTheNamespacePrincipal(t *testing.T) {
 			values[c.Key] = c.New
 		}
 
-		if values[principal.EntryNameKey] != name || values[principal.EntryNamespaceKey] != home {
+		if values[access.EntryNameKey] != name || values[access.EntryNamespaceKey] != home {
 			t.Errorf("%s: the entry names %q of %q, want %q of %q", step,
-				values[principal.EntryNameKey], values[principal.EntryNamespaceKey], name, home)
+				values[access.EntryNameKey], values[access.EntryNamespaceKey], name, home)
 		}
 	}
 
@@ -59,5 +63,40 @@ func TestGrantEntryNamesTheNamespacePrincipal(t *testing.T) {
 		}
 
 		check("revoke of "+tc.subject.String(), tc.name, tc.home)
+	}
+}
+
+// TestNameEntryPrincipalKeepsTheTemplate proves that two entries of one
+// template do not share their changes, and that a failed read of the name
+// answers its error and no entry.
+func TestNameEntryPrincipalKeepsTheTemplate(t *testing.T) {
+	t.Parallel()
+
+	e := testEntry()
+	e.Object, e.Kind, e.Outcome = "principal:prn-1", audit.KindChange, audit.OutcomeSuccess
+	e.Changes = make([]audit.Change, 1, 8)
+	e.Changes[0] = audit.Change{Key: "cause", Old: nil, New: "test", Layer: "", TakesEffect: ""}
+
+	named := func(name string) audit.Entry {
+		got, err := access.NameEntryPrincipal(e, func(string) (string, namespace.Name, error) {
+			return name, "acme", nil
+		})
+		if err != nil {
+			t.Fatalf("name the entry: %v", err)
+		}
+
+		return got
+	}
+
+	first, second := named("one"), named("two")
+	if first.Changes[1].New != "one" || second.Changes[1].New != "two" || len(e.Changes) != 1 {
+		t.Errorf("entries of one template: %v, %v, template %v", first.Changes, second.Changes, e.Changes)
+	}
+
+	got, err := access.NameEntryPrincipal(e, func(string) (string, namespace.Name, error) {
+		return "", "", errNameRead
+	})
+	if !errors.Is(err, errNameRead) || got.Object != "" {
+		t.Errorf("failed read = %+v, %v; want no entry and the error", got, err)
 	}
 }

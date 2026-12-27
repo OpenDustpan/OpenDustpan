@@ -2,6 +2,8 @@ const pkg/access.BootstrapHolder untyped string = "bootstrap admin token"
 const pkg/access.DefaultCollectionName untyped string = "default"
 const pkg/access.DefaultCollectionUnitCap untyped int = 10000
 const pkg/access.DefaultLimit untyped int = 100
+const pkg/access.EntryNameKey untyped string = "principalName"
+const pkg/access.EntryNamespaceKey untyped string = "principalNamespace"
 const pkg/access.FamilyAdministration pkg/access.Family = "administration"
 const pkg/access.FamilyData pkg/access.Family = "data"
 const pkg/access.FamilyDelegation pkg/access.Family = "delegation"
@@ -1909,8 +1911,6 @@ const pkg/principal.DefaultRemovalAlertWindow time.Duration = 900000000000
 const pkg/principal.DemoSubject untyped string = "dev:demo"
 const pkg/principal.DevAdminSubject untyped string = "dev:admin"
 const pkg/principal.DevSubjectPrefix untyped string = "dev:"
-const pkg/principal.EntryNameKey untyped string = "principalName"
-const pkg/principal.EntryNamespaceKey untyped string = "principalNamespace"
 const pkg/principal.FloorDisable untyped int = 1
 const pkg/principal.FloorWorkingPaths untyped int = 2
 const pkg/principal.GroupChangeAddMember pkg/principal.GroupChange = 0
@@ -4500,6 +4500,7 @@ func pkg/access.IsSensitive(action pkg/identity.Action) bool
 func pkg/access.KindOf(obj pkg/identity.Object) (pkg/access.ObjectKind, bool)
 func pkg/access.MissingActionsReason(missing []pkg/access.HeldAction) string
 func pkg/access.MissingActionsReasonWithin(missing []pkg/access.HeldAction, limit int) string
+func pkg/access.NameEntryPrincipal(e pkg/audit.Entry, nameOf func(id string) (string, pkg/namespace.Name, error)) (pkg/audit.Entry, error)
 func pkg/access.NewAuthorizer(cfg pkg/access.AuthorizerConfig) (*pkg/access.Authorizer, error)
 func pkg/access.NewService(cfg pkg/access.ServiceConfig) (*pkg/access.Service, error)
 func pkg/access.ParseCollectionUnitCap(value string) (int, error)
@@ -5527,7 +5528,6 @@ func pkg/principal.IsHousekeepingSubject(subject string) bool
 func pkg/principal.IsLocalSubject(s string) bool
 func pkg/principal.IsNamespaceSubject(s string) bool
 func pkg/principal.MemberRef(groupID string, principalID string) string
-func pkg/principal.NameInEntry(e pkg/audit.Entry, name string, ns pkg/namespace.Name) pkg/audit.Entry
 func pkg/principal.NewBreakGlassChange(end pkg/principal.endReader, id string, swap pkg/principal.swapReader) *pkg/principal.BreakGlassChange
 func pkg/principal.NewBreakGlassWrite(r pkg/principal.writeReader, ns pkg/namespace.Name) *pkg/principal.BreakGlassChange
 func pkg/principal.NewGroupTrust(by string, at time.Time) (pkg/principal.GroupTrust, error)
