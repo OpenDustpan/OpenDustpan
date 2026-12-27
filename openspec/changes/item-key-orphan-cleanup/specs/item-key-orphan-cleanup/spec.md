@@ -16,8 +16,12 @@ The schedule `secret.item-key-cleanup` SHALL run each 6 hours. In each namespace
 - **WHEN** a committed record names a key blob
 - **THEN** no run deletes it
 
+#### Scenario: The clock of the database
+- **WHEN** a blob is older than 24 hours on the clock of the server and younger on the clock of the database
+- **THEN** the blob stays
+
 #### Scenario: Clocks that differ
-- **WHEN** the clock of the blob store and the clock of the server differ by more than 15 minutes
+- **WHEN** the clock of the blob store differs from the clock of the database by more than 15 minutes, or the clock of the server by more than 2 minutes
 - **THEN** the run deletes no key blob in that namespace
 
 ### Requirement: The cleanup waits for a backup and a restore

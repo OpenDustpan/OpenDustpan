@@ -6,7 +6,7 @@ One run, for each namespace:
 
 1. Read the namespace again. When another installation is its primary, go to the next namespace: the records here can be older than the blobs.
 2. Ask the authorizer for `namespace:clean-up-item-keys` on the namespace. A denial writes an entry that names the cause, and the run goes to the next namespace.
-3. Read the garbage. The rule first measures the clock of the blob store with a probe.
+3. Read the clock of the database, and read the garbage at that time. The run fails when the clock of the server differs too much. The rule then measures the clock of the blob store with a probe.
 4. Take the lease of the blob deletes for one batch of at most 100 keys. A backup or a restore refuses it, and the run stops for all namespaces.
 5. Under the lease, check the primary installation again and append the audit entry of the batch under the fence of the namespace.
 6. Under the lease, ask the store again which keys of the batch have no record, and delete these.
@@ -33,6 +33,7 @@ Each layer stops a wrong delete alone.
 | --- | --- | --- |
 | The grant | A run in a namespace that revoked it | `TestCleanupDenied` |
 | The grace period | The blob of a write that can still commit | `TestItemKeyBlobsGarbageWaitsForTheCommit` at 24 hours |
+| The clock of the database | A server with a wrong clock that sees a young blob as old | `TestCleanupDatabaseClock` |
 | The probe of the clock | An age that is not certain | `TestCleanupClockSkew` |
 | The names, before and under the lease | A blob that a record names, also after a restore | `TestCleanupReadsNamesUnderLease` |
 | The lease | A delete while a backup or a restore runs | `TestCleanupHeld` |

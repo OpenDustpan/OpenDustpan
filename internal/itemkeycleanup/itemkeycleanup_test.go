@@ -171,6 +171,49 @@ func TestCleanupNotHome(t *testing.T) {
 	}
 }
 
+// TestCleanupDatabaseClock counts the age of a blob from the clock of the
+// database, and deletes nothing when that clock does not answer or is far from
+// the clock of the server.
+func TestCleanupDatabaseClock(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		clock databaseClock
+		age   time.Duration
+		want  itemkeycleanup.Result
+	}{
+		"young for the database, old for the server": {
+			clock: databaseClock{err: nil, now: testNow().Add(-2 * time.Minute)},
+			age:   secret.ItemKeyBlobGracePeriod + time.Minute, want: cleanupResult(0, 0),
+		},
+		"old for both": {
+			clock: databaseClock{err: nil, now: testNow().Add(-2 * time.Minute)},
+			age:   secret.ItemKeyBlobGracePeriod + 3*time.Minute, want: cleanupResult(1, 0),
+		},
+		"far ahead": {clock: databaseClock{err: nil, now: testNow().Add(time.Hour)}, age: old, want: cleanupResult(0, 2)},
+		"no answer": {clock: databaseClock{err: errDown, now: testNow()}, age: old, want: cleanupResult(0, 2)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.cfg.Clock = tc.clock
+			r.store.seed(acme, tc.age)
+
+			if res := r.run(t); res != tc.want {
+				t.Errorf("result = %+v, want %+v", res, tc.want)
+			}
+		})
+	}
+}
+
+// cleanupResult is the result of a run over the namespaces acme and other.
+func cleanupResult(deleted, failed int) itemkeycleanup.Result {
+	return itemkeycleanup.Result{
+		Namespaces: 2, Deleted: deleted, Denied: 0, NotHome: 0, Failed: failed, Held: false, Capped: false,
+	}
+}
+
 // TestCleanupMovesBetweenBatches stops when, after the first batch, another
 // installation becomes the primary, the failover version changes, or the store
 // refuses the fence.
@@ -635,6 +678,7 @@ func TestNewRefusesMissingDependency(t *testing.T) {
 		"authorizer":       func(c *itemkeycleanup.Config) { c.Authorizer = nil },
 		"logger":           func(c *itemkeycleanup.Config) { c.Logger = nil },
 		"clock":            func(c *itemkeycleanup.Config) { c.Now = nil },
+		"database clock":   func(c *itemkeycleanup.Config) { c.Clock = nil },
 		"no principal":     func(c *itemkeycleanup.Config) { c.Principal = principal.Housekeeping(principal.HousekeepingPurpose{}) },
 		"a person":         func(c *itemkeycleanup.Config) { c.Principal = person },
 		"a server subject": func(c *itemkeycleanup.Config) { c.Principal = server },

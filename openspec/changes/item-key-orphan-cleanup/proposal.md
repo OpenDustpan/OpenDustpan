@@ -29,7 +29,7 @@ What the operator may meet, and the command that helps:
 | --- | --- | --- |
 | A denied entry with "may not `namespace:clean-up-item-keys`" | The grant was revoked | `POST /api/server/namespaces/{namespace}/grants` with the role `housekeeping-item-key-cleanup` |
 | A denied entry that names the IP allowlist | The server has no client address for its own runs | None while the list is active |
-| A log line with `clock_skew=true` | The clock of the blob store and of the server differ by more than 15 minutes | Correct the clock, for example with `chronyc makestep` |
+| A log line with `clock_skew=true` | The clock of the blob store differs from that of the database by more than 15 minutes, or the clock of the server by more than 2 minutes | Correct the clock, for example with `chronyc makestep` |
 | A log line with `held=true` | A backup or a restore runs | None. The next run goes on |
 
 ## What Changes

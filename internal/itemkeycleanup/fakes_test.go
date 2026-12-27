@@ -219,6 +219,14 @@ func testNamespaces(home func(name namespace.Name) (namespace.Namespace, error))
 	}
 }
 
+// databaseClock is the clock of the database.
+type databaseClock struct {
+	err error
+	now time.Time
+}
+
+func (c databaseClock) DatabaseNow(context.Context) (time.Time, error) { return c.now, c.err }
+
 // authorizer allows the cleanup in each namespace but the denied one, for which it
 // answers err.
 type authorizer struct {
@@ -289,6 +297,7 @@ func newRig(t *testing.T) *rig {
 		Authorizer:   authorizer{Authorizer: nil, err: nil, denied: ""},
 		Logger:       slog.New(slog.NewTextHandler(logs, nil)),
 		Now:          testNow,
+		Clock:        databaseClock{err: nil, now: testNow()},
 		OnDeleteWait: nil,
 	}
 

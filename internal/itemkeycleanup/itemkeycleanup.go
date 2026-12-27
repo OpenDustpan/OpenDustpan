@@ -77,7 +77,12 @@ type Config struct {
 	// Authorizer decides each namespace from the stored grants of Principal.
 	Authorizer identity.Authorizer
 	Logger     *slog.Logger
-	Now        func() time.Time
+	// Now is the clock of the server. It times the leases.
+	Now func() time.Time
+	// Clock is the clock of the database. The age of a blob counts from it, as the
+	// store ends a late write of an item key by the same clock. So the wrong clock
+	// of one server cannot make a young blob look old.
+	Clock blob.DatabaseClock
 	// OnDeleteWait receives the reason of each refused lease. Nil counts nothing.
 	OnDeleteWait blobguard.WaitCounter
 }
@@ -113,8 +118,12 @@ func New(cfg *Config) (*Cleaner, error) {
 		return nil, fmt.Errorf("%w: blobs, records, namespaces and guard", ErrMissingDependency)
 	}
 
-	if cfg.Entries == nil || cfg.Authorizer == nil || cfg.Logger == nil || cfg.Now == nil {
-		return nil, fmt.Errorf("%w: entries, authorizer, logger and clock", ErrMissingDependency)
+	if cfg.Entries == nil || cfg.Authorizer == nil || cfg.Logger == nil {
+		return nil, fmt.Errorf("%w: entries, authorizer and logger", ErrMissingDependency)
+	}
+
+	if err := checkClocks(cfg); err != nil {
+		return nil, err
 	}
 
 	// Defense in depth: the server passes principal.Housekeeping. This check stays
@@ -126,6 +135,15 @@ func New(cfg *Config) (*Cleaner, error) {
 	}
 
 	return &Cleaner{cfg: *cfg}, nil
+}
+
+// checkClocks returns ErrMissingDependency when cfg lacks a clock.
+func checkClocks(cfg *Config) error {
+	if cfg.Now == nil || cfg.Clock == nil {
+		return fmt.Errorf("%w: the clocks of the server and the database", ErrMissingDependency)
+	}
+
+	return nil
 }
 
 // Run cleans each namespace one time. A denial or an error in one namespace is
@@ -201,7 +219,7 @@ func (c *Cleaner) count(ctx context.Context, ns *namespace.Namespace, err error,
 	c.cfg.Logger.WarnContext(ctx, "item key cleanup: stopped in a namespace",
 		slog.String("namespace", ns.Name.String()), slog.Bool("denied", denied),
 		slog.Bool("address_refused", errors.Is(err, ipallow.ErrAddressNotAllowed)),
-		slog.Bool("clock_skew", errors.Is(err, secret.ErrItemKeyBlobClockSkew)),
+		slog.Bool("clock_skew", errors.Is(err, secret.ErrItemKeyBlobClockSkew) || errors.Is(err, blob.ErrClockSkew)),
 		slog.Bool("fenced", errors.Is(err, namespace.ErrFenced)))
 }
 
@@ -215,7 +233,14 @@ func (c *Cleaner) clean(ctx context.Context, ns *namespace.Namespace, res *Resul
 		return err
 	}
 
-	garbage, err := c.cfg.Blobs.Garbage(ctx, ns.ID, c.cfg.Records, c.cfg.Now())
+	// SweepNow fails when the clocks of the database and of the server do not
+	// agree, and the rule fails when the blob store does not agree with this time.
+	now, err := blob.SweepNow(ctx, c.cfg.Clock, c.cfg.Now())
+	if err != nil {
+		return fmt.Errorf("read the clock of the database: %w", err)
+	}
+
+	garbage, err := c.cfg.Blobs.Garbage(ctx, ns.ID, c.cfg.Records, now)
 	if err != nil {
 		return fmt.Errorf("select the orphans: %w", err)
 	}

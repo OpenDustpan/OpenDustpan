@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/itemkeycleanup"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -36,6 +37,7 @@ type itemKeyCleanupPorts struct {
 	records secret.ItemKeyBlobRecords
 	guard   blobguard.Leases
 	entries audit.Store
+	clock   blob.DatabaseClock
 }
 
 // itemKeyCleanupPortsOf returns the ports of the stores of cfg. It logs a warning
@@ -45,15 +47,17 @@ func itemKeyCleanupPortsOf(cfg *settings, log *slog.Logger) (itemKeyCleanupPorts
 	records, hasRecords := cfg.updateStore.(secret.ItemKeyBlobRecords)
 	guard, hasGuard := cfg.namespaceStore.(blobguard.Leases)
 	entries, hasEntries := cfg.namespaceStore.(audit.Store)
-	ok := hasRecords && hasGuard && hasEntries && cfg.authorizer != nil
+	clock, hasClock := cfg.updateStore.(blob.DatabaseClock)
+	ok := hasRecords && hasGuard && hasEntries && hasClock && cfg.authorizer != nil
 
 	if !ok {
 		log.Warn("the server cannot run the orphan cleanup of item keys: the server deletes no item key blob",
 			slog.Bool("records", hasRecords), slog.Bool("guard", hasGuard), slog.Bool("audit", hasEntries),
+			slog.Bool("clock", hasClock),
 			slog.Bool("authorizer", cfg.authorizer != nil))
 	}
 
-	return itemKeyCleanupPorts{records: records, guard: guard, entries: entries}, ok
+	return itemKeyCleanupPorts{records: records, guard: guard, entries: entries, clock: clock}, ok
 }
 
 // newItemKeyCleaner returns the orphan cleanup of the item key blobs. It returns
@@ -92,7 +96,7 @@ func newItemKeyCleaner(svc services, cfg *settings) (*itemkeycleanup.Cleaner, bo
 
 	cleaner, err := itemkeycleanup.New(&itemkeycleanup.Config{
 		Blobs: blobs, Records: ports.records, Namespaces: svc.namespaces, Guard: ports.guard, Entries: ports.entries,
-		Principal: housekeeper, Authorizer: cfg.authorizer, Logger: log, Now: cfg.now,
+		Principal: housekeeper, Authorizer: cfg.authorizer, Logger: log, Now: cfg.now, Clock: ports.clock,
 		OnDeleteWait: blobDeleteWait(cfg.observed),
 	})
 	if err != nil {

@@ -124,15 +124,16 @@ The copy has no record of the keys that the original wrote after the copy. The
 copy then counts these keys as orphans and deletes them after 24 hours, and
 nobody can read their items again.
 
-The blob store gives the time of the write, so the rule allows a
-difference of at most 15 minutes between the clock of the server and the
-clock of the blob store. Keep both clocks in step, for example with NTP.
+The age of a blob counts from the clock of the database to the time of the write
+that the blob store gives. The rule allows a difference of at most 15 minutes
+between these two clocks, and of at most 2 minutes between the clocks of the
+server and the database. Keep all clocks in step, for example with NTP.
 
 Each cleanup run measures the difference first. It writes an empty probe
 object, `item-keys/clock-probe-<20 letters and digits>`, in the directory of
 the namespace, reads the time that the blob store gives it, and deletes it.
-If the two clocks differ by more than 15 minutes, ahead or behind, or if a key
-blob has a time more than 15 minutes ahead of the server clock, the cleanup
+If two clocks differ by more than the limit, ahead or behind, or if a key blob
+has a time more than 15 minutes ahead of the database clock, the cleanup
 deletes no key blob of that namespace in that run. A probe that a failed
 delete left is deleted by a later run, 24 hours after it was written.
 
