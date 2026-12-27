@@ -42,6 +42,10 @@ dispatched job with no runner claim goes to `canceled` at once. A running job
 goes to `canceling` while the runner stops. A second request during
 `canceling` has no effect.
 
+A job that writes config values to git can wait in `dispatched` after its commit or
+its pull request began. A cancel then ends it `canceled` at once, and `reason` tells
+you what to search for.
+
 ## Check the result
 
 ```sh

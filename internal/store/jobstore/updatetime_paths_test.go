@@ -57,6 +57,7 @@ func testPhase(kind job.PhaseKind, op string) job.Phase {
 		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, ProxyLogs: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: nil,
+		Waits:    0,
 	}
 }
 

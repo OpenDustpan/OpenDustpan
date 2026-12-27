@@ -162,7 +162,7 @@ func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 
 	for _, d := range []job.Delivery{job.DeliveryDirectPush, job.DeliveryReviewRequest} {
-		for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushRefused, pushLost} {
+		for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushPostponed, pushRefused, pushLost} {
 			checkDeliveredCancel(t, h, f, deliveredCancel{delivery: d, end: end})
 		}
 	}
