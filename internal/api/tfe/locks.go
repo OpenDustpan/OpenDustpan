@@ -492,6 +492,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	allow, err := h.rules().Allowance(ctx, p, ws, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -503,9 +504,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	// An unfenced release is an override. Its audit entry is written before the
 	// release, and a failed entry stops it (ADR 41, decision 5).
-	record := func() error {
-		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
-	}
+	record := func() error { return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "") }
 
 	expect := workspace.Lock{
 		LockedAt: time.Time{},
