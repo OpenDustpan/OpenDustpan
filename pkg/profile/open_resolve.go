@@ -165,17 +165,17 @@ func parseAskedPaths(paths []string) (map[string][]string, error) {
 // authorize checks that the caller may open: a job token never opens, and
 // the caller needs profile:open on obj, the object of the root profile. A
 // refusal writes one denied entry of the kind access and no value.
-func (r *openResolver) authorize(ctx context.Context, obj identity.Object) error {
+func (r *openResolver) authorize(ctx context.Context, obj identity.Object, root *Profile) error {
 	if r.actor.Principal.Credential == identity.CredentialJobToken {
 		err := fmt.Errorf("authorize %s: %w", identity.ActionProfileOpen, identity.ErrDenied)
-		r.recordDenied(ctx, audit.OutcomeDenied)
+		r.recordDenied(ctx, root)
 
 		return err
 	}
 
 	if err := r.svc.requireOn(ctx, r.actor, obj, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			r.recordDenied(ctx, audit.OutcomeDenied)
+			r.recordDenied(ctx, root)
 		}
 
 		return err
@@ -192,15 +192,13 @@ func (r *openResolver) recheck(ctx context.Context, id ID) error {
 	return r.svc.requireProfile(ctx, r.actor, r.ns, id, identity.ActionProfileOpen)
 }
 
-// recordDenied writes the denied entry of a refused open. A profile that is
-// not found writes no entry: the refusal only.
-func (r *openResolver) recordDenied(ctx context.Context, outcome audit.Outcome) {
-	p, err := r.svc.store.Get(ctx, r.ns, r.ref)
-	if err != nil {
-		return
+// recordDenied writes the denied entry of a refused open of root. A nil root is a
+// profile that is not found: it has no entry. The caller gives the profile that it
+// read, so that no second read can stop the write of the entry.
+func (r *openResolver) recordDenied(ctx context.Context, root *Profile) {
+	if root != nil {
+		r.svc.recordAccessRefused(ctx, r.actor, r.ns, *root, audit.OutcomeDenied)
 	}
-
-	r.svc.recordAccessRefused(ctx, r.actor, r.ns, p, outcome)
 }
 
 // openAccessFixedChanges is the number of fixed changes of an access entry:
@@ -260,29 +258,14 @@ func (s *Service) accessRefusedEntry(
 	return e
 }
 
-// appendRefused writes the entry e of a denied or refused request. A failed write
-// is not the answer: the denial or the refusal is. The failure goes to the log
-// as a warning with no value and no error text, so that the missing entry is
-// not silent.
-func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e audit.Entry) {
-	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
-	}
-}
-
-// warnNoRefusalEntry logs that the entry of a refusal is missing.
-func (s *Service) warnNoRefusalEntry(ctx context.Context, action identity.Action, outcome audit.Outcome) {
-	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
-		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
-}
-
 // refusalEntryTime is the longest time for the write of the entry of a refusal.
-const refusalEntryTime = 10 * time.Second
+const refusalEntryTime = 5 * time.Second
 
-// writeRefusal writes the entry e of a refused request, and answers the fault of
-// the write. The end of the request does not stop the write, so a caller cannot
-// hide a refusal with a closed connection. The caller logs the fault.
-func (s *Service) writeRefusal(ctx context.Context, e audit.Entry) error {
+// recordRefusal writes the entry e of a refused request. The refusal stays the
+// answer of the request when the write fails: no fault goes into the answer, and
+// the server logs and counts the lost entry. The end of the request does not stop
+// the write, so a caller cannot hide a refusal with a closed connection.
+func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
 	defer cancel()
 
@@ -292,17 +275,18 @@ func (s *Service) writeRefusal(ctx context.Context, e audit.Entry) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("write the entry of a refusal: %w", err)
+		s.lostRefusal(ctx, identity.Action(e.Action), e.Outcome)
 	}
-
-	return nil
 }
 
-// recordRefusal writes the entry e of a refused request. Each fault goes to the
-// log and never into the answer, because the API shows the text of a refusal.
-func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
-	if err := s.writeRefusal(ctx, e); err != nil {
-		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
+// lostRefusal logs and counts the entry of a refusal that was not written. The
+// warning holds no value and no error text, because they can hold data of the store.
+func (s *Service) lostRefusal(ctx context.Context, action identity.Action, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
+		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
+
+	if s.onLostRefusal != nil {
+		s.onLostRefusal()
 	}
 }
 

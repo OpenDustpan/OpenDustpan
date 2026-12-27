@@ -174,7 +174,7 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 		return nil, fmt.Errorf("profile expression engine: %w", err)
 	}
 
-	opts := []profile.Option{profile.WithFreshPolicy(in.fresh)}
+	opts := []profile.Option{profile.WithFreshPolicy(in.fresh), profile.WithLostRefusalCount(in.onFailure)}
 	if in.units != nil {
 		opts = append(opts, profile.WithUnits(profileUnits{units: in.units, deleted: in.deletedUnits}))
 	}

@@ -21,11 +21,13 @@ type documentChange struct {
 }
 
 // authorizeChange checks the right to make the change c, and returns the flags that
-// it sets or clears. It refuses a login block with a flag that reads something outside
-// its document with ErrInvalid. A routing change needs profile:open, and a flag change needs
-// profile:manage. A refusal writes an audit entry with the outcome denied, and names
-// no part of a stored document for a caller with no profile:read. Each
-// write that replaces a document calls it, so no write has its own rule.
+// it sets or clears. A routing change needs profile:open, and a flag change needs
+// profile:manage. A refusal of one of them writes an audit entry with the outcome
+// denied. It refuses a login block with a flag that reads something outside its
+// document with ErrInvalid, and that refusal writes an audit entry with the outcome
+// failure. A refusal names no part of a stored document for a caller with no
+// profile:read. Each write that replaces a document calls it, so no write has its own
+// rule.
 func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChange) ([]flagChange, error) {
 	reads := readOnce(s.evaluator.Reads)
 	routing := diffRouting(c.before, c.after, c.arrived, reads)
@@ -38,6 +40,13 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 
 	if len(missing) == 0 {
 		if err := c.after.checkFlaggedInputs(reads); err != nil {
+			e := s.entry(a, record{
+				ns: c.p.Namespace, action: identity.ActionProfileWrite, id: c.p.ID, name: c.p.Name, rev: 0,
+				kind: audit.KindChange, reason: "",
+			})
+			e.Outcome = audit.OutcomeFailure
+			s.recordRefusal(ctx, e)
+
 			if c.stored {
 				err = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, err)
 			}
