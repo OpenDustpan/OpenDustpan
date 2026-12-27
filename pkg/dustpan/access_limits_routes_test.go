@@ -433,13 +433,15 @@ func TestBreakGlassSessionIsOutsideTheAccessLimits(t *testing.T) {
 		}
 	}
 
+	reasons := map[string]string{"prn-glass": "the limit locks everyone out", "prn-alice": ""}
+
 	call := func(person, method, path string) int {
 		t.Helper()
 
 		req := httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody)
 		req.Header.Set("If-Match", `"1"`)
 
-		login := loginFor(t, l.store, person, nil)
+		login := loginWithReason(t, l.store, person, reasons[person], nil)
 		req.AddCookie(login.cookie)
 		req.Header.Set(dustpanCSRFHeader, login.csrf)
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
