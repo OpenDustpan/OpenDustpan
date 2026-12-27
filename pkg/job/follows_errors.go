@@ -65,7 +65,7 @@ func (s *service) followsClass(ctx context.Context, f *followsAdmission, err err
 		return s.followsRefusal(ctx, f, err)
 	case errors.Is(err, errFollowsUnavailable):
 		// The check that failed logged its cause.
-		return errFollowsUnavailable
+		return followsOutage(err)
 	}
 
 	attrs := []any{slog.String("trigger", f.Expected.Trigger.ID), slog.String("error", err.Error())}
@@ -77,6 +77,16 @@ func (s *service) followsClass(ctx context.Context, f *followsAdmission, err err
 	}
 
 	s.log.ErrorContext(ctx, "start a job for a trigger", attrs...)
+
+	return followsOutage(err)
+}
+
+// followsOutage returns the fixed error of the outage err. It keeps the match of
+// ErrCheckUnavailable, so that a caller that retries sees a check that did not run.
+func followsOutage(err error) error {
+	if errors.Is(err, ErrCheckUnavailable) {
+		return unavailableRefusalError{refusal: errFollowsUnavailable}
+	}
 
 	return errFollowsUnavailable
 }
