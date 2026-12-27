@@ -452,12 +452,14 @@ records `unit:write` with outcome `denied` in the audit log.
   the outcome `denied`.
 <!-- code-rule: identity.ErrJobCanceling -->
 - After a user cancels a job, its job token can only write state under the lock
-  that the job took itself, and release this lock. A plan phase can only release
-  it. No grant of the person who started the job adds an action. The reads that a
+  that the job took itself, release this lock, and encrypt values for its own
+  stack while a step of its apply phase runs. A plan phase can only release the
+  lock. No grant of the person who started the job adds an action. The reads that a
   tool makes at its start are refused too. The token ends
   when the job ends, at the latest 12 minutes after the cancel. The reason: a
-  tool that stops must save what it already changed, and a canceled job must
-  start nothing new. The server answers 403 with the code `access.denied`, or
+  tool that stops must save what it already changed, the state of a stack holds
+  its secrets encrypted, and a canceled job must start nothing new. The server
+  answers 403 with the code `access.denied`, or
   `gate.denied` for a state write of a plan phase, and writes an audit entry with
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
@@ -492,6 +494,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: workspace.ErrClaimNoApply -->
+- Only a job with an apply phase registers an apply claim. A claim reserves
+  resources for an apply, so the claim of a job that only plans would block the
+  applies of other jobs. The server answers 403, stores no claim and writes a
+  denied audit entry. The rule does not apply to the local wrapper, which acts
+  for a person and names no job.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and

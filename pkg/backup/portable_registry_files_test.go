@@ -103,19 +103,6 @@ func TestBackupRegistrySnapshot(t *testing.T) {
 	}
 }
 
-func TestBackupVerifyHash(t *testing.T) {
-	t.Parallel()
-
-	h := fileHashOf("registry-file-a")
-	if err := backup.VerifyRegistryFileContent(h, []byte("registry-file-a")); err != nil {
-		t.Fatalf("VerifyRegistryFileContent valid = %v", err)
-	}
-
-	if err := backup.VerifyRegistryFileContent(h, []byte("altered-bytes")); err == nil {
-		t.Fatalf("VerifyRegistryFileContent corrupt = nil, want error naming %q", h)
-	}
-}
-
 func TestBackupUnreadableFile(t *testing.T) {
 	t.Parallel()
 

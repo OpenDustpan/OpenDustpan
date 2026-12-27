@@ -584,6 +584,8 @@ func (s *fakeBackupStore) GetUpdate(
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
+	u.ReadAt = time.Now()
+
 	return u, nil
 }
 
@@ -1765,7 +1767,7 @@ func (s *fakeBackupStore) SaveWorkspace(
 // DeleteWorkspace implements workspace.Store: it removes the workspace with
 // its state versions, its wrapped data key and its inventory entry.
 func (s *fakeBackupStore) DeleteWorkspace(
-	_ context.Context, ref workspace.Ref, fence namespace.Fence, _ inventory.Deletion,
+	_ context.Context, ref workspace.Ref, _ workspace.DeleteGuard, fence namespace.Fence, _ inventory.Deletion,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
