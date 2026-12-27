@@ -19,9 +19,12 @@ script does these steps:
    in such a package or in a package that it imports.
 5. The tests that read the Go files of other packages, for example the list of
    the environment variables in ./internal/cli. These packages do not import
-   what they read, so step 6 does not select them. The step runs if a Go file
+   what they read, so step 7 does not select them. The step runs if a Go file
    changed. The names are in REPO_SCANS.
-6. `go test` on those packages and on each package whose tests import one
+6. The rules of the project in .semgrep on the changed files. When a rule
+   changed, the step reads the full repository. It uses no network. The rules
+   of the Semgrep registry run in `make semgrep` and in CI.
+7. `go test` on those packages and on each package whose tests import one
    of them. The flags are the defaults, so the test cache stays valid: no
    -race and no -count. The packages under internal/store/ run in a second
    command with a longer limit, because their suites can take more than 20
@@ -270,6 +273,24 @@ def scan_checks(files, timeout):
     return [("scans of the repository", "go", ["go", "test", "-timeout", timeout, "-run", f"^({names})$", *pkgs])]
 
 
+def semgrep_checks(files, root):
+    """Return the (name, tool, argv) of the rules in .semgrep on the changed
+    files that exist.
+
+    The files in .semgrep are the rules and their test cases. A test case
+    breaks its rule on purpose, so the step does not read it. A changed rule
+    can match a file that did not change, so the step then reads all files.
+    """
+    paths = [f for f in files if not f.startswith(".semgrep/") and os.path.isfile(os.path.join(root, f))]
+    if any(f.startswith(".semgrep/") for f in files):
+        paths = ["."]
+    if not paths:
+        return []
+    return [("rules in .semgrep", "semgrep", [
+        "semgrep", "scan", "--error", "--metrics=off", "--disable-version-check", "--quiet",
+        "--x-ignore-semgrepignore-files", "--config", ".semgrep", *paths])]
+
+
 def run(args, root):
     print("+ " + " ".join(args), flush=True)
     return subprocess.run(args, cwd=root, check=False).returncode
@@ -389,6 +410,7 @@ def main(argv):
     if files:
         checks += tagged_checks(files, root)
         checks += scan_checks(files, options["--timeout"])
+        checks += semgrep_checks(files, root)
 
     # Run each check, also after a failure, so that one run shows all failures.
     failed = []
@@ -484,6 +506,25 @@ def selftest():
             f.write("package a\n\nfunc TestA(t *testing.T) {}\n")
         got = missing_scans({"a": ["TestA", "TestB"], "b": ["TestC"]}, tmp)
         assert got == ["a TestB", "b TestC"], got
+
+    # The rules of the project read the changed files that exist, and all files
+    # when a rule changed. They never read the test cases of the rules.
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "a.go"), "w", encoding="utf-8") as f:
+            f.write("package a\n")
+        for changed, want in [
+            (["a.go", "gone.go"], ["a.go"]),
+            (["a.go", ".semgrep/x.yml"], ["."]),
+            (["gone.go"], None),
+            ([], None),
+        ]:
+            got = semgrep_checks(changed, tmp)
+            if want is None:
+                assert got == [], (changed, got)
+                continue
+            assert [tool for _, tool, _ in got] == ["semgrep"], (changed, got)
+            argv = got[0][2]
+            assert argv[argv.index("--config"):] == ["--config", ".semgrep", *want], (changed, argv)
 
     # No selected package gives no package check, so no tool gets an empty list.
     assert package_checks([], [], "1m", "2m") == []
