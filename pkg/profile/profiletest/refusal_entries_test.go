@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -95,6 +96,61 @@ func TestRefusalNeedsItsEntry(t *testing.T) {
 			if err := tc.refused(t, f); !errors.Is(err, errAppend) || errors.Is(err, tc.class) ||
 				errors.Is(err, identity.ErrDenied) {
 				t.Errorf("error with no audit entry = %v, want only the fault", err)
+			}
+		})
+	}
+}
+
+// faultyGets answers errCheck to each read of a profile after the first one.
+type faultyGets struct {
+	*mem
+
+	reads int
+}
+
+func (s *faultyGets) Get(ctx context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
+	s.reads++
+	if s.reads > 1 {
+		return profile.Profile{}, errCheck
+	}
+
+	return s.mem.Get(ctx, ns, ref)
+}
+
+// TestRevealRefusalNeedsItsReads refuses a reveal while a read before the write of
+// the audit entry has a fault. The caller gets the fault and no refusal.
+func TestRevealRefusalNeedsItsReads(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.createDoc(t, "app", secretDoc)
+
+	namespaces := memNamespaces{m: f.m}
+
+	for name, tc := range map[string]struct {
+		store      profile.Store
+		namespaces namespace.Store
+		want       error
+	}{
+		"the namespace": {f.m, faultNamespaces{Store: namespaces}, errGetFault},
+		"the profile":   {&faultyGets{mem: f.m, reads: 0}, namespaces, errCheck},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, err := profile.NewService(profile.Config{
+				Store: tc.store, Namespaces: tc.namespaces, Sealer: scopedSealer{}, Audit: memAudit{m: f.m},
+				Authorizer: grants{"reader": {read}}, Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{},
+				Notifier: nil, Now: nil, Retention: 0, Logger: nil,
+			})
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+
+			_, err = svc.Read(t.Context(), actor("reader"), f.target(profile.RefByName("app")),
+				profile.ReadOptions{Revision: 1, Tag: "", Reveal: true, Fresh: nil})
+			if !errors.Is(err, tc.want) || errors.Is(err, identity.ErrDenied) {
+				t.Errorf("error = %v, want only the fault", err)
 			}
 		})
 	}

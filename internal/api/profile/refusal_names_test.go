@@ -236,6 +236,9 @@ type refusalCase struct {
 	errorCode string
 	// names are the names in the answer to a caller with profile:read.
 	names []string
+	// oneAnswer says that a caller with no profile:read gets 403 access.denied for
+	// each cause, so that the answer does not show if a profile exists.
+	oneAnswer bool
 }
 
 const (
@@ -343,6 +346,30 @@ func deepImport(t *testing.T, f refusalFixture) request {
 	}))
 }
 
+// saveCycle returns the save of a profile whose new import reads it again through the
+// profile hidden-mid.
+func saveCycle(t *testing.T, f refusalFixture) request {
+	t.Helper()
+
+	p := f.stored(t, "app", minimalDoc)
+	f.stored(t, "hidden-mid", "schemaVersion: 1\nimports: [app]\n")
+	f.stored(t, "top", "schemaVersion: 1\nimports: [hidden-mid]\n")
+
+	return send("", http.MethodPost, base+"/"+p.ID+"/revisions",
+		`{"document":"schemaVersion: 1\nimports: [top]\n"}`).withHeader("If-Match", p.ETag)
+}
+
+// rollbackReadGone returns the rollback to a revision that imports a deleted profile.
+func rollbackReadGone(t *testing.T, f refusalFixture) request {
+	t.Helper()
+
+	gone := f.stored(t, "hidden-gone", minimalDoc)
+	r := rollbackOf("schemaVersion: 1\nimports: [hidden-gone]\n", minimalDoc)(t, f)
+	f.restoreOf(t, gone)
+
+	return r
+}
+
 // deleteInUse returns the delete of a profile that the profile hidden-user imports.
 func deleteInUse(t *testing.T, f refusalFixture) request {
 	t.Helper()
@@ -407,85 +434,145 @@ func refusalCases() map[string]refusalCase {
 
 	return map[string]refusalCase{
 		"create, a deep import": {
-			createRoute, opener, deepImport, http.StatusUnprocessableEntity, errcode.ProfileLimit, []string{"hidden-0"},
+			createRoute,
+			opener,
+			deepImport,
+			http.StatusUnprocessableEntity,
+			errcode.ProfileLimit,
+			[]string{"hidden-0"},
+			false,
 		},
 		"create, a read that is gone": {
 			createRoute, writer, raced(func(t *testing.T, _ refusalFixture) request {
 				t.Helper()
 
 				return send("", http.MethodPost, base, `{"name":"app","document":"schemaVersion: 1\n"}`)
-			}), http.StatusBadRequest, invalid, []string{"prf-hidden"},
+			}), http.StatusBadRequest, invalid, []string{"prf-hidden"}, false,
 		},
 		"save, routing": {
-			saveRoute, writer, saveOf(minimalDoc, hiddenLogin), http.StatusForbidden, openCode, login,
+			saveRoute, writer, saveOf(minimalDoc, hiddenLogin), http.StatusForbidden, openCode, login, false,
 		},
 		"save, a flag": {
-			saveRoute, opener, saveOf(minimalDoc, hiddenFlag), http.StatusForbidden, manageCode, login,
+			saveRoute, opener, saveOf(minimalDoc, hiddenFlag), http.StatusForbidden, manageCode, login, false,
 		},
 		"save, the stored text": {
-			saveRoute, all, edited(breakText(1), saveOf(minimalDoc, minimalDoc)), http.StatusBadRequest, invalid, key,
+			saveRoute,
+			all,
+			edited(breakText(1), saveOf(minimalDoc, minimalDoc)),
+			http.StatusBadRequest,
+			invalid,
+			key,
+			false,
+		},
+		"save, a cycle": {
+			saveRoute, opener, saveCycle, http.StatusUnprocessableEntity, errcode.ProfileImportCycle,
+			[]string{"hidden-mid"},
+			false,
+		},
+		"rollback, a read that is gone": {
+			rollbackRoute, writer, rollbackReadGone, http.StatusBadRequest, invalid, []string{"hidden-gone"}, true,
 		},
 		"save, a read that is gone": {
 			saveRoute, writer, raced(saveOf(plainDoc, minimalDoc)), http.StatusBadRequest, invalid,
 			[]string{"prf-hidden"},
+			false,
 		},
 		"rollback, routing": {
-			rollbackRoute, writer, rollbackOf(hiddenLogin, minimalDoc), http.StatusForbidden, openCode, login,
+			rollbackRoute, writer, rollbackOf(hiddenLogin, minimalDoc), http.StatusForbidden, openCode, login, false,
 		},
 		"rollback, a flag": {
-			rollbackRoute, opener, rollbackOf(hiddenFlag, minimalDoc), http.StatusForbidden, manageCode, login,
+			rollbackRoute, opener, rollbackOf(hiddenFlag, minimalDoc), http.StatusForbidden, manageCode, login, false,
 		},
 		"rollback, the stored text": {
 			rollbackRoute, all, edited(breakText(1), rollbackOf(minimalDoc, minimalDoc)),
-			http.StatusBadRequest, invalid, key,
+			http.StatusBadRequest, invalid, key, false,
 		},
 		"rollback, an input": {
 			rollbackRoute, all, edited(breakInput, rollbackOf(goodInput, minimalDoc)),
-			http.StatusBadRequest, invalid, input,
+			http.StatusBadRequest, invalid, input, false,
 		},
 		"rollback, a source": {
 			rollbackRoute, all, rollbackOf(hiddenUnit, minimalDoc), http.StatusForbidden, errcode.AccessDenied,
 			[]string{"providers.hidden-block.with.units.core"},
+			false,
 		},
 		"tag, routing": {
-			tagRoute, writer, tagOf(minimalDoc, hiddenLogin), http.StatusForbidden, openCode, login,
+			tagRoute, writer, tagOf(minimalDoc, hiddenLogin), http.StatusForbidden, openCode, login, false,
 		},
 		"tag, a flag": {
-			tagRoute, opener, tagOf(minimalDoc, hiddenFlag), http.StatusForbidden, manageCode, login,
+			tagRoute, opener, tagOf(minimalDoc, hiddenFlag), http.StatusForbidden, manageCode, login, false,
 		},
 		"tag, the stored text before": {
-			tagRoute, all, edited(breakText(1), tagOf(minimalDoc, minimalDoc)), http.StatusBadRequest, invalid, key,
+			tagRoute,
+			all,
+			edited(breakText(1), tagOf(minimalDoc, minimalDoc)),
+			http.StatusBadRequest,
+			invalid,
+			key,
+			false,
 		},
 		"tag, the stored text after": {
-			tagRoute, all, edited(breakText(2), tagOf(minimalDoc, minimalDoc)), http.StatusBadRequest, invalid, key,
+			tagRoute,
+			all,
+			edited(breakText(2), tagOf(minimalDoc, minimalDoc)),
+			http.StatusBadRequest,
+			invalid,
+			key,
+			false,
 		},
 		"tag, an input": {
-			tagRoute, all, edited(breakInput, tagOf(minimalDoc, goodInput)), http.StatusBadRequest, invalid, input,
+			tagRoute,
+			all,
+			edited(breakInput, tagOf(minimalDoc, goodInput)),
+			http.StatusBadRequest,
+			invalid,
+			input,
+			false,
 		},
 		"retract, routing": {
-			retractRoute, manager, retractOf(hiddenLogin, minimalDoc, plainDoc), http.StatusForbidden, openCode, login,
+			retractRoute,
+			manager,
+			retractOf(hiddenLogin, minimalDoc, plainDoc),
+			http.StatusForbidden,
+			openCode,
+			login,
+			false,
 		},
 		"retract, the stored text": {
 			retractRoute, all, edited(breakText(1), retractOf(minimalDoc, minimalDoc, plainDoc)),
-			http.StatusBadRequest, invalid, key,
+			http.StatusBadRequest, invalid, key, false,
 		},
 		"retract, an input": {
 			retractRoute, all, edited(breakInput, retractOf(goodInput, minimalDoc, plainDoc)),
-			http.StatusBadRequest, invalid, input,
+			http.StatusBadRequest, invalid, input, false,
 		},
 		"delete, in use": {
-			deleteRoute, manager, deleteInUse, http.StatusConflict, errcode.ProfileInUse, []string{"hidden-user"},
+			deleteRoute,
+			manager,
+			deleteInUse,
+			http.StatusConflict,
+			errcode.ProfileInUse,
+			[]string{"hidden-user"},
+			false,
 		},
 		"delete, in use since the check": {
-			deleteRoute, manager, deleteInUseLate, http.StatusConflict, errcode.ProfileInUse, []string{"hidden-user"},
+			deleteRoute,
+			manager,
+			deleteInUseLate,
+			http.StatusConflict,
+			errcode.ProfileInUse,
+			[]string{"hidden-user"},
+			false,
 		},
 		"restore, the name is in use": {
 			restoreRoute, manager, restoreNameInUse, http.StatusConflict, errcode.ProfileConflict,
 			[]string{"hidden-app", "in use by profile prf-"},
+			false,
 		},
 		"restore, a read that is gone": {
 			restoreRoute, manager, restoreWithReadGone, http.StatusConflict, errcode.ProfileConflict,
 			[]string{"the profile reads prf-"},
+			false,
 		},
 	}
 }
@@ -494,6 +581,17 @@ func refusalCases() map[string]refusalCase {
 type answerWire struct {
 	Message   string `json:"message"`
 	ErrorCode string `json:"errorCode"`
+}
+
+func decodeAnswer(t *testing.T, got response) answerWire {
+	t.Helper()
+
+	var a answerWire
+	if err := json.Unmarshal([]byte(got.body), &a); err != nil {
+		t.Fatalf("decode the answer %q: %v", got.body, err)
+	}
+
+	return a
 }
 
 // refusedAs sends the refused request of tc to a new server as a caller with actions,
@@ -507,11 +605,7 @@ func (tc refusalCase) refusedAs(t *testing.T, actions []identity.Action) string 
 
 	got := f.do(t, r)
 
-	var a answerWire
-	if err := json.Unmarshal([]byte(got.body), &a); err != nil {
-		t.Fatalf("decode the answer %q: %v", got.body, err)
-	}
-
+	a := decodeAnswer(t, got)
 	if got.code != tc.code || a.ErrorCode != tc.errorCode {
 		t.Errorf("answer to %v = %d %s, want %d %s", actions, got.code, got.body, tc.code, tc.errorCode)
 	}
@@ -534,6 +628,10 @@ func TestRefusalNamesNeedRead(t *testing.T) {
 
 			if slices.ContainsFunc(tc.names, missing) || strings.Contains(named, "leaves out names") {
 				t.Errorf("message with profile:read = %q, want the names %q in it", named, tc.names)
+			}
+
+			if tc.oneAnswer {
+				tc.code, tc.errorCode = http.StatusForbidden, errcode.AccessDenied
 			}
 
 			bare := tc.refusedAs(t, tc.actions)
@@ -565,6 +663,54 @@ func TestCreateRefusalNamesTheSentText(t *testing.T) {
 	}
 }
 
+// TestSaveRefusalNamesTheSentText saves a login block with a flag whose input the
+// document does not hold, as a caller with no profile:read. The refusal names the
+// input: it is in the text that the caller sent.
+func TestSaveRefusalNamesTheSentText(t *testing.T) {
+	t.Parallel()
+
+	f := newRefusalFixture(t)
+	r := saveOf(breakInput(1, goodInput), minimalDoc)(t, f)
+	r.token = holder(write, open, manage)
+
+	got := f.do(t, r)
+	if got.code != http.StatusBadRequest || !strings.Contains(got.body, "values.hidden") {
+		t.Errorf("save = %d %s, want 400 with the name of the input", got.code, got.body)
+	}
+}
+
+// TestHiddenRefusalKeepsItsClass refuses a save with an error of two classes. A caller
+// with profile:read and one without it get the same status and the same code.
+func TestHiddenRefusalKeepsItsClass(t *testing.T) {
+	t.Parallel()
+
+	for _, class := range []error{
+		profile.ErrProvider, profile.ErrNeverStore, profile.ErrFinal, profile.ErrReference, profile.ErrImportCycle,
+		profile.ErrInUse, profile.ErrUnknownObject, profile.ErrSchemaVersion, profile.ErrLimit,
+	} {
+		t.Run(class.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			f := newRefusalFixture(t)
+			r := saveOf(plainDoc, minimalDoc)(t, f)
+			f.edited.race = fmt.Errorf("%w: %w: hidden-name", profile.ErrInvalid, class)
+
+			answers := make([]response, 0, 2)
+
+			for _, token := range []string{holder(read, write), holder(write)} {
+				r.token = token
+				answers = append(answers, f.do(t, r))
+			}
+
+			named, bare := decodeAnswer(t, answers[0]), decodeAnswer(t, answers[1])
+			if answers[0].code != answers[1].code || named.ErrorCode != bare.ErrorCode ||
+				strings.Contains(bare.Message, "hidden") {
+				t.Errorf("answers = %+v and %+v, want one status and code, and no name in the second", named, bare)
+			}
+		})
+	}
+}
+
 // TestEachWriteHasARefusalCase fails for a new route that writes and has no case in
 // refusalCases. A route goes on the list below only when no refusal of it can have a
 // name that the caller did not send.
@@ -575,7 +721,7 @@ func TestEachWriteHasARefusalCase(t *testing.T) {
 		"DELETE /profiles/{profile}/tags/{tag}": "it reads no document",
 		"PATCH /profiles/{profile}/labels":      "it reads no document",
 		"PATCH /profiles/{profile}/settings":    "it reads no document",
-		"POST /profiles/{profile}/open":         "its action, profile:open, shows each name and value",
+		"POST /profiles/{profile}/open":         "it does not write the document, and it needs profile:open",
 	}
 
 	covered := map[string]bool{}

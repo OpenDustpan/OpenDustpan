@@ -92,7 +92,7 @@ func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int
 	}
 
 	// A denial and a check that cannot answer both hide err.
-	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
+	return &HiddenReadsError{Revision: number, err: readErr}
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,

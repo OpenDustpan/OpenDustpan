@@ -46,9 +46,11 @@ The message of a refused write can name a part of a stored document or another
 profile. A caller with no `profile:read` gets the same status and code, but the
 message has no such name. It says that names are left out and that
 `profile:read` shows them. For a restore, this is `profile:read` on the
-namespace. A refused create still names the parts of the document that the
-caller sent. A refused open names its cause for each caller, because
-`profile:open` shows each name and value of the profile.
+namespace. There is one exception: a rollback with a refused import or read
+answers 403, see [Rollback](#rollback). A refused create still names the parts
+of the document that the caller sent. The message of a refused open is the same
+for each caller. It can name a path of the profile, and a profile that it
+imports.
 
 The built-in roles give `profile:read` to each role that holds
 `namespace:read`. The role `admin` holds all the profile actions.

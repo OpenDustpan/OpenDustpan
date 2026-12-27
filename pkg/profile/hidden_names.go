@@ -12,6 +12,23 @@ import (
 // namesLeftOut is the end of a refusal that names nothing of a stored profile.
 const namesLeftOut = "this message leaves out names, because they need the action profile:read"
 
+// HiddenReadsError reports a rollback to Revision whose imports or reads the checks of
+// a save refused, for a caller with no profile:read. Its text is the same for each
+// cause. It wraps the error of the check of profile:read.
+type HiddenReadsError struct {
+	Revision int
+
+	err error
+}
+
+// Error implements error.
+func (e *HiddenReadsError) Error() string {
+	return "the reads of revision " + itoa(e.Revision) + " do not pass the checks of a save: " + namesLeftOut
+}
+
+// Unwrap returns the error of the check of profile:read.
+func (e *HiddenReadsError) Unwrap() error { return e.err }
+
 // refusalClasses returns the classes of a refused write whose text can name a
 // part of a stored profile or another profile. The order is that of the answers
 // of the API, so a hidden refusal keeps its status and its code.
@@ -29,7 +46,8 @@ func refusalClasses() []error {
 // that is no refusal stays as it is, because the API answers it with no text.
 //
 // Each refusal of a write calls it when its text can hold a name that the caller did
-// not send.
+// not send. The reads of a rollback are the one exception: hideReads gives them one
+// answer, which also hides if a profile exists.
 func (s *Service) hideNames(ctx context.Context, a *Actor, ns namespace.Name, id ID, err error) error {
 	hidden := withoutNames(err)
 	if hidden == nil || s.requireProfile(ctx, a, ns, id, identity.ActionProfileRead) == nil {

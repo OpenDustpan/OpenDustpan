@@ -703,13 +703,23 @@ func (s *Service) recordDenied(ctx context.Context, a *Actor, t Target) error {
 // not found writes no entry: the caller then gets the refusal only.
 func (s *Service) recordRefused(ctx context.Context, a *Actor, t Target, outcome audit.Outcome) error {
 	fence, err := s.fence(ctx, t.Namespace)
+	if errors.Is(err, namespace.ErrNotFound) {
+		// The refusal is the answer: a missing namespace has no audit log.
+		return nil
+	}
+
 	if err != nil {
-		return nil //nolint:nilerr // The denial is the answer; a missing namespace has no audit log to write.
+		return err
 	}
 
 	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
+	if errors.Is(err, ErrNotFound) {
+		// The refusal is the answer: a missing profile has nothing to name.
+		return nil
+	}
+
 	if err != nil {
-		return nil //nolint:nilerr // The denial is the answer; a missing profile has nothing to name.
+		return fmt.Errorf("get profile %s: %w", t.Ref, err)
 	}
 
 	e := s.entry(a, record{

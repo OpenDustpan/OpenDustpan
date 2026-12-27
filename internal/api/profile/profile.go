@@ -235,7 +235,7 @@ func profileErrors(err error) (problem.Problem, bool) {
 
 // keepDenied answers the classes of the profile API that wrap a denial and have
 // their own answer: a refused change of a flag, a refused change of the routing
-// of a profile, and a source that the caller cannot read. The answer for a source
+// of a profile, the refused reads of a rollback, and a source that the caller cannot read. The answer for a source
 // has its place in the document and never the name of the stack or workspace,
 // which can be another one now.
 func keepDenied(err error) (problem.Problem, bool) {
@@ -247,6 +247,12 @@ func keepDenied(err error) (problem.Problem, bool) {
 
 		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
 			" on this stack or workspace")
+	}
+
+	// A denial with a code of its own, and a denial of a job token, keep their answer.
+	if hidden, ok := errors.AsType[*profile.HiddenReadsError](err); ok &&
+		errcode.Forbidden(err) == errcode.AccessDenied && identity.JobTokenRefusalText(err) == "" {
+		return problem.New(http.StatusForbidden, errcode.AccessDenied, hidden.Error()), true
 	}
 
 	if errors.Is(err, profile.ErrFlagChange) {
