@@ -2351,6 +2351,10 @@ const pkg/runner/protocol.SweepFailureNone pkg/runner/protocol.SweepFailure = ""
 const pkg/runner/protocol.SweepFailureProc pkg/runner/protocol.SweepFailure = "proc"
 const pkg/runner/protocol.SweepFailureSubreaper pkg/runner/protocol.SweepFailure = "subreaper"
 const pkg/runner/protocol.SweepFailureSurvivor pkg/runner/protocol.SweepFailure = "survivor"
+const pkg/runner/runneronly/sandboxroute.ExitNetworkNotIsolated untyped int = 72
+const pkg/runner/runneronly/sandboxroute.ForwarderAddr untyped string = "127.0.0.1:3128"
+const pkg/runner/runneronly/sandboxroute.ProbeLimit time.Duration = 2000000000
+const pkg/runner/runneronly/sandboxroute.ReasonNetworkNotIsolated untyped string = "network-not-isolated"
 const pkg/savedview.MaxBodyBytes untyped int = 16384
 const pkg/savedview.MaxLabelFilters untyped int = 10
 const pkg/savedview.MaxLabelKeyLen untyped int = 128
@@ -5752,6 +5756,9 @@ func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, ha
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
 func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
+func pkg/runner/runneronly/sandboxroute.Probe(ctx context.Context, addr string, limit time.Duration) (pkg/runner/runneronly/sandboxroute.Result, error)
+func pkg/runner/runneronly/sandboxroute.ProxyEnv(spec pkg/runner.SandboxSpec) ([]string, error)
+func pkg/runner/runneronly/sandboxroute.Refuse(iso pkg/runner.Isolation, unit string) error
 func pkg/runner/runnertest.FinishRetired(t *testing.T, h pkg/runner/runnertest.Harness, finish func(ctx context.Context, fence pkg/namespace.Fence, id string) error, maintain func(on bool) error)
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
 func pkg/runner/runnertest.RunPoolProxyStore(t *testing.T, newHarness pkg/runner/runnertest.ProxyFactory)
@@ -7961,6 +7968,7 @@ type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit st
 type pkg/runner/protocol.SweepFailure string
 type pkg/runner/protocol.UpstreamCredentialResponse struct{Username string "json:\"username\""; Password string "json:\"password\""}
 type pkg/runner/protocol.Work struct{Operation string "json:\"operation\""; Token int64 "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Job string "json:\"job,omitempty\""; Phase int "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; Image string "json:\"image,omitempty\""; ServiceAccount string "json:\"serviceAccount,omitempty\""; Deadline pkg/runner/protocol.Duration "json:\"deadline\""; Grace pkg/runner/protocol.Duration "json:\"grace\""; PodCheck string "json:\"podCheck\""}
+type pkg/runner/runneronly/sandboxroute.Result struct{Isolated bool; Reason string; ExitCode int}
 type pkg/runner/runnertest.Canceler interface{Cancel(ctx context.Context, c pkg/durable.Claim) error; CancelAged(ctx context.Context, c pkg/durable.Claim, age time.Duration) error; CancelUntimed(ctx context.Context, c pkg/durable.Claim) error}
 type pkg/runner/runnertest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); ClaimLease(ctx context.Context, kind pkg/durable.Kind, owner string, lease time.Duration) (pkg/durable.Claim, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); End(ctx context.Context, c pkg/durable.Claim) error; Shorten(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Takeover(ctx context.Context, c pkg/durable.Claim) (pkg/durable.Claim, error); UsePool(ctx context.Context, fence pkg/namespace.Fence, id string) error}
 type pkg/runner/runnertest.Factory func(t *testing.T) pkg/runner/runnertest.Harness
@@ -9367,6 +9375,9 @@ var pkg/runner/client.ErrRefused error
 var pkg/runner/client.ErrRetired error
 var pkg/runner/client.ErrUnavailable error
 var pkg/runner/protocol.NoncePaths []string
+var pkg/runner/runneronly/sandboxroute.ErrNoProxyEnv error
+var pkg/runner/runneronly/sandboxroute.ErrNotProved error
+var pkg/runner/runneronly/sandboxroute.ErrProxyEnv error
 var pkg/savedview.ErrExists error
 var pkg/savedview.ErrInvalid error
 var pkg/savedview.ErrLimit error

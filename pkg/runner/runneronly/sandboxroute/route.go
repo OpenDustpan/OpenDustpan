@@ -1,5 +1,8 @@
-// Package runnerroute holds the parts of the sandbox of a claim whose unit has
-// proxy rules that do not depend on the isolation kind. Such a sandbox has no
+// Package sandboxroute is for the runner of OpenDustpan only. It is not for
+// direct integration, and it can change in any release without notice.
+//
+// The package holds the parts of the sandbox of a claim whose unit has proxy
+// rules that do not depend on the isolation kind. Such a sandbox has no
 // network but loopback. Its only way out is the Unix socket or the vsock port
 // of the job proxy of the claim, which a forwarder in the sandbox offers on a
 // loopback address.
@@ -10,7 +13,7 @@
 // library on every platform, with no build tag. The probe matters on Linux
 // only: on a platform whose sandbox kinds do not offer a sandbox with no
 // network, a unit with proxy rules fails closed with runner.ErrIsolation.
-package runnerroute
+package sandboxroute
 
 import (
 	"fmt"
