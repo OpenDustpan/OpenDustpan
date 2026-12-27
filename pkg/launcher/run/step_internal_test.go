@@ -389,10 +389,10 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		codeDir:         "",
 		codeNotes:       nil,
 		renewSent:       time.Time{},
-	endWork:         nil,
+		endWork:         nil,
 		changed:         nil,
-	beganChange: false,
-	taken: false,
+		beganChange:     false,
+		taken:           false,
 	}
 }
 
