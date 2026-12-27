@@ -500,6 +500,18 @@ of a chunk that failed its check.
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
+## Redact a job log
+
+`POST /namespaces/{namespace}/jobs/{job_id}/log-redactions` replaces text in a
+log version. The caller needs `job:read` and `unit:redact` on the unit. The
+[jobs guide](../guides/jobs.md#redact-a-log) has the body, the answer and the
+steps. These two answers have a code of their own:
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 400 | `job.log-match-not-found` | One or more matches are not in the log. The log did not change. `errorArgs` has `unmatchedCount`, the count of these matches, and `sentCount`, the count of all matches. `positions` has the positions of the first 10 of them as numbers. The first substitution is 1. A caller with no `job:read-logs` on the unit gets `job.invalid` with none of these fields |
+| 409 | `job.log-other-redaction` | An earlier redaction replaced this log version with another text than this request makes. The old version is redacted now, and the current version did not change. Read the log again and send a new redaction for what it shows |
+
 ## Read what a job will change
 
 `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of
@@ -741,6 +753,7 @@ the item key of a plan or of a log.
 | `kind` | `plan`, `apply` or `deliver` |
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
+| `refusals` | The claims that a runner refused, the oldest first: `runner`, `reason`, `at` and `othersFirstUntil`. The third refusal fails the phase. Until `othersFirstUntil`, all runners that refused the phase leave it to another runner. A refusal has no `othersFirstUntil` when no other runner could take the phase. A later refusal ends the time of the earlier ones. A new run of the plan phase, for a plan that is stale, starts with an empty list. |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |

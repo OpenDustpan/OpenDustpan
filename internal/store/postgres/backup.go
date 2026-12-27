@@ -524,6 +524,7 @@ func pgControlTables() []pgCopyTable {
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
+				"avoid_owners", "avoid_until_ms",
 			},
 			orderBy: []string{"id"},
 		},
@@ -803,8 +804,8 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				pgColUnitID, pgColNamespaceID, "version_id", "final_version_id", "final_commit", "final_job",
-				"final_at_ms",
+				pgColUnitID, pgColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 			orderBy: []string{pgColUnitID},
 		},
