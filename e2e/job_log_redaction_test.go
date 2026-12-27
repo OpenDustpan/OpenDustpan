@@ -108,6 +108,13 @@ func logRedactionScenario(t *testing.T, env *e2e.Env) {
 		Check: codeCheck("job.not-found"),
 	})
 
+	// The new version does not hold the text any more.
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "redact a text that is not in the log", Method: http.MethodPost,
+		Path: redactRoute, Body: redactRequest(currentLogVersion(ctx, t, env, run.job)), Want: http.StatusBadRequest,
+		Scheme: "token", Check: codeCheck("job.log-match-not-found"),
+	})
+
 	auditEntryHoldsNoText(ctx, t, env, run.job)
 }
 

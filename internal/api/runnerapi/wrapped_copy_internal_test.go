@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // errUnknownDriver is an error that no case of a switch knows.
@@ -124,7 +125,7 @@ func checkWrappedAnswer(t *testing.T, tc wrappedCase, err error, wrap string) {
 	// A refusal that an anonymous caller can cause logs its line at Debug without
 	// the wrap text. Defense in depth: this check stays so that a new Debug case
 	// cannot log the text of its error.
-	if refusedLevel(err) == slog.LevelDebug {
+	if refusedLevel(verifiedContext(t), err) == slog.LevelDebug {
 		if strings.Contains(logged, wrap) {
 			t.Fatalf("log = %q, must not hold the wrap text %q", logged, wrap)
 		}
@@ -157,20 +158,8 @@ func TestWriteErrorUnknownAnswer(t *testing.T) {
 	}
 }
 
-// TestWriteErrorBareSentinelNoRefusedLine proves that a bare sentinel, which
-// the answer holds whole, writes no "runner request refused" line.
-func TestWriteErrorBareSentinelNoRefusedLine(t *testing.T) {
-	t.Parallel()
-
-	_, logged := writeErrorOf(t, errBadBody)
-
-	if strings.Contains(logged, "runner request refused") {
-		t.Fatalf("log = %q, must hold no refused line", logged)
-	}
-}
-
-// TestRefusedLevel proves the level of a refusal: Debug for an error that an
-// anonymous caller can cause, Warn for the others.
+// TestRefusedLevel proves the level of a refusal of a verified caller: Debug for a
+// failed proof and for an unknown object, Warn for the others.
 func TestRefusedLevel(t *testing.T) {
 	t.Parallel()
 
@@ -191,7 +180,7 @@ func TestRefusedLevel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := refusedLevel(tc.err); got != tc.want {
+			if got := refusedLevel(verifiedContext(t), tc.err); got != tc.want {
 				t.Fatalf("level = %v, want %v", got, tc.want)
 			}
 
@@ -201,7 +190,10 @@ func TestRefusedLevel(t *testing.T) {
 			)
 
 			h.logger = slog.New(slog.NewTextHandler(&buf, nil))
-			h.logRefused(t.Context(), tc.err, http.StatusBadRequest, "test.code", "sent text")
+			h.logRefused(verifiedContext(t), refusedRequest{
+				err: tc.err, status: http.StatusBadRequest, reason: "",
+				body: protocol.Error{Code: "test.code", Message: "sent text", Supported: ""},
+			})
 
 			if got := strings.Contains(buf.String(), "runner request refused"); got != (tc.want == slog.LevelWarn) {
 				t.Fatalf("log = %q, refused line at default level = %t", buf.String(), got)

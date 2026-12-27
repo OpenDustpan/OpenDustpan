@@ -198,7 +198,7 @@ func (r *phaseRun) freshStepWith(
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
-		return r.callFailed("record the begin of the step", err)
+		return r.beginFailed(err)
 	}
 
 	st := newStartingState(step.Name, r.now())
@@ -330,7 +330,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		HelperDenials: r.takeHelperDenials(),
 	}
 
-	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
+	if err := r.retryReport(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
 		return r.callFailed("record the end of the step", err)
 	}
 
@@ -841,6 +841,17 @@ func (r *phaseRun) logRefusal(ctx context.Context, err error) {
 	r.log.ErrorContext(ctx, "record the refusal of a step", slog.Any("error", err))
 }
 
+// beginFailed returns the reason of a step whose begin the server did not
+// record. When a cancel, a stop signal or a lost claim ended the retries of
+// the call, that is the reason.
+func (r *phaseRun) beginFailed(err error) stepResult {
+	if why := r.endReason(); why != "" && errors.Is(err, session.ErrUnavailable) {
+		return stepResult{exitCode: -1, reason: why}
+	}
+
+	return r.callFailed("record the begin of the step", err)
+}
+
 // callFailed records a lost claim, or returns the reason of a failed call.
 func (r *phaseRun) callFailed(what string, err error) stepResult {
 	if errors.Is(err, session.ErrClaimLost) {
@@ -864,7 +875,8 @@ func (r *phaseRun) flushEvery() time.Duration {
 }
 
 // claimLostReason is the reason of a step whose claim is lost: the renewal
-// loop recorded the loss, and the launcher reports nothing more.
+// loop recorded the loss, and the launcher reports nothing more, except the
+// result of a phase that changes resources.
 const claimLostReason = "the claim is lost"
 
 // orphanUnknownReason is the reason of a running step whose process group the
