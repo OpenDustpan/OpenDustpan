@@ -125,6 +125,9 @@ const (
 	ErrorCodeAgentConnectionSecretNotFound         ErrorCode = "agent-connection.secret-not-found"
 	ErrorCodeAgentSponsorInvalid                   ErrorCode = "agent.sponsor-invalid"
 	ErrorCodeAgentSubjectReserved                  ErrorCode = "agent.subject-reserved"
+	ErrorCodeAgreementInvalidId                    ErrorCode = "agreement.invalid-id"
+	ErrorCodeAgreementKeyInUse                     ErrorCode = "agreement.key-in-use"
+	ErrorCodeAgreementNotFound                     ErrorCode = "agreement.not-found"
 	ErrorCodeAuditChainChanged                     ErrorCode = "audit-chain.changed"
 	ErrorCodeAuditEntryNotFound                    ErrorCode = "audit.entry-not-found"
 	ErrorCodeAuditEntryReadUnavailable             ErrorCode = "audit.entry-read-unavailable"
@@ -141,6 +144,7 @@ const (
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
 	ErrorCodeBreakGlassLimitUnavailable            ErrorCode = "break-glass.limit-unavailable"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
+	ErrorCodeBreakGlassRequestUnrecorded           ErrorCode = "break-glass.request-unrecorded"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
 	ErrorCodeChangeorderAgentDenied                ErrorCode = "changeorder.agent-denied"
 	ErrorCodeChangeorderApplying                   ErrorCode = "changeorder.applying"
@@ -617,6 +621,7 @@ const (
 	ErrorCodeWorkspaceAlreadyExists                ErrorCode = "workspace.already-exists"
 	ErrorCodeWorkspaceChangedConcurrently          ErrorCode = "workspace.changed-concurrently"
 	ErrorCodeWorkspaceClientEncrypted              ErrorCode = "workspace.client-encrypted"
+	ErrorCodeWorkspaceDeleteOverride               ErrorCode = "workspace.delete-override"
 	ErrorCodeWorkspaceInvalidName                  ErrorCode = "workspace.invalid-name"
 	ErrorCodeWorkspaceLockMismatch                 ErrorCode = "workspace.lock-mismatch"
 	ErrorCodeWorkspaceLocked                       ErrorCode = "workspace.locked"
@@ -626,6 +631,7 @@ const (
 	ErrorCodeWorkspaceNotLocked                    ErrorCode = "workspace.not-locked"
 	ErrorCodeWorkspaceOverrideRefused              ErrorCode = "workspace.override-refused"
 	ErrorCodeWorkspacePendingStateVersion          ErrorCode = "workspace.pending-state-version"
+	ErrorCodeWorkspaceStateChanged                 ErrorCode = "workspace.state-changed"
 	ErrorCodeWorkspaceTooManyPending               ErrorCode = "workspace.too-many-pending"
 )
 

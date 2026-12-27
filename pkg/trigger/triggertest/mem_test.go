@@ -76,12 +76,16 @@ func (m *mem) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, erro
 	return namespace.Fence{Namespace: ns, FailoverVersion: v}, nil
 }
 
-func (*mem) PutSchedule(_ context.Context, t trigger.Trigger, _ namespace.Fence, _ audit.Entry) error {
+func (m *mem) PutWithPool(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	if err := checkUnbound(t); err != nil {
 		return err
 	}
 	// The memory fixture has no runner pools.
-	return runner.ErrPoolRequired
+	if t.Enabled {
+		return runner.ErrPoolRequired
+	}
+
+	return m.Put(ctx, t, f, e)
 }
 
 func (*mem) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/changeorderstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 )
@@ -97,7 +98,7 @@ func TestChangeOrderWriteDriverErrors(t *testing.T) {
 			f := makeChangeOrderNamespace(t, s, "acme")
 
 			err := s.inFencedTx(t.Context(), f, func(q *db.Queries) error {
-				tx := changeOrderTx{q: q, lock: false}
+				tx := changeOrderTx{q: q, locked: auditlock.Tx{}, lock: false}
 
 				nsID, err := tx.NamespaceID(t.Context(), "acme")
 				if err != nil {
