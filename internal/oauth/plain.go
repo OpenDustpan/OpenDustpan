@@ -66,7 +66,7 @@ func (c Claims) WithDefaults() Claims {
 // PlainConfig configures a client of a plain OAuth 2.0 provider: a
 // provider with no discovery document and no ID token. Each endpoint must
 // be an absolute URL with HTTPS, or with HTTP on a loopback host, and with
-// no fragment. The client finds the person with a GET of UserinfoURL with
+// no fragment. The client authenticates at TokenURL with HTTP Basic. It finds the person with a GET of UserinfoURL with
 // the access token. Scopes are sent as given. HTTPClient, TLS, Now,
 // ClientID, ClientSecret and RedirectURL are as in Config.
 type PlainConfig struct {
@@ -112,7 +112,9 @@ func NewPlain(cfg PlainConfig) (*PlainClient, error) {
 			ClientSecret: cfg.ClientSecret,
 			Endpoint: oauth2.Endpoint{
 				AuthURL: cfg.AuthorizationURL, DeviceAuthURL: "", TokenURL: cfg.TokenURL,
-				AuthStyle: oauth2.AuthStyleAutoDetect,
+				// OAuth 2.0 makes each provider support HTTP Basic for a client with
+				// a secret, and such a provider has no document that names a method.
+				AuthStyle: oauth2.AuthStyleInHeader,
 			},
 			RedirectURL: cfg.RedirectURL,
 			Scopes:      slices.Clone(cfg.Scopes),
@@ -202,11 +204,9 @@ func (c *PlainClient) Begin(_ context.Context, opts Options) (string, Pending, e
 // ErrUserInfo when the answer is not a JSON object, and ErrSubjectMissing
 // when it has no usable sub claim.
 func (c *PlainClient) Finish(ctx context.Context, code string, p Pending) (Identity, error) {
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
-
-	token, err := c.oauth2.Exchange(ctx, code, oauth2.VerifierOption(p.Verifier))
+	token, err := exchangeCode(ctx, c.http, &c.oauth2, code, p.Verifier)
 	if err != nil {
-		return Identity{}, exchangeError(err)
+		return Identity{}, err
 	}
 
 	if !strings.EqualFold(token.TokenType, "bearer") || token.AccessToken == "" {
@@ -234,7 +234,7 @@ func (c *PlainClient) readUserinfo(ctx context.Context, access string) (map[stri
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: user-info request: %w", ErrProvider, err)
+		return nil, newFailedRequest("user-info request", "user-info endpoint", err)
 	}
 
 	defer func() {

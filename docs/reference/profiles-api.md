@@ -356,6 +356,11 @@ does not exist answers 404, and a retracted one answers 400. An import with
 `merge: false` is not supported yet: the save answers 400, and so does the open
 of a revision that an earlier build stored.
 
+A session never holds a value with `$neverStore: true`, or a value that an expression
+computes from one. An open that asks such a path answers 422 with the code
+`profile.never-store`, and the message names the paths. An open with no `paths` asks
+all paths, so it answers 422 too: list the paths that you want in `paths`.
+
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of
@@ -371,7 +376,11 @@ outcome `denied`.
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
 same limit of 4 MiB in total. Each computed value also counts 24 bytes of
-overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
+overhead, so many small values reach the limit earlier. The profiles that one
+open reads store at most 500,000 paths together. Each profile also stores the
+paths of its imports, so one path can count more than once. The paths of the own
+values of these profiles have at most 32 MiB in total. An open takes at most 60 seconds. After that, it
+answers 422 with the code `profile.limit`. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -399,7 +408,8 @@ again. If the session ended at the same time, the reason is `the open session
 ended before the denied read could delete it`.
 
 A read by another principal answers 404: it never shows that the session
-exists. A session that ended answers 404. A forged ID answers 404.
+exists. A session that ended answers 404. A forged ID answers 404. A caller without
+`profile:open` on the namespace gets 403 in each of these cases.
 
 ## Routing changes
 
@@ -654,6 +664,14 @@ from the text of the document:
   cycle.
 - A chain of reads of more than 16 levels below the saved profile answers 422
   with the error code `profile.limit`, and the message names the chain.
+  The checks for a cycle and for the depth follow the newest revision of each
+  profile that a named profile reads.
+- A document names at most 64 revisions, and the saved one counts. Each
+  revision counts once, also when the document names it with a number and with
+  a tag. A save above the limit answers 422 with the error code
+  `profile.limit`. A stored document above the limit stays readable, and its
+  next save must name fewer. The revisions that the named profiles read do not
+  count here. An open counts them.
 
 Each refusal writes an audit entry with the outcome `failure`, or `denied`
 for a missing `profile:open`. The entry names the profile and never a value.
@@ -748,10 +766,10 @@ errors, `errorCode`.
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
-| 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
+| 422 | A save whose chain of imports is deeper than 16 levels, or whose document names more than 64 revisions (`profile.limit`) |
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
-| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
+| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |
 | 428 | A write with no `If-Match` |
 | 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 

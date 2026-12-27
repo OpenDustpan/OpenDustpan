@@ -264,9 +264,13 @@ func endPush(t *testing.T, h RecorderHarness, a *job.Assignment, end pushEnd) {
 	case pushRefused:
 		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseStepUserRefused)
 	case pushFailed:
-		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "stopped"})
+		err = h.Claimer.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+		)
 	case pushDone:
-		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+		err = h.Claimer.Finish(t.Context(), a.Claim, succeeded())
 	default:
 		t.Fatalf("the end %q of a push is not known", end)
 	}
