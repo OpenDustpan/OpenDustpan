@@ -303,6 +303,10 @@ const (
 // recordJobDenial writes the denied entry when err refuses the claim because of the
 // job of the caller. An error that is no denial writes nothing.
 func (h *Handler) recordJobDenial(r *http.Request, caller *claimCaller, target *claimTarget, err error) {
+	if errors.Is(err, workspace.ErrInvalidWait) {
+		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, "invalid-wait")
+		return
+	}
 	if !errors.Is(err, identity.ErrDenied) {
 		return
 	}
@@ -876,6 +880,10 @@ func newClaimResponse(claim workspace.Claim, principal string) claimResponse {
 // error, not the refusal: the job token stays live, so the runner retries,
 // and the retry gets the stored refusal and blocks the job.
 func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence namespace.Fence) error {
+	if errors.Is(err, workspace.ErrInvalidWait) {
+		return workspace.ErrClaimInvalid
+	}
+
 	overlap, ok := errors.AsType[*workspace.OverlapError](err)
 	if !ok || overlap.Refused.State != workspace.ClaimRefused {
 		return err

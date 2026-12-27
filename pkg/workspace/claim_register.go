@@ -684,8 +684,6 @@ func (r *ClaimRegistry) phaseStart(ctx context.Context, w Workspace, jobID strin
 func (r *ClaimRegistry) registerIn(
 	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall,
 ) (Claim, error) {
-	req := call.req
-
 	if err := r.checkLocksIn(ctx, tx, call.phaseStart); err != nil {
 		return Claim{}, err
 	}
@@ -699,11 +697,26 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, err
 	}
 
-	if stored, ok := findClaimRetry(claims, call); ok {
+	waits, err := tx.Waits(ctx)
+	if err != nil {
+		return Claim{}, fmt.Errorf("read registration waits: %w", err)
+	}
+	stored, ok := findClaimRetry(claims, call)
+	if err := checkWaitRetry(waits, &stored, call); err != nil {
+		return Claim{}, err
+	}
+	if ok {
 		return checkedClaimRetry(stored, w.ID)
 	}
 
-	claims, err = r.endSuperseded(ctx, tx, claims, call)
+	return r.registerFresh(ctx, tx, w, call, claims, int64(len(waits))+1)
+}
+
+func (r *ClaimRegistry) registerFresh(
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, claims []Claim, seq int64,
+) (Claim, error) {
+	req := call.req
+	claims, err := r.endSuperseded(ctx, tx, claims, call)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -718,7 +731,11 @@ func (r *ClaimRegistry) registerIn(
 		// The refusal commits: the claim of a job is stored as refused, so that
 		// the job stays blocked and a retry gets the same answer. A claim with no
 		// job has no row that the schema can hold, so it stores nothing.
-		return r.insertRefused(ctx, tx, w, call, overlap, cause)
+		refused, err := r.insertRefused(ctx, tx, w, call, overlap, cause)
+		if err != nil || cause == StrictNone {
+			return refused, err
+		}
+		return appendRefusalWait(ctx, tx, &w, claims, &refused, seq)
 	}
 
 	if disjointErr != nil {

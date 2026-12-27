@@ -75,7 +75,14 @@ These are agent decisions for #4144. [M8 test 4](../../../docs/roadmap.md#L658) 
 
 ### From strict refusal to durable wait
 
-The stack supplies the plan binding and strict fields (#5666), then upload and history (#5783). Under the claim lock, registration now selects the strict cause even when a shared address wins in the response. The existing refusal audit records `strictConflict` once, with the registering case first and the holder case second in priority. This explains the refusal without changing the protocol. Neither the audit nor the reason text authorizes a successor. Task 5.1 must persist the actual wait.
+The stack supplies the plan binding and strict fields (#5666), then upload and history (#5783). Under the claim lock, registration now selects the strict cause even when a shared address wins in the response. The existing refusal audit records `strictConflict` once, with the registering case first and the holder case second in priority. This explains the refusal without changing the protocol. Neither the audit nor the reason text authorizes a successor. Task 5.1 stores pending intent under the same lock.
+
+**Agent decisions for #4144, task 5.1 (no owner approval claimed)**
+
+- Follow the existing claim transaction and audit rules (#6520). Preserve the shared address in the runner response so the operator still sees the actionable conflict. Copy the claim principal and trigger verbatim. The server audit subject cannot establish job ownership.
+- Serialize positions under the workspace lock. Read the whole queue in sequence and validate it against the workspace and claims before returning any row. This costs linear work in the history and a damaged tail stops registration. It prevents a later waiter from silently overtaking an invalid head. [PostgreSQL 18 locking clauses](https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE) describe the inconsistent view from skipping locked rows. [SQLite isolation](https://www.sqlite.org/isolation.html) describes its single writer.
+- Retain positions until workspace purge. The holder can end after the refusal. Do not infer a wait from old claims. The pre-claim path in #4120 must use the same sequence and predecessor key and add explicit validation for its own evidence before writing. There is no independent queue here.
+- Open work after 5.1 includes reconciliation across the separate job block commit, checking current authority and ownership for admission, transfer, wakeup and recovery. No wait authorizes a dispatch.
 
 Before replay or replacement, reject an accepted holder outside the workspace, without an ID or inconsistent with the accepted claim state rules. Check the workspace and shape of a matching stored refusal before returning its blocker. Use the existing generic 422 response for an invalid claim. This can stop registration until a damaged row is repaired, but avoids copying an untrusted case or blocker into a refusal. `TestStrictConflictAudit`, `TestStrictConflictRestored`, `TestStrictConflictRestoredRetry` and `TestStrictConflictReplay` cover selection, rejection and replay.
 

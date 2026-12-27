@@ -873,6 +873,14 @@ func pgCopyClaimTables() []pgCopyTable {
 			orderBy: []string{pgColWorkspaceID, pgColSeq},
 		},
 		{
+			table:   backup.TableWorkspaceClaimWaits,
+			orderBy: []string{pgColWorkspaceID, pgColSeq},
+			columns: []string{
+				pgColWorkspaceID, pgColSeq, "namespace_id", "job_id", "claim_id", "plan_id",
+				"holder_id", "principal", "trigger_name", "strict_case", "holder_case", "successor_id",
+			},
+		},
+		{
 			table: backup.TableWorkspaceClaims,
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",

@@ -2287,6 +2287,26 @@ CREATE TABLE workspace_claim_touches (
     CONSTRAINT workspace_claim_touches_version_id_check CHECK ((version_id <> ''::text))
 );
 
+CREATE TABLE workspace_claim_waits (
+    workspace_id text NOT NULL,
+    seq bigint NOT NULL CHECK (seq >= 1),
+    namespace_id text NOT NULL CHECK (namespace_id <> ''),
+    job_id text NOT NULL CHECK (job_id <> ''),
+    claim_id text NOT NULL,
+    plan_id text NOT NULL,
+    holder_id text NOT NULL,
+    principal text NOT NULL CHECK (principal <> ''),
+    trigger_name text NOT NULL,
+    strict_case text NOT NULL,
+    holder_case text NOT NULL,
+    successor_id text NOT NULL,
+    PRIMARY KEY (workspace_id, seq),
+    UNIQUE (workspace_id, job_id)
+);
+
+CREATE UNIQUE INDEX workspace_claim_waits_successor ON workspace_claim_waits (workspace_id, successor_id)
+    WHERE successor_id <> '';
+
 CREATE TABLE workspace_claims (
     id text NOT NULL,
     workspace_id text NOT NULL,
@@ -3601,6 +3621,9 @@ ALTER TABLE ONLY workspace_blame_items
 
 ALTER TABLE ONLY workspace_claim_touches
     ADD CONSTRAINT workspace_claim_touches_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
+
+ALTER TABLE ONLY workspace_claim_waits
+    ADD CONSTRAINT workspace_claim_waits_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 
 ALTER TABLE ONLY workspace_claims
     ADD CONSTRAINT workspace_claims_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);

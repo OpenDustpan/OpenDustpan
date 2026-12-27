@@ -127,6 +127,7 @@ var EmptiedTables = []string{
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,
+	TableWorkspaceClaimWaits,
 	TableWorkspaceClaims,
 }
 

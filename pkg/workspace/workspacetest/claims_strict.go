@@ -56,6 +56,7 @@ func strictCases() []struct {
 		name string
 		run  func(t *testing.T, w *claimWorld)
 	}{
+		{"TestStrictWaitStore", strictWaitStore},
 		{"strict claim: refused behind an accepted claim", strictBehindAccepted},
 		{"strict claim: every other claim is refused behind it", strictHolder},
 		{"strict claim: a shared address comes before the case", strictSharedAddress},
@@ -602,5 +603,118 @@ func endSupersededHostile(t *testing.T, w *claimWorld) {
 	list := w.list(t, w.wsAcme)
 	if got := list[len(list)-1]; got.ID != held.ID || got.State != workspace.ClaimAccepted {
 		t.Fatalf("claim after the refused ends = %+v, want %s accepted", got, held.ID)
+	}
+}
+
+// SeedClaimWait commits two refusals in reverse job order at one instant.
+func SeedClaimWait(t *testing.T, b ClaimBackend) (workspace.ID, namespace.Fence, workspace.ClaimWait) {
+	t.Helper()
+	w := newClaimWorld(t, b)
+	head := seedWaits(t, w)
+	return w.wsAcme, w.acme, head
+}
+
+func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
+	t.Helper()
+	w.useStrictPlans(t)
+	held := w.register(t, claimDataJob, "aws_instance.a")
+	first := w.refuse(t, claimJob2, "aws_instance.b").Refused
+	second := w.refuse(t, claimJob1, "aws_instance.a").Refused
+	if again := w.refuse(
+		t,
+		claimJob2,
+		"aws_instance.b",
+	).Refused; again.ID != first.ID ||
+		len(w.entriesOf(t, first.ID)) != 1 {
+		t.Fatal("refusal replay changed identity or audit")
+	}
+	var head workspace.ClaimWait
+	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		rows, err := tx.Waits(t.Context())
+		if err != nil {
+			return err
+		}
+		if len(rows) != 2 || rows[0].ClaimID != first.ID || rows[1].ClaimID != second.ID ||
+			rows[0].HolderID != held.ID ||
+			rows[0].Seq != 1 ||
+			rows[1].Seq != 2 {
+			t.Fatal("wrong FIFO order")
+		}
+		head = rows[0]
+		return tx.InsertWait(t.Context(), head)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head
+}
+
+func strictWaitStore(t *testing.T, w *claimWorld) {
+	t.Helper()
+	head := seedWaits(t, w)
+	req := w.request(claimJob2, "aws_instance.b")
+	req.Trigger = "other"
+	if _, err := w.registry.Register(t.Context(), req, w.acme); !errors.Is(err, workspace.ErrInvalidWait) {
+		t.Fatalf("changed retry: %v", err)
+	}
+	c := w.refuse(t, claimJob2, "aws_instance.b").Refused
+	c.ID, c.JobID, c.PlanID = "clm-rollback", "job-rollback", claimplantest.ManagedID("job-rollback")
+	row := head
+	row.Seq, row.ClaimID, row.JobID, row.PlanID = 3, c.ID, c.JobID, c.PlanID
+	rollback := errors.New("rollback")
+	ctx := t.Context()
+	err := w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		if err := tx.Insert(ctx, c, claimEntry(w.acme)); err != nil {
+			return err
+		}
+		checkWaitBindings(t, tx, row)
+		if err := tx.InsertWait(ctx, row); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("rollback: %v", err)
+	}
+	w.wantCount(t, w.wsAcme, 3)
+	if len(w.entriesOf(t, c.ID)) != 0 {
+		t.Fatal("audit survived rollback")
+	}
+	err = w.backend.WithClaims(ctx, w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		rows, err := tx.Waits(ctx)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 2 || rows[0] != head {
+			t.Fatal("wait survived rollback")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkWaitBindings(t *testing.T, tx workspace.ClaimTx, row workspace.ClaimWait) {
+	t.Helper()
+	for name, change := range map[string]func(*workspace.ClaimWait){
+		"owner":       func(r *workspace.ClaimWait) { r.Principal = "other" },
+		"trigger":     func(r *workspace.ClaimWait) { r.Trigger = "other" },
+		"namespace":   func(r *workspace.ClaimWait) { r.NamespaceID = "other" },
+		"workspace":   func(r *workspace.ClaimWait) { r.WorkspaceID = "other" },
+		"position":    func(r *workspace.ClaimWait) { r.Seq++ },
+		"claim":       func(r *workspace.ClaimWait) { r.ClaimID = "other" },
+		"job":         func(r *workspace.ClaimWait) { r.JobID = "other" },
+		"plan":        func(r *workspace.ClaimWait) { r.PlanID = "other" },
+		"holder":      func(r *workspace.ClaimWait) { r.HolderID = "other" },
+		"case":        func(r *workspace.ClaimWait) { r.StrictCase = workspace.StrictDataSource },
+		"holder case": func(r *workspace.ClaimWait) { r.HolderCase = workspace.StrictNone },
+		"successor":   func(r *workspace.ClaimWait) { r.SuccessorID = "other" },
+	} {
+		bad := row
+		change(&bad)
+		if err := tx.InsertWait(t.Context(), bad); !errors.Is(err, workspace.ErrInvalidWait) {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }

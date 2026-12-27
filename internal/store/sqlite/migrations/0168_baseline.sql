@@ -1197,6 +1197,26 @@ CREATE TABLE workspace_claim_touches (
     PRIMARY KEY (workspace_id, seq)
 ) STRICT;
 
+CREATE TABLE workspace_claim_waits (
+    workspace_id TEXT NOT NULL REFERENCES workspaces (id),
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    namespace_id TEXT NOT NULL CHECK (namespace_id <> ''),
+    job_id TEXT NOT NULL CHECK (job_id <> ''),
+    claim_id TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    holder_id TEXT NOT NULL,
+    principal TEXT NOT NULL CHECK (principal <> ''),
+    trigger_name TEXT NOT NULL,
+    strict_case TEXT NOT NULL,
+    holder_case TEXT NOT NULL,
+    successor_id TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, seq),
+    UNIQUE (workspace_id, job_id)
+) STRICT;
+
+CREATE UNIQUE INDEX workspace_claim_waits_successor ON workspace_claim_waits (workspace_id, successor_id)
+    WHERE successor_id <> '';
+
 CREATE TABLE workspace_claims (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
     workspace_id  TEXT    NOT NULL REFERENCES workspaces (id),

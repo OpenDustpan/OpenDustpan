@@ -987,6 +987,13 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
+			table: backup.TableWorkspaceClaimWaits,
+			columns: []string{
+				backupColWorkspaceID, backupColSeq, "namespace_id", "job_id", "claim_id", "plan_id",
+				"holder_id", "principal", "trigger_name", "strict_case", "holder_case", "successor_id",
+			},
+		},
+		{
 			table: backup.TableWorkspaceClaims,
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",

@@ -387,6 +387,7 @@ const pkg/backup.TableTrustRules untyped string = "trust_rules"
 const pkg/backup.TableUnitState untyped string = "unit_state"
 const pkg/backup.TableUsedTickets untyped string = "used_tickets"
 const pkg/backup.TableWorkspaceClaimTouches untyped string = "workspace_claim_touches"
+const pkg/backup.TableWorkspaceClaimWaits untyped string = "workspace_claim_waits"
 const pkg/backup.TableWorkspaceClaims untyped string = "workspace_claims"
 const pkg/backup.WarnAuditAppendFailed pkg/backup.RestoreWarningCode = "audit-append-failed"
 const pkg/backup.WarnBlobsNotHeld pkg/backup.RestoreWarningCode = "blobs-not-held"
@@ -6303,6 +6304,7 @@ func pkg/workspace.CheckClaimEntry(fence pkg/namespace.Fence, entry pkg/audit.En
 func pkg/workspace.CheckRenewable(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
 func pkg/workspace.CheckRenewed(c *pkg/workspace.Claim, r pkg/workspace.ClaimRenewal) error
 func pkg/workspace.CheckRestoreEntry(sv pkg/workspace.StateVersion, e pkg/audit.Entry) error
+func pkg/workspace.CheckWaitAppend(ctx context.Context, tx pkg/workspace.ClaimTx, row pkg/workspace.ClaimWait, pending string) (bool, error)
 func pkg/workspace.ClaimEndEntry(c *pkg/workspace.ClaimEnd) (pkg/audit.Entry, error)
 func pkg/workspace.ClaimRefusalEntry(ns pkg/namespace.Name, ws pkg/workspace.Name, c *pkg/workspace.Claim, at time.Time) (pkg/audit.Entry, error)
 func pkg/workspace.CountState(state []byte) (int64, string, error)
@@ -6336,6 +6338,7 @@ func pkg/workspace.StateName(serial int64, lineage string) string
 func pkg/workspace.ValidClaimEndCause(cause string) bool
 func pkg/workspace.ValidClaimPlan(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
+func pkg/workspace.ValidateClaimWaits(ctx context.Context, tx pkg/workspace.ClaimTx, waits []pkg/workspace.ClaimWait, appending bool) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
 func pkg/workspace.WithBudget(ctx context.Context, b pkg/workspace.Budget) context.Context
 func pkg/workspace.WithJob(ctx context.Context, jobID string) context.Context
@@ -6352,6 +6355,7 @@ func pkg/workspace/workspacetest.JobWithPlan(t *testing.T, ns pkg/namespace.Name
 func pkg/workspace/workspacetest.NewMemoryClaimBackend() *pkg/workspace/workspacetest.MemoryClaimBackend
 func pkg/workspace/workspacetest.NewRefusals() *pkg/workspace/workspacetest.Refusals
 func pkg/workspace/workspacetest.RunClaimStore(t *testing.T, newBackend pkg/workspace/workspacetest.ClaimBackendFactory)
+func pkg/workspace/workspacetest.SeedClaimWait(t *testing.T, b pkg/workspace/workspacetest.ClaimBackend) (pkg/workspace.ID, pkg/namespace.Fence, pkg/workspace.ClaimWait)
 func pkg/workspace/workspacetest.SeedClaimWorkspace(t *testing.T, b pkg/workspace/workspacetest.claimSeeder) (pkg/namespace.Fence, pkg/workspace.ID)
 type pkg/access.Access struct{Object pkg/identity.Object; Actions []pkg/identity.Action; Grants []pkg/access.Grant}
 type pkg/access.Authorizer struct{}
@@ -8757,8 +8761,9 @@ type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID strin
 type pkg/workspace.ClaimState string
 type pkg/workspace.ClaimStore interface{AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error; EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, cause string, at time.Time) (int, error); ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error); ListClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error); ListClaims(ctx context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error); RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error); WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error}
 type pkg/workspace.ClaimTouch struct{Version pkg/workspace.StateVersionID; FinalizedAt time.Time; Addresses []string; All bool}
-type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, error); EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
+type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, error); EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; InsertWait(ctx context.Context, row pkg/workspace.ClaimWait) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); Waits(ctx context.Context) ([]pkg/workspace.ClaimWait, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
+type pkg/workspace.ClaimWait struct{NamespaceID pkg/namespace.ID; WorkspaceID pkg/workspace.ID; Seq int64; JobID string; ClaimID string; PlanID string; HolderID string; Principal string; Trigger string; StrictCase pkg/workspace.StrictCase; HolderCase pkg/workspace.StrictCase; SuccessorID string}
 type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClientEncrypted uint8
 type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; JobWrites pkg/workspace.jobWrites; BlobSweep pkg/workspace.SweepAccess}
@@ -9857,6 +9862,7 @@ var pkg/workspace.ErrInvalidBlame error
 var pkg/workspace.ErrInvalidLockID error
 var pkg/workspace.ErrInvalidName error
 var pkg/workspace.ErrInvalidState error
+var pkg/workspace.ErrInvalidWait error
 var pkg/workspace.ErrJobLock error
 var pkg/workspace.ErrJobWrite error
 var pkg/workspace.ErrLineageMismatch error

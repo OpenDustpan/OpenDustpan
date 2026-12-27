@@ -2098,6 +2098,21 @@ type WorkspaceClaimTouch struct {
 	AllAddresses  bool
 }
 
+type WorkspaceClaimWait struct {
+	WorkspaceID string
+	Seq         int64
+	NamespaceID string
+	JobID       string
+	ClaimID     string
+	PlanID      string
+	HolderID    string
+	Principal   string
+	TriggerName string
+	StrictCase  string
+	HolderCase  string
+	SuccessorID string
+}
+
 type WorkspaceResourceChange struct {
 	WorkspaceID    string
 	StateVersionID string

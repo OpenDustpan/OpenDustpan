@@ -4783,6 +4783,9 @@ SELECT id FROM workspaces WHERE id = ? AND namespace = ?;
 -- name: DeleteWorkspaceClaimTouches :exec
 DELETE FROM workspace_claim_touches WHERE workspace_id = ?;
 
+-- name: DeleteWorkspaceClaimWaits :exec
+DELETE FROM workspace_claim_waits WHERE workspace_id = ?;
+
 -- name: DeleteWorkspaceClaims :exec
 DELETE FROM workspace_claims WHERE workspace_id = ?;
 
@@ -4835,6 +4838,12 @@ VALUES (
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(version_id), sqlc.arg(addresses), sqlc.arg(finalized_at_ms), sqlc.arg(all_addresses)
 );
+
+-- name: InsertWorkspaceClaimWait :exec
+INSERT INTO workspace_claim_waits (
+    workspace_id, seq, namespace_id, job_id, claim_id, plan_id, holder_id,
+    principal, trigger_name, strict_case, holder_case, successor_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetDeletedWorkspaceRefByID :one
 -- The reference of a soft-deleted workspace: its namespace, its name and the
@@ -4892,6 +4901,11 @@ WHERE j.id = sqlc.arg(id);
 
 -- name: ListWorkspaceClaimTouches :many
 SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
+
+-- name: ListWorkspaceClaimWaits :many
+SELECT workspace_id, seq, namespace_id, job_id, claim_id, plan_id, holder_id,
+    principal, trigger_name, strict_case, holder_case, successor_id
+FROM workspace_claim_waits WHERE workspace_id = ? ORDER BY seq;
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,

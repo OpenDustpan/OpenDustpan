@@ -412,6 +412,10 @@ func deleteWorkspaceBlame(ctx context.Context, q *db.Queries, id workspace.ID) e
 		return fmt.Errorf("delete claim touches of workspace: %w", err)
 	}
 
+	if err := q.DeleteWorkspaceClaimWaits(ctx, id.String()); err != nil {
+		return fmt.Errorf("delete claim waits of workspace: %w", err)
+	}
+
 	if err := q.DeleteWorkspaceClaims(ctx, id.String()); err != nil {
 		return fmt.Errorf("delete claims of workspace: %w", err)
 	}

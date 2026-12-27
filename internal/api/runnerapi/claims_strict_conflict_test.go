@@ -2,6 +2,7 @@ package runnerapi_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,20 +20,25 @@ import (
 
 // TestStrictConflictAudit checks the decision before the response drops the
 // strict cause in favor of a shared address.
-func TestStrictConflictAudit(t *testing.T) {
-	t.Parallel()
+func TestStrictConflictAudit(t *testing.T) { t.Parallel(); testWaitRegister(t) }
+
+func TestStrictWaitRegister(t *testing.T) { t.Parallel(); testWaitRegister(t) }
+
+func testWaitRegister(t *testing.T) {
+	t.Helper()
 
 	for name, tc := range map[string]struct {
 		holder, incoming bool
 		address          string
 		want             workspace.StrictCase
 	}{
-		"strict holder":    {true, false, "aws_instance.b", workspace.StrictDataSource},
-		"strict applicant": {false, true, "aws_instance.b", workspace.StrictDataSource},
-		"both strict":      {true, true, "aws_instance.b", workspace.StrictDataSource},
-		"different cases":  {true, false, "aws_instance.b", workspace.StrictDataSourceUnproven},
-		"ordinary overlap": {false, false, "aws_instance.b", workspace.StrictNone},
-		"disjoint":         {true, false, "aws_instance.z", workspace.StrictDataSource},
+		"strict holder":      {true, false, "aws_instance.b", workspace.StrictDataSource},
+		"strict applicant":   {false, true, "aws_instance.b", workspace.StrictDataSource},
+		"both strict":        {true, true, "aws_instance.b", workspace.StrictDataSource},
+		"different cases":    {true, false, "aws_instance.b", workspace.StrictDataSourceUnproven},
+		"ordinary overlap":   {false, false, "aws_instance.b", workspace.StrictNone},
+		"disjoint applicant": {false, true, "aws_instance.z", workspace.StrictDataSource},
+		"disjoint":           {true, false, "aws_instance.z", workspace.StrictDataSource},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +67,29 @@ func TestStrictConflictAudit(t *testing.T) {
 			}
 			w.checkConflictRecord(t, claims[1].ID, first.ID, tc.want)
 			w.checkConflictBlock(t, reason)
+			w.checkWait(t, tc.want, claims[1].ID, first.ID)
 		})
+	}
+}
+
+func (w *claimWorld) checkWait(t *testing.T, want workspace.StrictCase, id, holder string) {
+	t.Helper()
+	err := w.store.WithClaims(t.Context(), workspace.ID(w.wsID), w.env.fence, func(tx workspace.ClaimTx) error {
+		rows, err := tx.Waits(t.Context())
+		if err != nil {
+			return err
+		}
+		if want == workspace.StrictNone {
+			if len(rows) != 0 {
+				t.Fatal("ordinary overlap queued")
+			}
+		} else if len(rows) != 1 || rows[0].Seq != 1 || rows[0].ClaimID != id || rows[0].HolderID != holder || rows[0].JobID != "job-2" {
+			t.Fatal("wrong strict wait")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -72,7 +100,8 @@ func (w *claimWorld) checkConflictRecord(t *testing.T, id, blocker string, want 
 		t.Fatalf("got %d claim records, want accept and refusal", len(entries))
 	}
 	e := &entries[1]
-	if e.Namespace != w.unit.Namespace() || e.ObjectID != id || e.Subject != history.ServerSubject || e.JobID != "job-2" ||
+	if e.Namespace != w.unit.Namespace() || e.ObjectID != id || e.Subject != history.ServerSubject ||
+		e.JobID != "job-2" ||
 		e.Reason != "claim "+id+" refused: blocked by claim "+blocker ||
 		e.Object != entries[0].Object {
 		t.Fatal("wrong refusal scope, subject or reason")
@@ -232,5 +261,62 @@ func checkRestoredConflict(t *testing.T, jobID string, change func(*workspace.Cl
 	if len(w.store.Entries()) != 1 || len(w.listClaims(t).Claims) != 1 ||
 		before.State != after.State || before.Reason != after.Reason {
 		t.Fatal("invalid holder changed claims, job or audit")
+	}
+}
+
+type failedWaitStore struct{ workspace.ClaimStore }
+
+func (s failedWaitStore) WithClaims(
+	ctx context.Context, ws workspace.ID, fence namespace.Fence, fn func(workspace.ClaimTx) error,
+) error {
+	return s.ClaimStore.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
+		return fn(failedWaitTx{tx})
+	})
+}
+
+type failedWaitTx struct{ workspace.ClaimTx }
+
+func (failedWaitTx) InsertWait(context.Context, workspace.ClaimWait) error {
+	return fmt.Errorf("job-canary owner-canary plan-canary: %w", workspace.ErrInvalidWait)
+}
+
+func TestStrictWaitRegisterRollback(t *testing.T) {
+	t.Parallel()
+	log := newTestAudit()
+	w := newClaimWorldStore(
+		t,
+		allowAllAuthorizer{},
+		func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+		func(cfg *runnerapi.Config) { cfg.Audit = log },
+		func(s workspace.ClaimStore) workspace.ClaimStore { return failedWaitStore{s} },
+	)
+	w.plans.data["job-1"] = true
+	w.registerClaim(t, "job-1", "aws_instance.a")
+	before := w.jobOf(t, "job-2")
+	status, raw := w.call(
+		t,
+		http.MethodPost,
+		claimPath(w.wsID),
+		w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.b"),
+	)
+	answer := decodeClaimError(t, raw)
+	if status != http.StatusUnprocessableEntity || answer.Code != protocol.ErrorUnprocessable ||
+		answer.Message != workspace.ErrClaimInvalid.Error() ||
+		strings.Contains(string(raw), "canary") {
+		t.Fatalf("invalid wait response: %d", status)
+	}
+	after := w.jobOf(t, "job-2")
+	if before.State != after.State || before.Reason != after.Reason || len(w.store.Entries()) != 1 ||
+		len(w.listClaims(t).Claims) != 1 {
+		t.Fatal("failed wait changed job, claims or claim audit")
+	}
+	w.checkBlockEntries(t, "job-2", "", 0)
+	checkClaimDenial(t, w, log, "invalid-wait")
+	entries := deniedEntries(t, log, string(identity.ActionUnitClaimRegister))
+	if len(entries) != 1 || entries[0].Reason != "invalid-wait on POST "+runnerapi.PathWorkspaceClaims ||
+		entries[0].Namespace != w.unit.Namespace() ||
+		strings.Contains(fmt.Sprint(entries), "canary") {
+		t.Fatal("wrong invalid-wait denial")
 	}
 }
