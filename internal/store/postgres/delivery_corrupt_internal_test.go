@@ -55,6 +55,23 @@ func TestFollowsDeliveryRefusalNeedsTheAuditLock(t *testing.T) {
 	}
 }
 
+// TestFollowsDeliveryRefusalNeedsANamespace holds the lock of the empty namespace,
+// so only the check of the audit entry can stop the write.
+func TestFollowsDeliveryRefusalNeedsANamespace(t *testing.T) {
+	t.Parallel()
+	s := openPlanStore(t)
+	corruptFixture(t, s).CheckNeedsLock(t, func(_, _ namespace.Fence, bad storetest.DueRow) error {
+		return s.inTx(t.Context(), func(q *db.Queries) error {
+			locked, err := auditlock.Namespace(t.Context(), q, "")
+			if err != nil {
+				return err
+			}
+			nameless := namespace.Fence{Namespace: "", FailoverVersion: 1}
+			return refuseCorruptDelivery(t.Context(), locked, nameless, db.FollowsDelivery(bad), storetest.DueNow)
+		})
+	})
+}
+
 func corruptFixture(t *testing.T, s *Store) storetest.CorruptDelivery {
 	t.Helper()
 	ctx := t.Context()
