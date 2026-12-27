@@ -10,3 +10,7 @@
 - [x] 2.1 Add the e2e step `TestPulumiFeaturesOfAStack` in `e2e/pulumi_features_test.go`. Check: `go test -tags e2e -run TestPulumiFeaturesOfAStack ./e2e/` passes with `E2E_SERVER=binary` and without it.
 - [x] 2.2 Describe the features and the CLI version in `docs/guides/state-versions.md`, with a release note. Check: `make docs-lint` passes.
 - [x] 2.3 Usability check: the refusal of the CLI names the feature, and `pulumi up` says to update the CLI. `pulumi destroy` of v3.200.0 names the feature only. The guide gives both texts. Check: the e2e step reads both.
+
+## 3. Comparison with the CLI
+
+- [x] 3.1 Compare the version and the features of a replay with the export of the CLI, in `pkg/stack/replayertest`, and record the cases of the three releases again. Check: `TestReplayerConformance`, `TestCorpusSequenceOrder` and `TestNormalize`.
