@@ -1786,6 +1786,7 @@ CREATE TABLE self_service_requests (
     unit_name text NOT NULL,
     unit_tool text NOT NULL,
     unit_id text NOT NULL,
+    unit_revision bigint NOT NULL,
     quota_scopes_json text NOT NULL,
     last_revision bigint NOT NULL,
     applied_revision bigint NOT NULL,
@@ -1795,7 +1796,8 @@ CREATE TABLE self_service_requests (
     CONSTRAINT self_service_requests_applied_revision_check CHECK (((applied_revision >= 0) AND (applied_revision <= last_revision))),
     CONSTRAINT self_service_requests_ensure_check CHECK ((ensure = ANY (ARRAY[''::text, 'present'::text, 'absent'::text]))),
     CONSTRAINT self_service_requests_last_revision_check CHECK ((last_revision >= 1)),
-    CONSTRAINT self_service_requests_unit_check CHECK (((unit_tool = ''::text) = (unit_id = ''::text))),
+    CONSTRAINT self_service_requests_unit_check CHECK ((((unit_tool = ''::text) = (unit_id = ''::text)) AND ((unit_id = ''::text) = (unit_revision = 0)))),
+    CONSTRAINT self_service_requests_unit_revision_check CHECK (((unit_revision >= 0) AND (unit_revision <= last_revision))),
     CONSTRAINT self_service_requests_version_check CHECK ((version >= 1))
 );
 

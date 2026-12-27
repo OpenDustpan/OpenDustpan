@@ -190,10 +190,15 @@ type RevisionChange struct {
 	// it, and each other change refuses it.
 	Applied *Applied
 	// Unit is set when the change records the unit that the Self-service made.
-	// It must exist. A request keeps its unit while that unit exists.
-	Unit    identity.Object
-	Number  int
-	Version int64
+	// It must exist. A request keeps its unit while that unit exists,
+	// and a revision whose unit someone deleted gets no other one.
+	Unit identity.Object
+	// Provision is set when the change makes the empty unit of a create. The
+	// store makes it and records it on the request in one transaction, so a
+	// crash never leaves a unit that no request owns. It is nil next to Unit.
+	Provision *Provision
+	Number    int
+	Version   int64
 }
 
 // DeadlineChange moves the deadline of the revision Number of the request

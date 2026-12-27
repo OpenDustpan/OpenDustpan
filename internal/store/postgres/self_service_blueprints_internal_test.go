@@ -70,10 +70,8 @@ func seedSelfServiceBlueprint(t *testing.T, s *Store) {
 	}
 }
 
-func ensureInternalNamespace(t *testing.T, s *Store, name namespace.Name) namespace.Fence {
-	t.Helper()
-
-	ns := namespace.Namespace{
+func internalNamespace(name namespace.Name) namespace.Namespace {
+	return namespace.Namespace{
 		ID:                  namespace.NewID(),
 		CreatedAt:           time.UnixMilli(1_700_000_000_000).UTC(),
 		Name:                name,
@@ -81,6 +79,13 @@ func ensureInternalNamespace(t *testing.T, s *Store, name namespace.Name) namesp
 		FailoverVersion:     1,
 		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}
+}
+
+func ensureInternalNamespace(t *testing.T, s *Store, name namespace.Name) namespace.Fence {
+	t.Helper()
+
+	ns := internalNamespace(name)
+
 	if err := s.CreateNamespace(t.Context(), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
