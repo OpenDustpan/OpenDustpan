@@ -406,7 +406,13 @@ func sqliteBackupTables() []sqliteBackupTable {
 		},
 	}
 
-	return slices.Concat(base, sqliteWorkspaceBackupTables(), audit, sqliteLaterBackupTables())
+	return slices.Concat(
+		base,
+		sqliteWorkspaceBackupTables(),
+		sqliteRemoteRunBackupTables(),
+		audit,
+		sqliteLaterBackupTables(),
+	)
 }
 
 // sqliteWorkspaceBackupTables lists the column lists of the workspace tables,
@@ -1316,3 +1322,25 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 }
 
 const backupColCreatorID = "creator_id"
+
+// sqliteRemoteRunBackupTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func sqliteRemoteRunBackupTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", backupColWorkspaceID, backupColCreatedBy, backupColCreatedAtMs, "speculative", backupColState,
+				"upload_digest", "upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set",
+				backupColReason,
+			},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", backupColWorkspaceID, "configuration_version_id", backupColCreatedBy, backupColCreatedAtMs,
+				"message", "end_state", backupColReason, backupColEndedAtMs,
+			},
+		},
+	}
+}

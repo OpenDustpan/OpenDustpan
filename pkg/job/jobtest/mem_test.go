@@ -766,7 +766,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued {
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
@@ -1372,6 +1372,14 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 	return err
 }
 
+// countWait adds 1 to Phase.Waits when the end of c has a delay, as the store
+// does.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 {
+		next.Phases[next.Current].Waits++
+	}
+}
+
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
 // countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
@@ -1391,6 +1399,8 @@ func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
 	return nil
 }
 
+// change makes the fields of c on next, and checks the rules of its event.
+// It keeps nothing on an error.
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.
@@ -1402,6 +1412,8 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
 		return err
 	}
+
+	countWait(next, c)
 
 	if err := countRefusal(next, c, now); err != nil {
 		return err
@@ -1630,9 +1642,15 @@ func finishChange(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // mergeChange records the merge of the review request.
-func mergeChange(next *job.Job, c *job.Change, _ time.Time) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func mergeChange(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt
@@ -1776,11 +1794,7 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		if c.End.Avoid != nil {
-			err = m.durable.ReleaseAvoiding(ctx, c.End.Claim, *c.End.Avoid)
-		} else {
-			err = m.durable.Release(ctx, c.End.Claim)
-		}
+		err = m.releaseOperation(ctx, c.End)
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}
@@ -1794,6 +1808,20 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	}
 
 	return nil
+}
+
+// releaseOperation gives the operation of end back, with its delay or its owners to avoid.
+func (m *memDB) releaseOperation(ctx context.Context, end *job.OperationEnd) error {
+	switch {
+	case end.Avoid != nil:
+		return m.durable.ReleaseAvoiding(ctx, end.Claim, *end.Avoid)
+	case end.Delay > 0:
+		// The port has no release with a delay. A failed attempt that can run
+		// again has the same wait.
+		return m.durable.Fail(ctx, end.Claim, durable.Failure{Message: "", Final: false, RetryAfter: end.Delay})
+	default:
+		return m.durable.Release(ctx, end.Claim)
+	}
 }
 
 // applyIn makes the change c of cur on next, with the rules of its event, then
@@ -1818,7 +1846,7 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
-	if next.State != cur.State {
+	if next.State != cur.State || c.Event == job.EventMerged {
 		next.StateChangedAt = now
 	}
 

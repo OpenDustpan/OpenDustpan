@@ -1208,6 +1208,7 @@ const pkg/job.MaxLogChunks untyped int = 65536
 const pkg/job.MaxOpenPerNamespace untyped int = 1000
 const pkg/job.MaxOpenPerUnit untyped int = 16
 const pkg/job.MaxPlanPart untyped int = 268435456
+const pkg/job.MaxPostpone time.Duration = 3600000000000
 const pkg/job.MaxRedactLogBytes untyped int = 67108864
 const pkg/job.MaxRefusals untyped int = 3
 const pkg/job.MaxStepName untyped int = 63
@@ -1242,6 +1243,8 @@ const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job 
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
 const pkg/job.ReasonRefused untyped string = "the runner refused this phase 3 times."
 const pkg/job.ReasonRestored untyped string = "restored"
+const pkg/job.ReasonReviewClosed untyped string = "a person closed the review request with no merge"
+const pkg/job.ReasonReviewMismatched untyped string = "the review request merged into a different branch or without the values of the edits"
 const pkg/job.ReasonRunnerCountedNone untyped string = "the runner counted 0 resources in the state, because the client encrypted it"
 const pkg/job.ReasonRunnerCountedOther untyped string = "the server cannot confirm the destroy: the runner counted another state, not the current state"
 const pkg/job.ReasonUnitGone untyped string = "the stack or workspace of the job does not exist: it was deleted while the job was in the queue"
@@ -1293,6 +1296,7 @@ const pkg/job.VerificationUnverified pkg/job.Verification = "unverified"
 const pkg/job.VerificationVerified pkg/job.Verification = "verified"
 const pkg/job.WaitApprovalDefaults pkg/job.WaitReason = "approval-defaults"
 const pkg/job.WaitFrozen pkg/job.WaitReason = "frozen"
+const pkg/job.WaitGitHostBudget pkg/job.WaitReason = "git-host-budget"
 const pkg/job.WaitLocked pkg/job.WaitReason = "locked"
 const pkg/job.WaitNone pkg/job.WaitReason = ""
 const pkg/job.WaitUnitBusy pkg/job.WaitReason = "unit-busy"
@@ -1375,6 +1379,7 @@ const pkg/launcher.EnvHelperSocket untyped string = "DUSTPAN_HELPER_SOCKET"
 const pkg/launcher.EnvJob untyped string = "DUSTPAN_JOB_ID"
 const pkg/launcher.EnvNamespace untyped string = "DUSTPAN_NAMESPACE"
 const pkg/launcher.EnvOpenTofuConfig untyped string = "TF_CLI_CONFIG_FILE"
+const pkg/launcher.EnvOpenTofuLocal untyped string = "TF_FORCE_LOCAL_BACKEND"
 const pkg/launcher.EnvPhase untyped string = "DUSTPAN_PHASE"
 const pkg/launcher.EnvPulumiBackend untyped string = "PULUMI_BACKEND_URL"
 const pkg/launcher.EnvPulumiHelper untyped string = "PULUMI_CREDENTIAL_HELPER"
@@ -1396,6 +1401,7 @@ const pkg/launcher.ExitVersion pkg/launcher.ExitCode = 66
 const pkg/launcher.FileGitConfig untyped string = "gitconfig"
 const pkg/launcher.FileOpenTofuConfig untyped string = "tofu.tfrc"
 const pkg/launcher.FilePulumiCredentials untyped string = "credentials.json"
+const pkg/launcher.FileRunVariables untyped string = "run.tfvars"
 const pkg/launcher.HandoffFD untyped int = 3
 const pkg/launcher.HelperGit untyped string = "git-credential-dustpan"
 const pkg/launcher.HelperOpenTofu untyped string = "terraform-credentials-dustpan"
@@ -1408,7 +1414,10 @@ const pkg/launcher.MaxHandoff untyped int = 512
 const pkg/launcher.MaxHelperConns untyped int = 16
 const pkg/launcher.MaxHelperRequest untyped int = 2048
 const pkg/launcher.MaxMaskLen untyped int = 65536
-const pkg/launcher.MaxMaskValues untyped int = 256
+const pkg/launcher.MaxMaskValues untyped int = 4096
+const pkg/launcher.MaxRunVariableName untyped int = 256
+const pkg/launcher.MaxRunVariableTexts untyped int = 3840
+const pkg/launcher.MaxRunVariablesFile untyped int = 65536
 const pkg/launcher.MaxSecretsDirBytes int = 55
 const pkg/launcher.MaxSharedRead untyped int = 16777216
 const pkg/launcher.MaxStepIndex untyped int = 9999
@@ -3147,6 +3156,7 @@ func (*pkg/job.ChunkError).Unwrap() error
 func (*pkg/job.Cleanup).Validate() error
 func (*pkg/job.DeliveryIntent).Validate() error
 func (*pkg/job.DeliveryResult).AuditReason() string
+func (*pkg/job.DeliveryResult).CheckMergeTime(at time.Time, now time.Time) error
 func (*pkg/job.DeliveryResult).CloseAfter() (time.Time, bool)
 func (*pkg/job.DeliveryResult).Same(o *pkg/job.DeliveryResult) bool
 func (*pkg/job.DeliveryResult).Settled() bool
@@ -3159,6 +3169,7 @@ func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blocker
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
 func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
+func (*pkg/job.DurableClaimer).Postpone(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration, why pkg/job.WaitReason) error
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
@@ -3193,6 +3204,7 @@ func (*pkg/job.Job).Hold() pkg/job.WaitHold
 func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.Job).PassedApply() bool
+func (*pkg/job.Job).WaitsForReview() bool
 func (*pkg/job.LimitError).Error() string
 func (*pkg/job.LimitError).Limit() string
 func (*pkg/job.LimitError).Max() int
@@ -3224,6 +3236,8 @@ func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueR
 func (*pkg/launcher.OperationPod).Template() (pkg/launcher.PodTemplate, error)
 func (*pkg/launcher.PodRefusalError).Error() string
 func (*pkg/launcher.PodRefusalError).Unwrap() error
+func (*pkg/launcher.RunVariables).File() []byte
+func (*pkg/launcher.RunVariables).Texts() []string
 func (*pkg/launcher.SharedRefusalError).Error() string
 func (*pkg/launcher.SharedRefusalError).Unwrap() error
 func (*pkg/launcher.StreamMasker).Add(value []byte) error
@@ -3260,6 +3274,7 @@ func (*pkg/launcher/session.Session).PutLog(ctx context.Context, step string, se
 func (*pkg/launcher/session.Session).PutLogChunk(ctx context.Context, path string, chunk []byte) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).PutPlanPart(ctx context.Context, p pkg/runner/protocol.PlanPart, body io.Reader) error
 func (*pkg/launcher/session.Session).Renew(ctx context.Context) (pkg/runner/protocol.RenewResponse, error)
+func (*pkg/launcher/session.Session).Variables(ctx context.Context) (pkg/runner/protocol.RunVariables, error)
 func (*pkg/launcher/session.SourceFailedError).Error() string
 func (*pkg/launcher/session.SourceFailedError).Format(f fmt.State, verb rune)
 func (*pkg/launcher/session.SourceFailedError).Reason() string
@@ -5260,6 +5275,7 @@ func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginCommitRecord(j *pkg/job.Job, k pkg/job.StepKey, in pkg/job.DeliveryIntent, now time.Time) (bool, error)
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
 func pkg/job.BlockReason(blockerClaimID string, address string) string
+func pkg/job.CatchUpKey(id pkg/job.ID, at time.Time) string
 func pkg/job.CheckAgent(spec *pkg/job.Spec, a pkg/job.Actor, sw pkg/job.DirectSwitches) (bool, error)
 func pkg/job.CheckCancel(j *pkg/job.Job) error
 func pkg/job.CheckChunkKey(step string, seq int) error
@@ -5330,6 +5346,8 @@ func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.RefusedReason(last pkg/job.ReleaseReason) string
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
+func pkg/job.ReviewMerged(j *pkg/job.Job, at time.Time) pkg/job.Change
+func pkg/job.ReviewRejected(j *pkg/job.Job, reason string) pkg/job.Change
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
 func pkg/job.SameEditStart(first *pkg/job.Job, next *pkg/job.Job) bool
 func pkg/job.SetCleanupRecord(j *pkg/job.Job, c pkg/job.Cleanup, now time.Time) (bool, error)
@@ -5350,6 +5368,7 @@ func pkg/job.ValidateStepArgs(args []string) error
 func pkg/job.ValidateStepName(name string) error
 func pkg/job.ValidateStepSet(steps []pkg/job.Step) error
 func pkg/job.ValidateSteps(steps []pkg/job.Step) error
+func pkg/job.WatchedJob(key string) (pkg/job.ID, bool)
 func pkg/job.WithApplyDenialAudit(auditor pkg/job.DenialAuditor) pkg/job.ClaimerOption
 func pkg/job.WithClaimObserver(observer pkg/job.ClaimObserver) pkg/job.ClaimerOption
 func pkg/job.WithClaimerClock(now func() time.Time) pkg/job.ClaimerOption
@@ -5410,6 +5429,7 @@ func pkg/launcher.GitConfig(helper string) ([]byte, error)
 func pkg/launcher.HelpRequested(argv []string) bool
 func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
 func pkg/launcher.NewOperationPod(t *pkg/launcher.PodTemplate) (pkg/launcher.OperationPod, error)
+func pkg/launcher.NewRunVariables(vars []pkg/launcher.RunVariable) (*pkg/launcher.RunVariables, error)
 func pkg/launcher.OpenTofuAnswer(host string, serverURL string, token string) ([]byte, error)
 func pkg/launcher.OpenTofuConfig() []byte
 func pkg/launcher.Parse(argv []string) (pkg/launcher.Args, error)
@@ -6816,7 +6836,7 @@ type pkg/forge.Consumer string
 type pkg/forge.ConsumerNeeds struct{Consumer pkg/forge.Consumer; Missing pkg/forge.Capabilities}
 type pkg/forge.Credential struct{SetID string; Secret []byte; CreatedAt time.Time}
 type pkg/forge.Delivery struct{Trailer string; Base string; Branch string; Changes string}
-type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; RepoID string; ReviewID string; InstallationID string; Sender pkg/forge.Account}
+type pkg/forge.Event struct{DeliveryID string; Kind pkg/forge.EventKind; Repo string; RepoID string; ReviewID string; InstallationID string; Ended bool; Sender pkg/forge.Account}
 type pkg/forge.EventKind string
 type pkg/forge.EventReceipt struct{ReceivedAt time.Time; Audit *pkg/audit.Entry; Start *pkg/durable.StartRequest; Kind pkg/forge.Kind; DeliveryID string; BodyDigest string; InstallationID string; EventKind pkg/forge.EventKind; Repo string; ReviewID string}
 type pkg/forge.EventRefusalError struct{Reason string}
@@ -6863,7 +6883,7 @@ type pkg/forge/connectiontest.Harness struct{Store pkg/forge.Store; Operations p
 type pkg/forge/forgetest.Access struct{Read bool; Write bool}
 type pkg/forge/forgetest.EntryKind int
 type pkg/forge/forgetest.Factory func(t *testing.T) pkg/forge/forgetest.Harness
-type pkg/forge/forgetest.Fixture interface{AddComment(ctx context.Context, id string, body string) (pkg/forge.Comment, error); Branch(ctx context.Context, name string) error; Calls(ctx context.Context) (int, error); Clone(ctx context.Context) (string, error); Close(ctx context.Context, id string) error; Comments(ctx context.Context, id string) ([]pkg/forge.Comment, error); CommitMessage(ctx context.Context, repo string, commitID string) (string, error); Event(ctx context.Context, kind pkg/forge.EventKind, secret []byte) (pkg/forge.EventRequest, error); ForkReview(ctx context.Context, branch string, target string) (string, error); Garble(ctx context.Context) (restore func(), err error); Merge(ctx context.Context, id string) error; Oversize(ctx context.Context) (restore func(), err error); PersonReview(ctx context.Context, branch string, target string) (string, error); Protect(ctx context.Context, branch string) error; Push(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); PushAs(ctx context.Context, branch string, files map[string][]byte, message string, origin pkg/forge/forgetest.Origin) (pkg/forge.Commit, error); PushEntry(ctx context.Context, branch string, path string, kind pkg/forge/forgetest.EntryKind, variant string) (pkg/forge.Commit, error); RawEvent(ctx context.Context, kind pkg/forge.EventKind, body []byte, secret []byte) (pkg/forge.EventRequest, error); Reactions(ctx context.Context, commentID string) ([]string, error); Redeliver(ctx context.Context, r pkg/forge.EventRequest) (pkg/forge.EventRequest, error); Refuse(ctx context.Context) error; Rewrite(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); SetDefaultBranch(ctx context.Context, branch string) error; SetMergeState(ctx context.Context, id string, state string) error; SetTokenExpiry(ctx context.Context, at time.Time) error; Statuses(ctx context.Context, commitID string) ([]pkg/forge.Status, error); Tag(ctx context.Context, name string, commitID string) error; TokenAccess(ctx context.Context, token []byte, repo string) (pkg/forge/forgetest.Access, error); Unavailable(ctx context.Context, retryAfter time.Duration) (restore func(), err error)}
+type pkg/forge/forgetest.Fixture interface{AddComment(ctx context.Context, id string, body string) (pkg/forge.Comment, error); Branch(ctx context.Context, name string) error; Calls(ctx context.Context) (int, error); Clone(ctx context.Context) (string, error); Close(ctx context.Context, id string) error; Comments(ctx context.Context, id string) ([]pkg/forge.Comment, error); CommitMessage(ctx context.Context, repo string, commitID string) (string, error); EndedReviewEvent(ctx context.Context, merged bool, secret []byte) (pkg/forge.EventRequest, error); Event(ctx context.Context, kind pkg/forge.EventKind, secret []byte) (pkg/forge.EventRequest, error); ForkReview(ctx context.Context, branch string, target string) (string, error); Garble(ctx context.Context) (restore func(), err error); Merge(ctx context.Context, id string) error; Oversize(ctx context.Context) (restore func(), err error); PersonReview(ctx context.Context, branch string, target string) (string, error); Protect(ctx context.Context, branch string) error; Push(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); PushAs(ctx context.Context, branch string, files map[string][]byte, message string, origin pkg/forge/forgetest.Origin) (pkg/forge.Commit, error); PushEntry(ctx context.Context, branch string, path string, kind pkg/forge/forgetest.EntryKind, variant string) (pkg/forge.Commit, error); RawEvent(ctx context.Context, kind pkg/forge.EventKind, body []byte, secret []byte) (pkg/forge.EventRequest, error); Reactions(ctx context.Context, commentID string) ([]string, error); Redeliver(ctx context.Context, r pkg/forge.EventRequest) (pkg/forge.EventRequest, error); Refuse(ctx context.Context) error; Rewrite(ctx context.Context, branch string, files map[string][]byte) (pkg/forge.Commit, error); SetDefaultBranch(ctx context.Context, branch string) error; SetMergeState(ctx context.Context, id string, state string) error; SetTokenExpiry(ctx context.Context, at time.Time) error; Statuses(ctx context.Context, commitID string) ([]pkg/forge.Status, error); Tag(ctx context.Context, name string, commitID string) error; TokenAccess(ctx context.Context, token []byte, repo string) (pkg/forge/forgetest.Access, error); Unavailable(ctx context.Context, retryAfter time.Duration) (restore func(), err error)}
 type pkg/forge/forgetest.Harness struct{Opener pkg/forge.Opener; Connection pkg/forge.Connection; Credential pkg/forge.Credential; EventSecret []byte; Forge pkg/forge.Forge; Account pkg/forge.Account; Repo string; Fixture pkg/forge/forgetest.Fixture; Now func() time.Time}
 type pkg/forge/forgetest.Origin struct{Author pkg/forge/forgetest.Party; Committer pkg/forge/forgetest.Party; Verified bool}
 type pkg/forge/forgetest.Party int
@@ -7218,7 +7238,7 @@ type pkg/job.ChunkRow struct{SHA256 string; Size int64; Confirmed bool; BlobKey 
 type pkg/job.ChunkRule string
 type pkg/job.ClaimObserver interface{SkippedClaims(n int)}
 type pkg/job.ClaimRequest struct{Owner string; Kinds []pkg/durable.Kind; MaxVersions map[pkg/durable.Kind]int; Lease time.Duration; Labels map[string]string}
-type pkg/job.Claimer interface{Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error); Finish(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.Outcome) error; Release(ctx context.Context, c pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error; Renew(ctx context.Context, c pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)}
+type pkg/job.Claimer interface{Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error); Finish(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.Outcome) error; Postpone(ctx context.Context, c pkg/job.PhaseClaim, d time.Duration, why pkg/job.WaitReason) error; Release(ctx context.Context, c pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error; Renew(ctx context.Context, c pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)}
 type pkg/job.ClaimerOption func(*pkg/job.DurableClaimer)
 type pkg/job.Cleanup struct{State pkg/job.CleanupState; Reason string; At time.Time}
 type pkg/job.CleanupMode string
@@ -7283,13 +7303,13 @@ type pkg/job.NewLog struct{Log pkg/job.LogRef; Ref pkg/secret.ItemRef; NewKey pk
 type pkg/job.NewPlan struct{Plan pkg/job.PlanRef; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
-type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal pkg/job.ReleaseReason; Avoid *pkg/durable.Avoidance}
+type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal pkg/job.ReleaseReason; Delay time.Duration; Avoid *pkg/durable.Avoidance}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; Message string; ResourcesLeft *pkg/job.ResourceCount}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals []pkg/job.Refusal; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals []pkg/job.Refusal; Executor string; Steps []pkg/job.StepRecord; ProxyLogs []pkg/job.ProxyLog; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string
@@ -7311,7 +7331,7 @@ type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c p
 type pkg/job.Purpose string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
-type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Batch int; Now func() time.Time; Log *log/slog.Logger}
+type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Reviews func(ctx context.Context, j *pkg/job.Job) (pkg/job.Change, bool, error); Batch int; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RecordStore interface{BeginCommit(ctx context.Context, pc pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); MarkProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, session string, m pkg/job.ProxyLogMark) error; OpenProxyLog(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error; Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
 type pkg/job.Recorder interface{AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error; BeginCommit(ctx context.Context, c pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, c pkg/job.PhaseClaim, name string) error; Delivered(ctx context.Context, c pkg/job.PhaseClaim, d pkg/job.DeliveryResult) error; EndStep(ctx context.Context, c pkg/job.PhaseClaim, r pkg/job.StepRecord) error; PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)}
 type pkg/job.RecorderConfig struct{Store pkg/job.RecordStore; Jobs pkg/job.Store; Blobs *pkg/job.ArtifactBlobs; Sealer pkg/secret.ItemSealer; Namespaces pkg/job.NamespaceReader; Retention pkg/history.RetentionSettings; ApplyGate pkg/job.ApplyClaimGate; DenialAudit pkg/job.DenialAuditor; Now func() time.Time; Log *log/slog.Logger}
@@ -7325,7 +7345,7 @@ type pkg/job.ResourceCount struct{Resources int64; State string}
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, v pkg/job.Verification, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; DeletedLimits func(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, ns pkg/namespace.Name, unitID string) error; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard; DispatchQueued func(id pkg/job.ID) error}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; DeletedLimits func(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, ns pkg/namespace.Name, unitID string) error; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; Reviews func(ctx context.Context, j *pkg/job.Job) (pkg/job.Change, bool, error); MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard; DispatchQueued func(id pkg/job.ID) error}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -7429,6 +7449,8 @@ type pkg/launcher.PodRefusalError struct{Code pkg/launcher.PodRefusalCode; Detai
 type pkg/launcher.PodTemplate struct{ShareProcessNamespace bool; HostNetwork bool; HostPID bool; HostIPC bool; ServiceAccount string; AutomountServiceAccountToken bool; SeccompRuntimeDefault bool; FSGroup int64; SupplementalGroups []int64; OtherFields []string; EphemeralContainers []pkg/launcher.PodContainer; InitContainers []pkg/launcher.PodContainer; Containers []pkg/launcher.PodContainer; Volumes []pkg/launcher.PodVolume}
 type pkg/launcher.PodVolume struct{Name string; Kind pkg/launcher.VolumeKind; Medium string; SizeLimit int64}
 type pkg/launcher.ProxyFlags struct{Listen string; Socket string; TLS pkg/tlspolicy.Policy}
+type pkg/launcher.RunVariable struct{Name string; Value string}
+type pkg/launcher.RunVariables struct{}
 type pkg/launcher.SharedCheck string
 type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name string}
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
@@ -9256,6 +9278,7 @@ var pkg/launcher.ErrNoCredentials error
 var pkg/launcher.ErrNotEnded error
 var pkg/launcher.ErrPeerCred error
 var pkg/launcher.ErrPodRefused error
+var pkg/launcher.ErrRunVariable error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
 var pkg/launcher.ErrSharedRefused error

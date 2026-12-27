@@ -115,13 +115,37 @@ func (j *Job) pushUnknown() bool {
 	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil
 }
 
+// withPush returns the reason of the end of j, and adds pushUnknownText when
+// pushUnknown is true. Each end of a claimed job that its executor does not make
+// uses it, because no executor then says what the push did. A reason that names the
+// trailer already stays the same.
+func (j *Job) withPush(reason string) string {
+	if !j.pushUnknown() || strings.Contains(reason, trailerText(j.ID)) {
+		return reason
+	}
+
+	return reason + "; " + pushUnknownText(j.ID)
+}
+
+// pushUnknownText tells what a person must do when nobody knows the result of
+// the direct push of the job id.
+func pushUnknownText(id ID) string {
+	return fmt.Sprintf("the direct push began: its commit can be on the branch. "+
+		"Search the branch for the trailer %s.", trailerText(id))
+}
+
+// trailerText returns the trailer of the commit of the job id in quotation marks.
+func trailerText(id ID) string {
+	return strconv.Quote(TrailerJob + ": " + string(id))
+}
+
 // deliveryUnknown returns the reason of a job that failed after a cancel, when the server
 // does not know if its direct push or its review request is on the Git host. It is empty
 // for each other job.
 func (j *Job) deliveryUnknown() string {
 	if j.pushUnknown() {
 		return fmt.Sprintf("canceled after the direct push began. It is not known if the commit is on the branch. "+
-			"Search the branch for the trailer %q.", TrailerJob+": "+string(j.ID))
+			"Search the branch for the trailer %s.", trailerText(j.ID))
 	}
 
 	if j.Spec.Delivery != DeliveryReviewRequest || j.Intent == nil || j.Delivery != nil || !j.reviewBegan() {

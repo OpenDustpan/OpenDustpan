@@ -1441,6 +1441,82 @@ UPDATE workspaces
 SET deleted_name = name, name = 'deleted:' || id, deleted_at_ms = $1, revision = revision + 1
 WHERE id = $2 AND num_nulls(deleted_at_ms) = 1;
 
+-- name: CountPendingConfigVersions :one
+-- The versions of a workspace that wait for an upload whose capability is
+-- valid at now_ms.
+SELECT COUNT(*) FROM configuration_versions
+WHERE workspace_id = sqlc.arg(workspace_id) AND state = 'pending' AND upload_expires_at_ms > sqlc.arg(now_ms);
+
+-- name: CountRemoteRuns :one
+SELECT COUNT(*) FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: DeleteConfigVersionsOfWorkspace :exec
+DELETE FROM configuration_versions WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: DeleteRemoteRunsOfWorkspace :exec
+DELETE FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id);
+
+-- name: EndRemoteRun :execrows
+-- Ends a run one time. A run that ended stays as it is, and a run whose job
+-- exists ends with its job.
+UPDATE remote_runs SET end_state = sqlc.arg(end_state), reason = sqlc.arg(reason), ended_at_ms = sqlc.arg(ended_at_ms)
+WHERE remote_runs.id = sqlc.arg(id) AND end_state = ''
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j WHERE j.id = sqlc.arg(job_id));
+
+-- name: FinishConfigVersion :execrows
+-- Stores the result of the upload of a version that waits. The first upload
+-- takes the version.
+UPDATE configuration_versions
+SET state = sqlc.arg(state), body_mac = sqlc.arg(body_mac), uploaded_at_ms = sqlc.arg(uploaded_at_ms),
+    file_set = sqlc.arg(file_set), reason = sqlc.arg(reason)
+WHERE id = sqlc.arg(id) AND state = 'pending';
+
+-- name: GetConfigVersion :one
+SELECT id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms,
+       uploaded_at_ms, body_mac, file_set, reason
+FROM configuration_versions WHERE id = sqlc.arg(id);
+
+-- name: GetLiveConfigVersion :one
+-- One version of a live workspace of the namespace.
+SELECT v.id, v.workspace_id, v.created_by, v.created_at_ms, v.speculative, v.state, v.upload_digest,
+       v.upload_expires_at_ms, v.uploaded_at_ms, v.body_mac, v.file_set, v.reason
+FROM configuration_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE v.id = sqlc.arg(id) AND w.namespace = sqlc.arg(namespace) AND w.deleted_at_ms IS NULL;
+
+-- name: GetLiveRemoteRun :one
+-- One run of a live workspace of the namespace.
+SELECT r.id, r.workspace_id, r.configuration_version_id, r.created_by, r.created_at_ms, r.message, r.end_state,
+       r.reason, r.ended_at_ms
+FROM remote_runs AS r JOIN workspaces AS w ON w.id = r.workspace_id
+WHERE r.id = sqlc.arg(id) AND w.namespace = sqlc.arg(namespace) AND w.deleted_at_ms IS NULL;
+
+-- name: GetRemoteRun :one
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE id = sqlc.arg(id);
+
+-- name: InsertConfigVersion :exec
+INSERT INTO configuration_versions (
+    id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms
+) VALUES (
+    sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(created_by), sqlc.arg(created_at_ms), sqlc.arg(speculative),
+    'pending', sqlc.arg(upload_digest), sqlc.arg(upload_expires_at_ms)
+);
+
+-- name: InsertRemoteRun :execrows
+-- Stores a run only when its version is an uploaded one of the same workspace.
+-- The foreign key of the version and the workspace refuses the pair too.
+INSERT INTO remote_runs (id, workspace_id, configuration_version_id, created_by, created_at_ms, message)
+SELECT CAST(sqlc.arg(id) AS TEXT), v.workspace_id, v.id, CAST(sqlc.arg(created_by) AS TEXT),
+       CAST(sqlc.arg(created_at_ms) AS BIGINT), CAST(sqlc.arg(message) AS TEXT)
+FROM configuration_versions AS v
+WHERE v.id = sqlc.arg(configuration_version_id) AND v.workspace_id = sqlc.arg(workspace_id) AND v.state = 'uploaded';
+
+-- name: ListRemoteRuns :many
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE workspace_id = sqlc.arg(workspace_id)
+ORDER BY created_at_ms DESC, id DESC
+LIMIT sqlc.arg(row_limit)::bigint OFFSET sqlc.arg(row_offset)::bigint;
+
 -- name: DeleteStateVersionsOfWorkspace :exec
 -- Removes every state version of one workspace, pending and finalized.
 DELETE FROM state_versions
@@ -7479,6 +7555,31 @@ WHERE n.name = sqlc.arg(namespace) AND t.id = sqlc.arg(id);
 SELECT key, value FROM settings
 WHERE scope_id = sqlc.arg(scope_id) AND (key = sqlc.arg(unit_key) OR key = sqlc.arg(source_key));
 
+-- name: ClaimFollowsDelivery :execrows
+-- Run after LockDueFollowsDelivery and claim validation in the fenced transaction.
+-- Defense in depth: repeat the fence, snapshot and due checks at the write,
+-- even under the lock. The caller must see exactly one changed row.
+UPDATE follows_deliveries
+SET claim_id = sqlc.arg(claim_id), attempt_count = attempt_count + 1,
+    next_attempt_ms = sqlc.arg(next_attempt_ms)
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(old_claim_id)
+  AND next_attempt_ms = sqlc.arg(old_next_attempt_ms)
+  AND next_attempt_ms <= sqlc.arg(now_ms)
+  AND sqlc.arg(claim_id) <> ''
+  AND sqlc.arg(claim_id) <> claim_id
+  AND sqlc.arg(next_attempt_ms) > sqlc.arg(now_ms);
+
 -- name: CountTriggersOfUnit :one
 -- Disabled rows still occupy a slot. Count before adding a new ID.
 SELECT count(*) FROM triggers AS t
@@ -7515,6 +7616,37 @@ WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows'
 -- the answer of the last delete.
 SELECT count(*) FROM inventory
 WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id);
+
+-- name: ExpireDueFollowsDelivery :one
+-- Only after refuseBadHistory and the claim check of the locked candidate.
+-- Defense in depth: the conditions on the history do not rely on either.
+-- A lease taken just
+-- before the deadline can keep the row out of the due set past 24 hours.
+-- Return the stored reason for the audit in this transaction.
+UPDATE follows_deliveries
+SET outcome = 'expired', ended_at_ms = sqlc.arg(now_ms),
+    reason = CASE WHEN reason = '' THEN 'not-tried' ELSE reason END,
+    claim_id = '', next_attempt_ms = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(claim_id)
+  AND next_attempt_ms = sqlc.arg(next_attempt_ms)
+  AND next_attempt_ms <= sqlc.arg(now_ms)
+  AND published_at_ms BETWEEN 1 AND CAST(sqlc.arg(now_ms) AS BIGINT) - 86400000
+  AND ended_at_ms = 0 AND started_by = ''
+  AND reason = sqlc.arg(reason) AND limit_name = sqlc.arg(limit_name) AND limit_value = sqlc.arg(limit_value)
+  AND ((reason IN ('', 'internal', 'unavailable') AND limit_name = '' AND limit_value = 0)
+    OR (reason = 'job.limit' AND limit_name IN ('unit', 'namespace') AND limit_value > 0))
+RETURNING reason;
 
 -- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
@@ -7589,6 +7721,21 @@ WHERE position_in_pair = 1
 ORDER BY unit_tool COLLATE "C", unit_id COLLATE "C"
 LIMIT sqlc.arg(max_rows);
 
+-- name: ListDueFollowsNamespaces :many
+-- Only the namespaces of the installation home. The fence refuses a claim in
+-- another one, so it must not use a place in the round.
+WITH cursor_id AS (SELECT CAST(sqlc.arg(after_id) AS TEXT) AS after_id)
+SELECT n.id, n.name
+FROM namespaces AS n CROSS JOIN cursor_id
+WHERE n.primary_installation = sqlc.arg(home) AND EXISTS (
+    SELECT 1 FROM follows_deliveries AS d
+    WHERE d.namespace_id = n.id AND d.outcome = 'pending'
+      AND d.next_attempt_ms <= sqlc.arg(now_ms)
+)
+ORDER BY CASE WHEN n.id COLLATE "C" > cursor_id.after_id THEN 0 ELSE 1 END,
+         n.id COLLATE "C"
+LIMIT CAST(sqlc.arg(max_rows) AS BIGINT);
+
 -- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
@@ -7597,6 +7744,16 @@ FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.enabled = 1
 ORDER BY t.id COLLATE "C";
+
+-- name: LockDueFollowsDelivery :one
+-- Inside the fenced write transaction, take one candidate for validation.
+-- Include malformed and expired pending rows so the caller can end them.
+SELECT * FROM follows_deliveries
+WHERE namespace_id = sqlc.arg(namespace_id) AND outcome = 'pending'
+  AND next_attempt_ms <= sqlc.arg(now_ms)
+ORDER BY next_attempt_ms, trigger_id COLLATE "C", version_id COLLATE "C"
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
 
 -- name: MoveTriggerNextSlot :execrows
 -- Moves the next slot of a schedule trigger from the value that the caller read
@@ -7609,6 +7766,89 @@ WHERE triggers.id = sqlc.arg(id)
   AND triggers.kind = 'schedule' AND triggers.enabled = 1
   AND triggers.next_slot_ms = sqlc.arg(old_next_slot_ms)::bigint
   AND triggers.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: PruneFollowsDeliveries :execrows
+-- Run in the publication transaction. Keep 30 days of ended rows and
+-- the last publication of each live trigger. For equal millisecond times,
+-- the larger version ID in byte order wins on both stores.
+WITH victims AS (
+    SELECT d.namespace_id, d.trigger_id, d.version_id
+    FROM follows_deliveries AS d
+    WHERE d.namespace_id = sqlc.arg(namespace_id)
+      AND d.outcome IN ('refused', 'canceled', 'superseded', 'expired')
+      AND d.ended_at_ms > 0
+      AND d.ended_at_ms < CAST(sqlc.arg(now_ms) AS BIGINT) - 2592000000
+      AND (
+          NOT EXISTS (
+              SELECT 1 FROM triggers AS t
+              WHERE t.namespace_id = d.namespace_id AND t.id = d.trigger_id
+          )
+          OR d.version_id <> (
+              SELECT n.version_id FROM follows_deliveries AS n
+              WHERE n.namespace_id = d.namespace_id AND n.trigger_id = d.trigger_id
+              ORDER BY n.published_at_ms DESC, n.version_id COLLATE "C" DESC
+              LIMIT 1
+          )
+      )
+    ORDER BY d.ended_at_ms, d.trigger_id COLLATE "C", d.version_id COLLATE "C"
+    LIMIT GREATEST(100, CAST(sqlc.arg(written) AS BIGINT))
+    FOR UPDATE OF d SKIP LOCKED
+)
+DELETE FROM follows_deliveries AS f
+USING victims AS v
+WHERE f.namespace_id = v.namespace_id AND f.trigger_id = v.trigger_id AND f.version_id = v.version_id;
+
+-- name: RefuseCorruptDelivery :execrows
+-- Defense in depth: the selection already holds the row lock and the
+-- namespace fence. Match the same claim snapshot at the terminal write.
+UPDATE follows_deliveries
+SET outcome = 'refused', reason = 'trigger.delivery-corrupt', ended_at_ms = sqlc.arg(now_ms),
+    claim_id = '', next_attempt_ms = 0, job_id = '', started_by = '', newer_version_id = '',
+    limit_name = '', limit_value = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(claim_id)
+  AND next_attempt_ms = sqlc.arg(next_attempt_ms)
+  AND next_attempt_ms <= sqlc.arg(now_ms);
+
+-- name: WaitFollowsDelivery :execrows
+-- Run after receipt, row and lease checks in the fenced transaction.
+-- Defense in depth: consume the exact pending claim once. A failed
+-- try cannot push the retry past the due time set when taking the claim.
+-- A row at its publication deadline expires and takes no wait.
+UPDATE follows_deliveries
+SET claim_id = '', next_attempt_ms = sqlc.arg(next_attempt_ms),
+    reason = sqlc.arg(reason), limit_name = sqlc.arg(limit_name), limit_value = sqlc.arg(limit_value),
+    outage_since_ms = CASE WHEN outage_since_ms = 0 THEN CAST(sqlc.arg(now_ms) AS BIGINT) ELSE outage_since_ms END
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(claim_id) AND claim_id <> ''
+  AND next_attempt_ms = sqlc.arg(old_next_attempt_ms)
+  AND CAST(sqlc.arg(next_attempt_ms) AS BIGINT) > CAST(sqlc.arg(now_ms) AS BIGINT)
+  AND sqlc.arg(next_attempt_ms) <= next_attempt_ms
+  AND published_at_ms > CAST(sqlc.arg(now_ms) AS BIGINT) - 86400000
+  AND (((sqlc.arg(reason) = 'unavailable' OR sqlc.arg(reason) = 'internal')
+        AND sqlc.arg(limit_name) = '' AND CAST(sqlc.arg(limit_value) AS BIGINT) = 0)
+    OR (sqlc.arg(reason) = 'job.limit'
+        AND (sqlc.arg(limit_name) = 'unit' OR sqlc.arg(limit_name) = 'namespace') AND sqlc.arg(limit_value) > 0));
 
 -- name: DeleteTrigger :execrows
 DELETE FROM triggers
@@ -8339,7 +8579,7 @@ WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(n
 -- unit_current_name is the name of the unit in the inventory now, or empty when
 -- the inventory has no such unit. The unit ID is the reference.
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8351,7 +8591,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.blueprint = sqlc.arg(blueprint) AND r.n
 -- name: GetSelfServiceRequestByID :one
 -- The namespace is a condition, so an ID of another namespace finds no row.
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8362,7 +8602,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.id = sqlc.arg(id);
 
 -- name: GetSelfServiceRequestOfUnit :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8376,7 +8616,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.unit_tool = sqlc.arg(unit_tool) AND r.u
 -- An empty argument selects every request. The states are the states of the
 -- last revision.
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8419,14 +8659,14 @@ ORDER BY v.request_id, v.number;
 -- name: InsertSelfServiceRequest :exec
 -- The caller checks the fence in the same transaction.
 INSERT INTO self_service_requests (
-    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, unit_revision, quota_scopes_json,
     last_revision, applied_revision, version, created_at_ms, updated_at_ms
 )
 VALUES (
     sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(blueprint),
     sqlc.arg(name), sqlc.arg(home_json), sqlc.arg(ensure), sqlc.arg(unit_name), sqlc.arg(unit_tool),
-    sqlc.arg(unit_id), sqlc.arg(quota_scopes_json), sqlc.arg(last_revision), sqlc.arg(applied_revision),
-    sqlc.arg(version), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms)
+    sqlc.arg(unit_id), sqlc.arg(unit_revision), sqlc.arg(quota_scopes_json), sqlc.arg(last_revision),
+    sqlc.arg(applied_revision), sqlc.arg(version), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms)
 );
 
 -- name: SelfServiceReservationUsed :one
@@ -8456,7 +8696,8 @@ SELECT EXISTS (
 -- read. The names and the home never change.
 UPDATE self_service_requests
 SET ensure = sqlc.arg(ensure), unit_tool = sqlc.arg(unit_tool), unit_id = sqlc.arg(unit_id),
-    quota_scopes_json = sqlc.arg(quota_scopes_json), last_revision = sqlc.arg(last_revision),
+    unit_revision = sqlc.arg(unit_revision), quota_scopes_json = sqlc.arg(quota_scopes_json),
+    last_revision = sqlc.arg(last_revision),
     applied_revision = sqlc.arg(applied_revision), version = version + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE self_service_requests.id = sqlc.arg(id) AND version = sqlc.arg(read_version)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));

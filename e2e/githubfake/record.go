@@ -30,6 +30,9 @@ const (
 // maxRecordedBody is the most bytes of a request body that the fake keeps.
 const maxRecordedBody = 1 << 20
 
+// graphqlPath is the route of the mutations.
+const graphqlPath = "/graphql"
+
 // redacted replaces the header Authorization in the record.
 const redacted = "<redacted>"
 
@@ -113,6 +116,16 @@ func (f *Fake) record(next http.Handler) http.Handler {
 			return
 		}
 
+		if f.faults.lostAnswers > 0 && r.URL.Path == graphqlPath {
+			f.faults.lostAnswers--
+
+			next.ServeHTTP(&noAnswer{header: http.Header{}}, r)
+			rec.WriteHeader(http.StatusServiceUnavailable)
+			f.add(r, bearer, body, rec.status)
+
+			return
+		}
+
 		next.ServeHTTP(rec, r)
 
 		if rec.status == 0 {
@@ -122,6 +135,13 @@ func (f *Fake) record(next http.Handler) http.Handler {
 		f.add(r, bearer, body, rec.status)
 	})
 }
+
+// noAnswer drops the answer of a handler.
+type noAnswer struct{ header http.Header }
+
+func (n *noAnswer) Header() http.Header         { return n.header }
+func (n *noAnswer) Write(b []byte) (int, error) { return len(b), nil }
+func (n *noAnswer) WriteHeader(int)             {}
 
 // add appends a request to the record. The caller holds the lock.
 func (f *Fake) add(r *http.Request, bearer BearerKind, body []byte, status int) {
@@ -148,6 +168,8 @@ type faults struct {
 	expiry      time.Time
 	// oversize is the number of bytes that a pull request answer adds.
 	oversize int
+	// lostAnswers is the number of GraphQL calls that do their work and answer 503.
+	lostAnswers int
 }
 
 // faultResponse answers a request with the fault that a test turned on, and
@@ -195,6 +217,16 @@ func (f *Fake) Unavailable(retryAfter time.Duration) func() {
 		func(x *faults) { x.unavailable, x.retryAfter = true, retryAfter },
 		func(x *faults) { x.unavailable, x.retryAfter = false, 0 },
 	)
+}
+
+// LoseAnswers makes the fake do the work of the next n GraphQL calls, which make a commit
+// or delete a branch, and answer 503 to them. The caller does not learn the result. The
+// reads go on.
+func (f *Fake) LoseAnswers(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.faults.lostAnswers = n
 }
 
 // Respond makes the fake answer each call with status and headers, with no
