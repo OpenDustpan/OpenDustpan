@@ -552,12 +552,15 @@ func TestNoRequestPassesWhenTheLogSaysStopped(t *testing.T) {
 		t.Errorf("CONNECT = %d, want 403", status)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), ioWait)
+	defer cancel()
+
 	select {
 	case got := <-answers:
 		if want := "503 <nil>, 503 <nil>"; got != want {
 			t.Errorf("CONNECT to the server and to a host before the line = %s, want %s", got, want)
 		}
-	case <-time.After(ioWait):
+	case <-ctx.Done():
 		t.Error("the job log got no line for the refused records")
 	}
 
