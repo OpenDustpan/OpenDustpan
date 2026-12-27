@@ -97,7 +97,9 @@ func newSubmitFixture(t *testing.T, quotas string) *submitFixture {
 		t.Fatal(err)
 	}
 
-	engine, err := expr.New(expr.NewLimiter())
+	// The time limit of a server can end a run on a slow machine. This test is not
+	// about that limit.
+	engine, err := expr.NewWithTimeout(expr.NewLimiter(), expr.MaxTestTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
