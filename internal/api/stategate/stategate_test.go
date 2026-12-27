@@ -830,7 +830,7 @@ func TestRefusedPassWithALostRecord(t *testing.T) {
 
 	want := "state.write refused with gate.rule-failed, and the break-glass pass of the request was refused" +
 		stategate.UnrecordedText
-	if reason != want || !strings.HasSuffix(cause, stategate.CausePassRefused) {
+	if reason != want || !strings.HasSuffix(cause, stategate.CausePassRefused+stategate.CauseUnrecorded) {
 		t.Errorf("entry = %q with the cause %q, want %q and the cause of a refused pass", reason, cause, want)
 	}
 }
@@ -885,7 +885,10 @@ func TestEachRefusalCauseIsItsOwn(t *testing.T) {
 		"a store lost at a pass": refusal(
 			fmt.Errorf("%w: %w: %w", gate.ErrUnavailable, gate.ErrPassRefused, namespace.ErrUnavailable),
 		),
-		"a refused pass":       refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
+		"a refused pass": refusal(fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused)),
+		"a deny with a lost record": &gate.UnrecordedRefusalError{
+			Refusal: &gate.RefusalError{Err: gate.ErrDenied, Record: "", Messages: nil, Job: nil}, Err: errStateDown,
+		},
 		"a pass that is no ID": refusal(fmt.Errorf("%w: %w", gate.ErrInvalid, gate.ErrPassRefused)),
 	} {
 		guard := &fakeGuard{mu: sync.Mutex{}, decision: decision("", ""), got: nil, err: err}

@@ -242,7 +242,8 @@ type Write struct {
 // the request, so that the entry names the route, the principal and the
 // client. The reason is a short sentence with no value of the request. The
 // cause is the error code of the refusal, with the suffix CausePassRefused when
-// the refusal also refused a break-glass pass. The adapter gives the cause to
+// the refusal also refused a break-glass pass, and with the suffix
+// CauseUnrecorded when its decision record is lost. The adapter gives the cause to
 // the limiter as its code, so that a refusal of one cause never hides a refusal
 // of another cause in the same window. The code fixes the set of causes.
 type Recorder func(ctx context.Context, reason, cause string)
@@ -250,6 +251,11 @@ type Recorder func(ctx context.Context, reason, cause string)
 // CausePassRefused is the suffix of the cause of a refusal whose break-glass
 // pass was refused.
 const CausePassRefused = "+pass-refused"
+
+// CauseUnrecorded is the suffix of the cause of a refusal whose decision record is
+// lost. So a refusal with a record never hides the entry that says that a record is
+// lost.
+const CauseUnrecorded = "+unrecorded"
 
 // causeStore is the cause of a write that no gate decided, because the store
 // cannot take the decision record. It is no error code: the client gets the 503
@@ -527,7 +533,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	if entry, ok := unrecordedRefusal(err); ok {
 		log.WarnContext(ctx, "state write refused, but the store did not take the decision record",
 			slog.String("object", w.Unit.String()), slog.String("code", entry.code), slog.Any("error", err))
-		record(ctx, entry.reason+UnrecordedText, entry.cause)
+		record(ctx, entry.reason+UnrecordedText, entry.cause+CauseUnrecorded)
 
 		if lost || belowMinimum {
 			return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}

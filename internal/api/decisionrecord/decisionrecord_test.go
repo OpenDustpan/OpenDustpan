@@ -377,13 +377,14 @@ func buildWith(
 ) testHandler {
 	t.Helper()
 
-	return buildKeyed(t, authz, records, passes, handlerParts{sink: sink, idem: nil})
+	return buildKeyed(t, authz, records, passes, handlerParts{sink: sink, idem: nil, auth: tokenAuthenticator{}})
 }
 
 // handlerParts are the stores of a handler that a test chooses.
 type handlerParts struct {
 	sink *testAudit
 	idem *idempotent.Middleware
+	auth identity.Authenticator
 }
 
 func buildKeyed(
@@ -404,7 +405,7 @@ func buildKeyed(
 		Namespaces:     namespaces,
 		Records:        records,
 		Passes:         passes,
-		Authenticator:  tokenAuthenticator{},
+		Authenticator:  parts.auth,
 		Authorizer:     authz,
 		Audit:          parts.sink,
 		Idempotency:    parts.idem,
