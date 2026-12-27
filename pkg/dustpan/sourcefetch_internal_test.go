@@ -34,6 +34,8 @@ func (mode) SetStateIf(context.Context, maintenance.State, maintenance.State) er
 	return maintenance.ErrUnavailable
 }
 
+func (mode) LeaveMaintenance(context.Context) error { return maintenance.ErrUnavailable }
+
 // TestSourceFetchSettings proves that a fetch has the address rules, the TLS policy and the
 // root certificates of the other calls to the Git host, and that its runner waits in
 // maintenance mode and reports to the worker state.

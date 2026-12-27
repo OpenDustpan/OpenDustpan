@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -72,7 +74,7 @@ type substitutionBody struct {
 }
 
 // redactResponse is the answer to a redaction: the new log version and the
-// number of matches that the server replaced.
+// number of places that the server replaced.
 type redactResponse struct {
 	Log             logRef `json:"log"`
 	RedactedVersion string `json:"redactedVersion"`
@@ -163,11 +165,31 @@ func redactRefusalReason(err error) (string, bool) {
 	case errors.Is(err, job.ErrUnsupported):
 		return reasonRedactUnsupported, true
 	case errors.Is(err, history.ErrInProgress), errors.Is(err, history.ErrRedacted), errors.Is(err, history.ErrLatest),
-		errors.Is(err, secret.ErrShredded), errors.Is(err, job.ErrConflict), errors.Is(err, job.ErrTransition):
+		errors.Is(err, secret.ErrShredded), errors.Is(err, job.ErrConflict), errors.Is(err, job.ErrTransition),
+		errors.Is(err, job.ErrOtherRedaction):
 		return reasonRedactState, true
 	default:
 		return "", false
 	}
+}
+
+// classifyRedaction maps the refusals that only a redaction gives. The answer to
+// a match that is not in the log names the positions of the substitutions, never
+// their text.
+func classifyRedaction(err error) (problem.Problem, bool) {
+	if errors.Is(err, job.ErrOtherRedaction) {
+		return problem.Refused(err, http.StatusConflict, errcode.JobLogOtherRedaction), true
+	}
+
+	if u, ok := errors.AsType[*job.UnmatchedError](err); ok && u != nil {
+		p := problem.New(http.StatusBadRequest, errcode.JobLogMatchNotFound, u.Error(),
+			errcode.Quantity("unmatchedCount", int64(u.Unmatched)), errcode.Quantity("sentCount", int64(u.Sent)))
+		p.Positions = u.Positions
+
+		return p, true
+	}
+
+	return problem.Pass()
 }
 
 // recordRedactRefusal writes one audit entry for a redaction that the service
@@ -244,7 +266,7 @@ func checkRedactBody(b *redactBody) ([]job.Substitution, error) {
 	for i := range b.Substitutions {
 		m := b.Substitutions[i].Match
 		if m == "" || len(m) > job.MaxSubstitutionBytes {
-			return nil, fmt.Errorf("%w: the match of substitution %d must hold 1 to %d bytes", job.ErrInvalid, i,
+			return nil, fmt.Errorf("%w: the match of substitution %d must hold 1 to %d bytes", job.ErrInvalid, i+1,
 				job.MaxSubstitutionBytes)
 		}
 
