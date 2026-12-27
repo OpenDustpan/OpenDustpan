@@ -329,13 +329,35 @@ func (m *memStore) SetCollectionDefaults(
 	return levels, nil
 }
 
+func newMemSpace() *memSpace {
+	return &memSpace{
+		units: map[string]string{}, records: map[string]unitsettings.Settings{},
+		defaults: emptyDefaults(), audit: nil, collections: map[string]identity.Object{},
+		members: map[string]string{}, levels: map[string]unitsettings.CollectionDefaults{}, made: 0,
+	}
+}
+
+// mustSpace returns the space of ns, which the case made before. The caller holds the lock.
+func (m *memStore) mustSpace(t *testing.T, ns namespace.Name) *memSpace {
+	t.Helper()
+
+	sp, ok := m.spaces[ns]
+	if !ok || sp == nil {
+		t.Fatalf("the case made no namespace %s", ns)
+
+		return newMemSpace()
+	}
+
+	return sp
+}
+
 func (m *memStore) makeCollection(t *testing.T, ns, name string) identity.Object {
 	t.Helper()
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	sp := m.spaces[namespace.Name(ns)]
+	sp := m.mustSpace(t, namespace.Name(ns))
 	sp.made++
 
 	c := identity.CollectionObject(namespace.Name(ns), name).WithCollectionID("col-" + ns + strconv.Itoa(sp.made))
@@ -350,7 +372,7 @@ func (m *memStore) move(t *testing.T, unit, c identity.Object) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.spaces[unit.Namespace()].members[unit.UnitID()] = c.CollectionName()
+	m.mustSpace(t, unit.Namespace()).members[unit.UnitID()] = c.CollectionName()
 }
 
 func (m *memStore) deleteCollection(t *testing.T, c identity.Object) {
@@ -361,7 +383,7 @@ func (m *memStore) deleteCollection(t *testing.T, c identity.Object) {
 
 	var e audit.Entry
 
-	sp := m.spaces[c.Namespace()]
+	sp := m.mustSpace(t, c.Namespace())
 	old := sp.levels[c.CollectionID()]
 	e.Changes = unitsettings.RemovedCollectionDefaults(&old)
 	sp.audit = append(sp.audit, e)
@@ -394,11 +416,7 @@ func (m *memStore) makeNamespace(t *testing.T, name string) namespace.Fence {
 	defer m.mu.Unlock()
 
 	if _, ok := m.spaces[ns]; !ok {
-		m.spaces[ns] = &memSpace{
-			units: map[string]string{}, records: map[string]unitsettings.Settings{},
-			defaults: emptyDefaults(), audit: nil, collections: map[string]identity.Object{},
-			members: map[string]string{}, levels: map[string]unitsettings.CollectionDefaults{}, made: 0,
-		}
+		m.spaces[ns] = newMemSpace()
 	}
 
 	return namespace.Fence{Namespace: ns, FailoverVersion: memFence}

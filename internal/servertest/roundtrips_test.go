@@ -2405,7 +2405,8 @@ func restoreModel() costModel {
 			breakGlassPassTableTrips -
 			profileReferenceTrips -
 			profileUnitTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
+			profileTagTrips - profileLabelTrips - profileRetractionTrips - collectionDefaultsTableTrips +
+			endedBackupMinimumTrips +
 			endedSessionsTrips + keptRunnerTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
@@ -2413,6 +2414,11 @@ func restoreModel() costModel {
 		perUnit:      0,
 	}
 }
+
+// collectionDefaultsTableTrips is what the restore saves for collection_defaults
+// against the cost of a table in the model. The dev strip counts no rows in it, which
+// saves 2. The check of the staged rows reads it once, which costs 1.
+const collectionDefaultsTableTrips = 2 - 1
 
 // endedSessionsTrips is the change in the fixed part for the end of the
 // sessions in the swap transaction: it reads the clock of the database, ends

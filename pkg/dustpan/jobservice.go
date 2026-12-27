@@ -875,10 +875,16 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 		current = &rec
 	}
 
-	levels, err := p.settings.Levels(ctx, unit)
+	defaults, err := p.settings.Defaults(ctx, unit.Namespace())
 	if err != nil {
-		return none, fmt.Errorf("defaults above %s: %w", unit, err)
+		return none, fmt.Errorf("unit defaults of %s: %w", unit.Namespace(), err)
 	}
+
+	// A collection sets only the apply timing, and a job does not use it. So this reads no
+	// collection, and the apply timing of the result is not the effective one.
+	var levels unitsettings.Levels
+
+	levels.Namespace = defaults
 
 	return unitsettings.Resolve(current, &levels, unitsettings.Context{
 		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: unitsettingssvc.DefaultFiles(unit),
