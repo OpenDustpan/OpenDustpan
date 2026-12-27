@@ -3,6 +3,7 @@ package requesttest
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -71,7 +72,7 @@ func testStateWriteOfOthers(t *testing.T, h *Harness) {
 		"no credential that names the job": func(w *selfservice.StateWrite) { w.Credential = "" },
 		"a failed apply":                   func(w *selfservice.StateWrite) { w.Succeeded = false },
 		"a unit of no one":                 func(w *selfservice.StateWrite) { w.Unit = h.OtherUnit },
-		"an unowned answer":                func(w *selfservice.StateWrite) { w.Unit, w.Owned = h.OtherUnit, false },
+		"an unowned answer":                func(w *selfservice.StateWrite) { w.Owned = false },
 	} {
 		w := write(h)
 		edit(&w)
@@ -87,6 +88,39 @@ func testStateWriteOfOthers(t *testing.T, h *Harness) {
 
 	if states(t, h) != 2 {
 		t.Errorf("%d units have state, want the 2 units of the writes", states(t, h))
+	}
+
+	checkGitWithoutJob(t, h, &req)
+}
+
+// A Git revision and a write can both have an empty job ID. Equality of
+// those IDs is no proof that the write belongs to the revision.
+func checkGitWithoutJob(t *testing.T, h *Harness, previous *selfservice.Request) {
+	t.Helper()
+
+	req, _ := submit(t, h, fromGit(previous))
+	req = change(t, h, move(&req, selfservice.StateAwaitingState))
+	rev, readErr := h.Requests(nil).Revision(t.Context(), req.ID, req.Last)
+	if readErr != nil || rev.State != selfservice.StateAwaitingState || rev.Job != "" ||
+		rev.Commit != commit || req.Unit != h.Unit {
+		t.Fatal("want a Git revision with a commit and an owned unit, waiting for state without a job")
+	}
+
+	before := count(t, h)
+	w := write(h)
+	w.Job = ""
+
+	if marked, err := h.StateWrite(t.Context(), h.Fence, &w); err != nil || marked {
+		t.Fatalf("state write without a job = %t, %v, want false and no error", marked, err)
+	}
+
+	got, err := h.Requests(nil).Revision(t.Context(), req.ID, rev.Number)
+	if err != nil || !reflect.DeepEqual(got, rev) || !reflect.DeepEqual(get(t, h, name), req) {
+		t.Errorf("state write without a job changed the Git request or revision: %v", err)
+	}
+
+	if count(t, h) != before {
+		t.Error("state write without a job changed the request, quota, operation or audit counts")
 	}
 }
 
