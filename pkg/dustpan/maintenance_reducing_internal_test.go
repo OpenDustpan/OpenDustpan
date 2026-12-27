@@ -135,6 +135,10 @@ func (maintenanceStore) GetState(context.Context) (maintenance.State, error) {
 
 func (maintenanceStore) SetState(context.Context, maintenance.State) error { return nil }
 
+func (s maintenanceStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 func (maintenanceStore) SetStateIf(context.Context, maintenance.State, maintenance.State) error {
 	return nil
 }

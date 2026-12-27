@@ -44,7 +44,10 @@ type followsService struct {
 // for the event, verify the upstream edge and key, and get the principal by
 // the stored ID. Never derive the result from a start request. Read returns an
 // error that wraps identity.ErrDenied when the trigger or the principal does
-// not exist. Any other error is an outage.
+// not exist, and an error that wraps ErrInvalid when the stored evidence is not
+// valid. Both refuse the start. An error that wraps context.Canceled is a
+// canceled start. Any other error is an outage. An error that also wraps
+// ErrCheckUnavailable is never a refusal.
 type followsAdmission struct {
 	// Server composition must supply access.WithoutRequestCache. The job
 	// service also runs outside HTTP, where no handler clears the cache.
@@ -138,20 +141,23 @@ func (s *service) checkRefusal(ctx context.Context, f *followsAdmission, err err
 // followsRefusal returns the fixed error for a failed check. The text of err
 // can hold driver text or name an object, so only the log gets it. Evidence that
 // is not valid denies, and the log names it, because the server selected it. A
-// canceled start is no failure of a check, so the log does not get it.
+// canceled start is no failure of a check, so the log does not get it. When err
+// has more than one cause, ErrCheckUnavailable stops a refusal, a denial wins
+// over a cancellation, and a cancellation wins over the rest.
 func (s *service) followsRefusal(ctx context.Context, f *followsAdmission, err error) error {
+	unavailable := errors.Is(err, ErrCheckUnavailable)
 	switch {
-	case errors.Is(err, identity.ErrDenied):
+	case !unavailable && errors.Is(err, identity.ErrDenied):
 		return identity.ErrDenied
 	case errors.Is(err, context.Canceled):
 		return fmt.Errorf("%w: %w", errFollowsUnavailable, context.Canceled)
 	}
 	s.log.ErrorContext(ctx, "check an automatic start", slog.String("trigger", f.Expected.Trigger.ID),
 		slog.String("error", err.Error()))
-	if errors.Is(err, ErrInvalid) {
+	if !unavailable && errors.Is(err, ErrInvalid) {
 		return identity.ErrDenied
 	}
-	return errFollowsUnavailable
+	return unavailableRefusalError{refusal: errFollowsUnavailable}
 }
 
 // A restored row can keep the original request hash after its owner or

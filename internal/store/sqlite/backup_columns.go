@@ -911,8 +911,8 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				backupColUnitID, backupColNamespaceID, "version_id", "final_version_id", "final_commit",
-				"final_job", "final_at_ms",
+				backupColUnitID, backupColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 		},
 	}
