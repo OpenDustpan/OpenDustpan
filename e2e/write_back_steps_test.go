@@ -239,7 +239,7 @@ func (s *writeBackScenario) pullEvent(t *testing.T, number int, merged bool) {
 
 // readAfterDelivery waits until the server did its one read of the pull request after the
 // delivery. Without this, that read could find the end that the event reports.
-func (s *writeBackScenario) readAfterDelivery(t *testing.T, id string) {
+func (s *writeBackScenario) readAfterDelivery(t *testing.T, id string, number int) {
 	t.Helper()
 
 	tick := time.NewTicker(writeBackTick)
@@ -248,7 +248,7 @@ func (s *writeBackScenario) readAfterDelivery(t *testing.T, id string) {
 	limit := time.NewTimer(writeBackLimit)
 	defer limit.Stop()
 
-	for !s.didRead(id) {
+	for !s.didRead(id, number) {
 		select {
 		case <-tick.C:
 		case <-limit.C:
@@ -257,21 +257,31 @@ func (s *writeBackScenario) readAfterDelivery(t *testing.T, id string) {
 	}
 }
 
-// didRead reports whether the server searched for the pull request of the job after it
-// opened it.
-func (s *writeBackScenario) didRead(id string) bool {
-	opened := false
+// didRead checks for both calls of FindReview. The list gives the number, but
+// the next GET gives the state. If the test closes the pull request between
+// the calls, the server can learn the end before it gets the event.
+func (s *writeBackScenario) didRead(id string, number int) bool {
+	const pulls = "/repos/" + writeBackRepo + "/pulls"
+
+	detail := pulls + "/" + strconv.Itoa(number)
+	opened, listed := false, false
 
 	for _, r := range s.host.fake.Events().Requests() {
-		if !strings.HasPrefix(r.URI, "/repos/"+writeBackRepo+"/pulls") {
+		if r.Method == http.MethodPost && r.URI == pulls && strings.Contains(string(r.Body), id) {
+			opened = true
+		}
+
+		if !opened || r.Method != http.MethodGet || r.Status != http.StatusOK {
 			continue
 		}
 
-		if opened && r.Method == http.MethodGet && strings.Contains(r.URI, id) {
+		if listed && r.URI == detail {
 			return true
 		}
 
-		opened = opened || r.Method == http.MethodPost && strings.Contains(string(r.Body), id)
+		if strings.HasPrefix(r.URI, pulls+"?") && strings.Contains(r.URI, id) {
+			listed = true
+		}
 	}
 
 	return false
@@ -296,12 +306,13 @@ func (s *writeBackScenario) opened(t *testing.T, id string) int {
 
 	job := s.waitFor(t, id, writeBackWaits, anyJob)
 	s.checkCommit(t, "dustpan/"+id, &job)
-	s.readAfterDelivery(t, id)
 
 	number, err := strconv.Atoi(path.Base(job.Delivery.ReviewRequest))
 	if err != nil {
 		t.Fatalf("review request = %q, want an address with a number", job.Delivery.ReviewRequest)
 	}
+
+	s.readAfterDelivery(t, id, number)
 
 	return number
 }
