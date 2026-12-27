@@ -43,6 +43,43 @@ func signInPathOf(cfg *settings) signinpath.Rule {
 	return signinpath.New(configured, &static.Value)
 }
 
+// signInFactsSetter is a store that counts the site administrators that can sign
+// in. It needs the values of the configuration that the database does not hold.
+type signInFactsSetter interface {
+	SetSignInFacts(facts signinpath.Facts)
+}
+
+// setSignInFacts gives the store of cfg the identity providers of the
+// configuration and the static value of the password sign-in setting.
+func setSignInFacts(cfg *settings) {
+	s, ok := cfg.namespaceStore.(signInFactsSetter)
+	if !ok {
+		cfg.logger.Warn("the store does not take the identity providers of the configuration, so its count of the " +
+			"site administrators that can sign in can be wrong: add the method SetSignInFacts to the store")
+
+		return
+	}
+
+	ids := make([]string, 0, len(cfg.oidcProviders)+len(cfg.ldapProviders))
+
+	for i := range cfg.oidcProviders {
+		ids = append(ids, cfg.oidcProviders[i].ID)
+	}
+
+	for i := range cfg.ldapProviders {
+		ids = append(ids, cfg.ldapProviders[i].ID)
+	}
+
+	static, found := staticSignInValue(cfg)
+	if !found {
+		s.SetSignInFacts(signinpath.NewFacts(ids, nil))
+
+		return
+	}
+
+	s.SetSignInFacts(signinpath.NewFacts(ids, &static.Value))
+}
+
 // staticSignInValue returns the value of the password sign-in setting in the
 // static layer of cfg, and whether the static layer sets it.
 func staticSignInValue(cfg *settings) (setting.StaticValue, bool) {

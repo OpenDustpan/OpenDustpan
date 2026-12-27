@@ -249,7 +249,7 @@ func TestFollowsRefusalClass(t *testing.T) {
 			t.Parallel()
 			f := newFollowsRead(t)
 			tc.change(f)
-			_, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
+			_, err := f.checker.CheckRead(f.claimContext(t.Context(), t), &f.request)
 			wantHiddenGrant(t, err)
 			if len(f.audit.entries) != 1 {
 				t.Fatalf("entries %d, want 1", len(f.audit.entries))
@@ -264,7 +264,7 @@ func TestFollowsSecretRefusal(t *testing.T) {
 	f := newFollowsRead(t)
 	f.request.Secrets = true
 	f.deny = identity.ActionUnitReadSecrets
-	dec, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
+	dec, err := f.checker.CheckRead(f.claimContext(t.Context(), t), &f.request)
 	wantHiddenGrant(t, err)
 	var empty outputshare.Decision
 	if !reflect.DeepEqual(dec, empty) {
@@ -315,7 +315,7 @@ func TestFollowsStaleCaller(t *testing.T) {
 		f := newFollowsRead(t)
 		change(f)
 		var empty outputshare.Decision
-		dec, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
+		dec, err := f.checker.CheckRead(f.claimContext(t.Context(), t), &f.request)
 		wantDenial(t, err, outputshare.CheckCaller, outputshare.ErrUnknownProducer)
 		if !reflect.DeepEqual(dec, empty) || len(f.actions) != 0 || f.rules.calls != 0 || f.states.calls != 0 {
 			t.Fatalf("decision %+v grants %v rules %d states %d", dec, f.actions, f.rules.calls, f.states.calls)

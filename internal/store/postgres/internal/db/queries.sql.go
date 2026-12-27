@@ -384,6 +384,46 @@ func (q *Queries) AddQuotaSettled(ctx context.Context, arg AddQuotaSettledParams
 	return err
 }
 
+const addRegistryBlobHolds = `-- name: AddRegistryBlobHolds :execrows
+INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+SELECT n.id, h.sha256, $1::text, $2::text, $3::bigint
+FROM namespaces AS n CROSS JOIN unnest($4::text[]) AS h (sha256)
+WHERE n.name = $5 AND NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = n.id AND o.sha256 = ANY($4::text[])
+      AND o.purpose = $6::text AND o.expires_at_ms > $7::bigint
+)
+`
+
+type AddRegistryBlobHoldsParams struct {
+	Holder      string
+	Purpose     string
+	ExpiresAtMs int64
+	Hashes      []string
+	Namespace   string
+	BlockedBy   string
+	NowMs       int64
+}
+
+// Adds one hold for each content hash, in one statement. It adds no hold when a
+// live hold of the purpose blocked_by is on one of the hashes. The caller locks
+// the namespace and checks the fence in the same transaction.
+func (q *Queries) AddRegistryBlobHolds(ctx context.Context, arg AddRegistryBlobHoldsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addRegistryBlobHolds,
+		arg.Holder,
+		arg.Purpose,
+		arg.ExpiresAtMs,
+		arg.Hashes,
+		arg.Namespace,
+		arg.BlockedBy,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const addSignInFailure = `-- name: AddSignInFailure :one
 
 WITH now_ms AS (
@@ -1005,6 +1045,27 @@ func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUn
 	return result.RowsAffected(), nil
 }
 
+const checkUploadWorkspace = `-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = $1 AND n.id = $2
+  AND w.id = $3 AND w.deleted_at_ms IS NULL
+FOR SHARE OF w
+`
+
+type CheckUploadWorkspaceParams struct {
+	Namespace   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) CheckUploadWorkspace(ctx context.Context, arg CheckUploadWorkspaceParams) (string, error) {
+	row := q.db.QueryRow(ctx, checkUploadWorkspace, arg.Namespace, arg.NamespaceID, arg.WorkspaceID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const claimDurableOperation = `-- name: ClaimDurableOperation :one
 WITH c AS MATERIALIZED (
   SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
@@ -1311,6 +1372,17 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.RequiredLabels,
 	)
 	return i, err
+}
+
+const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
+UPDATE audit_chain_state SET entered_maintenance = false WHERE id = 1 AND entered_maintenance
+`
+
+// Clears the note that the chain entered maintenance mode, at the start and at
+// the end of a stay in maintenance mode.
+func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearAuditChainMaintenanceNote)
+	return err
 }
 
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows
@@ -2656,6 +2728,28 @@ func (q *Queries) CountQuotaReserved(ctx context.Context, arg CountQuotaReserved
 	return count, err
 }
 
+const countRegistryBlobHoldsOfHolder = `-- name: CountRegistryBlobHoldsOfHolder :one
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND sha256 = ANY($2::text[]) AND holder = $3 AND purpose = 'publish'
+  AND expires_at_ms > FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+`
+
+type CountRegistryBlobHoldsOfHolderParams struct {
+	Namespace string
+	Hashes    []string
+	Holder    string
+}
+
+// The number of the content hashes on which one publish has a live hold, by the
+// clock of the database.
+func (q *Queries) CountRegistryBlobHoldsOfHolder(ctx context.Context, arg CountRegistryBlobHoldsOfHolderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRegistryBlobHoldsOfHolder, arg.Namespace, arg.Hashes, arg.Holder)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRegistryKeys = `-- name: CountRegistryKeys :one
 SELECT COUNT(*) FROM registry_keys
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
@@ -2937,11 +3031,42 @@ func (q *Queries) CountSignInProvider(ctx context.Context, providerID string) (i
 }
 
 const countSiteAdministrators = `-- name: CountSiteAdministrators :one
-SELECT COUNT(*) FROM principals p
+SELECT
+  COUNT(*) AS holders,
+  COUNT(*) FILTER (WHERE
+    NOT EXISTS (SELECT 1 FROM temp_admins ta WHERE ta.principal_id = p.id)
+    AND EXISTS (
+      SELECT 1 FROM grants g
+      WHERE g.role = $1::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NULL AND g.condition IS NULL
+        AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+          OR (g.subject_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members m
+            JOIN principal_groups pg ON pg.id = m.group_id
+            WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+              AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+    )
+    AND (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND NOT lu.demo)))
+      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND NOT lu.demo)
+        AND $2::text = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
+        AND CASE WHEN $3::text <> '' THEN $3::text <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = $4::text AND st.key = $5::text AND st.value = 'false') END)
+      OR (NOT (p.break_glass) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND strpos(p.subject, ':') > 1
+        AND (strpos($2::text, chr(10) || split_part(p.subject, ':', 1) || chr(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    )
+  ) AS lasting
+FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.role = $1 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    WHERE g.role = $1::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
       AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
           SELECT 1 FROM group_members m
@@ -2950,17 +3075,50 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
             AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
 `
 
-// The principals that can act now with the role $1: a current grant of the
-// role on the installation to the principal, or to a group with an active
-// membership of the principal. A principal that was ended, was disabled or
-// belongs to a namespace does not count. Only a person counts: a service
-// principal can hold the role, but every route that makes a site administrator
-// needs a fresh console session, which only a person has.
-func (q *Queries) CountSiteAdministrators(ctx context.Context, role string) (int64, error) {
-	row := q.db.QueryRow(ctx, countSiteAdministrators, role)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CountSiteAdministratorsParams struct {
+	Role                string
+	ConfiguredProviders string
+	StaticPassword      string
+	ServerScope         string
+	PasswordSetting     string
+}
+
+type CountSiteAdministratorsRow struct {
+	Holders int64
+	Lasting int64
+}
+
+// holders counts the principals that can act now with the role @role: a
+// current grant of the role on the installation to the principal, or to a
+// group with an active membership of the principal. A principal that was
+// ended, was disabled or belongs to a namespace does not count. Only a person
+// counts: a service principal can hold the role, but every route that makes a
+// site administrator needs a fresh console session, which only a person has.
+//
+// lasting counts the holders that can sign in and whose role has no end:
+//   - no temporary administrator, and a grant with no end and no condition;
+//   - a break-glass account needs a passkey that is not suspended;
+//   - another local user needs such a passkey, or a password while the
+//     password sign-in is on and no identity provider exists: beside a
+//     provider, the server refuses each password sign-in. The demo user never
+//     counts;
+//   - each other person needs an identity provider with the ID in front of the
+//     colon of the subject: an enabled stored one, or one of the configuration.
+//
+// @configured_providers holds the IDs of the providers of the configuration,
+// each between two line feeds. @static_password is the static value of the
+// password sign-in, or empty: it wins over the stored value.
+func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
+	row := q.db.QueryRow(ctx, countSiteAdministrators,
+		arg.Role,
+		arg.ConfiguredProviders,
+		arg.StaticPassword,
+		arg.ServerScope,
+		arg.PasswordSetting,
+	)
+	var i CountSiteAdministratorsRow
+	err := row.Scan(&i.Holders, &i.Lasting)
+	return i, err
 }
 
 const countStateVersions = `-- name: CountStateVersions :one
@@ -3969,9 +4127,9 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (i
 const createSignInProvider = `-- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 ON CONFLICT DO NOTHING
 `
 
@@ -3991,7 +4149,6 @@ type CreateSignInProviderParams struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
@@ -4014,7 +4171,6 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.AuthorizationUrl,
 		arg.TokenUrl,
 		arg.UserinfoUrl,
-		arg.SubjectClaim,
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
@@ -5838,6 +5994,22 @@ func (q *Queries) DeleteProfileRetractionsOfProfile(ctx context.Context, arg Del
 	return err
 }
 
+const deleteProfileRevisionUnits = `-- name: DeleteProfileRevisionUnits :exec
+DELETE FROM profile_revision_units
+WHERE namespace_id = $1 AND profile_id = $2
+`
+
+type DeleteProfileRevisionUnitsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the sources of each revision of a profile.
+func (q *Queries) DeleteProfileRevisionUnits(ctx context.Context, arg DeleteProfileRevisionUnitsParams) error {
+	_, err := q.db.Exec(ctx, deleteProfileRevisionUnits, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
 const deleteProfileRevisions = `-- name: DeleteProfileRevisions :exec
 DELETE FROM profile_revisions
 WHERE namespace_id = $1 AND profile_id = $2
@@ -5924,6 +6096,22 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteRegistryBlobHoldsOfHolder = `-- name: DeleteRegistryBlobHoldsOfHolder :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+  AND holder = $2
+`
+
+type DeleteRegistryBlobHoldsOfHolderParams struct {
+	Namespace string
+	Holder    string
+}
+
+func (q *Queries) DeleteRegistryBlobHoldsOfHolder(ctx context.Context, arg DeleteRegistryBlobHoldsOfHolderParams) error {
+	_, err := q.db.Exec(ctx, deleteRegistryBlobHoldsOfHolder, arg.Namespace, arg.Holder)
+	return err
 }
 
 const deleteRegistryKey = `-- name: DeleteRegistryKey :execrows
@@ -6820,6 +7008,26 @@ type EndMembershipsOfPrincipalParams struct {
 func (q *Queries) EndMembershipsOfPrincipal(ctx context.Context, arg EndMembershipsOfPrincipalParams) error {
 	_, err := q.db.Exec(ctx, endMembershipsOfPrincipal, arg.RemovedAtMs, arg.PrincipalID)
 	return err
+}
+
+const endRegistryBlobHolds = `-- name: EndRegistryBlobHolds :one
+WITH clock AS MATERIALIZED (
+    SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+), ended AS (
+    DELETE FROM registry_blob_holds AS h USING clock AS c
+    WHERE h.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND h.expires_at_ms <= c.now_ms
+)
+SELECT clock.now_ms FROM clock
+`
+
+// Deletes the holds of the namespace that ended, and answers the clock of the
+// database that decided it.
+func (q *Queries) EndRegistryBlobHolds(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRow(ctx, endRegistryBlobHolds, namespace)
+	var now_ms int64
+	err := row.Scan(&now_ms)
+	return now_ms, err
 }
 
 const endRestore = `-- name: EndRestore :execrows
@@ -7875,6 +8083,30 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	var i GetAgentConnectionPendingRow
 	err := row.Scan(&i.Document, &i.Version)
 	return i, err
+}
+
+const getAgentHMACKey = `-- name: GetAgentHMACKey :many
+SELECT ref, ciphertext FROM agent_hmac_key LIMIT 2
+`
+
+func (q *Queries) GetAgentHMACKey(ctx context.Context) ([]AgentHmacKey, error) {
+	rows, err := q.db.Query(ctx, getAgentHMACKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentHmacKey
+	for rows.Next() {
+		var i AgentHmacKey
+		if err := rows.Scan(&i.Ref, &i.Ciphertext); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getAgentProbe = `-- name: GetAgentProbe :one
@@ -9730,6 +9962,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
@@ -9802,6 +10035,7 @@ type GetInventoryEntryByUnitIDRow struct {
 	CollectionManualHolder  pgtype.Text
 	CollectionManualReason  pgtype.Text
 	CollectionManualSinceMs pgtype.Int8
+	CollectionID            string
 	NamespaceManualHolder   pgtype.Text
 	NamespaceManualReason   pgtype.Text
 	NamespaceManualSinceMs  pgtype.Int8
@@ -9843,6 +10077,7 @@ func (q *Queries) GetInventoryEntryByUnitID(ctx context.Context, unitID string) 
 		&i.CollectionManualHolder,
 		&i.CollectionManualReason,
 		&i.CollectionManualSinceMs,
+		&i.CollectionID,
 		&i.NamespaceManualHolder,
 		&i.NamespaceManualReason,
 		&i.NamespaceManualSinceMs,
@@ -10333,7 +10568,8 @@ SELECT t.digest, n.name AS namespace, u.namespace AS unit_namespace, t.starter_i
        t.claim_operation, t.claim_token, t.expires_at_ms, t.created_at_ms,
        o.state AS operation_state, o.claim_token AS operation_claim_token,
        o.claim_expires_at_ms AS operation_claim_expires_at_ms,
-       j.id AS job_record_id, j.state AS job_state, j.current_operation AS job_operation,
+       j.id AS job_record_id, j.state AS job_state, j.state_changed_at_ms AS job_state_changed_at_ms,
+       j.current_operation AS job_operation,
        j.unit_id AS job_unit_id, jn.name AS job_namespace, js.id AS job_starter_id,
        s.id AS starter_record_id, s.subject AS starter_subject, s.display_name AS starter_display_name,
        s.kind AS starter_kind, s.disabled_at_ms AS starter_disabled_at_ms
@@ -10374,6 +10610,7 @@ type GetJobTokenRow struct {
 	OperationClaimExpiresAtMs pgtype.Int8
 	JobRecordID               string
 	JobState                  string
+	JobStateChangedAtMs       int64
 	JobOperation              string
 	JobUnitID                 string
 	JobNamespace              string
@@ -10414,6 +10651,7 @@ func (q *Queries) GetJobToken(ctx context.Context, digest string) (GetJobTokenRo
 		&i.OperationClaimExpiresAtMs,
 		&i.JobRecordID,
 		&i.JobState,
+		&i.JobStateChangedAtMs,
 		&i.JobOperation,
 		&i.JobUnitID,
 		&i.JobNamespace,
@@ -13386,8 +13624,8 @@ func (q *Queries) GetSettingsState(ctx context.Context, scopeID string) (GetSett
 
 const getSignInProvider = `-- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
 FROM sign_in_providers
 WHERE provider_id = $1
 `
@@ -13411,7 +13649,6 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.AuthorizationUrl,
 		&i.TokenUrl,
 		&i.UserinfoUrl,
-		&i.SubjectClaim,
 		&i.NameClaim,
 		&i.UsernameClaim,
 		&i.EmailClaim,
@@ -13922,7 +14159,7 @@ func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) (Te
 
 const getTrigger = `-- name: GetTrigger :one
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -13945,6 +14182,7 @@ type GetTriggerRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -13968,6 +14206,7 @@ func (q *Queries) GetTrigger(ctx context.Context, arg GetTriggerParams) (GetTrig
 		&i.SourceNamespace,
 		&i.SourceTool,
 		&i.SourceUnitID,
+		&i.Paths,
 		&i.Enabled,
 		&i.LastSaverSubject,
 		&i.LastSaverID,
@@ -14501,6 +14740,32 @@ func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLease
 		&i.JobOperation,
 		&i.JobClaim,
 		&i.JobFence,
+	)
+	return i, err
+}
+
+const getUploadAttempt = `-- name: GetUploadAttempt :one
+SELECT attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms FROM plan_upload_attempts
+WHERE attempt_id = $1 AND namespace_id = $2
+  AND workspace_id = $3
+`
+
+type GetUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) GetUploadAttempt(ctx context.Context, arg GetUploadAttemptParams) (PlanUploadAttempt, error) {
+	row := q.db.QueryRow(ctx, getUploadAttempt, arg.AttemptID, arg.NamespaceID, arg.WorkspaceID)
+	var i PlanUploadAttempt
+	err := row.Scan(
+		&i.AttemptID,
+		&i.NamespaceID,
+		&i.WorkspaceID,
+		&i.DisplayKey,
+		&i.ApplyKey,
+		&i.CreatedAtMs,
 	)
 	return i, err
 }
@@ -15111,6 +15376,20 @@ func (q *Queries) InsertAgentEgressAllowlistRule(ctx context.Context, arg Insert
 		arg.Http,
 	)
 	return err
+}
+
+const insertAgentHMACKey = `-- name: InsertAgentHMACKey :execrows
+INSERT INTO agent_hmac_key (ref, ciphertext)
+VALUES ('agent-hmac-key', $1)
+ON CONFLICT (ref) DO NOTHING
+`
+
+func (q *Queries) InsertAgentHMACKey(ctx context.Context, ciphertext []byte) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAgentHMACKey, ciphertext)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertAgentProbe = `-- name: InsertAgentProbe :execrows
@@ -17200,6 +17479,40 @@ func (q *Queries) InsertProfileRevision(ctx context.Context, arg InsertProfileRe
 	return err
 }
 
+const insertProfileRevisionUnit = `-- name: InsertProfileRevisionUnit :exec
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8
+)
+`
+
+type InsertProfileRevisionUnitParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	Block       string
+	UnitKey     string
+	Tool        string
+	UnitID      string
+	UnitName    string
+}
+
+// One source of a block of a revision. unit_name is the name at the save.
+func (q *Queries) InsertProfileRevisionUnit(ctx context.Context, arg InsertProfileRevisionUnitParams) error {
+	_, err := q.db.Exec(ctx, insertProfileRevisionUnit,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.Block,
+		arg.UnitKey,
+		arg.Tool,
+		arg.UnitID,
+		arg.UnitName,
+	)
+	return err
+}
+
 const insertProfileTag = `-- name: InsertProfileTag :exec
 INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
 VALUES (
@@ -18237,6 +18550,37 @@ func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanaged
 		arg.EveryMs,
 		arg.TimeoutMs,
 		arg.Enabled,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertUploadAttempt = `-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES ($1, $2, $3,
+        $4, $5, $6)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
+func (q *Queries) InsertUploadAttempt(ctx context.Context, arg InsertUploadAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertUploadAttempt,
+		arg.AttemptID,
+		arg.NamespaceID,
+		arg.WorkspaceID,
+		arg.DisplayKey,
+		arg.ApplyKey,
+		arg.CreatedAtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -19934,7 +20278,7 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 
 const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -19952,7 +20296,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, paths, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
@@ -19977,6 +20321,7 @@ type ListDeclaredFollowersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -20007,6 +20352,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -20027,7 +20373,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 
 const listDeclaredFollowersOfSource = `-- name: ListDeclaredFollowersOfSource :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -20041,7 +20387,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, paths, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY unit_tool COLLATE "C", unit_id COLLATE "C"
@@ -20066,6 +20412,7 @@ type ListDeclaredFollowersOfSourceRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -20103,6 +20450,7 @@ func (q *Queries) ListDeclaredFollowersOfSource(ctx context.Context, arg ListDec
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -20341,7 +20689,7 @@ func (q *Queries) ListDurableSteps(ctx context.Context, ids []string) ([]Durable
 
 const listEnabledFollowTriggers = `-- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -20360,6 +20708,7 @@ type ListEnabledFollowTriggersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -20389,6 +20738,7 @@ func (q *Queries) ListEnabledFollowTriggers(ctx context.Context, namespace strin
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -21818,6 +22168,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
@@ -21895,6 +22246,7 @@ type ListInventoryRow struct {
 	CollectionManualHolder  pgtype.Text
 	CollectionManualReason  pgtype.Text
 	CollectionManualSinceMs pgtype.Int8
+	CollectionID            string
 	NamespaceManualHolder   pgtype.Text
 	NamespaceManualReason   pgtype.Text
 	NamespaceManualSinceMs  pgtype.Int8
@@ -21941,6 +22293,7 @@ func (q *Queries) ListInventory(ctx context.Context, name string) ([]ListInvento
 			&i.CollectionManualHolder,
 			&i.CollectionManualReason,
 			&i.CollectionManualSinceMs,
+			&i.CollectionID,
 			&i.NamespaceManualHolder,
 			&i.NamespaceManualReason,
 			&i.NamespaceManualSinceMs,
@@ -22554,7 +22907,7 @@ type ListJobPlanIDsParams struct {
 }
 
 // The ID of each plan row of one job: a stored plan, a plan that a replan
-// cleared and a reserved plan. The sweep of the artifact blobs keeps every
+// or a later claim cleared and a reserved plan. The sweep of the artifact blobs keeps every
 // part of each of these plans.
 func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listJobPlanIDs, arg.Namespace, arg.JobID)
@@ -22760,8 +23113,9 @@ type ListLastSiteAdministratorExpiriesParams struct {
 
 // The records of temporary administrators that end after now and at or before
 // until, whose person is a site administrator now, and after whose expiry no
-// other person is one. CountSiteAdministrators has the same rule for who is a
-// site administrator. A person does not count after the expiry of the record
+// other person is one. The holders of CountSiteAdministrators have the same
+// rule for who is a site administrator. It does not ask whether the person can
+// sign in. A person does not count after the expiry of the record
 // when the own temporary record of the person ended or ends by then, or when
 // the grant of the person ends by then.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
@@ -24452,6 +24806,64 @@ func (q *Queries) ListProfileRetractions(ctx context.Context, arg ListProfileRet
 	return items, nil
 }
 
+const listProfileRevisionUnits = `-- name: ListProfileRevisionUnits :many
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = $1 AND profile_id = $2
+  AND number >= $3 AND number <= $4
+ORDER BY number, block COLLATE "C", unit_key COLLATE "C"
+`
+
+type ListProfileRevisionUnitsParams struct {
+	NamespaceID string
+	ProfileID   string
+	First       int64
+	Last        int64
+}
+
+type ListProfileRevisionUnitsRow struct {
+	Number   int64
+	Block    string
+	UnitKey  string
+	Tool     string
+	UnitID   string
+	UnitName string
+}
+
+// The sources of the revisions from first to last, in the order of the
+// revision, then in the byte order of the block and the key.
+func (q *Queries) ListProfileRevisionUnits(ctx context.Context, arg ListProfileRevisionUnitsParams) ([]ListProfileRevisionUnitsRow, error) {
+	rows, err := q.db.Query(ctx, listProfileRevisionUnits,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.First,
+		arg.Last,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileRevisionUnitsRow
+	for rows.Next() {
+		var i ListProfileRevisionUnitsRow
+		if err := rows.Scan(
+			&i.Number,
+			&i.Block,
+			&i.UnitKey,
+			&i.Tool,
+			&i.UnitID,
+			&i.UnitName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProfileRevisions = `-- name: ListProfileRevisions :many
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
 FROM profile_revisions
@@ -25615,8 +26027,8 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
 FROM sign_in_providers
 ORDER BY provider_id COLLATE "C"
 `
@@ -25646,7 +26058,6 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.AuthorizationUrl,
 			&i.TokenUrl,
 			&i.UserinfoUrl,
-			&i.SubjectClaim,
 			&i.NameClaim,
 			&i.UsernameClaim,
 			&i.EmailClaim,
@@ -26371,7 +26782,7 @@ func (q *Queries) ListTempAdminsAwaitingReview(ctx context.Context) ([]TempAdmin
 
 const listTriggerFollowers = `-- name: ListTriggerFollowers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -26399,6 +26810,7 @@ type ListTriggerFollowersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -26433,6 +26845,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -26453,7 +26866,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 
 const listTriggersOfUnit = `-- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -26478,6 +26891,7 @@ type ListTriggersOfUnitRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -26507,6 +26921,7 @@ func (q *Queries) ListTriggersOfUnit(ctx context.Context, arg ListTriggersOfUnit
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -26697,6 +27112,40 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 	for rows.Next() {
 		var i ListUnitGateObjectKeysRow
 		if err := rows.Scan(&i.Kind, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnitOwners = `-- name: ListUnitOwners :many
+SELECT id, namespace, 'pulumi'::text AS tool FROM stacks WHERE id = ANY($1::text[])
+UNION ALL
+SELECT id, namespace, 'opentofu'::text AS tool FROM workspaces WHERE id = ANY($1::text[])
+`
+
+type ListUnitOwnersRow struct {
+	ID        string
+	Namespace string
+	Tool      string
+}
+
+// The namespace and the tool of the stacks and workspaces with the IDs ids,
+// the deleted ones too, because a restore brings a deleted one back with its ID.
+func (q *Queries) ListUnitOwners(ctx context.Context, ids []string) ([]ListUnitOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listUnitOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitOwnersRow
+	for rows.Next() {
+		var i ListUnitOwnersRow
+		if err := rows.Scan(&i.ID, &i.Namespace, &i.Tool); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -27362,6 +27811,32 @@ func (q *Queries) ListWorkspaces(ctx context.Context, namespace string) ([]Works
 	return items, nil
 }
 
+const lockAuditChainState = `-- name: LockAuditChainState :one
+SELECT id FROM audit_chain_state WHERE id = 1 FOR UPDATE
+`
+
+// Locks the row of the audit chain state until the end of the transaction.
+func (q *Queries) LockAuditChainState(ctx context.Context) (int16, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainState)
+	var id int16
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockAuditChainWait = `-- name: LockAuditChainWait :one
+SELECT pending FROM audit_chain_state WHERE id = 1 FOR UPDATE
+`
+
+// Whether a change of the audit chain waits, with the row locked until the end
+// of the transaction, so that a wait which starts at the same time commits
+// before this read or after the transaction.
+func (q *Queries) LockAuditChainWait(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainWait)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const lockBlobDeleteLeaseExclusive = `-- name: LockBlobDeleteLeaseExclusive :exec
 SELECT pg_advisory_xact_lock($1::int, hashtext(current_schema()))
 `
@@ -27435,6 +27910,27 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+	)
+	return i, err
+}
+
+const lockDurableSchedule = `-- name: LockDurableSchedule :one
+SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1
+FOR UPDATE
+`
+
+// Reads the schedule and locks its row until the end of the transaction, so
+// the interval that an ensure compares is the interval that it replaces. The
+// lock also orders the ensure of a binary that does not take the lock of the
+// audit scope @server.
+func (q *Queries) LockDurableSchedule(ctx context.Context, name string) (DurableSchedule, error) {
+	row := q.db.QueryRow(ctx, lockDurableSchedule, name)
+	var i DurableSchedule
+	err := row.Scan(
+		&i.Name,
+		&i.IntervalMs,
+		&i.NextRunAtMs,
+		&i.LastClaimedAtMs,
 	)
 	return i, err
 }
@@ -29779,6 +30275,29 @@ func (q *Queries) RedeliverNotificationDelivery(ctx context.Context, arg Redeliv
 	return result.RowsAffected(), nil
 }
 
+const registryBlobNamed = `-- name: RegistryBlobNamed :one
+SELECT EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND strpos(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST($2 AS TEXT)) > 0
+) AS named
+`
+
+type RegistryBlobNamedParams struct {
+	Namespace string
+	Sha256    string
+}
+
+// Reports whether a release row of the namespace holds the hash in the text of
+// any column that names a file. The match is on the text and not on the decoded
+// document, so a row that does not decode still keeps its blobs.
+func (q *Queries) RegistryBlobNamed(ctx context.Context, arg RegistryBlobNamedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, registryBlobNamed, arg.Namespace, arg.Sha256)
+	var named bool
+	err := row.Scan(&named)
+	return named, err
+}
+
 const rehashLocalUserPassword = `-- name: RehashLocalUserPassword :execrows
 UPDATE local_users SET password_hash = $1
 WHERE id = $2 AND password_hash = $3 AND password_hash <> ''
@@ -31472,39 +31991,6 @@ func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64
 	return err
 }
 
-const setAuditChainState = `-- name: SetAuditChainState :exec
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, $1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, changed_at_ms = EXCLUDED.changed_at_ms,
-    changed_by = EXCLUDED.changed_by, pending = EXCLUDED.pending,
-    entered_maintenance = EXCLUDED.entered_maintenance, log_replaced = EXCLUDED.log_replaced,
-    migrating_at_ms = EXCLUDED.migrating_at_ms
-`
-
-type SetAuditChainStateParams struct {
-	State              string
-	ChangedAtMs        int64
-	ChangedBy          string
-	Pending            bool
-	EnteredMaintenance bool
-	LogReplaced        bool
-	MigratingAtMs      int64
-}
-
-// Stores the audit chain state of this installation.
-func (q *Queries) SetAuditChainState(ctx context.Context, arg SetAuditChainStateParams) error {
-	_, err := q.db.Exec(ctx, setAuditChainState,
-		arg.State,
-		arg.ChangedAtMs,
-		arg.ChangedBy,
-		arg.Pending,
-		arg.EnteredMaintenance,
-		arg.LogReplaced,
-		arg.MigratingAtMs,
-	)
-	return err
-}
-
 const setDurableScheduleInterval = `-- name: SetDurableScheduleInterval :exec
 UPDATE durable_schedules
 SET interval_ms = $1::bigint,
@@ -32591,6 +33077,53 @@ func (q *Queries) SubjectsOfEnabledCaller(ctx context.Context, subject string) (
 	return items, nil
 }
 
+const supersedeFollowsDeliveries = `-- name: SupersedeFollowsDeliveries :execrows
+UPDATE follows_deliveries
+SET outcome = 'superseded', newer_version_id = $1,
+    ended_at_ms = $2, next_attempt_ms = 0, claim_id = '',
+    reason = '', limit_name = '', limit_value = 0, started_by = ''
+WHERE namespace_id = (
+    SELECT n.id FROM namespaces AS n
+    JOIN unit_state AS u ON u.namespace_id = n.id
+    WHERE n.name = $3 AND n.failover_version = $4
+      AND u.unit_id = $5 AND u.unit_id <> ''
+      AND u.final_version_id = $1 AND u.final_version_id <> ''
+      AND u.version_id = u.final_version_id AND u.final_at_ms = $2
+)
+  AND source_unit_id = $5
+  AND outcome = 'pending' AND version_id <> $1
+`
+
+type SupersedeFollowsDeliveriesParams struct {
+	NewerVersionID string
+	EndedAtMs      int64
+	Namespace      string
+	FenceVersion   int64
+	SourceUnitID   string
+}
+
+// Run right after the write of the final version to unit_state, in the same
+// fenced transaction, and before the statements that close waiting jobs. So the
+// delivery rows are locked before the job rows. ended_at_ms is the final_at_ms
+// that unit_state holds now. Zero rows can also mean that the publication does
+// not match.
+// Defense in depth: match that publication, not just the caller's source ID.
+// Version IDs establish identity, even when the clock moved backwards.
+// Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
+func (q *Queries) SupersedeFollowsDeliveries(ctx context.Context, arg SupersedeFollowsDeliveriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeFollowsDeliveries,
+		arg.NewerVersionID,
+		arg.EndedAtMs,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.SourceUnitID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const suspendGroupMember = `-- name: SuspendGroupMember :execrows
 UPDATE group_members SET state = 'suspended', suspended_at_ms = $1
 WHERE group_id = $2 AND principal_id = $3 AND removed_at_ms IS NULL AND state = 'active'
@@ -32640,6 +33173,66 @@ type SuspendPasskeyParams struct {
 
 func (q *Queries) SuspendPasskey(ctx context.Context, arg SuspendPasskeyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, suspendPasskey, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const swapAuditChainState = `-- name: SwapAuditChainState :execrows
+UPDATE audit_chain_state SET state = $1::text,
+    changed_at_ms = $2::bigint,
+    changed_by = $3::text,
+    pending = $4::boolean,
+    entered_maintenance = $5::boolean,
+    log_replaced = $6::boolean,
+    migrating_at_ms = $7::bigint
+WHERE id = 1 AND state = $8::text
+  AND changed_at_ms = $9::bigint
+  AND changed_by = $10::text
+  AND pending = $11::boolean
+  AND entered_maintenance = $12::boolean
+  AND log_replaced = $13::boolean
+  AND migrating_at_ms = $14::bigint
+`
+
+type SwapAuditChainStateParams struct {
+	State                 string
+	ChangedAtMs           int64
+	ChangedBy             string
+	Pending               bool
+	EnteredMaintenance    bool
+	LogReplaced           bool
+	MigratingAtMs         int64
+	OldState              string
+	OldChangedAtMs        int64
+	OldChangedBy          string
+	OldPending            bool
+	OldEnteredMaintenance bool
+	OldLogReplaced        bool
+	OldMigratingAtMs      int64
+}
+
+// Stores the audit chain state of this installation when the stored state is
+// still the old one. A row count of 0 is a state that another writer changed,
+// or a missing row.
+func (q *Queries) SwapAuditChainState(ctx context.Context, arg SwapAuditChainStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, swapAuditChainState,
+		arg.State,
+		arg.ChangedAtMs,
+		arg.ChangedBy,
+		arg.Pending,
+		arg.EnteredMaintenance,
+		arg.LogReplaced,
+		arg.MigratingAtMs,
+		arg.OldState,
+		arg.OldChangedAtMs,
+		arg.OldChangedBy,
+		arg.OldPending,
+		arg.OldEnteredMaintenance,
+		arg.OldLogReplaced,
+		arg.OldMigratingAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -33902,11 +34495,10 @@ SET issuer = $1, display_name = $2, client_id = $3,
     client_secret = $4, scopes = $5,
     auto_create = $6, enabled = $7,
     authorization_url = $8, token_url = $9,
-    userinfo_url = $10, subject_claim = $11,
-    name_claim = $12, username_claim = $13,
-    email_claim = $14,
-    updated_at_ms = $15, version = $16
-WHERE provider_id = $17 AND version = $16 - 1
+    userinfo_url = $10, name_claim = $11,
+    username_claim = $12, email_claim = $13,
+    updated_at_ms = $14, version = $15
+WHERE provider_id = $16 AND version = $15 - 1
 `
 
 type UpdateSignInProviderParams struct {
@@ -33920,7 +34512,6 @@ type UpdateSignInProviderParams struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
@@ -33943,7 +34534,6 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.AuthorizationUrl,
 		arg.TokenUrl,
 		arg.UserinfoUrl,
-		arg.SubjectClaim,
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
@@ -34469,19 +35059,19 @@ func (q *Queries) UpsertSettingsRevision(ctx context.Context, arg UpsertSettings
 
 const upsertTrigger = `-- name: UpsertTrigger :execrows
 INSERT INTO triggers (
-    namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
+    namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, paths, enabled,
     last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 )
 SELECT
     n.id, $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10::bigint,
-    $11, $12, $13, $14::bigint, $15::bigint,
-    $16::bigint
+    $7, $8, $9, $10, $11::bigint,
+    $12, $13, $14, $15::bigint, $16::bigint,
+    $17::bigint
 FROM namespaces AS n
-WHERE n.name = $17
+WHERE n.name = $18
 ON CONFLICT (namespace_id, id) DO UPDATE SET
     preset = excluded.preset, cron = excluded.cron, source_namespace = excluded.source_namespace,
-    source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, enabled = excluded.enabled,
+    source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, paths = excluded.paths, enabled = excluded.enabled,
     last_saver_subject = excluded.last_saver_subject, last_saver_id = excluded.last_saver_id, run_as_id = excluded.run_as_id,
     updated_at_ms = GREATEST(triggers.updated_at_ms, excluded.updated_at_ms), next_slot_ms = excluded.next_slot_ms
 `
@@ -34496,6 +35086,7 @@ type UpsertTriggerParams struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -34519,6 +35110,7 @@ func (q *Queries) UpsertTrigger(ctx context.Context, arg UpsertTriggerParams) (i
 		arg.SourceNamespace,
 		arg.SourceTool,
 		arg.SourceUnitID,
+		arg.Paths,
 		arg.Enabled,
 		arg.LastSaverSubject,
 		arg.LastSaverID,
