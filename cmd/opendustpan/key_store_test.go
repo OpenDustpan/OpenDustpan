@@ -1,15 +1,10 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
@@ -53,7 +48,7 @@ func keyBackends() []keyBackend {
 					t.Skipf("set %s to run the PostgreSQL case", postgresURLEnv)
 				}
 
-				return isolatedPostgresURL(t, base)
+				return pgtest.EmptyURL(t, base)
 			},
 			seed: func(t *testing.T, database string, key []byte) {
 				t.Helper()
@@ -69,47 +64,6 @@ func keyBackends() []keyBackend {
 			},
 		},
 	}
-}
-
-// isolatedPostgresURL makes a new schema in the database at base and answers
-// a URL whose search_path is that schema, so each case starts empty.
-func isolatedPostgresURL(t *testing.T, base string) string {
-	t.Helper()
-
-	suffix := make([]byte, 8)
-	if _, err := rand.Read(suffix); err != nil {
-		t.Fatalf("random schema name: %v", err)
-	}
-
-	name := "test_" + hex.EncodeToString(suffix)
-
-	conn, err := pgx.Connect(t.Context(), base)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-
-	defer func() {
-		if closeErr := conn.Close(t.Context()); closeErr != nil {
-			t.Errorf("close: %v", closeErr)
-		}
-	}()
-
-	if _, execErr := conn.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{name}.Sanitize()); execErr != nil {
-		t.Fatalf("create schema: %v", execErr)
-	}
-
-	pgtest.DropSchemaAtCleanup(t, base, name)
-
-	u, err := url.Parse(base)
-	if err != nil {
-		t.Fatalf("parse %s: %v", postgresURLEnv, err)
-	}
-
-	q := u.Query()
-	q.Set("search_path", name)
-	u.RawQuery = q.Encode()
-
-	return u.String()
 }
 
 // TestServeKeyFileStartsOnEmptyStore proves that serve starts on an empty
