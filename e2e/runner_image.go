@@ -145,8 +145,10 @@ type JobImageConfig struct {
 	// CLI is the real tool.
 	CLI Install
 	// Tool is the program of e2e/runnertool. It has the name of the CLI in the image.
+	// It is empty for an image with the CLI alone, whose jobs get their code from the
+	// server.
 	Tool string
-	// CodeDir holds the code of the unit.
+	// CodeDir holds the code of the unit for Tool. It is empty with no Tool.
 	CodeDir string
 }
 
@@ -201,10 +203,15 @@ func (e *Env) jobLayers(cfg JobImageConfig) ([]imageLayer, error) {
 	}
 
 	name := filepath.Base(cfg.CLI.Binary())
-	top := imageLayer{
-		{name: "usr/local/bin/" + name, source: cfg.Tool, data: nil, mode: program},
-		{name: "etc/ssl/certs/ca-certificates.crt", source: "", data: bundle, mode: plain},
+	trust := imageFile{name: "etc/ssl/certs/ca-certificates.crt", source: "", data: bundle, mode: plain}
+
+	if cfg.Tool == "" {
+		cli := imageLayer{{name: "usr/local/bin/" + name, source: cfg.CLI.Binary(), data: nil, mode: program}}
+
+		return []imageLayer{cli, {trust}}, nil
 	}
+
+	top := imageLayer{{name: "usr/local/bin/" + name, source: cfg.Tool, data: nil, mode: program}, trust}
 
 	entries, err := os.ReadDir(cfg.CodeDir)
 	if err != nil {

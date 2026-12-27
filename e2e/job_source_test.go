@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,8 +26,10 @@ const (
 	jobSourceModule = "modules/net"
 	// jobSourceRoot is in the plan of a tool that reads the root of the repository.
 	jobSourceRoot = "code-of-the-root"
-	// jobSourceExit is the end of a claim whose launcher got no code.
-	jobSourceExit = "ended: exit code 68,"
+	// machineNoCode and programNoCode are what the runner of the suite and the program
+	// dustpan-runner write for a claim whose launcher got no code.
+	machineNoCode = "ended: exit code 68,"
+	programNoCode = " code=68\n"
 	// jobSourceGone is the reason of a job whose code a restore did not bring back.
 	jobSourceGone = "the source of this job is not on the server; start the job again"
 )
@@ -58,12 +59,12 @@ type jobSourceStep struct {
 // jobSourceWorld is a server with a worker, a connection to the fake Git host and a
 // workspace whose code is in a repository of it.
 type jobSourceWorld struct {
-	env        *e2e.Env
-	fake       *e2e.GitHostFake
-	repo       *githubfake.GitRepo
-	connection string
-	config     e2e.MachineRunnerConfig
-	runner     *e2e.MachineRunner
+	env         *e2e.Env
+	fake        *e2e.GitHostFake
+	repo        *githubfake.GitRepo
+	connection  string
+	startRunner startRealRunner
+	runner      realRunner
 }
 
 // TestJobSourceOpenTofu runs jobs on the code of a Git host with the worker of the
@@ -75,12 +76,28 @@ type jobSourceWorld struct {
 func TestJobSourceOpenTofu(t *testing.T) {
 	t.Parallel()
 
-	if e2e.UseBinaryServer() {
-		t.Skip("the fake Git host needs the in-process server")
-	}
-
 	if runtime.GOOS != "linux" || !onMemoryVolume() {
 		t.Skip("the launcher needs Linux and " + memoryDir + " on tmpfs")
+	}
+
+	jobSources(t, machineRunners, machineNoCode)
+}
+
+// TestRunnerProgramJobSourceOpenTofu runs the same jobs with the program
+// dustpan-runner. The image of the jobs holds the plain CLI and no code.
+func TestRunnerProgramJobSourceOpenTofu(t *testing.T) {
+	t.Parallel()
+
+	jobSources(t, programRunners(t, e2e.OpenTofu()), programNoCode)
+}
+
+// jobSources runs the jobs of TestJobSourceOpenTofu with runners of one kind.
+// A runner writes noCode for a claim whose launcher got no code.
+func jobSources(t *testing.T, kind realRunnerKind, noCode string) {
+	t.Helper()
+
+	if e2e.UseBinaryServer() {
+		t.Skip("the fake Git host needs the in-process server")
 	}
 
 	stores, err := e2e.Databases()
@@ -107,11 +124,16 @@ func TestJobSourceOpenTofu(t *testing.T) {
 				t.Run(string(store), func(t *testing.T) {
 					t.Parallel()
 
-					w := newJobSourceWorld(t, cli, store, bin)
+					w := newJobSourceWorld(
+						t,
+						&realRunnerParts{cli: cli, launcher: bin, code: "", pool: ""},
+						store,
+						kind,
+					)
 					w.refusesStarts(t)
 					w.plansPinnedCommit(t)
 					w.checksDrift(t)
-					w.runsNoStepWithoutCode(t)
+					w.runsNoStepWithoutCode(t, noCode)
 					w.runsNoStepAfterRestore(t)
 				})
 			}
@@ -119,25 +141,19 @@ func TestJobSourceOpenTofu(t *testing.T) {
 	}
 }
 
-func newJobSourceWorld(t *testing.T, cli e2e.Install, store e2e.Store, bin string) *jobSourceWorld {
+func newJobSourceWorld(
+	t *testing.T, parts *realRunnerParts, store e2e.Store, kind realRunnerKind,
+) *jobSourceWorld {
 	t.Helper()
 
 	fake := e2e.NewGitHostFakeWithWorker(t)
-	env := e2e.NewEnvWithGitHostAndCLI(t.Context(), t, cli, store, fake)
-	poolID := realRunSetup(t, env)
+	env := e2e.NewEnvWithGitHostAndCLI(t.Context(), t, parts.cli, store, fake)
+	parts.pool = realRunSetup(t, env)
 	createJobsWorkspace(t, env)
 
 	w := &jobSourceWorld{
-		env: env, fake: fake, repo: fake.Events().AddGitRepo(t, jobSourceRepo), connection: "", runner: nil,
-		config: e2e.MachineRunnerConfig{
-			Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
-			CLI:        cli,
-			SecretsDir: memoryDir,
-			CodeDir:    "",
-			Join: e2e.RunnerJoin{
-				Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: "",
-			},
-		},
+		env: env, fake: fake, repo: fake.Events().AddGitRepo(t, jobSourceRepo), connection: "",
+		startRunner: kind(t, env, parts), runner: nil,
 	}
 
 	// The namespace has no connection yet, so nothing can give a runner the commit.
@@ -264,7 +280,7 @@ func (w *jobSourceWorld) plansPinnedCommit(t *testing.T) {
 	w.commit(t, "code-after-the-start")
 	w.wantCommit(t, id, first)
 
-	w.runner = w.env.StartMachineRunner(t.Context(), t, w.config)
+	w.runner = w.startRunner("host-1", nil)
 	realRunWait(t, w.env, id)
 	w.wantCommit(t, id, first)
 
@@ -352,7 +368,7 @@ func (w *jobSourceWorld) checksDrift(t *testing.T) {
 
 // runsNoStepWithoutCode proves that a job whose commit is not in the repository any
 // more ends as failed, and that no step of the tool runs.
-func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
+func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T, noCode string) {
 	t.Helper()
 
 	// The API of the Git host names a commit that git does not have, as after a
@@ -372,7 +388,7 @@ func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
 		t.Fatalf("the runner ended with %v", err)
 	}
 
-	if out := w.runner.Output(); !strings.Contains(out, jobSourceExit) {
+	if out := w.runner.Output(); !strings.Contains(out, noCode) {
 		t.Fatalf("no launcher ended with the exit code 68:\n%s", out)
 	}
 }

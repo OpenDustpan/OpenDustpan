@@ -46,6 +46,8 @@ const (
 // realRunner is a runner that the cases of this file start, stop and kill.
 type realRunner interface {
 	ID() string
+	// Output returns what the runner and its launchers wrote.
+	Output() string
 	Stop() error
 	Kill()
 }
@@ -54,8 +56,10 @@ type realRunner interface {
 type realRunnerParts struct {
 	cli      e2e.Install
 	launcher string
-	code     string
-	pool     string
+	// code is the directory of the code. It is empty when the launcher gets the code
+	// from the server.
+	code string
+	pool string
 }
 
 func (p *realRunnerParts) join(name string, labels map[string]string) e2e.RunnerJoin {
@@ -133,7 +137,12 @@ func programRunners(t *testing.T, cliTool e2e.Tool) realRunnerKind {
 	return func(t *testing.T, env *e2e.Env, parts *realRunnerParts) startRealRunner {
 		t.Helper()
 
-		image := env.ServeJobImage(t, e2e.JobImageConfig{CLI: parts.cli, Tool: tool, CodeDir: parts.code})
+		content := e2e.JobImageConfig{CLI: parts.cli, Tool: "", CodeDir: ""}
+		if parts.code != "" {
+			content.Tool, content.CodeDir = tool, parts.code
+		}
+
+		image := env.ServeJobImage(t, content)
 
 		return func(name string, labels map[string]string) realRunner {
 			return env.StartRunnerProgram(t.Context(), t, e2e.RunnerProgramConfig{

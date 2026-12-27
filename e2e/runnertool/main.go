@@ -1,8 +1,8 @@
 // Command runnertool is the tool of the job image that the real runner runs in
 // the e2e suite. The suite puts it on the PATH of the image with the name of the
-// CLI. The server does not send the source of a job yet, so the image holds the
-// code, and the command init copies it to the checkout. Then the program starts
-// the real CLI in its place. No release ships it.
+// CLI. A job with no Git host connection gets no code from the server, so the image
+// holds the code, and the command init copies it to the checkout. Then the program
+// starts the real CLI in its place. No release ships it.
 package main
 
 import (
