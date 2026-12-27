@@ -16,6 +16,7 @@ Issue: #6220.
 - The newest verified release in `internal/api/pulumi/journal.go` is v3.283.0.
 - The journal corpus holds the recorded cases of v3.283.0, and they replay to the recorded state.
 - The journal list of `e2e/tool.go` holds 3.283.0 with its published checksums, so `make e2e-journal` runs it.
+- `e2e/contract/pulumi-3.283.0.json` holds the routes, statuses and fields that the release uses.
 - The generator pin and the headers of the ported files in `internal/pulumijournal` name the commit of v3.283.0.
 
 ## What changed in the CLI from v3.268.0 to v3.283.0
