@@ -95,6 +95,65 @@ func caseScheduleSavePool(t *testing.T, h Harness, _ *Recorder) {
 	}
 }
 
+// caseSavePoolEnabled turns a trigger of each kind off with no jobs pool, and
+// then tries to turn it on. The manager refuses that when it sees no pool. When
+// it saw a pool that is gone now, the store refuses it in the transaction.
+func caseSavePoolEnabled(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+	fence := h.Namespace(t, string(acme))
+	u := unit(acme, "a")
+	rows := []trigger.Trigger{
+		scheduleTrigger("s1", u), followsTrigger("s1", u, unit(acme, "b")), reviewTrigger("s1", u),
+	}
+	for i := range rows {
+		tr := rows[i]
+		must(t, "seed", h.Store.Put(t.Context(), tr, fence, auditOf("trigger:put")))
+		checkPoolEnabled(t, h, fence, tr)
+		must(t, "delete", h.Store.Delete(t.Context(), acme, tr.ID, fence, auditOf("trigger:delete")))
+	}
+}
+
+func checkPoolEnabled(t *testing.T, h Harness, fence namespace.Fence, tr trigger.Trigger) {
+	t.Helper()
+	ctx := t.Context()
+	pools := schedulepools.New()
+	stale := pools.Rows
+	pools.Rows = nil
+	manager := scheduleManager(t, h, fence, pools)
+	p := ActorOf(ada).Principal
+	p.Admin = true
+	var info trigger.RequestInfo
+	info.Channel = audit.ChannelAPI
+	in := trigger.SaveInput{
+		Namespace: acme, UnitID: tr.Unit.ID, Kind: tr.Kind, Frequency: tr.Frequency, Enabled: false,
+		SourceID: tr.Source.ID, Paths: tr.Paths, RunAsID: "",
+	}
+
+	before := audited(t, h)
+	off, err := manager.Replace(ctx, p, info, tr.ID, in)
+	must(t, "turn off "+string(tr.Kind), err)
+	got, err := h.Store.Get(ctx, acme, tr.ID)
+	must(t, "read", err)
+	if got != off || got.Enabled || len(pools.Reads) != 0 {
+		t.Fatalf("%s: want the trigger off and no pool read", tr.Kind)
+	}
+	if !nextSlot(t, h, tr.ID).IsZero() || audited(t, h) != before+1 {
+		t.Fatalf("%s: want no slot and one audit entry", tr.Kind)
+	}
+
+	in.Enabled = true
+	_, err = manager.Replace(ctx, p, info, tr.ID, in)
+	wantErr(t, "turn on "+string(tr.Kind), err, runner.ErrPoolRequired)
+	pools.Rows = stale
+	_, err = manager.Replace(ctx, p, info, tr.ID, in)
+	wantErr(t, "stale turn on "+string(tr.Kind), err, runner.ErrPoolRequired)
+	got, err = h.Store.Get(ctx, acme, tr.ID)
+	must(t, "read", err)
+	if got != off || !nextSlot(t, h, tr.ID).IsZero() || audited(t, h) != before+1 {
+		t.Fatalf("%s: a refusal changed the trigger, its slot or the audit log", tr.Kind)
+	}
+}
+
 // CheckSchedulePoolDeletion commits a deletion between the preflight
 // snapshot and the write. A sweeps pool remains in the same namespace.
 func CheckSchedulePoolDeletion(t *testing.T, h Harness, store runner.PoolStore) {
@@ -136,13 +195,26 @@ func CheckSchedulePoolDeletion(t *testing.T, h Harness, store runner.PoolStore) 
 		must(t, "delete jobs pool", store.DeletePool(ctx, jobs.ID, f, []audit.Entry{entry}))
 		before = audited(t, h)
 	}
-	in.Enabled = false
 	_, err = manager.Replace(ctx, p, info, tr.ID, in)
 	wantErr(t, "replace after deletion", err, runner.ErrPoolRequired)
 	got, err := h.Store.Get(ctx, acme, tr.ID)
 	must(t, "read", err)
 	if before < 0 || got != tr || !nextSlot(t, h, tr.ID).Equal(slot) || audited(t, h) != before {
 		t.Fatal("expected a deletion and no change to the trigger, slot or success audit")
+	}
+
+	// The last jobs pool is gone. The person can still turn the trigger off.
+	pools.OnRead = nil
+	in.Enabled = false
+	_, err = manager.Replace(ctx, p, info, tr.ID, in)
+	must(t, "turn off after deletion", err)
+	checkTurnedOff(t, h, tr.ID, before+1)
+}
+
+func checkTurnedOff(t *testing.T, h Harness, id trigger.ID, entries int) {
+	t.Helper()
+	if !nextSlot(t, h, id).IsZero() || audited(t, h) != entries {
+		t.Fatal("expected no slot and one audit entry after the trigger was turned off")
 	}
 }
 
@@ -152,15 +224,11 @@ func checkSchedulePort(t *testing.T, h Harness, f namespace.Fence) {
 	before := audited(t, h)
 	e := auditOf("trigger:put")
 	u := unit(acme, "a")
-	other := reviewTrigger("other", u)
-	wantErr(t, "wrong kind", h.Store.PutSchedule(ctx, other, f, e), trigger.ErrInvalid)
 	bound := scheduleTrigger("bound", u)
 	bound.RunAsID = selectedID
-	wantErr(t, "unchecked binding", h.Store.PutSchedule(ctx, bound, f, e), trigger.ErrRunAs)
-	for _, id := range []trigger.ID{other.ID, bound.ID} {
-		_, err := h.Store.NextSlot(ctx, acme, id)
-		wantErr(t, "absent", err, trigger.ErrNotFound)
-	}
+	wantErr(t, "unchecked binding", h.Store.PutWithPool(ctx, bound, f, e), trigger.ErrRunAs)
+	_, err := h.Store.NextSlot(ctx, acme, bound.ID)
+	wantErr(t, "absent", err, trigger.ErrNotFound)
 	if audited(t, h) != before {
 		t.Fatal("invalid schedule write appended a change")
 	}

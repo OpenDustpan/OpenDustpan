@@ -308,22 +308,25 @@ stays below 5,000 in an hour. The server has no flag for these limits.
 
 A write-back uses this budget too:
 
-| Step | Signed calls |
+| Step | Signed calls at most, without a retry |
 | --- | --- |
-| The start of an edit | 4 |
+| The start of an edit | 2 |
 | The delivery as a direct push | 3 |
 | The delivery as a review request | 4 |
 | A read of the values of an edit | 2 |
 
+A step signs this number of calls when it is the first use of the connection. It
+signs fewer calls when the server still has the tokens of an earlier step.
+
 In each minute, one connection has 5 starts, 5 reads and 5 deliveries on each
-instance. Together they use at most 50 of the 80 calls when no call needs a retry.
+instance. Together they use at most 40 of the 80 calls when no call needs a retry.
 A retry and the cleanup of a job need more calls. A delivery that starts again
 after it began its commit first looks for that commit, which also needs more. So several busy namespaces
 together can still use up the budget.
 
 - A start or a read then answers 503 with the code `git-host.app-budget-spent`. The
   message names the limit and gives a wait of at most 60 seconds. After the wait, a
-  start can need one more retry, because it needs four calls.
+  start can need one more retry, because it can need two calls.
 - A delivery waits in the queue, also when its connection had 5 deliveries in the
   last minute. The job is `dispatched` with the wait reason `git-host-budget`, and
   the server log has a line with the job and the wait. The server takes the job
