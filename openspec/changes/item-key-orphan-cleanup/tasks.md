@@ -7,9 +7,10 @@
 ## 2. Cleanup
 
 - [x] 2.1 The purpose `item-key-cleanup`, its role and the action `namespace:clean-up-item-keys`, in the code and in both baselines. Check: `TestHousekeepingRoles`, and a new namespace has the grant.
-- [x] 2.2 SECURITY. The authorization of each namespace. Test: `TestCleanupDenied`. Removal test: skip the check, and it fails. Denial entry test: the entry has the outcome denied and names the principal.
-- [x] 2.3 SECURITY. The lease, and the second read of the names under it. Test: `TestCleanupHeld` with a backup and a restore, and `TestCleanupReadsNamesUnderLease`. Removal test: drop the lease or the second read, and its test fails. Denial entry: none, a wait is not a denial; the result has `held`.
+- [x] 2.2 SECURITY. The authorization of each namespace. Test: `TestCleanupDenied`. Removal test: skip the check, and it fails. Denial entry test: the entry has the outcome denied and names the cause, also when the authorizer fails.
+- [x] 2.3 SECURITY. The lease, and the second read of the names under it. Test: `TestCleanupHeld` with a backup and a restore, `TestCleanupReadsNamesUnderLease`, and `TestCleanupStopsWithItsLease` for a slow batch. Removal test: drop the lease or the second read, and its test fails. Denial entry: none, a wait is not a denial; the result has `held`.
 - [x] 2.4 SECURITY. The entry before the first delete, under the fence. Test: `TestCleanupEntryFails`, with a store that is down and with a stale fence: nothing is deleted. Removal test: ignore the error of the entry, and it fails. Denial entry: none, the store refused the entry itself.
+- [x] 2.4b SECURITY. The primary installation, before the listing and in each batch. Test: `TestCleanupNotHome` and `TestCleanupMovesBetweenBatches`. Removal test: drop either check, and its test fails. Denial entry: none, this installation writes nothing in the namespace; the result has `notHome`.
 - [x] 2.5 The limits: a batch, a run, and one failed namespace that does not stop the others. Check: `TestCleanupLimits` and `TestCleanupGoesOn`.
 
 ## 3. Server

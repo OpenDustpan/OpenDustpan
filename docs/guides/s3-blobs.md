@@ -105,14 +105,24 @@ store wrote it. You cannot change this time. The setting
 shows it. One run deletes at most 1,000 blobs in each namespace, and the next
 run goes on.
 
-- The cleanup deletes nothing while a backup or a restore runs. The metric
+- The cleanup deletes no key blob while a backup or a restore runs. The metric
   `dustpan_blob_deletes_waiting_total` counts each wait.
 - The principal `housekeeping:item-key-cleanup` runs it, with a grant on each
   namespace. Without the grant, the blobs of that namespace stay.
-- Before the first delete in a namespace, the cleanup writes one entry to the
-  audit log of that namespace. The entry has the number of blobs to delete. If
-  the run then deletes fewer blobs, a second entry has the number of deleted
-  blobs. A run that finds nothing writes no entry.
+- **The cleanup does not work in a namespace with an active IP allowlist.** The
+  server has no client address for its own runs, so the allowlist refuses them.
+  The denied entry in the audit log says so.
+- Before each batch of at most 100 deletes, the cleanup writes one entry to the
+  audit log of the namespace. The entry has the number of blobs to delete. If
+  the batch then deletes fewer blobs, a second entry has the number of deleted
+  blobs. The numbers include the old clock probes that the next paragraphs
+  describe. A run that finds nothing writes no entry.
+
+**Give each installation its own bucket or its own prefix.** Do not start a
+server on a copy of a database with the bucket and the prefix of the original.
+The copy has no record of the keys that the original wrote after the copy. The
+copy then counts these keys as orphans and deletes them after 24 hours, and
+nobody can read their items again.
 
 The blob store gives the time of the write, so the rule allows a
 difference of at most 15 minutes between the clock of the server and the

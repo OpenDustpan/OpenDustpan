@@ -27,7 +27,8 @@ What the operator may meet, and the command that helps:
 
 | What they see | Cause | Command |
 | --- | --- | --- |
-| A denied entry with `namespace:clean-up-item-keys` | The grant was revoked | `POST /api/server/namespaces/{namespace}/grants` with the role `housekeeping-item-key-cleanup` |
+| A denied entry with "may not `namespace:clean-up-item-keys`" | The grant was revoked | `POST /api/server/namespaces/{namespace}/grants` with the role `housekeeping-item-key-cleanup` |
+| A denied entry that names the IP allowlist | The server has no client address for its own runs | None while the list is active |
 | A log line with `clock_skew=true` | The clock of the blob store and of the server differ by more than 15 minutes | Correct the clock, for example with `chronyc makestep` |
 | A log line with `held=true` | A backup or a restore runs | None. The next run goes on |
 
@@ -36,7 +37,7 @@ What the operator may meet, and the command that helps:
 - A schedule `secret.item-key-cleanup` runs each 6 hours. In each namespace it deletes the key blobs that no committed record names and that are older than 24 hours.
 - The grace period of the rule becomes 24 hours.
 - A new housekeeping principal `housekeeping:item-key-cleanup` does the work, with a stored grant on each namespace. A new action `namespace:clean-up-item-keys` allows it.
-- Each run that deletes a blob writes an audit entry in the namespace, before the first delete.
+- Each run that deletes a blob writes an audit entry in the namespace, before the first delete of each batch.
 - The cleanup deletes nothing while a backup or a restore runs.
 - The settings resource shows the grace period as a read-only value.
 - The rule asks the store about one page of blobs at a time, and it no longer holds the full listing in memory.

@@ -176,26 +176,61 @@ func (l *entryLog) reasons() []string {
 	return out
 }
 
+// namespaceList is the namespaces of the server. home, when set, answers for the
+// read of one namespace in place of list.
 type namespaceList struct {
 	err  error
+	home func(name namespace.Name) (namespace.Namespace, error)
 	list []namespace.Namespace
+}
+
+func (n namespaceList) WritableHere(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
+	if n.home != nil {
+		return n.home(name)
+	}
+
+	return n.find(name)
 }
 
 func (n namespaceList) List(context.Context) ([]namespace.Namespace, error) { return n.list, n.err }
 
-// authorizer allows the cleanup in each namespace but the denied one.
+func (n namespaceList) find(name namespace.Name) (namespace.Namespace, error) {
+	for _, ns := range n.list {
+		if ns.Name == name {
+			return ns, nil
+		}
+	}
+
+	return testNamespace("", ""), namespace.ErrNotFound
+}
+
+// testNamespaces returns the namespaces acme and other. home is the field of
+// namespaceList.
+func testNamespaces(home func(name namespace.Name) (namespace.Namespace, error)) namespaceList {
+	return namespaceList{
+		err: nil, home: home,
+		list: []namespace.Namespace{testNamespace(acme, "acme"), testNamespace(other, "other")},
+	}
+}
+
+// authorizer allows the cleanup in each namespace but the denied one, for which it
+// answers err.
 type authorizer struct {
 	identity.Authorizer
 
+	err    error
 	denied namespace.Name
 }
 
 func (a authorizer) Authorize(
 	_ context.Context, p identity.Principal, action identity.Action, object identity.Object,
 ) error {
-	if p.Subject != "housekeeping:item-key-cleanup" || action != identity.ActionNamespaceCleanUpItemKeys ||
-		object == identity.NamespaceObject(a.denied) {
+	if p.Subject != "housekeeping:item-key-cleanup" || action != identity.ActionNamespaceCleanUpItemKeys {
 		return identity.ErrDenied
+	}
+
+	if object == identity.NamespaceObject(a.denied) {
+		return a.err
 	}
 
 	return nil
@@ -239,18 +274,13 @@ func newRig(t *testing.T) *rig {
 	logs := &bytes.Buffer{}
 
 	cfg := itemkeycleanup.Config{
-		Blobs:   blobs,
-		Records: recordsFunc(noRecord),
-		Namespaces: namespaceList{err: nil, list: []namespace.Namespace{
-			testNamespace(acme, "acme"), testNamespace(other, "other"),
-		}},
-		Guard:     leases,
-		Entries:   entries,
-		Principal: principal.Housekeeping(purpose),
-		Authorizer: authorizer{
-			Authorizer: nil,
-			denied:     "",
-		},
+		Blobs:        blobs,
+		Records:      recordsFunc(noRecord),
+		Namespaces:   testNamespaces(nil),
+		Guard:        leases,
+		Entries:      entries,
+		Principal:    principal.Housekeeping(purpose),
+		Authorizer:   authorizer{Authorizer: nil, err: nil, denied: ""},
 		Logger:       slog.New(slog.NewTextHandler(logs, nil)),
 		Now:          testNow,
 		OnDeleteWait: nil,

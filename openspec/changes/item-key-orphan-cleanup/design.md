@@ -4,12 +4,13 @@
 
 One run, for each namespace:
 
-1. Ask the authorizer for `namespace:clean-up-item-keys` on the namespace. A denial writes an entry, and the run goes to the next namespace.
-2. Read the garbage. The rule first measures the clock of the blob store with a probe.
-3. Take the lease of the blob deletes for one batch of at most 100 keys. A backup or a restore refuses it, and the run stops for all namespaces.
-4. Before the first delete in the namespace, append the audit entry under the fence of the namespace.
-5. Under the lease, ask the store again which keys of the batch have no record, and delete these.
-6. Release the lease.
+1. Read the namespace again. When another installation is its primary, go to the next namespace: the records here can be older than the blobs.
+2. Ask the authorizer for `namespace:clean-up-item-keys` on the namespace. A denial writes an entry that names the cause, and the run goes to the next namespace.
+3. Read the garbage. The rule first measures the clock of the blob store with a probe.
+4. Take the lease of the blob deletes for one batch of at most 100 keys. A backup or a restore refuses it, and the run stops for all namespaces.
+5. Under the lease, check the primary installation again and append the audit entry of the batch under the fence of the namespace.
+6. Under the lease, ask the store again which keys of the batch have no record, and delete these.
+7. Release the lease.
 
 One run deletes at most 1,000 blobs in each namespace. The next run goes on.
 
@@ -22,7 +23,7 @@ The bug class is: the cleanup deletes the key of an item that exists. Then nobod
 - **The delete reads the records itself.** `DeleteGarbage` asks the store again before its first delete. So no caller deletes from an old answer.
 - **The built-in stores must have the port.** It is part of `dustpan.StorePorts`, so a store without it does not compile.
 
-The second read is needed. A restore can start and end between step 2 and step 3, and its rows can name a blob that was an orphan before. After step 3 no restore can apply data until the lease ends.
+The second read is needed. A restore can start and end between step 3 and step 4, and its rows can name a blob that was an orphan before. After step 4 no restore can apply data until the lease ends.
 
 ## Security layers
 
@@ -36,7 +37,9 @@ Each layer stops a wrong delete alone.
 | The names, before and under the lease | A blob that a record names, also after a restore | `TestCleanupReadsNamesUnderLease` |
 | The lease | A delete while a backup or a restore runs | `TestCleanupHeld` |
 | The view of the namespace | A key of another namespace or of another family | `TestCleanupHostileListing` |
-| The fence of the entry | A run in a namespace that moved to another installation | `TestCleanupEntryFails` |
+| The end of the lease context | A slow batch that deletes after the lease | `TestCleanupStopsWithItsLease` |
+| The primary installation, before the listing and in each batch | A run on a store that lacks the newest records of the namespace | `TestCleanupNotHome`, `TestCleanupMovesBetweenBatches` |
+| The fence of the entry of each batch | A run in a namespace whose failover version changed | `TestCleanupEntryFails`, `TestCleanupMovesBetweenBatches` |
 | The entry before the delete | A delete with no record | `TestCleanupEntryFails` |
 
 ## Contract
@@ -70,12 +73,12 @@ Stored schema: no new table and no new column. The baseline of each dialect gets
 
 API: `GET /api/dustpan/v1/settings` gets the read-only item `itemKeys.orphanGrace`: kind `string`, value `24h0m0s`, source `default`, `databaseLayer` false. A `PATCH` of it answers 409 `settings.static-only`.
 
-Audit entry: action `namespace:clean-up-item-keys`, object the namespace, subject `housekeeping:item-key-cleanup`, kind `change`. The reason of a success is `item key blobs with no record, older than 24h0m0s: N to delete`. When the run deletes fewer, a second entry has the reason `item key cleanup stopped: M of N deleted`. The entries hold no blob key.
+Audit entry: action `namespace:clean-up-item-keys`, object the namespace, subject `housekeeping:item-key-cleanup`, kind `change`. The reason of a success is `item key blobs with no record, older than 24h0m0s: N to delete`. Each batch of at most 100 blobs has its own entry. When a batch deletes fewer, a second entry has the reason `item key cleanup stopped: ` with the count: `M of N deleted, the others have a record now`, `at least M of N deleted` after an error, or `0 of N deleted` when the store answered the first entry with an error. A denied entry names its cause: no grant, the IP allowlist, or a decision that failed. The entries hold no blob key.
 
 Output of the durable step, in JSON:
 
 ```json
-{"namespaces": 3, "deleted": 2, "denied": 0, "failed": 0, "held": false, "capped": false}
+{"namespaces": 3, "deleted": 2, "denied": 0, "notHome": 0, "failed": 0, "held": false, "capped": false}
 ```
 
 ## Next to it

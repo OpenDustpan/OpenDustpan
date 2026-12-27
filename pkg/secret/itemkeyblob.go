@@ -601,13 +601,13 @@ func (g garbageRun) filter(ctx context.Context, objects []blob.Object) ([]blob.K
 	for i := range objects {
 		part, kind := g.candidate(&objects[i])
 
-		switch kind {
-		case objectOldProbe:
+		if kind == objectOldProbe {
 			garbage = append(garbage, objects[i].Key)
-		case objectItemKey:
+		}
+
+		if kind == objectItemKey {
 			asked = append(asked, part)
 			keys[part] = objects[i].Key
-		default:
 		}
 	}
 

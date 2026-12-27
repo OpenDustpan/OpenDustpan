@@ -32,9 +32,25 @@ The cleanup SHALL hold the lease of the blob deletes around each batch of delete
 - **WHEN** a restore ends after the run listed the orphans, and a restored record names one of them
 - **THEN** the run keeps that blob
 
+### Requirement: Only the primary installation deletes
+
+The cleanup SHALL delete nothing in a namespace whose primary installation is another one.
+
+#### Scenario: A replica
+- **WHEN** a run reads a namespace whose primary installation is another one
+- **THEN** it deletes nothing there and goes on with the next namespace
+
+### Requirement: A denied run names its cause
+
+When the server refuses the cleanup in a namespace, the run SHALL delete nothing there and SHALL append an audit entry with the outcome `denied`. The entry SHALL say whether the grant is missing, the IP allowlist refused the run, or the server could not decide.
+
+#### Scenario: An IP allowlist
+- **WHEN** a namespace has an active IP allowlist
+- **THEN** the key blobs stay, and the denied entry names the IP allowlist
+
 ### Requirement: Each run that deletes has an audit entry
 
-The cleanup SHALL append an audit entry in the namespace before the first delete there. The entry SHALL name the principal, the action, the count and the reason. When the server cannot store the entry, the run SHALL delete nothing in that namespace. A run that finds no orphan SHALL write no entry.
+The cleanup SHALL append an audit entry in the namespace before the first delete of each batch. The entry SHALL name the principal, the action, the count and the reason. When the server cannot store the entry, the run SHALL delete nothing in that namespace. A run that finds no orphan SHALL write no entry.
 
 #### Scenario: Two orphans
 - **WHEN** a run deletes two key blobs of a namespace

@@ -3,9 +3,11 @@ package itemkeycleanup_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/itemkeycleanup"
@@ -13,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -44,7 +47,15 @@ func TestCleanup(t *testing.T) {
 		return slices.DeleteFunc(slices.Clone(blobs), func(b secret.ItemKeyBlob) bool { return b == ref }), nil
 	})
 
-	want := itemkeycleanup.Result{Namespaces: 2, Deleted: 2, Denied: 0, Failed: 0, Held: false, Capped: false}
+	want := itemkeycleanup.Result{
+		Namespaces: 2,
+		Deleted:    2,
+		Denied:     0,
+		NotHome:    0,
+		Failed:     0,
+		Held:       false,
+		Capped:     false,
+	}
 	if got := r.run(t); got != want {
 		t.Errorf("result = %+v, want %+v", got, want)
 	}
@@ -79,29 +90,168 @@ func checkSuccessEntries(t *testing.T, log *entryLog) {
 	}
 }
 
-// TestCleanupDenied keeps the blobs of a namespace that refuses the principal,
-// writes a denied entry and goes on with the next namespace.
+// TestCleanupDenied keeps the blobs of a namespace that refuses the principal, and
+// when the authorizer fails. The denied entry names the cause and not the text of
+// the error. The run goes on with the next namespace.
 func TestCleanupDenied(t *testing.T) {
 	t.Parallel()
 
+	for name, tc := range map[string]struct {
+		err    error
+		reason string
+	}{
+		"no grant": {
+			err:    identity.ErrDenied,
+			reason: "denied: housekeeping:item-key-cleanup may not namespace:clean-up-item-keys",
+		},
+		"an IP allowlist": {
+			err: fmt.Errorf("gate: %w", ipallow.ErrAddressNotAllowed),
+			reason: "denied: the IP allowlist of the namespace refuses namespace:clean-up-item-keys: " +
+				"the server has no client address for its own runs",
+		},
+		"an authorizer that fails": {
+			err: errDown,
+			reason: "denied: the server could not decide whether housekeeping:item-key-cleanup may " +
+				"namespace:clean-up-item-keys",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.cfg.Authorizer = authorizer{Authorizer: nil, err: tc.err, denied: "acme"}
+			r.store.seed(acme, old)
+			r.store.seed(other, old)
+
+			if res := r.run(t); res.Denied != 1 || res.Deleted != 1 || res.Failed != 0 {
+				t.Errorf("result = %+v, want one denial and one delete", res)
+			}
+
+			if n := r.store.count(acme); n != 1 {
+				t.Errorf("blobs of the namespace that denies = %d, want 1", n)
+			}
+
+			e := r.entries.entries[0]
+			if e.Outcome != audit.OutcomeDenied || e.Namespace != "acme" || e.Reason != tc.reason {
+				t.Errorf("denied entry = %+v, want the reason %q", e, tc.reason)
+			}
+		})
+	}
+}
+
+// TestCleanupNotHome deletes nothing in a namespace whose primary installation is
+// another one, or that was made again with another ID.
+func TestCleanupNotHome(t *testing.T) {
+	t.Parallel()
+
 	r := newRig(t)
-	r.cfg.Authorizer = authorizer{Authorizer: nil, denied: "acme"}
 	r.store.seed(acme, old)
 	r.store.seed(other, old)
 
-	if res := r.run(t); res.Denied != 1 || res.Deleted != 1 || res.Failed != 0 {
-		t.Errorf("result = %+v, want one denial and one delete", res)
+	r.cfg.Namespaces = testNamespaces(func(name namespace.Name) (namespace.Namespace, error) {
+		if name == "acme" {
+			return testNamespace(acme, name), namespace.ErrNotHome
+		}
+
+		return testNamespace("ns-cccccccccccccccccccc", name), nil
+	})
+
+	if res := r.run(t); res.NotHome != 1 || res.Failed != 1 || res.Deleted != 0 {
+		t.Errorf("result = %+v, want one namespace of another installation and one failure", res)
 	}
 
-	if n := r.store.count(acme); n != 1 {
-		t.Errorf("blobs of the namespace that denies = %d, want 1", n)
+	if r.store.count(acme) != 1 || r.store.count(other) != 1 || len(r.entries.entries) != 0 {
+		t.Errorf("a blob is gone or an entry is there: %q", r.entries.reasons())
 	}
 
-	e := r.entries.entries[0]
-	if e.Outcome != audit.OutcomeDenied || e.Namespace != "acme" ||
-		!strings.Contains(e.Reason, "housekeeping:item-key-cleanup may not namespace:clean-up-item-keys") {
-		t.Errorf("denied entry = %+v", e)
+	// The check before the listing stops the run in the namespace. The check in
+	// each batch would come after a lease.
+	if n := r.leases.Takes(); n != 0 {
+		t.Errorf("the run took %d leases, want 0", n)
 	}
+}
+
+// TestCleanupMovesBetweenBatches stops when another installation becomes the
+// primary, or when the fence gets stale, after the first batch.
+func TestCleanupMovesBetweenBatches(t *testing.T) {
+	t.Parallel()
+
+	for name, move := range map[string]func(r *rig, moved *bool){
+		"another primary installation": func(r *rig, moved *bool) {
+			r.cfg.Namespaces = testNamespaces(func(name namespace.Name) (namespace.Namespace, error) {
+				if *moved {
+					return testNamespace(acme, name), namespace.ErrNotHome
+				}
+
+				return testNamespaces(nil).find(name)
+			})
+		},
+		"a stale fence": func(r *rig, moved *bool) {
+			r.entries.fail = func(audit.Entry) error {
+				if *moved {
+					return namespace.ErrFenced
+				}
+
+				return nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			for range 150 {
+				r.store.seed(acme, old)
+			}
+
+			deletes, moved := 0, false
+			r.store.onDelete = func() error {
+				deletes++
+				moved = deletes >= 100
+
+				return nil
+			}
+
+			move(r, &moved)
+
+			if res := r.run(t); res.Deleted != 100 || r.store.count(acme) != 50 {
+				t.Errorf("result = %+v, want a stop after 100 deletes", res)
+			}
+		})
+	}
+}
+
+// TestCleanupStopsWithItsLease ends a slow batch with the lease, 30 seconds after
+// its start. A restore that waits for the lease then sees no more deletes.
+func TestCleanupStopsWithItsLease(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		for range 10 {
+			r.store.seed(acme, old)
+		}
+
+		start := time.Now()
+		r.store.onDelete = func() error {
+			if d := time.Since(start); d >= 30*time.Second {
+				t.Errorf("a delete starts %s after the start of the lease", d)
+			}
+
+			<-time.After(11 * time.Second)
+
+			return nil
+		}
+
+		if res := r.run(t); res.Deleted != 3 || res.Failed != 1 {
+			t.Errorf("result = %+v, want a stop after 3 deletes", res)
+		}
+
+		got := r.entries.reasons()
+		if len(got) != 2 || got[1] != "item key cleanup stopped: at least 3 of 10 deleted" {
+			t.Errorf("entries = %q", got)
+		}
+	})
 }
 
 // TestCleanupHeld deletes nothing while a backup or a restore runs, and when the
@@ -138,7 +288,7 @@ func TestCleanupHeld(t *testing.T) {
 }
 
 // TestCleanupHeldBetweenBatches stops when a backup starts after the first batch.
-// The second entry has the number of deleted blobs.
+// The one entry is that of the first batch.
 func TestCleanupHeldBetweenBatches(t *testing.T) {
 	t.Parallel()
 
@@ -161,7 +311,7 @@ func TestCleanupHeldBetweenBatches(t *testing.T) {
 		t.Errorf("result = %+v, want a held run with 100 deletes", res)
 	}
 
-	if got := r.entries.reasons(); len(got) != 2 || got[1] != "item key cleanup stopped: 100 of 150 deleted" {
+	if got := r.entries.reasons(); len(got) != 1 || !strings.HasSuffix(got[0], ": 100 to delete") {
 		t.Errorf("entries = %q", got)
 	}
 }
@@ -186,7 +336,8 @@ func TestCleanupReadsNamesUnderLease(t *testing.T) {
 		t.Errorf("result = %+v, want no delete", res)
 	}
 
-	if got := r.entries.reasons(); len(got) != 2 || got[1] != "item key cleanup stopped: 0 of 1 deleted" {
+	if got := r.entries.reasons(); len(got) != 2 ||
+		got[1] != "item key cleanup stopped: 0 of 1 deleted, the others have a record now" {
 		t.Errorf("entries = %q", got)
 	}
 }
@@ -299,8 +450,8 @@ func TestCleanupHostileListing(t *testing.T) {
 	})
 }
 
-// TestCleanupLimits deletes at most 1,000 blobs in one namespace, one lease for
-// each 100, and the next run deletes the rest.
+// TestCleanupLimits deletes at most 1,000 blobs in one namespace, with one lease and
+// one entry for each 100, and the next run deletes the rest.
 func TestCleanupLimits(t *testing.T) {
 	t.Parallel()
 
@@ -309,7 +460,7 @@ func TestCleanupLimits(t *testing.T) {
 		r.store.seed(acme, old)
 	}
 
-	if res := r.run(t); !res.Capped || res.Deleted != 1000 || r.leases.Takes() != 10 {
+	if res := r.run(t); !res.Capped || res.Deleted != 1000 || r.leases.Takes() != 10 || len(r.entries.entries) != 10 {
 		t.Errorf("result = %+v with %d leases, want 1000 deletes and 10 leases", res, r.leases.Takes())
 	}
 
@@ -342,7 +493,7 @@ func TestCleanupGoesOn(t *testing.T) {
 		t.Errorf("result = %+v, want one failure and two deletes", res)
 	}
 
-	if got := r.entries.reasons(); len(got) != 3 || got[1] != "item key cleanup stopped: 1 of 2 deleted" {
+	if got := r.entries.reasons(); len(got) != 3 || got[1] != "item key cleanup stopped: at least 1 of 2 deleted" {
 		t.Errorf("entries = %q", got)
 	}
 }
@@ -370,7 +521,32 @@ func TestCleanupEnds(t *testing.T) {
 		t.Errorf("run = %+v, %v, want one delete and the end of the context", res, err)
 	}
 
-	if got := r.entries.reasons(); len(got) != 2 || got[1] != "item key cleanup stopped: 1 of 2 deleted" {
+	if got := r.entries.reasons(); len(got) != 2 || got[1] != "item key cleanup stopped: at least 1 of 2 deleted" {
+		t.Errorf("entries = %q", got)
+	}
+}
+
+// TestCleanupEntryAnswerLost writes a second entry when the store keeps the first
+// one and still answers with an error, so the log does not claim a delete.
+func TestCleanupEntryAnswerLost(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.store.seed(acme, old)
+
+	r.entries.fail = func(e audit.Entry) error {
+		if strings.HasSuffix(e.Reason, "1 to delete") {
+			return errDown
+		}
+
+		return nil
+	}
+
+	if res := r.run(t); res.Failed != 1 || res.Deleted != 0 {
+		t.Errorf("result = %+v, want one failure", res)
+	}
+
+	if got := r.entries.reasons(); !slices.Equal(got, []string{"item key cleanup stopped: 0 of 1 deleted"}) {
 		t.Errorf("entries = %q", got)
 	}
 }
@@ -381,7 +557,7 @@ func TestCleanupListFails(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
-	r.cfg.Namespaces = namespaceList{err: errDown, list: nil}
+	r.cfg.Namespaces = namespaceList{err: errDown, home: nil, list: nil}
 
 	if _, err := r.cleaner(t).Run(t.Context()); !errors.Is(err, errDown) {
 		t.Errorf("run = %v, want %v", err, errDown)

@@ -169,8 +169,9 @@ audit entry with the outcome `denied`.
 `housekeeping:item-key-cleanup` holds the role `housekeeping-item-key-cleanup`
 in each namespace, with the action `namespace:clean-up-item-keys`. It deletes the
 [item key blobs that no record names](s3-blobs.md#item-key-blobs-and-clocks).
-When you revoke its grant on a namespace, these blobs stay, and each run writes
-an audit entry with the outcome `denied`.
+When you revoke its grant on a namespace, or when the namespace has an active IP
+allowlist, these blobs stay. Each run then writes an audit entry with the outcome
+`denied` that names the cause.
 
 `housekeeping:write-back-cleanup` holds the role
 `housekeeping-write-back-cleanup` in each namespace, with the action

@@ -56,7 +56,7 @@ func checkItemKeyCleanup(t *testing.T, st *BuiltinStore) {
 	ns := createNamespaceOverHTTP(t, srv, st, "acme")
 	orphan, young := putItemKeyBlob(t, dir, ns.ID, 25*time.Hour), putItemKeyBlob(t, dir, ns.ID, 23*time.Hour)
 
-	const want = `{"namespaces":1,"deleted":1,"denied":0,"failed":0,"held":false,"capped":false}`
+	const want = `{"namespaces":1,"deleted":1,"denied":0,"notHome":0,"failed":0,"held":false,"capped":false}`
 	if got := runItemKeyCleanup(t, srv); got != want {
 		t.Fatalf("result = %s, want %s", got, want)
 	}
@@ -79,7 +79,7 @@ func checkItemKeyCleanup(t *testing.T, st *BuiltinStore) {
 
 	kept := putItemKeyBlob(t, dir, ns.ID, 25*time.Hour)
 
-	const denied = `{"namespaces":1,"deleted":0,"denied":1,"failed":0,"held":false,"capped":false}`
+	const denied = `{"namespaces":1,"deleted":0,"denied":1,"notHome":0,"failed":0,"held":false,"capped":false}`
 	if got := runItemKeyCleanup(t, srv); got != denied {
 		t.Fatalf("result with no grant = %s, want %s", got, denied)
 	}
