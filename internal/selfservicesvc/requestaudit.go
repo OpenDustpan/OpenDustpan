@@ -185,6 +185,10 @@ func refusalOf(err error) (audit.Outcome, string) {
 	}
 
 	if denied, ok := errors.AsType[*CollectionDeniedError](err); ok {
+		if denied.missing {
+			return audit.OutcomeDenied, "the namespace does not have the collection of the blueprint"
+		}
+
 		return audit.OutcomeDenied, "the requester does not have " + string(denied.Action) +
 			" on the collection of the blueprint"
 	}
