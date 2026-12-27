@@ -1126,7 +1126,7 @@ func (s *Store) ApplyRestoreArea(
 	s.areaSwapMu.Lock()
 	defer s.areaSwapMu.Unlock()
 
-	if passErr := s.copyDurableFirstPass(ctx, f, a, path); passErr != nil {
+	if passErr := s.prepareSwap(ctx, f, a, path); passErr != nil {
 		return backup.KeepAccessResult{}, passErr
 	}
 
@@ -1140,6 +1140,17 @@ func (s *Store) ApplyRestoreArea(
 	}
 
 	return kept, nil
+}
+
+// prepareSwap does the work before the store write lock: it checks the files
+// of the live database, before the restore writes to the staged file at path,
+// and then makes the first pass of the copy of the control tables.
+func (s *Store) prepareSwap(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
+	if err := s.checkLiveFiles(); err != nil {
+		return err
+	}
+
+	return s.copyDurableFirstPass(ctx, f, a, path)
 }
 
 // copyDurableFirstPass copies the durable operations and steps of the live
@@ -1167,7 +1178,7 @@ func (s *Store) copyDurableFirstPass(
 		return err
 	}
 
-	conn, err := openStagedFirstPass(path)
+	conn, err := openStagedFirstPass(path, s.widePolicy())
 	if err != nil {
 		return err
 	}

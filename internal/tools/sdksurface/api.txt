@@ -2685,6 +2685,7 @@ func (*pkg/access.Authorizer).Authorize(ctx context.Context, p pkg/identity.Prin
 func (*pkg/access.Authorizer).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func (*pkg/access.Authorizer).Explain(ctx context.Context, p pkg/identity.Principal, obj pkg/identity.Object) (pkg/access.Access, error)
 func (*pkg/access.Authorizer).GrantID(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) (string, error)
+func (*pkg/access.Authorizer).GrantIDsFor(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) ([]string, error)
 func (*pkg/access.Authorizer).GrantsReachNamespaces(ctx context.Context) (bool, error)
 func (*pkg/access.Authorizer).HoldsGrantIn(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (#rv1 bool, #rv2 error)
 func (*pkg/access.Authorizer).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/access.Scope, error)
@@ -3135,6 +3136,8 @@ func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec,
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
+func (*pkg/job.UnmatchedError).Error() string
+func (*pkg/job.UnmatchedError).Unwrap() error
 func (*pkg/jobtoken.Service).Authenticate(ctx context.Context, secret string) (pkg/identity.Principal, pkg/identity.Object, error)
 func (*pkg/jobtoken.Service).AuthenticateToken(ctx context.Context, raw string) (pkg/identity.Principal, error)
 func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueRequest) (pkg/jobtoken.Secret, error)
@@ -3369,6 +3372,8 @@ func (*pkg/profile.Service).SetTag(ctx context.Context, a *pkg/profile.Actor, t 
 func (*pkg/profile.Service).Tag(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, name pkg/profile.TagName) (pkg/profile.Profile, pkg/profile.Tag, error)
 func (*pkg/profile.Service).Tags(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target) (pkg/profile.Profile, []pkg/profile.Tag, error)
 func (*pkg/profile.Service).UpdateLabels(ctx context.Context, a *pkg/profile.Actor, t pkg/profile.Target, patch map[string]*string) (pkg/profile.Profile, []pkg/profile.Label, error)
+func (*pkg/profile.SourceError).Error() string
+func (*pkg/profile.SourceError).Unwrap() error
 func (*pkg/profile/provider.BlockError).Error() string
 func (*pkg/profile/provider.BlockError).Unwrap() error
 func (*pkg/profile/provider.Origin).IsZero() bool
@@ -3591,7 +3596,7 @@ func (*pkg/trigger.DeniedError).Error() string
 func (*pkg/trigger.DeniedError).Unwrap() []error
 func (*pkg/trigger.LimitError).Error() string
 func (*pkg/trigger.LimitError).Unwrap() error
-func (*pkg/trigger.Manager).CanRead(ctx context.Context, caller pkg/identity.Principal, unit pkg/graph.Unit) bool
+func (*pkg/trigger.Manager).CanRead(ctx context.Context, caller pkg/identity.Principal, unit pkg/graph.Unit) (bool, error)
 func (*pkg/trigger.Manager).CheckBinding(ctx context.Context, caller pkg/identity.Principal, in *pkg/trigger.SaveInput) error
 func (*pkg/trigger.Manager).Create(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).Delete(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, ns pkg/namespace.Name, id pkg/trigger.ID) error
@@ -5203,6 +5208,7 @@ func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code st
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
+func pkg/job/jobtest.LogText(t *testing.T, h pkg/job/jobtest.RecorderHarness, ns pkg/namespace.Name, version string) string
 func pkg/job/jobtest.NewRecorderHarness(t *testing.T, parts pkg/job/jobtest.RecorderParts) pkg/job/jobtest.RecorderHarness
 func pkg/job/jobtest.NewRecorderHarnessWithRetention(t *testing.T, parts pkg/job/jobtest.RecorderParts, retention pkg/history.RetentionSettings) pkg/job/jobtest.RecorderHarness
 func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
@@ -5213,6 +5219,7 @@ func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.Record
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
 func pkg/job/jobtest.SeedArtifacts(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.ArtifactSeed
+func pkg/job/jobtest.SeedReplacedLog(t *testing.T, h pkg/job/jobtest.RecorderHarness, redactions pkg/job.RedactionStore, text string) (string, func(t *testing.T, text string) string)
 func pkg/job/jobtest.SeededProxyLog(version pkg/job.LogRef) pkg/job.ProxyLog
 func pkg/jobproxy.CanonicalPath(p string) (#rv1 string, #rv2 bool)
 func pkg/jobproxy.Join(sets ...pkg/jobproxy.RuleSet) (pkg/jobproxy.RuleSet, error)
@@ -5605,6 +5612,7 @@ func pkg/profile.RoutingChanges(before *pkg/profile.Document, after *pkg/profile
 func pkg/profile.SameIssuer(a string, b string) bool
 func pkg/profile.SubjectKeys() []string
 func pkg/profile.WithFreshPolicy(p pkg/freshstep.Policy) pkg/profile.Option
+func pkg/profile.WithUnits(r pkg/profile.unitResolver) pkg/profile.Option
 func pkg/profile/profiletest.HasOpenSession(t *testing.T, s pkg/profile/profiletest.Store, name string, id string) bool
 func pkg/profile/profiletest.Run(t *testing.T, newStore pkg/profile/profiletest.Factory)
 func pkg/profile/profiletest.RunIssuer(t *testing.T, newStore pkg/profile/profiletest.IssuerFactory)
@@ -7066,7 +7074,7 @@ type pkg/job.LogClose struct{Version string; Chunks int; SHA256 string; Size int
 type pkg/job.LogExpectation struct{Chunks int; SHA256 string}
 type pkg/job.LogRef struct{ID string; ItemKey pkg/secret.ItemKeyID; Version int; Chunks int; SHA256 string; Size int64; CreatedAt time.Time; ClosedAt time.Time; ExpiresAt time.Time; RedactedAt time.Time; ReplacedBy string; Matches int; Replaces string}
 type pkg/job.LogReplacement struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; From string; Body io.Reader; By string}
-type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.ChunkRow}
+type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.ChunkRow; Stored []pkg/blob.Digest}
 type pkg/job.LogVersionReserve struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; ID string; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.Lookup interface{Get(ctx context.Context, id pkg/job.ID) (pkg/job.Job, error); JobOfKey(ctx context.Context, ns pkg/namespace.Name, key string) (pkg/job.Job, bool, error)}
 type pkg/job.NamespaceReader interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
@@ -7140,6 +7148,7 @@ type pkg/job.TriggerRef struct{ID string; Saver string}
 type pkg/job.UnitOwner struct{PrincipalID string; GroupName string}
 type pkg/job.UnitOwnerReader interface{UnitOwners(ctx context.Context, unit pkg/identity.Object, scope pkg/gate.Scope) ([]pkg/job.UnitOwner, error)}
 type pkg/job.UnitResolver interface{Unit(ctx context.Context, ref pkg/identity.Object) (pkg/identity.Object, error); UnitByID(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/identity.Object, error)}
+type pkg/job.UnmatchedError struct{Positions []int; Unmatched int; Sent int}
 type pkg/job.Verdict string
 type pkg/job.Verification string
 type pkg/job.WaitHold struct{Reason pkg/job.WaitReason; For string}
@@ -7715,6 +7724,7 @@ type pkg/profile.SessionWritten struct{Session pkg/profile.Session}
 type pkg/profile.Sessions interface{Delete(ctx context.Context, id string, owner pkg/profile.SessionOwner, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id string, owner pkg/profile.SessionOwner, now time.Time) (pkg/profile.Session, error); Put(ctx context.Context, s pkg/profile.Session, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Sweep(ctx context.Context, now time.Time, limit int) (int, error)}
 type pkg/profile.Settings struct{DeletionProtection bool}
 type pkg/profile.SettingsPatch struct{IssuerURL *string; SubjectTemplate *[]string; AllowBlockSubjects *bool; IncludeActorName *bool}
+type pkg/profile.SourceError struct{Path string}
 type pkg/profile.Store interface{Create(ctx context.Context, p pkg/profile.Profile, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error); Get(ctx context.Context, ns pkg/namespace.Name, ref pkg/profile.Ref) (pkg/profile.Profile, error); List(ctx context.Context, q pkg/profile.Filter) (pkg/profile.Page, error); pkg/profile.RevisionStore; pkg/profile.TagStore; pkg/profile.LabelStore; pkg/profile.Lifecycle}
 type pkg/profile.Tag struct{Name pkg/profile.TagName; Revision int; UpdatedBy string; UpdatedAt time.Time}
 type pkg/profile.TagMove struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Name pkg/profile.TagName; From int; To int; By string; At time.Time}
@@ -8358,8 +8368,8 @@ type pkg/store/storetest.StoreCheckFactory func(t *testing.T) pkg/store/storetes
 type pkg/store/storetest.StoreCheckStore struct{Records internal/storecheck.Records; Ops pkg/durable.Store; Witness pkg/store/storetest.NullEndedWitness}
 type pkg/store/storetest.StoredBlobBackupFactory func(t *testing.T, in pkg/store/storetest.StoredBlobBackupInput) *pkg/store/storetest.StoredBlobBackupRig
 type pkg/store/storetest.StoredBlobBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
-type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
-type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error}
+type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Redactions pkg/job.RedactionStore; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
+type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error; SetPlainLogChunkDigests(ctx context.Context) error}
 type pkg/store/storetest.SupersededMarkAger interface{AgeSupersededMarks(ctx context.Context, stackID pkg/stack.ID, at time.Time) error}
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore
@@ -8665,6 +8675,8 @@ var pkg/backup.ErrLiveBlobDeletes error
 var pkg/backup.ErrLiveBlobUnopened error
 var pkg/backup.ErrLiveBlobsDamaged error
 var pkg/backup.ErrLiveBlobsMissing error
+var pkg/backup.ErrLiveDatabaseLinked error
+var pkg/backup.ErrLiveDatabaseWide error
 var pkg/backup.ErrManifestKindInvalid error
 var pkg/backup.ErrMissingDependency error
 var pkg/backup.ErrNoDataKey error
@@ -8958,6 +8970,7 @@ var pkg/job.ErrNoPlan error
 var pkg/job.ErrNoRequirement error
 var pkg/job.ErrNotFound error
 var pkg/job.ErrNotRequester error
+var pkg/job.ErrOtherRedaction error
 var pkg/job.ErrPlanChanged error
 var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
@@ -9252,6 +9265,7 @@ var pkg/profile.ErrReference error
 var pkg/profile.ErrSchemaVersion error
 var pkg/profile.ErrSubjectTooLong error
 var pkg/profile.ErrUnfinished error
+var pkg/profile.ErrUnknownObject error
 var pkg/profile/profiletest.ErrToken error
 var pkg/profile/provider.ErrAdapter error
 var pkg/profile/provider.ErrRemoteDenied error

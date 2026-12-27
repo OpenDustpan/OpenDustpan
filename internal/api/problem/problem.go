@@ -59,7 +59,7 @@ type Problem struct {
 	Values []errcode.Value
 	// denialArgs are the arguments of the answer of a denial that the catalog
 	// does not declare: the action that the caller lacks and the kind of the
-	// object. denied sets them for a denial that names the two, and the writer
+	// object. Denied sets them for a denial that names the two, and the writer
 	// adds them to the body of a code that declares no argument.
 	denialArgs map[string]any
 	Message    string
@@ -78,6 +78,9 @@ type Problem struct {
 	// HeldLocks are the locks that the answer names, in order, or nil. The
 	// refusal of a gate save while locks are held sets them.
 	HeldLocks []HeldLock
+	// Positions are the positions of the entries of a list of the request that
+	// the answer refuses, in order and from 1, or nil.
+	Positions []int
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -115,6 +118,7 @@ type Body struct {
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
 	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
+	Positions      []int          `json:"positions,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -297,7 +301,7 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
-		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
+		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks, Positions: p.Positions,
 	})
 }
 
@@ -375,6 +379,24 @@ func (wr Writer) denied(err error) Problem {
 		}
 	}
 
+	if p, ok := Denied(err, ""); ok {
+		return p
+	}
+
+	message := "forbidden"
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		message += ": " + text
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+}
+
+// Denied returns the answer 403 access.denied to a denial that names the
+// missing action, with the action and the kind of the object as its arguments. An
+// empty message gives the standard text, and a job token always gets the text for a
+// job. It returns false for a refusal with a code of its own, and for a denial that
+// names no action.
+func Denied(err error, message string) (Problem, bool) {
 	// A denial of the typed error names the missing action and the kind of
 	// the object. It never names the object itself: the caller may not see
 	// it. The arguments stay out of the catalog, because a denial that does
@@ -386,19 +408,20 @@ func (wr Writer) denied(err error) Problem {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			p := answer(http.StatusForbidden, errcode.AccessDenied, "forbidden: "+denialText(err, denial))
+			// The text of a caller of this function asks for a grant, which does not
+			// help a job token. So a job token gets the text for a job.
+			if message == "" || identity.JobTokenRefusalText(err) != "" {
+				message = "forbidden: " + denialText(err, denial)
+			}
+
+			p := answer(http.StatusForbidden, errcode.AccessDenied, message)
 			p.denialArgs = args
 
-			return p
+			return p, true
 		}
 	}
 
-	message := "forbidden"
-	if text := identity.JobTokenRefusalText(err); text != "" {
-		message += ": " + text
-	}
-
-	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+	return Pass()
 }
 
 // denialText returns the reason of a denial for the caller. The person who
@@ -585,8 +608,19 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 // answer returns a Problem whose code takes no argument.
 func answer(status int, code, message string) Problem {
 	return Problem{
-		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
+		Status:         status,
+		Code:           code,
+		Values:         nil,
+		denialArgs:     nil,
+		Message:        message,
+		RetryAfter:     0,
+		Reauthenticate: "",
+		NoSignIn:       false,
+		Units:          nil,
+		HeldLocks:      nil,
+		Positions:      nil,
+		answer:         errcode.Answer{},
+		cause:          "",
 	}
 }
 
