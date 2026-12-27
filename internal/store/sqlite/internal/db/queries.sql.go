@@ -20580,6 +20580,62 @@ func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfil
 	return items, nil
 }
 
+const listDueFollowsNamespaces = `-- name: ListDueFollowsNamespaces :many
+WITH cursor_id AS (SELECT CAST(?4 AS TEXT) AS after_id)
+SELECT n.id, n.name
+FROM namespaces AS n CROSS JOIN cursor_id
+WHERE n.primary_installation = ?1 AND EXISTS (
+    SELECT 1 FROM follows_deliveries AS d
+    WHERE d.namespace_id = n.id AND d.outcome = 'pending'
+      AND d.next_attempt_ms <= ?2
+)
+ORDER BY CASE WHEN n.id > cursor_id.after_id THEN 0 ELSE 1 END,
+         n.id
+LIMIT CAST(?3 AS INTEGER)
+`
+
+type ListDueFollowsNamespacesParams struct {
+	Home    string
+	NowMs   int64
+	MaxRows int64
+	AfterID string
+}
+
+type ListDueFollowsNamespacesRow struct {
+	ID   string
+	Name string
+}
+
+// Only the namespaces of the installation home. The fence refuses a claim in
+// another one, so it must not use a place in the round.
+func (q *Queries) ListDueFollowsNamespaces(ctx context.Context, arg ListDueFollowsNamespacesParams) ([]ListDueFollowsNamespacesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueFollowsNamespaces,
+		arg.Home,
+		arg.NowMs,
+		arg.MaxRows,
+		arg.AfterID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueFollowsNamespacesRow
+	for rows.Next() {
+		var i ListDueFollowsNamespacesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueNotificationDeliveryScopes = `-- name: ListDueNotificationDeliveryScopes :many
 SELECT DISTINCT d.scope, COALESCE(n.name, '') AS scope_name
 FROM notification_deliveries AS d
