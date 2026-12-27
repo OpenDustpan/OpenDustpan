@@ -62,6 +62,9 @@ func ipAllowlistViewAllowEntries() []AllowEntry {
 // environment, for a step that sends a request with its own headers.
 func (e *Env) AdminToken() string { return e.token }
 
+// TokenB returns the second bootstrap admin token of the environment.
+func (e *Env) TokenB() string { return e.tokenB }
+
 // settingStoreOptions returns the option that gives the in-process server the
 // settings resource of the built-in store, with the declarations of the binary.
 // The in-process server has no flags, so its static layer sets nothing.

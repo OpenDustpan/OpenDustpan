@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -77,6 +79,36 @@ func grantsOf(subject string) []identity.Action {
 	default:
 		return nil
 	}
+}
+
+// fixturePrincipals answers one principal record for each subject. subjects
+// maps the ID of a record that it answered to its subject.
+type fixturePrincipals struct{ subjects *sync.Map }
+
+func (f fixturePrincipals) GetPrincipal(_ context.Context, id string) (principal.Principal, error) {
+	var p principal.Principal
+
+	subject, ok := f.subjects.Load(id)
+	if !ok {
+		return p, principal.ErrNotFound
+	}
+
+	p.ID, p.Kind = id, principal.KindPerson
+	p.Subject, ok = subject.(string)
+
+	if !ok {
+		return p, principal.ErrInvalid
+	}
+
+	return p, nil
+}
+
+func (f fixturePrincipals) GetPrincipalBySubject(ctx context.Context, s string) (principal.Principal, error) {
+	sum := sha256.Sum256([]byte(s))
+	id := "prn-" + hex.EncodeToString(sum[:10])
+	f.subjects.Store(id, s)
+
+	return f.GetPrincipal(ctx, id)
 }
 
 type testAuthn struct{}
@@ -334,6 +366,8 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
 		PluginURLs:                  signer,
 		GrantNames:                  fixtureGrants{},
+		Principals:                  fixturePrincipals{subjects: &sync.Map{}},
+		TempAdmins:                  nil,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)

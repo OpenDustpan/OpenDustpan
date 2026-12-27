@@ -75,7 +75,7 @@ func pgCopySelfServiceTables() []pgCopyTable {
 				"agent",
 				pgColReason,
 				pgColReservationID,
-				"key_id",
+				pgColKeyID,
 				"deadline_at_ms",
 				"document_json",
 				"record_json",

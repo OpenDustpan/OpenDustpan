@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -41,12 +42,14 @@ var (
 func (s *Store) WithClaims(
 	ctx context.Context, ws workspace.ID, fence namespace.Fence, fn func(tx workspace.ClaimTx) error,
 ) error {
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := lockWorkspaceForClaims(ctx, q, ws, fence); err != nil {
 			return err
 		}
 
-		return fn(&workspaceClaimTx{q: q, ws: ws, fence: fence})
+		return fn(&workspaceClaimTx{locked: locked, q: q, ws: ws, fence: fence})
 	})
 }
 
@@ -69,9 +72,10 @@ func lockWorkspaceForClaims(ctx context.Context, q *db.Queries, ws workspace.ID,
 
 // workspaceClaimTx is the view of one workspace inside WithClaims.
 type workspaceClaimTx struct {
-	q     *db.Queries
-	ws    workspace.ID
-	fence namespace.Fence
+	locked auditlock.Tx
+	q      *db.Queries
+	ws     workspace.ID
+	fence  namespace.Fence
 }
 
 // Workspace implements workspace.ClaimTx. It reads the row in the
@@ -185,7 +189,7 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		return fmt.Errorf("insert claim: %w", err)
 	}
 
-	if _, err = appendAuditEntry(ctx, t.q, entry); err != nil {
+	if _, err = appendAuditEntry(ctx, t.locked, entry); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 
@@ -259,7 +263,9 @@ func (s *Store) EndClaimsByJob(
 
 	var n int
 
-	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		// Defense in depth: the claim expiry reads the job and its operation
 		// before it calls the store, and ends nothing for a live run. This
 		// check stays so that a renewal or a takeover between that read and
@@ -277,7 +283,7 @@ func (s *Store) EndClaimsByJob(
 
 		var endErr error
 
-		n, endErr = endJobClaims(ctx, q, fence.Namespace, jobID, claimEnd{at: at, cause: cause})
+		n, endErr = endJobClaims(ctx, locked, fence.Namespace, jobID, claimEnd{at: at, cause: cause})
 
 		return endErr
 	})
@@ -299,7 +305,9 @@ func (s *Store) ExpireClaims(
 
 	var n int
 
-	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		rows, listErr := q.ListExpiredWorkspaceClaims(ctx, db.ListExpiredWorkspaceClaimsParams{
 			NowMs: codec.Millis(now), Namespace: fence.Namespace.String(), MaxRows: int64(limit),
 		})
@@ -314,7 +322,13 @@ func (s *Store) ExpireClaims(
 
 		var endErr error
 
-		n, endErr = endClaims(ctx, q, fence.Namespace, ending, claimEnd{at: now, cause: workspace.ClaimEndedByExpiry})
+		n, endErr = endClaims(
+			ctx,
+			locked,
+			fence.Namespace,
+			ending,
+			claimEnd{at: now, cause: workspace.ClaimEndedByExpiry},
+		)
 
 		return endErr
 	})
@@ -336,7 +350,9 @@ func (s *Store) RenewClaim(
 ) (workspace.Claim, error) {
 	var out workspace.Claim
 
-	err := s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if lockErr := lockWorkspaceForClaims(ctx, q, r.Workspace, fence); lockErr != nil {
 			return lockErr
 		}
@@ -439,13 +455,19 @@ type endingClaim struct {
 }
 
 // endJobClaims ends each accepted claim of the job in the namespace ns, in
-// the transaction of q, with one audit entry for each. It returns the count.
+// the transaction locked, with one audit entry for each. It returns the count.
 // The store of jobs calls it in the transaction that moves a job to a
 // terminal state, so a claim never outlives its job.
 func endJobClaims(
-	ctx context.Context, q *db.Queries, ns namespace.Name, jobID string, why claimEnd,
+	ctx context.Context, locked auditlock.Tx, ns namespace.Name, jobID string, why claimEnd,
 ) (int, error) {
-	rows, err := q.ListJobWorkspaceClaims(ctx, db.ListJobWorkspaceClaimsParams{
+	// The check runs before the read, so that a write with no lock fails also
+	// when the job has no claim.
+	if err := locked.Check(ns); err != nil {
+		return 0, fmt.Errorf("end claims of job: %w", err)
+	}
+
+	rows, err := locked.Queries().ListJobWorkspaceClaims(ctx, db.ListJobWorkspaceClaimsParams{
 		JobID: jobID, Namespace: ns.String(),
 	})
 	if err != nil {
@@ -457,14 +479,16 @@ func endJobClaims(
 		ending[i] = endingClaim(rows[i])
 	}
 
-	return endClaims(ctx, q, ns, ending, why)
+	return endClaims(ctx, locked, ns, ending, why)
 }
 
 // endClaims ends each claim of ending that is still accepted and appends one
 // audit entry for each end, in the transaction of q.
 func endClaims(
-	ctx context.Context, q *db.Queries, ns namespace.Name, ending []endingClaim, why claimEnd,
+	ctx context.Context, locked auditlock.Tx, ns namespace.Name, ending []endingClaim, why claimEnd,
 ) (int, error) {
+	q := locked.Queries()
+
 	ended := 0
 
 	for i := range ending {
@@ -487,7 +511,7 @@ func endClaims(
 			return 0, err
 		}
 
-		if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+		if _, err = appendAuditEntry(ctx, locked, entry); err != nil {
 			return 0, fmt.Errorf("append audit entry: %w", err)
 		}
 

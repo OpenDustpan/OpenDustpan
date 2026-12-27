@@ -132,9 +132,18 @@ func TestStatusAt(t *testing.T) {
 
 	created := time.Date(2026, time.October, 15, 9, 0, 0, 0, time.UTC)
 	s := session.Session{
-		CreatedAt: created, LastSeenAt: created.Add(10 * time.Minute), AuthTime: created, EndedAt: time.Time{},
-		ID: "ses-1", PrincipalID: "prn-1", Provider: "corp-idp", EndReason: "", SourceIP: "", UserAgent: "",
-		Generation: 1,
+		CreatedAt:    created,
+		LastSeenAt:   created.Add(10 * time.Minute),
+		AuthTime:     created,
+		EndedAt:      time.Time{},
+		ID:           "ses-1",
+		PrincipalID:  "prn-1",
+		Provider:     "corp-idp",
+		EndReason:    "",
+		SignInReason: "",
+		SourceIP:     "",
+		UserAgent:    "",
+		Generation:   1,
 	}
 	limits := session.DefaultLimits()
 

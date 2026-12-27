@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -30,12 +31,12 @@ func TestFollowsDeliverySupersession(t *testing.T) {
 		},
 		Write: func(lock namespace.Fence, actual, expected storetest.Publication, abort error) (int64, error) {
 			var n int64
-			err := s.inFencedUpdateTx(ctx, lock, func(q *db.Queries) error {
-				if err := publishForSupersession(ctx, q, actual); err != nil {
+			err := s.inFencedUpdateTx(ctx, lock, func(locked auditlock.Tx) error {
+				if err := publishForSupersession(ctx, locked, actual); err != nil {
 					return err
 				}
 				var err error
-				n, err = q.SupersedeFollowsDeliveries(ctx, db.SupersedeFollowsDeliveriesParams{
+				n, err = locked.Queries().SupersedeFollowsDeliveries(ctx, db.SupersedeFollowsDeliveriesParams{
 					Namespace: expected.Fence.Namespace.String(), FenceVersion: expected.Fence.FailoverVersion,
 					SourceUnitID: expected.Source, NewerVersionID: expected.Version, EndedAtMs: expected.At,
 				})
@@ -50,8 +51,11 @@ func TestFollowsDeliverySupersession(t *testing.T) {
 	fixture.Check(t)
 }
 
-func publishForSupersession(ctx context.Context, q *db.Queries, actual storetest.Publication) error {
+func publishForSupersession(ctx context.Context, locked auditlock.Tx, actual storetest.Publication) error {
+	q := locked.Queries()
+
 	var w unitStateWrite
+	w.locked = locked
 	w.kind = unitStateWriteState
 	w.nsName = actual.Fence.Namespace.String()
 	w.unitID = actual.Source
