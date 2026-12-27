@@ -1441,31 +1441,11 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	cleaner, _, err := newWriteBackCleaner(svc, cfg)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
-	reviews, _, err := newWriteBackReviews(svc, cfg)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
-	reviewEnded, _, err := newReviewEnded(svc, cfg, reviews)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
-	executor, _, err := newWriteBackExecutor(svc, cfg)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
 	out := assembleWorkersOut{
-		cleaner:       cleaner,
-		reviews:       reviews,
-		reviewEnded:   reviewEnded,
-		executor:      executor,
+		cleaner:       nil,
+		reviews:       nil,
+		reviewEnded:   nil,
+		executor:      nil,
 		purger:        purger,
 		warnings:      nil,
 		adminWarnings: nil,
@@ -1475,6 +1455,10 @@ func assembleWorkers(
 		notifier:      nil,
 		fetches:       fetches,
 	}
+	if writeBackErr := out.configureWriteBack(svc, cfg); writeBackErr != nil {
+		return assembleWorkersOut{}, writeBackErr
+	}
+
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
@@ -1495,6 +1479,28 @@ func assembleWorkers(
 	}
 
 	return out, nil
+}
+
+// configureWriteBack sets the workers of write-back jobs. A worker stays nil on a
+// server that lacks one of its parts.
+func (out *assembleWorkersOut) configureWriteBack(svc services, cfg *settings) error {
+	var err error
+
+	if out.cleaner, _, err = newWriteBackCleaner(svc, cfg); err != nil {
+		return err
+	}
+
+	if out.reviews, _, err = newWriteBackReviews(svc, cfg); err != nil {
+		return err
+	}
+
+	if out.reviewEnded, _, err = newReviewEnded(svc, cfg, out.reviews); err != nil {
+		return err
+	}
+
+	out.executor, _, err = newWriteBackExecutor(svc, cfg)
+
+	return err
 }
 
 // prepareBackground binds the recorder of the refused dev sign-ins and builds
