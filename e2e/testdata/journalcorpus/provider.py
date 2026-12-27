@@ -13,6 +13,7 @@ state. The tests give it two paths in the environment:
 import json
 import os
 import sys
+import threading
 import time
 from concurrent import futures
 
@@ -196,7 +197,18 @@ class Provider(provider_pb2_grpc.ResourceProviderServicer):
         return empty_pb2.Empty()
 
 
+def exit_with_parent(parent):
+    """End this process when the CLI that started it is gone.
+
+    A crash case stops the CLI with SIGKILL, so the CLI cannot stop its provider.
+    """
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(0)
+
+
 def main():
+    threading.Thread(target=exit_with_parent, args=(os.getppid(),), daemon=True).start()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     provider_pb2_grpc.add_ResourceProviderServicer_to_server(Provider(), server)
     port = server.add_insecure_port("127.0.0.1:0")
