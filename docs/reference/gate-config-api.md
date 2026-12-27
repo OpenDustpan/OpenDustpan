@@ -348,8 +348,10 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
   as the change and its audit entry.
 - A second request with the same key and the same request changes nothing. It
   gets the first answer, with the header `Idempotent-Replayed: true`.
-- Where a write needs a fresh sign-in, a second request needs one too. The
-  exception is an ownership rule: its second request needs none.
+- Where a write needs a fresh sign-in, a second request needs one too. There are
+  two exceptions: the second request for an ownership rule and for a
+  [break-glass pass](../guides/gate-break-glass.md#get-a-pass) needs none. For a
+  pass, it still needs a console session.
 - The server checks the action of the caller again before it sends a stored
   answer. A caller who lost the action gets 403.
 - The body, the query, the `If-Match` header and the `If-None-Match` header are
