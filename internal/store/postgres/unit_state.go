@@ -242,15 +242,19 @@ func resolveOriginCommit(ctx context.Context, q *db.Queries, logger *slog.Logger
 // of all restored units at once and one call per unit would not scale. A
 // restored version is not final: it predates the delivery of any waiting job,
 // so the final fields are empty.
+// Only restore sets restored_version_id. Later writes and finalization leave
+// it in place even when the current version changes.
 func restoreUnitState(ctx context.Context, tx pgx.Tx, live string) error {
 	if tx == nil {
 		return fmt.Errorf("%w: restore without a transaction", errUnitStateKind)
 	}
 
 	const (
-		columns = "unit_id, namespace_id, version_id, final_version_id, final_commit, final_job, final_at_ms"
-		update  = " ON CONFLICT (unit_id) DO UPDATE SET namespace_id = excluded.namespace_id," +
-			" version_id = excluded.version_id, final_version_id = excluded.final_version_id," +
+		columns = "unit_id, namespace_id, version_id, restored_version_id," +
+			" final_version_id, final_commit, final_job, final_at_ms"
+		update = " ON CONFLICT (unit_id) DO UPDATE SET namespace_id = excluded.namespace_id," +
+			" version_id = excluded.version_id, restored_version_id = excluded.restored_version_id," +
+			" final_version_id = excluded.final_version_id," +
 			" final_commit = excluded.final_commit, final_job = excluded.final_job," +
 			" final_at_ms = excluded.final_at_ms"
 	)
@@ -260,14 +264,14 @@ func restoreUnitState(ctx context.Context, tx pgx.Tx, live string) error {
 	workspaceVersion := "w.current_state_version_id"
 
 	workspaces := "INSERT INTO " + schema + ".unit_state (" + columns + ")" +
-		" SELECT w.id, n.id, " + workspaceVersion + ", '', '', '', 0" +
+		" SELECT w.id, n.id, " + workspaceVersion + ", " + workspaceVersion + ", '', '', '', 0" +
 		" FROM " + schema + ".workspaces AS w" +
 		" JOIN " + schema + ".namespaces AS n ON n.name = w.namespace" + update
 
 	version := "encode(c.digest, 'hex') || CASE WHEN c.invalid THEN ':invalid' ELSE '' END"
 
 	stacks := "INSERT INTO " + schema + ".unit_state (" + columns + ")" +
-		" SELECT c.stack_id, n.id, " + version + ", '', '', '', 0" +
+		" SELECT c.stack_id, n.id, " + version + ", " + version + ", '', '', '', 0" +
 		" FROM " + schema + ".checkpoints AS c" +
 		" JOIN " + schema + ".updates AS u ON u.stack_id = c.stack_id AND u.id = c.update_id" +
 		" JOIN " + schema + ".stacks AS st ON st.id = c.stack_id" +

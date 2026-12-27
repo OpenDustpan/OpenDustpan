@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -247,15 +248,7 @@ func TestSourceSnapshotFetchEndsInTheWait(t *testing.T) {
 		done <- result{id: next.ID, created: created, err: beginErr}
 	}()
 
-	for waits := false; !waits; {
-		err = tx.QueryRow(
-			t.Context(),
-			`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))`,
-		).Scan(&waits)
-		if err != nil {
-			t.Fatalf("read the waits: %v", err)
-		}
-	}
+	postgres.WaitUntilBlocked(t, tx, done)
 
 	_, err = tx.Exec(
 		t.Context(),
@@ -353,13 +346,7 @@ func TestSourceSnapshotFetchCannotEndInComplete(t *testing.T) {
 
 	go func() { done <- store.Complete(t.Context(), first.ID, sourcetest.Pack(), fence) }()
 
-	for waits := false; !waits; {
-		err = conn.QueryRow(t.Context(), `SELECT EXISTS (
-			SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))`).Scan(&waits)
-		if err != nil {
-			t.Fatalf("read the locks: %v", err)
-		}
-	}
+	postgres.WaitUntilBlocked(t, conn, done)
 
 	do(`SET lock_timeout = '200ms'`)
 

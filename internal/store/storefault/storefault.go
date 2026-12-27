@@ -1198,6 +1198,15 @@ func (s *Store) GetState(ctx context.Context) (maintenance.State, error) {
 	return s.inner.GetState(ctx)
 }
 
+// LeaveMaintenance leaves maintenance mode, unless a fault fires first.
+func (s *Store) LeaveMaintenance(ctx context.Context) error {
+	if err := s.before(ctx, "LeaveMaintenance"); err != nil {
+		return err
+	}
+
+	return s.inner.LeaveMaintenance(ctx)
+}
+
 // SetState stores the installation state, unless a fault fires first.
 func (s *Store) SetState(ctx context.Context, state maintenance.State) error {
 	if err := s.before(ctx, "SetState"); err != nil {
