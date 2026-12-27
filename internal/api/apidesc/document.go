@@ -252,14 +252,14 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 			),
 			ifMatchName: headerParameter(
 				"If-Match",
-				"The ETag of the version that the request replaces. A version that does not match answers 412.",
+				"The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				false,
 			),
 			ifMatchReqName: headerParameter(
 				"If-Match",
 				"The ETag of the version that the request replaces. The request needs it: without it the answer is 428. "+
-					"A version that does not match answers 412.",
+					"A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				true,
 			),
@@ -380,9 +380,9 @@ func failureSchema(variants []ErrorVariant) string {
 	return errorSchema
 }
 
-// operationObject returns the operation object of one operation. failure is
-// the name of the schema of its default answer.
-func operationObject(op Operation, failure string) object {
+// operationParameters returns the parameters of one operation: the path, the
+// query and the headers.
+func operationParameters(op Operation) []any {
 	params := pathParameters(op.Path)
 
 	for _, p := range sortedQuery(op.Query) {
@@ -404,6 +404,14 @@ func operationObject(op Operation, failure string) object {
 	if op.CreateOnly {
 		params = append(params, object{keyRef: refParameters + ifNoneMatchName})
 	}
+
+	return params
+}
+
+// operationObject returns the operation object of one operation. failure is
+// the name of the schema of its default answer.
+func operationObject(op Operation, failure string) object {
+	params := operationParameters(op)
 
 	success := object{keyDescription: "The request succeeded."}
 	if response := op.bodies().Response; response.kind == bodyTyped {
@@ -430,6 +438,10 @@ func operationObject(op Operation, failure string) object {
 		"tags":        stringsAsAny(op.Tags),
 		actionsKey:    actionList(op),
 		"responses":   responses,
+	}
+
+	if op.Description != "" {
+		out[keyDescription] = op.Description
 	}
 
 	if len(params) > 0 {

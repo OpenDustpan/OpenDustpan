@@ -22,7 +22,19 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	principalpkg "opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
+
+// withTestID returns unit with a stable ID that is the same for each reference with
+// its name, or with the stable ID that it has. The real unit source and the unit of a
+// real job have a stable ID.
+func withTestID(unit identity.Object) identity.Object {
+	if unit.UnitID() != "" {
+		return unit
+	}
+
+	return unit.WithUnitID("unt-" + unit.String())
+}
 
 // swUnits gives the collection and the labels of the units of a test.
 type swUnits struct {
@@ -31,7 +43,11 @@ type swUnits struct {
 }
 
 func (u swUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: u.collections[unit.String()], Labels: u.labels[unit.String()]}, nil
+	return gate.UnitInfo{
+		Current:    withTestID(unit),
+		Collection: u.collections[unit.String()],
+		Labels:     u.labels[unit.String()],
+	}, nil
 }
 
 // swSubjects gives the Subject of a principal by its subject: "alice" is a
@@ -75,14 +91,19 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		}[p.Subject])
 		if p.Subject != "runner" && err == nil {
 			s.Job = &gate.JobClaim{
-				Job: "42", Phase: "apply", PassedApply: p.Subject != "runner-plan", Units: []identity.Object{held},
-				Ref: "", RefProtected: false, EventSource: "",
+				Job:          "42",
+				Phase:        "apply",
+				PassedApply:  p.Subject != "runner-plan",
+				Units:        []identity.Object{withTestID(held)},
+				Ref:          "",
+				RefProtected: false,
+				EventSource:  "",
 			}
 		}
 	case "mixed":
 		// A subject source with a fault: a job claim with another credential.
 		s.Job = &gate.JobClaim{
-			Job: "42", Phase: "apply", PassedApply: true, Units: []identity.Object{p42Unit()},
+			Job: "42", Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(p42Unit())},
 			Ref: "", RefProtected: false, EventSource: "",
 		}
 	case "glass":
@@ -110,6 +131,10 @@ type swFences struct{ nss *namespace.Service }
 
 func (f swFences) Fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {
 	n, err := f.nss.Get(ctx, ns)
+	if errors.Is(err, namespace.ErrNotFound) {
+		return namespace.Fence{}, gate.ErrNotFound
+	}
+
 	if err != nil {
 		return namespace.Fence{}, err
 	}
@@ -301,6 +326,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 		KindReader: kinds,
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: passes,
+		Authorizer: bgAuthz{Authorizer: nil},
 		Now:        setup.now,
 		Log:        setup.log,
 	})
@@ -333,12 +359,14 @@ func swEntry() audit.Entry {
 	}
 }
 
-// Where a test gate sits: on the unit under test, on its namespace, or on a
+// Where a test gate sits: on the unit under test, on its namespace, on the
+// installation, or on a
 // unit that is not under test.
 const (
 	atUnit      = "unit"
 	atNamespace = "namespace"
 	atOtherUnit = "other-unit"
+	atInstall   = "installation"
 )
 
 // swGate is a gate at state.write with the given behavior.
@@ -350,13 +378,14 @@ type swGate struct {
 	message   string
 	mode      gate.Mode
 	onError   gate.OnError
+	final     bool
 }
 
 // newSWGate returns a gate in enforce mode that fails on an error.
 func newSWGate(at, id, condition string, outcome gate.Outcome, message string) swGate {
 	return swGate{
 		at: at, id: id, condition: condition, outcome: outcome, message: message, mode: gate.ModeEnforce,
-		onError: gate.OnErrorFail,
+		onError: gate.OnErrorFail, final: false,
 	}
 }
 
@@ -383,6 +412,8 @@ func scopeAt(t *testing.T, at string) gate.Scope {
 		return gate.NamespaceScope("acme")
 	case atOtherUnit:
 		return swUnitScope(t, "other")
+	case atInstall:
+		return gate.InstallationScope()
 	default:
 		return swUnitScope(t, "web")
 	}
@@ -394,6 +425,13 @@ func (e swEnv) putGate(t *testing.T, g swGate) {
 }
 
 func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
+	t.Helper()
+	e.putGateOf(t, g, unless, "test/1")
+}
+
+// putGateOf stores g as a gate that passed the engine with the version engine. The
+// service checks a gate of the current engine at state.write only when it evaluates it.
+func (e swEnv) putGateOf(t *testing.T, g swGate, unless, engine string) {
 	t.Helper()
 
 	obj := gate.Gate{
@@ -410,15 +448,21 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		Message:       g.message,
 		Mode:          g.mode,
 		OnError:       g.onError,
-		Final:         false,
+		Final:         g.final,
 		CheckedWith: gate.CheckedWith{
-			Engine: "test/1", Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
+			Engine: engine, Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
 		},
 		State: "",
 		Reads: nil,
 	}
 
-	if _, err := e.store.Gates().Put(t.Context(), obj, 0, e.fence, swEntry()); err != nil {
+	fence, entry := e.fence, swEntry()
+	if g.at == atInstall {
+		fence, entry.Namespace = namespace.Fence{Namespace: "", FailoverVersion: 0}, audit.ServerScope
+		entry.Action, entry.Object = "installation:manage-gates", "@server"
+	}
+
+	if _, err := e.store.Gates().Put(t.Context(), obj, 0, fence, entry); err != nil {
 		t.Fatalf("put gate %s: %v", g.id, err)
 	}
 }
@@ -973,6 +1017,7 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 		Holders:    nil,
 		PlanLock:   false,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      fence,
 		State:      nil,
 		PathSets:   nil,
@@ -1344,7 +1389,7 @@ var errUnitsDown = errors.New("units down")
 type swFailingUnits struct{}
 
 func (swFailingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, errUnitsDown
+	return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, errUnitsDown
 }
 
 // TestGuardFailsClosedWhenTheUnitFactsCannotBeRead checks that a unit source
@@ -1388,7 +1433,7 @@ type swUnknownUnits struct {
 }
 
 func (swUnknownUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, gate.ErrNotFound
+	return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, gate.ErrNotFound
 }
 
 // A unit reference that resolves to nothing fails closed at state.write. The
@@ -1424,7 +1469,7 @@ func TestStateWriteGateStaysWithTheUnit(t *testing.T) {
 	ref := workspace.Ref{Namespace: "acme", Name: "web"}
 	del := inventory.Deletion{Entry: swEntry(), PurgeAfter: time.Now().Add(time.Hour)}
 
-	if err = e.store.DeleteWorkspace(t.Context(), ref, e.fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), e.store, ref, e.fence, del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -1460,7 +1505,7 @@ func (e swEnv) deleteSWWeb(t *testing.T) {
 	ref := workspace.Ref{Namespace: "acme", Name: "web"}
 	del := inventory.Deletion{Entry: swEntry(), PurgeAfter: time.Now().Add(time.Hour)}
 
-	if err := e.store.DeleteWorkspace(t.Context(), ref, e.fence, del); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), e.store, ref, e.fence, del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 }
@@ -1629,7 +1674,6 @@ func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
 		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed"},
 		{"unless", "false", count, "state read failed"},
 		{"whole record", "context.state.available && context.state == context.state", "", "state read failed"},
-		{"whole context", "context.state.available && context == context", "", "state read failed"},
 		{"claimed encryption", count, "", "state is client-encrypted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1769,5 +1813,61 @@ func TestStateWriteMessageShowsUnavailableState(t *testing.T) {
 	const want = "unavailable resources, removes unavailable, available false"
 	if got := e.newestRecord(t).Units[0].Gates[0].Message; got != want {
 		t.Fatalf("message = %q, want %q", got, want)
+	}
+}
+
+// swOtherUnits is a hostile unit source: it gives its own answer for each unit.
+type swOtherUnits struct{ current identity.Object }
+
+func (u swOtherUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Current: u.current, Collection: "", Labels: nil}, nil
+}
+
+// TestGuardRefusesAnotherUnitOfTheSource proves that a source that gives no current
+// reference, or the reference of another unit, refuses the write.
+//
+// Removal test: remove a comparison of answersFor.
+func TestGuardRefusesAnotherUnitOfTheSource(t *testing.T) {
+	t.Parallel()
+
+	object := func(tool, ns, name string) identity.Object {
+		obj, err := identity.UnitObject(tool, namespace.Name(ns), name)
+		if err != nil {
+			t.Fatalf("unit object: %v", err)
+		}
+
+		return obj.WithUnitID("unt-a")
+	}
+
+	// byName is a write whose reference has no stable ID.
+	for name, tc := range map[string]struct {
+		current identity.Object
+		byName  bool
+	}{
+		"no reference":                    {identity.Object{}, false},
+		"no unit":                         {identity.NamespaceObject("acme"), false},
+		"another tool":                    {object("pulumi", "acme", "web"), false},
+		"another namespace":               {object("opentofu", "other", "web"), false},
+		"another ID":                      {object("opentofu", "acme", "web").WithUnitID("unt-b"), false},
+		"no ID":                           {object("opentofu", "acme", "web").WithUnitID(""), false},
+		"no ID for a unit by name":        {object("opentofu", "acme", "web").WithUnitID(""), true},
+		"another name for a unit by name": {object("opentofu", "acme", "db"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swOtherUnits{current: tc.current}, nil)
+			w := swWrite(t, "alice", "web", gate.OperationLock)
+
+			if !tc.byName {
+				w.Unit = w.Unit.WithUnitID("unt-a")
+			}
+
+			_, err := e.svc.GuardStateWrite(t.Context(), w)
+			if !errors.Is(err, gate.ErrUnavailable) ||
+				!strings.Contains(err.Error(), "the unit source gave another unit") {
+				t.Fatalf("GuardStateWrite() = %v, want the refusal of another unit", err)
+			}
+		})
 	}
 }

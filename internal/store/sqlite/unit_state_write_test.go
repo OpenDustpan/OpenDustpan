@@ -648,14 +648,14 @@ func unitStatePulumiStart(
 
 	u := stack.Update{
 		JobClaim:  stack.JobClaim{Operation: "", Token: 0, Fence: 0},
-		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{},
+		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{}, ReadAt: time.Time{},
 		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:    stack.UpdateID(ident.NewID("upd-")), Kind: stack.KindUpdate, Status: stack.StatusNotStarted,
 		Ref: ref, DryRun: false, Version: 0, Revision: 1, CreatedBy: "", TokenID: "", JobID: "",
 		GitHead: "", RestoredFrom: 0, JournalVersion: journal, CLIVersion: "", CheckpointBytes: 0,
 	}
 
-	if err = s.CreateUpdate(t.Context(), u, storetest.UnrecordedKey(), fence); err != nil {
+	if err = s.CreateUpdate(t.Context(), u, storetest.UpdateKey(t, s, u), fence); err != nil {
 		t.Fatalf("CreateUpdate = %v", err)
 	}
 

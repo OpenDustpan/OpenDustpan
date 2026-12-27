@@ -19,7 +19,8 @@ import (
 )
 
 // bindingAuth knows tokens of the one subject alice: two stored access tokens,
-// a job token of job-a, and an access token with no token ID.
+// a job token of job-a, an access token with no token ID, and two principals with
+// only one mark of a job token.
 type bindingAuth struct{}
 
 func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
@@ -37,6 +38,10 @@ func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Pr
 	case "bind-job-a":
 		p.Credential = identity.CredentialJobToken
 		p.JobID = "job-a"
+	case "bind-only-job-id":
+		p.JobID = "job-a"
+	case "bind-only-job-credential":
+		p.Credential = identity.CredentialJobToken
 	case "bind-no-id":
 	default:
 		return identity.Principal{}, identity.ErrUnauthenticated
@@ -78,7 +83,9 @@ func (u *passingUnits) WriteState(
 
 // newBindingHandler returns a handler over units with the authenticator of
 // the binding tests.
-func newBindingHandler(t *testing.T, units *passingUnits, guard *fakeGuard, entries *testAudit) http.Handler {
+func newBindingHandler(
+	t *testing.T, units tofuhttp.WorkspaceService, guard *fakeGuard, entries *testAudit,
+) http.Handler {
 	t.Helper()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
@@ -124,6 +131,14 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		},
 		{name: "a job token under a token lock", lockToken: "tok-a", lockJob: "", caller: "bind-job-a", refused: true},
 		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "bind-token-b", refused: false},
+		{name: "a job under a lock with no binding", lockToken: "", lockJob: "", caller: "bind-job-a", refused: true},
+		{
+			name:      "a job token under a lock with no binding",
+			lockToken: "",
+			lockJob:   "",
+			caller:    "bind-job-a",
+			refused:   true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -215,9 +230,66 @@ func TestStateWriteAuditsTheBindingRefusalOfTheService(t *testing.T) {
 	checkBindingDenial(t, entries)
 }
 
+// TestStateWriteAuditsTheRefusalOfAClaim makes the workspace service refuse a
+// write for a live claim. Each refusal writes one denied unit:write entry.
+func TestStateWriteAuditsTheRefusalOfAClaim(t *testing.T) {
+	t.Parallel()
+
+	held := &workspace.WholeUnitHeldError{Claim: "clm-1", Job: "job-a", Case: workspace.StrictDataSource}
+
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		reason string
+	}{
+		"a strict claim holds the workspace": {held, http.StatusLocked, "an apply holds the workspace"},
+		"the base is superseded": {
+			workspace.ErrBaseSuperseded, http.StatusConflict,
+			"another version became current after the base of the claim",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			units := newFakeUnits(true)
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "",
+			}
+			units.writeErr = tc.err
+			entries := newTestAudit()
+
+			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+				Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
+				DenialLimiter: nil, AddressGate: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil),
+				Placer: testPlacer(),
+			})
+			if err != nil {
+				t.Fatalf("new handler: %v", err)
+			}
+
+			rec := do(h, http.MethodPost, unitPath+"?ID="+lockOne,
+				`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`, bearer("bind-token-a"))
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+
+			checkDenial(t, entries, tc.reason)
+		})
+	}
+}
+
 // checkBindingDenial checks that the audit log holds one denied unit:write
 // entry with the reason of the binding of the lock.
 func checkBindingDenial(t *testing.T, entries *testAudit) {
+	t.Helper()
+
+	checkDenial(t, entries, "the lock was taken with another token or job")
+}
+
+// checkDenial checks that the audit log holds one denied unit:write entry with
+// the reason.
+func checkDenial(t *testing.T, entries *testAudit, reason string) {
 	t.Helper()
 
 	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -230,12 +302,12 @@ func checkBindingDenial(t *testing.T, entries *testAudit) {
 	for i := range listing.Entries {
 		e := &listing.Entries[i]
 		if e.Action == string(identity.ActionUnitWrite) && e.Outcome == audit.OutcomeDenied &&
-			strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+			strings.HasPrefix(e.Reason, reason) {
 			denied++
 		}
 	}
 
 	if denied != 1 {
-		t.Fatalf("audit entries %+v, want one denied unit:write entry of the binding", listing.Entries)
+		t.Fatalf("audit entries %+v, want one denied unit:write entry with the reason %q", listing.Entries, reason)
 	}
 }

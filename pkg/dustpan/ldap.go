@@ -231,7 +231,7 @@ func ldapConfig(
 ) ldapauth.Config {
 	return ldapauth.Config{
 		TLS:     cfg.tlsPolicy,
-		Enabled: func(context.Context) (bool, error) { return true, nil },
+		Enabled: cfg.providerBinds.enabled(p.ID),
 		AllowPlain: func(ctx context.Context) (bool, error) {
 			// Read at each sign-in: a change of the setting applies to the next
 			// connection. PlainAllowed fails closed on a read error.

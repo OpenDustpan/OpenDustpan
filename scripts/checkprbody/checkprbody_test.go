@@ -146,6 +146,26 @@ func TestCheckPRBodyNamesAnIssue(t *testing.T) {
 	}
 }
 
+// TestCheckPRBodyMatchBeforeLongText checks each accepted form on the first
+// line of a body that is larger than the buffer of a pipe. grep -q stops at the
+// match, so a script that writes the body to a pipe gets SIGPIPE each time and
+// refuses the body.
+func TestCheckPRBodyMatchBeforeLongText(t *testing.T) {
+	t.Parallel()
+
+	rest := "\n" + strings.Repeat("More text of the body.\n", 50_000)
+
+	for _, line := range []string{"Closes #12", "Issue: #12", "No issue: docs only"} {
+		t.Run(line, func(t *testing.T) {
+			t.Parallel()
+
+			if code, stderr := runOnBody(t, line+rest); code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr: %q", code, stderr)
+			}
+		})
+	}
+}
+
 func TestCheckPRBodyNeedsOneReadableFile(t *testing.T) {
 	t.Parallel()
 

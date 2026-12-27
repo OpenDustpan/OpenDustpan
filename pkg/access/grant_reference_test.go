@@ -478,12 +478,12 @@ type deepReads struct {
 	access.ReachReads
 }
 
-func (r deepReads) SubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+func (r deepReads) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
 	if subject == "deep-service" {
 		return nil, errDeepSubjects
 	}
 
-	return r.ReachReads.SubjectsOf(ctx, subject)
+	return r.ReachReads.GrantTargetSubjects(ctx, subject)
 }
 
 type deepStore struct {

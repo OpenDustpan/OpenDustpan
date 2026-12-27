@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/gitfetch"
 	"opendustpan.org/opendustpan/internal/gitwire"
+	"opendustpan.org/opendustpan/internal/logtext"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
@@ -331,7 +332,7 @@ func TestFetchRefusesAWrittenAddress(t *testing.T) {
 			h.wantDenials(t, gitfetch.ReasonAddressRefused)
 
 			if names := h.forge.tokenNames(); len(names) != 0 {
-				t.Errorf("RepoToken got the names %q, want no call", names)
+				t.Errorf("SharedRepoToken got the names %q, want no call", names)
 			}
 
 			if errors.Is(res.err, gitfetch.ErrConnection) {
@@ -685,7 +686,7 @@ type tokenCase struct {
 	// forge changes the fake forge, whose git address is the first server.
 	forge      func(f *fakeForge, first *gitHost)
 	repository func(first, second *gitHost) string
-	// tokens lists the repository names that RepoToken must get.
+	// tokens lists the repository names that SharedRepoToken must get.
 	tokens []string
 	// want is the class of the error, or empty for a row that does not
 	// check it.
@@ -788,7 +789,7 @@ func runTokenCase(t *testing.T, r *repo, tt *tokenCase) {
 	}
 
 	if names := h.forge.tokenNames(); !slices.Equal(names, tt.tokens) {
-		t.Errorf("RepoToken got the names %q, want %q", names, tt.tokens)
+		t.Errorf("SharedRepoToken got the names %q, want %q", names, tt.tokens)
 	}
 
 	// Only a fetch that got a token and that the client sent carries it, on
@@ -1224,6 +1225,57 @@ func changeKeys(changes []audit.Change) string {
 	}
 
 	return strings.Join(keys, ",")
+}
+
+// TestCutTokenIsRedacted checks that no part of the token stays when the git client cuts
+// the message of the Git host in the middle of it, or when the token is longer than a
+// message can be.
+func TestCutTokenIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	long := fakeToken() + strings.Repeat("z", 2*logtext.MaxBytes)
+
+	for _, tt := range []struct {
+		name  string
+		value string
+		echo  func(password, authorization string) string
+	}{
+		{"the token", fakeToken(), func(password, _ string) string { return password }},
+		{"the header", fakeToken(), func(_, authorization string) string { return authorization }},
+		{"a long token", long, func(password, _ string) string { return password }},
+		{"the header of a long token", long, func(_, authorization string) string { return authorization }},
+	} {
+		// The message before the token ends 12 bytes before the cut. The header has
+		// "Basic " before the token.
+		pad := strings.Repeat("a", logtext.MaxBytes-18)
+
+		for name, answer := range map[string]func(text string) string{
+			"error line":   func(text string) string { return pkt("ERR " + text + "\n") },
+			"error stream": func(text string) string { return pkt("packfile\n") + pkt("\x03"+text+"\n") + flush },
+		} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				host := serve(t, "example.com", echoes(func(password, authorization string) string {
+					return answer(pad + tt.echo(password, authorization))
+				})).givesToken()
+				h := newHarness(t, local(host), host)
+				h.forge.set(func(f *fakeForge) { f.token.Value = []byte(tt.value) })
+
+				res := h.fetch(t.Context(), request(testRepository, scriptedCommit()))
+
+				var failed *source.FailedError
+				if !errors.As(res.err, &failed) {
+					t.Fatalf("Fetch = %v, want a FailedError", res.err)
+				}
+
+				if text := failed.Text() + res.err.Error() + h.logs.String(); strings.Contains(text, "aaa") ||
+					!strings.Contains(text, "the text of the error held the token and is removed") {
+					t.Errorf("the text of the job, the error and the log = %q, want no text of the Git host", text)
+				}
+			})
+		}
+	}
 }
 
 // TestRedactedErrorKeepsItsClass checks that an error whose text held the

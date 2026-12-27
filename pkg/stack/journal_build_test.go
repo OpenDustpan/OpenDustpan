@@ -470,6 +470,7 @@ func newBuildFixtureGuarded(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          guard,
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            store,
 		Checkpoints:        checkpoints,
 		Events:             store,
@@ -708,6 +709,12 @@ func (r cliVersionReplayer) Replay(
 
 func (r cliVersionReplayer) WithCLIVersion(version string) struct{ stack.JournalReplayer } {
 	return struct{ stack.JournalReplayer }{JournalReplayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
+}
+
+func (r cliVersionReplayer) WithBaseFeatures(features []string) struct{ stack.JournalReplayer } {
+	return struct{ stack.JournalReplayer }{
+		JournalReplayer: cliVersionReplayer{inner: r.inner.WithBaseFeatures(features)},
+	}
 }
 
 // TestJournalBuildNamesTheCLIVersion checks that the build gives the CLI
@@ -1093,6 +1100,36 @@ func TestJournalBuildFailureKeepsEntries(t *testing.T) {
 
 	if _, err := f.store.CheckpointByUpdate(t.Context(), f.ref, s.Update.ID); !errors.Is(err, stack.ErrNoState) {
 		t.Fatalf("checkpoint after failed build: err = %v, want ErrNoState", err)
+	}
+}
+
+// TestCancelBuildsAfterARepairedReplay proves that a server which can build the
+// journal ends an update that an earlier server could not build.
+func TestCancelBuildsAfterARepairedReplay(t *testing.T) {
+	t.Parallel()
+
+	f := newBuildFixture(t, newClock(), failReplayer{err: io.ErrUnexpectedEOF})
+	s := f.startJournaled(t)
+
+	if _, err := f.svc.Cancel(t.Context(), f.ref, s.Update.ID); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("cancel with a failed build: err = %v, want the build error", err)
+	}
+
+	config := f.config
+	config.Replayer = pulumijournal.NewReplayer(f.clock.Now, "")
+
+	repaired, err := stack.NewUpdates(config)
+	if err != nil {
+		t.Fatalf("new updates: %v", err)
+	}
+
+	done, err := repaired.Cancel(t.Context(), f.ref, s.Update.ID)
+	if err != nil || done.Status != stack.StatusCanceled {
+		t.Fatalf("cancel after the repair = %q, %v, want canceled", done.Status, err)
+	}
+
+	if _, err := f.store.CheckpointByUpdate(t.Context(), f.ref, s.Update.ID); err != nil {
+		t.Fatalf("checkpoint after the repair: %v", err)
 	}
 }
 

@@ -318,9 +318,8 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	// This check stays so that a page of another site cannot spend the budget
 	// of the address of a visitor or replace the challenge cookie of an open
 	// sign-in.
-	if !h.signIn.checker.SignInFromOrigin(r) {
-		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
-		h.writeError(ctx, w, errPasskeySignInFailed)
+	if err := h.signIn.checker.SignInFromOrigin(r); err != nil {
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, signInWebauthnAuditActor, err))
 
 		return
 	}
@@ -384,9 +383,8 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// challenge cookie with a request of another site. This check stays so that
 	// a change to the service never lets a page of another site sign a browser
 	// in.
-	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, signInWebauthnAuditActor)
-		h.writeError(ctx, w, errPasskeySignInFailed)
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, signInWebauthnAuditActor, err))
 
 		return
 	}

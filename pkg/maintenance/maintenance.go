@@ -63,7 +63,7 @@ var (
 	// at once, at installation scope too, and without a wait for a cache.
 	// A store that cannot read the state refuses the write with
 	// ErrUnavailable: it never admits the write.
-	ErrInMaintenance = errors.New("the installation is in maintenance mode")
+	ErrInMaintenance = namespace.ErrInMaintenance
 	// ErrStateChanged reports that a conditional write found another state
 	// than expected: another instance entered or left first. The caller
 	// re-reads the state instead of overwriting it.
@@ -126,6 +126,18 @@ type Store interface {
 	// or next value, and ErrUnavailable when the state cannot be stored. It
 	// reports ErrBusy as SetState does.
 	SetStateIf(ctx context.Context, expected, next State) error
+	// LeaveMaintenance stores normal when the stored state is maintenance and
+	// no change of the audit chain waits. It reads the wait in the
+	// transaction of the write and with a lock on the record of the chain, so
+	// a change that another instance marks at the same time either stops this
+	// leave or enters maintenance mode after it. It reports ErrHeld while a
+	// change waits and ErrStateChanged when the stored state is normal, and
+	// then changes nothing. In the same transaction it clears the note that
+	// the chain entered maintenance mode, because the note is about the stay
+	// that ends. An enter with SetStateIf clears the note of an earlier stay
+	// too. SetStateIf does not read the wait: the rollback of an enter that
+	// found active work must move back to normal also while a change waits.
+	LeaveMaintenance(ctx context.Context) error
 }
 
 // StateWriter changes the installation state for a caller that holds a
@@ -139,6 +151,10 @@ type StateWriter interface {
 	// in the same transaction. It returns the error of the claim check
 	// first, and changes nothing then.
 	SetStateIf(ctx context.Context, expected, next State) error
+	// LeaveMaintenance leaves maintenance mode with the rules of
+	// Store.LeaveMaintenance, and with the claim check of the caller first,
+	// as in SetStateIf.
+	LeaveMaintenance(ctx context.Context) error
 	// Check returns nil while the claim of the caller is live. EnterWith
 	// calls it just before it cancels unit, the reference of one active
 	// work, and cancels nothing when it fails. A writer can store the cancel
@@ -363,8 +379,7 @@ func (s *Service) Leave(ctx context.Context) error {
 	return s.LeaveWith(ctx, storeWriter{store: s.store})
 }
 
-// LeaveWith runs Leave, and makes the write of normal through w, with a
-// compare-and-set on maintenance.
+// LeaveWith runs Leave, and makes the write of normal through w.
 func (s *Service) LeaveWith(ctx context.Context, w StateWriter) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -378,6 +393,10 @@ func (s *Service) LeaveWith(ctx context.Context, w StateWriter) error {
 		return nil
 	}
 
+	// Defense in depth: LeaveMaintenance reads the waiting change of the audit
+	// chain again in its transaction. This check stays, because it covers a
+	// hold that the store does not know. The read of the store covers a change
+	// that starts to wait after this check.
 	if s.hold != nil {
 		held, holdErr := s.hold(ctx)
 		if holdErr != nil {
@@ -389,10 +408,10 @@ func (s *Service) LeaveWith(ctx context.Context, w StateWriter) error {
 		}
 	}
 
-	// A leave that lost the compare-and-set found normal: another leave
-	// landed first, and the state is what this leave wants.
-	if err := s.setStateIf(ctx, w, StateMaintenance, StateNormal); err != nil && !errors.Is(err, ErrStateChanged) {
-		return err
+	// A leave that found normal lost to another leave, and the state is what
+	// this leave wants.
+	if err := w.LeaveMaintenance(ctx); err != nil && !errors.Is(err, ErrStateChanged) {
+		return fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
 	return nil
@@ -462,6 +481,11 @@ type storeWriter struct {
 // SetStateIf implements StateWriter.
 func (w storeWriter) SetStateIf(ctx context.Context, expected, next State) error {
 	return w.store.SetStateIf(ctx, expected, next)
+}
+
+// LeaveMaintenance implements StateWriter.
+func (w storeWriter) LeaveMaintenance(ctx context.Context) error {
+	return w.store.LeaveMaintenance(ctx)
 }
 
 // Check implements StateWriter: the store has no claim.

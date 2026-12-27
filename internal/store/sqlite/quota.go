@@ -251,17 +251,17 @@ func (t *quotaTx) Record(ctx context.Context, at time.Time, checks []quota.Check
 		return &quota.ExceededError{Exceeded: x}
 	}
 
-	for _, c := range checks {
+	for _, key := range quota.KeysOf(checks) {
 		err = t.q.InsertQuotaRequest(ctx, db.InsertQuotaRequestParams{
 			ID:        ident.NewID(quotaRequestIDPrefix),
-			Namespace: c.Key.Namespace.String(),
-			Blueprint: c.Key.Blueprint,
-			Kind:      string(c.Key.Kind),
-			Scope:     c.Key.Scope,
+			Namespace: key.Namespace.String(),
+			Blueprint: key.Blueprint,
+			Kind:      string(key.Kind),
+			Scope:     key.Scope,
 			AtMs:      codec.Millis(at),
 		})
 		if err != nil {
-			return fmt.Errorf("insert quota request of key %s: %w", c.Key, err)
+			return fmt.Errorf("insert quota request of key %s: %w", key, err)
 		}
 	}
 

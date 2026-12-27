@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -139,14 +140,14 @@ func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef
 		ID: "trg-1", Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""}, Enabled: true,
 		Unit:      graph.Unit{Namespace: "acme", Tool: unit.Tool(), ID: unit.UnitID()},
 		Source:    graph.Unit{Namespace: "acme", Tool: "opentofu", ID: sourceID},
-		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID,
+		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID, Paths: trigger.StoredPaths(""),
 	}
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: e.now, UpdatedAt: e.now, DisabledAt: time.Time{}, ID: followsServiceID, Subject: followsService,
 		DisplayName: "Plan service", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme",
 		GroupCount: 0, BreakGlass: false,
-	}
+	})
 	fence := e.fence(t)
 	entry := storetest.ServerChange(e.now, principal.Ref(p.ID))
 	entry.Namespace, entry.FenceVersion = "acme", fence.FailoverVersion
@@ -155,7 +156,7 @@ func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef
 	}
 
 	e.jobs.update(t, "job-1", func(j *job.Job) {
-		j.StartedBy, j.StartedByID = followsService, followsServiceID
+		j.StartedBy, j.StartedByID = p.Subject, followsServiceID
 		j.Source, j.Trigger = source, ref
 		j.Spec.Operation = job.OperationPlan
 		j.Phases[0].Operation = "op-1"
@@ -164,7 +165,7 @@ func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef
 	for d := range e.tokens.matches {
 		m := e.tokens.matches[d]
 		m.Token.StarterID, m.Claim.JobStarterID, m.Claim.StarterRecordID = followsServiceID, followsServiceID, followsServiceID
-		m.Claim.Starter.Subject, m.Claim.Starter.Kind = followsService, identity.KindService
+		m.Claim.Starter.Subject, m.Claim.Starter.Kind = p.Subject, identity.KindService
 		e.tokens.matches[d] = m
 	}
 

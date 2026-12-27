@@ -22,7 +22,7 @@ Use a token with `registry:read` on the namespace. Replace the host and
 `acme` with your server and namespace.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/limits
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/limits
 ```
 
 The server returns a number (`value`) and a unit (`unit`) for each limit.
@@ -43,10 +43,10 @@ run the command again.
 Upload each file. Each answer holds an upload token:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS.sig https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_linux_amd64.zip https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_manifest.json https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS.sig https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_linux_amd64.zip https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_manifest.json https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 ```
 
 ## Step 2: publish the version
@@ -56,23 +56,23 @@ the manifest file. This request states `6.0`, and the manifest file lists
 `5.0`, so the server refuses it:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" -d '{"protocols": ["6.0"], "files": [{"role": "sums", "name": "terraform-provider-payments_1.0.0_SHA256SUMS", "upload": "<sums-token>"}, {"role": "signature", "name": "terraform-provider-payments_1.0.0_SHA256SUMS.sig", "upload": "<signature-token>"}, {"role": "archive", "name": "terraform-provider-payments_1.0.0_linux_amd64.zip", "upload": "<archive-token>"}, {"role": "manifest", "name": "terraform-provider-payments_1.0.0_manifest.json", "upload": "<manifest-token>"}]}' https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.0.0
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- -d '{"protocols": ["6.0"], "files": [{"role": "sums", "name": "terraform-provider-payments_1.0.0_SHA256SUMS", "upload": "<sums-token>"}, {"role": "signature", "name": "terraform-provider-payments_1.0.0_SHA256SUMS.sig", "upload": "<signature-token>"}, {"role": "archive", "name": "terraform-provider-payments_1.0.0_linux_amd64.zip", "upload": "<archive-token>"}, {"role": "manifest", "name": "terraform-provider-payments_1.0.0_manifest.json", "upload": "<manifest-token>"}]}' https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.0.0
 ```
 
 The answer is 400 with the code `registry.invalid`. The server stores nothing,
 and it removes the uploaded files. Upload the four files again:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS.sig https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_linux_amd64.zip https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_manifest.json https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_SHA256SUMS.sig https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_linux_amd64.zip https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- -H "Content-Type: application/octet-stream" --data-binary @terraform-provider-payments_1.0.0_manifest.json https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 ```
 
 Then send the request with the protocol versions of the manifest file:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" -d '{"protocols": ["5.0"], "files": [{"role": "sums", "name": "terraform-provider-payments_1.0.0_SHA256SUMS", "upload": "<sums-token>"}, {"role": "signature", "name": "terraform-provider-payments_1.0.0_SHA256SUMS.sig", "upload": "<signature-token>"}, {"role": "archive", "name": "terraform-provider-payments_1.0.0_linux_amd64.zip", "upload": "<archive-token>"}, {"role": "manifest", "name": "terraform-provider-payments_1.0.0_manifest.json", "upload": "<manifest-token>"}]}' https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.0.0
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X PUT -H @- -d '{"protocols": ["5.0"], "files": [{"role": "sums", "name": "terraform-provider-payments_1.0.0_SHA256SUMS", "upload": "<sums-token>"}, {"role": "signature", "name": "terraform-provider-payments_1.0.0_SHA256SUMS.sig", "upload": "<signature-token>"}, {"role": "archive", "name": "terraform-provider-payments_1.0.0_linux_amd64.zip", "upload": "<archive-token>"}, {"role": "manifest", "name": "terraform-provider-payments_1.0.0_manifest.json", "upload": "<manifest-token>"}]}' https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.0.0
 ```
 
 The answer is 200. The server stored the h1 hash of the unpacked archive with

@@ -25,6 +25,18 @@ import (
 func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	t.Parallel()
 
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
+			t.Parallel()
+			portableRestoreMakesPlanStale(t, kind)
+		})
+	}
+}
+
+// portableRestoreMakesPlanStale is TestPortableRestoreMakesPlanStale for one kind of restore.
+func portableRestoreMakesPlanStale(t *testing.T, kind storetest.RestoreKind) {
+	t.Helper()
+
 	s := openUnitStateStore(t)
 	ctx := t.Context()
 
@@ -54,9 +66,7 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 		}
 	})
 
-	if err := ps.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staged backup = %v", err)
-	}
+	storetest.ApplyStagedAs(t, ps, kind)
 
 	s.AssertPublicationForTest(t, unit.UnitID(), restoredVersion, 2)
 
@@ -95,6 +105,18 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 func TestPortableRestoreIsNotAFinalVersion(t *testing.T) {
 	t.Parallel()
 
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
+			t.Parallel()
+			portableRestoreIsNotAFinalVersion(t, kind)
+		})
+	}
+}
+
+// portableRestoreIsNotAFinalVersion is TestPortableRestoreIsNotAFinalVersion for one kind of restore.
+func portableRestoreIsNotAFinalVersion(t *testing.T, kind storetest.RestoreKind) {
+	t.Helper()
+
 	s := openUnitStateStore(t)
 	ctx := t.Context()
 
@@ -123,9 +145,7 @@ func TestPortableRestoreIsNotAFinalVersion(t *testing.T) {
 		}
 	})
 
-	if err := ps.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staged backup = %v", err)
-	}
+	storetest.ApplyStagedAs(t, ps, kind)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
@@ -155,27 +175,28 @@ func plannedApplyJob(
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
-		WaitsFor:       "",
-		Reason:         "",
-		Current:        1,
-		StartedBy:      "al",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		NamespaceID:    "",
+		State:            job.StateQueued,
+		Wait:             job.WaitNone,
+		WaitsFor:         "",
+		Reason:           "",
+		Current:          1,
+		StartedBy:        "al",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		NamespaceID:      "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{
