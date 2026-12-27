@@ -1060,6 +1060,8 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	setSignInFacts(cfg)
+
 	if cacheErr := wrapBlobCache(cfg); cacheErr != nil {
 		return nil, cacheErr
 	}

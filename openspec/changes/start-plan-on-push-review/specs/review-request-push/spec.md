@@ -10,11 +10,23 @@ When a push reaches a review request, the server SHALL start a plan job for each
 
 ### Requirement: Paths filter
 
-When a push touches no path of the filter of a trigger, the server SHALL start no plan for that trigger.
+When the changes of a review request touch no path of the filter of a trigger, the server SHALL start no plan for that trigger.
 
 #### Scenario: Unrelated push
-- **WHEN** a push touches no file under the paths of the trigger
+- **WHEN** a review request changes no file under the paths of the trigger
 - **THEN** no plan starts
+
+#### Scenario: Later push outside the paths
+- **WHEN** a review request changes a file under the paths of the trigger, and its last push changes only another file
+- **THEN** a plan starts for the new head
+
+#### Scenario: Unknown changed files
+- **WHEN** the server does not have the full list of the changed files, the list has a name that no pattern can name, or the compare with the paths needs more work than its limit
+- **THEN** a plan starts, and its reason is `paths-unknown`
+
+#### Scenario: Submodule or symbolic link above the paths
+- **WHEN** a review request changes one name that is a directory above the working directory, or above the first wildcard of a path of the trigger
+- **THEN** a plan starts
 
 ### Requirement: Fork refusal
 

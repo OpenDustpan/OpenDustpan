@@ -4,15 +4,15 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"slices"
+	"net/url"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // TestJobTokenRunsOpenTofu proves, for each version of the matrix and on each
@@ -171,18 +171,32 @@ func jobTokenCallsNoOtherRoute(t *testing.T, env *e2e.Env, jobToken string) {
 	jobTokenDenialAudited(t, env, e2e.Namespace, "caller:use-route")
 }
 
-// jobTokenDenialAudited fails if the audit log of ns has no denied entry of action.
+// jobTokenDenialAudited fails if the audit log of ns has no denied entry of action. It
+// reads the log through the API, so it runs on each kind of server.
 func jobTokenDenialAudited(t *testing.T, env *e2e.Env, ns string, action identity.Action) {
 	t.Helper()
 
-	entries, err := env.AuditEntries(t.Context(), namespace.Name(ns))
-	if err != nil {
-		t.Fatalf("audit entries of %s: %v", ns, err)
+	path := "/api/audit/entries?organization=" + url.QueryEscape(ns) + "&pageSize=200"
+
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, path, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s = %d, %v: %s", path, status, err, body)
 	}
 
-	if !slices.ContainsFunc(entries, func(e audit.Entry) bool {
-		return e.Outcome == audit.OutcomeDenied && e.Action == string(action)
-	}) {
-		t.Errorf("the audit log of %s has no denied entry %s of the job token", ns, action)
+	var listing struct {
+		Entries []auditListItem `json:"entries"`
 	}
+
+	if err := json.Unmarshal([]byte(body), &listing); err != nil {
+		t.Fatalf("decode the audit entries of %s: %v", ns, err)
+	}
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Outcome == string(audit.OutcomeDenied) && e.Action == string(action) {
+			return
+		}
+	}
+
+	t.Errorf("the audit log of %s has no denied entry %s of the job token", ns, action)
 }
