@@ -84,10 +84,13 @@ WHERE namespace = sqlc.arg(namespace) AND producer_kind = sqlc.arg(producer_kind
     AND producer_id = sqlc.arg(producer_id);
 
 -- name: DeleteOutputSharingRule :execrows
--- Removes the rule only when its producer is the producer of the call.
+-- Removes the rule only when its producer is the producer of the call, and only
+-- at the version that the caller read. So the audit entry names what the removed
+-- rule shared.
 DELETE FROM output_sharing_rules
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
-    AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id);
+    AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id)
+    AND version = sqlc.arg(version);
 
 -- name: DeleteOutputSharingRuleOutputs :exec
 -- Removes each output that the rule names, before a new selection.
@@ -3714,9 +3717,9 @@ ORDER BY id;
 -- generation of 0 takes the stored generation in this statement. Another
 -- generation must be the stored one, so a sign-in that read its generation
 -- before a password write or a reset inserts nothing.
-INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
+INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, sign_in_reason, source_ip, user_agent, generation)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('digest'), sqlc.arg('provider'), sqlc.arg('created_at_ms')::bigint,
-  sqlc.arg('created_at_ms')::bigint, sqlc.arg('auth_time_ms')::bigint, sqlc.arg('source_ip'), sqlc.arg('user_agent'),
+  sqlc.arg('created_at_ms')::bigint, sqlc.arg('auth_time_ms')::bigint, sqlc.arg('sign_in_reason'), sqlc.arg('source_ip'), sqlc.arg('user_agent'),
   COALESCE(g.generation, 1)
 FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
@@ -3747,7 +3750,7 @@ UPDATE principals SET last_sign_in_at_ms = GREATEST(COALESCE(last_sign_in_at_ms,
 WHERE id = sqlc.arg('id');
 
 -- name: GetSession :one
-SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
+SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, sign_in_reason, source_ip, user_agent,
   generation
 FROM sessions WHERE id = $1;
 
@@ -3760,7 +3763,7 @@ FROM sessions WHERE id = $1;
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
 SELECT s.id, s.principal_id, s.digest, s.provider, s.created_at_ms, s.last_seen_at_ms, s.auth_time_ms, s.ended_at_ms,
-  s.end_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
+  s.end_reason, s.sign_in_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -3783,7 +3786,7 @@ WHERE s.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND sp.id = 1 AND ap.id =
 -- lock, so a sign-out cannot end the session between the read and the commit.
 -- The audit lock of the installation serializes the redeems only. It does not
 -- serialize a sign-out, so this share lock is the guard against one.
-SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
+SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, sign_in_reason, source_ip, user_agent,
   generation
 FROM sessions WHERE id = $1
 FOR SHARE;
@@ -7895,6 +7898,49 @@ WHERE n.name = (
     WHERE w.id = sqlc.arg(unit_id) AND w.deleted_at_ms IS NULL AND sqlc.arg(unit_tool)::text = 'opentofu'
 );
 
+-- name: InsertAuditSigningKey :exec
+-- Records one public key that signs the audit checkpoints.
+INSERT INTO audit_signing_keys (key_id, public_key, recorded_at_ms, recorded_by)
+VALUES (sqlc.arg(key_id), sqlc.arg(public_key), sqlc.arg(recorded_at_ms), sqlc.arg(recorded_by));
+
+-- name: ListAuditSigningKeys :many
+-- Lists every recorded signing key, oldest first.
+SELECT key_id, public_key, recorded_at_ms, recorded_by
+FROM audit_signing_keys
+ORDER BY recorded_at_ms, key_id;
+
+-- name: DeleteAuditSigningKey :execrows
+-- Deletes one recorded signing key. It deletes nothing when no row has the ID.
+DELETE FROM audit_signing_keys
+WHERE key_id = sqlc.arg(key_id);
+
+-- name: InsertBootstrapTokenHashing :exec
+-- Writes the salt and the cost of the token verifiers. It fails when a row exists.
+INSERT INTO bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism)
+VALUES (1, sqlc.arg(salt), sqlc.arg(memory_kib), sqlc.arg(iterations), sqlc.arg(parallelism));
+
+-- name: GetBootstrapTokenHashing :one
+-- Reads the salt and the cost of the token verifiers.
+SELECT salt, memory_kib, iterations, parallelism
+FROM bootstrap_token_hashing
+WHERE id = 1;
+
+-- name: InsertBootstrapToken :exec
+-- Records one token of a position of the list of bootstrap admin tokens.
+INSERT INTO bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by)
+VALUES (sqlc.arg(id), sqlc.arg(position), sqlc.arg(verifier), sqlc.arg(recorded_at_ms), sqlc.arg(recorded_by));
+
+-- name: ListBootstrapTokens :many
+-- Lists every recorded token by position, then oldest first.
+SELECT id, position, verifier, recorded_at_ms, recorded_by
+FROM bootstrap_tokens
+ORDER BY position, recorded_at_ms, id;
+
+-- name: DeleteBootstrapToken :execrows
+-- Deletes one recorded token. It deletes nothing when no row has the ID.
+DELETE FROM bootstrap_tokens
+WHERE id = sqlc.arg(id);
+
 -- name: UpsertInstanceVersion :exec
 -- Writes the version row of one server process. A row with the same ID is
 -- replaced, so a process that starts again with its ID keeps one row.
@@ -8223,7 +8269,7 @@ WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(n
 -- unit_current_name is the name of the unit in the inventory now, or empty when
 -- the inventory has no such unit. The unit ID is the reference.
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8235,7 +8281,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.blueprint = sqlc.arg(blueprint) AND r.n
 -- name: GetSelfServiceRequestByID :one
 -- The namespace is a condition, so an ID of another namespace finds no row.
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8246,7 +8292,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.id = sqlc.arg(id);
 
 -- name: GetSelfServiceRequestOfUnit :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8260,7 +8306,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.unit_tool = sqlc.arg(unit_tool) AND r.u
 -- An empty argument selects every request. The states are the states of the
 -- last revision.
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -8303,14 +8349,14 @@ ORDER BY v.request_id, v.number;
 -- name: InsertSelfServiceRequest :exec
 -- The caller checks the fence in the same transaction.
 INSERT INTO self_service_requests (
-    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, unit_revision, quota_scopes_json,
     last_revision, applied_revision, version, created_at_ms, updated_at_ms
 )
 VALUES (
     sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(blueprint),
     sqlc.arg(name), sqlc.arg(home_json), sqlc.arg(ensure), sqlc.arg(unit_name), sqlc.arg(unit_tool),
-    sqlc.arg(unit_id), sqlc.arg(quota_scopes_json), sqlc.arg(last_revision), sqlc.arg(applied_revision),
-    sqlc.arg(version), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms)
+    sqlc.arg(unit_id), sqlc.arg(unit_revision), sqlc.arg(quota_scopes_json), sqlc.arg(last_revision),
+    sqlc.arg(applied_revision), sqlc.arg(version), sqlc.arg(created_at_ms), sqlc.arg(updated_at_ms)
 );
 
 -- name: SelfServiceReservationUsed :one
@@ -8340,7 +8386,8 @@ SELECT EXISTS (
 -- read. The names and the home never change.
 UPDATE self_service_requests
 SET ensure = sqlc.arg(ensure), unit_tool = sqlc.arg(unit_tool), unit_id = sqlc.arg(unit_id),
-    quota_scopes_json = sqlc.arg(quota_scopes_json), last_revision = sqlc.arg(last_revision),
+    unit_revision = sqlc.arg(unit_revision), quota_scopes_json = sqlc.arg(quota_scopes_json),
+    last_revision = sqlc.arg(last_revision),
     applied_revision = sqlc.arg(applied_revision), version = version + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE self_service_requests.id = sqlc.arg(id) AND version = sqlc.arg(read_version)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));

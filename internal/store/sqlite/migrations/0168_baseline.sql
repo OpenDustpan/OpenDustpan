@@ -542,6 +542,7 @@ CREATE TABLE sessions (
     auth_time_ms    INTEGER NOT NULL,
     ended_at_ms     INTEGER,
     end_reason      TEXT    NOT NULL DEFAULT '',
+    sign_in_reason  TEXT    NOT NULL DEFAULT '' CHECK (length(sign_in_reason) <= 500),
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
@@ -1582,6 +1583,29 @@ CREATE TABLE "maintenance_revocations" (
     at_ms      INTEGER NOT NULL
 );
 
+CREATE TABLE audit_signing_keys (
+    key_id         TEXT    NOT NULL PRIMARY KEY CHECK (length(key_id) = 16),
+    public_key     TEXT    NOT NULL UNIQUE CHECK (length(public_key) = 44),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
+CREATE TABLE bootstrap_token_hashing (
+    id          INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    salt        BLOB    NOT NULL CHECK (length(salt) BETWEEN 16 AND 64),
+    memory_kib  INTEGER NOT NULL CHECK (memory_kib BETWEEN 1 AND 4294967295),
+    iterations  INTEGER NOT NULL CHECK (iterations BETWEEN 1 AND 4294967295),
+    parallelism INTEGER NOT NULL CHECK (parallelism BETWEEN 1 AND 255)
+) STRICT;
+
+CREATE TABLE bootstrap_tokens (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 64),
+    position       INTEGER NOT NULL CHECK (position BETWEEN 1 AND 32),
+    verifier       TEXT    NOT NULL UNIQUE CHECK (length(verifier) BETWEEN 1 AND 256),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
 CREATE TABLE instance_versions (
     id             TEXT    PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
     binary_version TEXT    NOT NULL CHECK (length(binary_version) BETWEEN 1 AND 64),
@@ -1684,6 +1708,7 @@ CREATE TABLE self_service_requests (
     unit_name         TEXT    NOT NULL,
     unit_tool         TEXT    NOT NULL,
     unit_id           TEXT    NOT NULL,
+    unit_revision     INTEGER NOT NULL CHECK (unit_revision >= 0 AND unit_revision <= last_revision),
     quota_scopes_json TEXT    NOT NULL,
     last_revision     INTEGER NOT NULL CHECK (last_revision >= 1),
     applied_revision  INTEGER NOT NULL CHECK (applied_revision >= 0 AND applied_revision <= last_revision),
@@ -1691,7 +1716,7 @@ CREATE TABLE self_service_requests (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL,
     UNIQUE (namespace_id, blueprint, name),
-    CHECK ((unit_tool = '') = (unit_id = ''))
+    CHECK ((unit_tool = '') = (unit_id = '') AND (unit_id = '') = (unit_revision = 0))
 ) STRICT;
 
 CREATE TABLE self_service_revisions (

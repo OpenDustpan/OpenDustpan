@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -566,7 +567,7 @@ func deriveClaimTouches(ctx context.Context, tx pgx.Tx, live string) error {
 // and one for the stacks, through the one writer of unit_state.
 func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.Logger) error {
 	return publishUnitState(ctx, db.New(tx), unitStateWrite{
-		kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
+		locked: auditlock.Tx{}, kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
 		origin: identity.StateOrigin{Job: "", Commit: ""}, atMs: 0, exec: tx, schema: live, logger: logger,
 	})
 }
@@ -1083,6 +1084,9 @@ var controlSchemaTables = []string{
 	backup.TableInstallation,
 	backup.TableMaintenanceRevocations,
 	backup.TableInstanceVersions,
+	backup.TableAuditSigningKeys,
+	backup.TableBootstrapTokens,
+	backup.TableBootstrapTokenHashing,
 	backup.TableStoreChecks,
 }
 

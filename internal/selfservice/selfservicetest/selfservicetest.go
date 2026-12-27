@@ -40,13 +40,8 @@ type Harness struct {
 // and reads what the stores write to other ports.
 type Domain interface {
 	BlueprintDomain
+	UnitDomain
 
-	// CreateUnit creates a unit of tool in the namespace of fence, with its
-	// inventory entry, and returns its reference, with its stable unit ID set.
-	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
-	// DeleteUnit deletes the unit u of the namespace of fence, as a person does.
-	// Its name is then free, and its unit ID stays with the deleted unit.
-	DeleteUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error
 	// Operation returns the kind of the durable operation with the start
 	// key key, and false when none exists.
 	Operation(ctx context.Context, key string) (durable.Kind, bool, error)
@@ -58,12 +53,24 @@ type Domain interface {
 	// quota.Counter.Usage gives it from the counter that shares the
 	// database of the stores.
 	QuotaUsage(ctx context.Context, checks []quota.Check, when time.Time) ([]quota.Usage, error)
-	// Unit returns the unit of tool with the tool's own name in the
-	// namespace ns, with its stable unit ID set, and false when none exists.
-	Unit(ctx context.Context, ns namespace.Name, tool, name string) (identity.Object, bool, error)
 	// CreateCollection creates the collection name in the namespace of fence
 	// and returns its stable ID.
 	CreateCollection(ctx context.Context, fence namespace.Fence, name collection.Name) (string, error)
+}
+
+// UnitDomain makes and reads the units of the cases.
+type UnitDomain interface {
+	// CreateUnit creates a unit of tool in the namespace of fence, with its
+	// inventory entry, and returns its reference, with its stable unit ID set.
+	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
+	// DeleteUnit deletes the unit u of the namespace of fence, as a person does.
+	// Its name is then free, and its unit ID stays with the deleted unit.
+	DeleteUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error
+	// RestoreUnit brings the deleted unit u back under its name.
+	RestoreUnit(ctx context.Context, fence namespace.Fence, u identity.Object) error
+	// Unit returns the unit of tool with the tool's own name in the
+	// namespace ns, with its stable unit ID set, and false when none exists.
+	Unit(ctx context.Context, ns namespace.Name, tool, name string) (identity.Object, bool, error)
 }
 
 // Factory returns a fresh harness for one case.
@@ -108,6 +115,11 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a create from git makes its unit in the submit", testSubmitProvisions},
 		{"a change makes the unit of a create one time", testChangeProvisions},
 		{"a change makes no second unit in place of a deleted one", testChangeDeletedUnit},
+		{"a submit of a new create makes a unit in place of a deleted one", testSubmitDeletedUnit},
+		{"a revision that took over a unit gets no other one", testTakenOverUnit},
+		{"an update does not move from a deleted unit to another one", testUpdateDeletedUnit},
+		{"a new create records a unit in place of a deleted one", testRecordDeletedUnit},
+		{"a new create keeps a unit that a person restored", testChangeRestoredUnit},
 		{"a refused change makes no unit", testChangeProvisionRefused},
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
 		{"list selects by blueprint and by state", testList},

@@ -59,7 +59,7 @@ func placedUnit(req *selfservice.Request, unitTool, collectionID string) *selfse
 	e := entry(Ours)
 	e.Action = string(identity.ActionCollectionCreateUnit)
 	e.Object = unitTool + ":" + Ours.String() + "/" + req.UnitName
-	e.RequestID = "http-request-1"
+	e.Version, e.RequestID = "from=none;to="+collectionID, "http-request-1"
 
 	return &selfservice.Provision{
 		Request: "", Tool: unitTool, Unit: req.UnitName, Ref: req.Ref,

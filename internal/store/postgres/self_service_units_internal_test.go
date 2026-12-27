@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest"
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest/requesttest"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -111,12 +112,21 @@ func TestSelfServiceUnitTxConformance(t *testing.T) {
 
 // dyingUnitTx makes the unit as the store does, and then stops the server.
 type dyingUnitTx struct {
-	tx  *selfServiceTx
-	die func()
+	tx    pgx.Tx
+	q     *db.Queries
+	die   func()
+	fence namespace.Fence
 }
 
 func (d dyingUnitTx) Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error) {
-	u, err := d.tx.Provision(ctx, p)
+	locked, err := auditlock.Fence(ctx, d.q, d.fence)
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("lock the namespace: %w", err)
+	}
+
+	writer := selfServiceTx{tx: d.tx, q: d.q, units: nil, locked: locked, fence: d.fence, starts: nil}
+
+	u, err := writer.Provision(ctx, p)
 	if err == nil {
 		d.die()
 	}
@@ -143,16 +153,7 @@ func TestSelfServiceUnitCrash(t *testing.T) {
 		Store: s.SelfServiceRequests(nil),
 		Dying: func(die func()) selfservice.Store {
 			return s.SelfServiceRequests(func(tx pgx.Tx) selfservice.UnitTx {
-				return dyingUnitTx{
-					tx: &selfServiceTx{
-						tx:     tx,
-						q:      s.queries.WithTx(tx),
-						units:  nil,
-						fence:  fence,
-						starts: nil,
-					},
-					die: die,
-				}
+				return dyingUnitTx{tx: tx, q: s.queries.WithTx(tx), die: die, fence: fence}
 			})
 		},
 		Count: func(ctx context.Context, table string) (int, error) {
@@ -248,8 +249,21 @@ func TestSelfServiceUnitWaitsForTheServerAuditLock(t *testing.T) {
 	}
 
 	for _, w := range writes {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err = w.Write(ctx)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		waited := make(chan error, 1)
+
+		go func() { waited <- w.Write(ctx) }()
+
+		WaitUntilBlocked(t, holder, waited)
+
+		// The write waits for the first lock, so nobody holds the namespace row.
+		_, rowErr := s.pool.Exec(t.Context(),
+			`SELECT 1 FROM namespaces WHERE name = $1 FOR UPDATE NOWAIT`, requesttest.Ours.String())
+		if rowErr != nil {
+			t.Errorf("%s took the namespace row before the lock of the scope @server: %v", w.Name, rowErr)
+		}
+
+		err = <-waited
 
 		cancel()
 

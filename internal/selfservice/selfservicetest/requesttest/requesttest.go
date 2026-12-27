@@ -310,6 +310,10 @@ func Seed(t *testing.T, store selfservice.Store, fence namespace.Fence) selfserv
 	return req
 }
 
+// NewCreate returns the submission of a create of the request r in Ours, with one
+// audit entry. Two creates with different names do not touch the same request.
+func NewCreate(r string) *selfservice.Submission { return create(r) }
+
 // CheckRestored checks that store holds the request of Seed after a restore,
 // and that the restore ended its revision and kept its document.
 func CheckRestored(t *testing.T, store selfservice.Store, want *selfservice.Request) {

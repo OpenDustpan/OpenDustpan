@@ -1784,6 +1784,7 @@ CREATE TABLE self_service_requests (
     unit_name text NOT NULL,
     unit_tool text NOT NULL,
     unit_id text NOT NULL,
+    unit_revision bigint NOT NULL,
     quota_scopes_json text NOT NULL,
     last_revision bigint NOT NULL,
     applied_revision bigint NOT NULL,
@@ -1793,7 +1794,8 @@ CREATE TABLE self_service_requests (
     CONSTRAINT self_service_requests_applied_revision_check CHECK (((applied_revision >= 0) AND (applied_revision <= last_revision))),
     CONSTRAINT self_service_requests_ensure_check CHECK ((ensure = ANY (ARRAY[''::text, 'present'::text, 'absent'::text]))),
     CONSTRAINT self_service_requests_last_revision_check CHECK ((last_revision >= 1)),
-    CONSTRAINT self_service_requests_unit_check CHECK (((unit_tool = ''::text) = (unit_id = ''::text))),
+    CONSTRAINT self_service_requests_unit_check CHECK ((((unit_tool = ''::text) = (unit_id = ''::text)) AND ((unit_id = ''::text) = (unit_revision = 0)))),
+    CONSTRAINT self_service_requests_unit_revision_check CHECK (((unit_revision >= 0) AND (unit_revision <= last_revision))),
     CONSTRAINT self_service_requests_version_check CHECK ((version >= 1))
 );
 
@@ -1856,10 +1858,12 @@ CREATE TABLE sessions (
     auth_time_ms bigint NOT NULL,
     ended_at_ms bigint,
     end_reason text DEFAULT ''::text NOT NULL,
+    sign_in_reason text DEFAULT ''::text NOT NULL,
     source_ip text DEFAULT ''::text NOT NULL,
     user_agent text DEFAULT ''::text NOT NULL,
     generation bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT sessions_generation_check CHECK ((generation >= 0))
+    CONSTRAINT sessions_generation_check CHECK ((generation >= 0)),
+    CONSTRAINT sessions_sign_in_reason_check CHECK ((char_length(sign_in_reason) <= 500))
 );
 
 CREATE TABLE settings (
@@ -3550,6 +3554,41 @@ CREATE TABLE installation (
     CONSTRAINT installation_state_check CHECK ((state = ANY (ARRAY['normal'::text, 'maintenance'::text])))
 );
 
+CREATE TABLE audit_signing_keys (
+    key_id text NOT NULL,
+    public_key text NOT NULL,
+    recorded_at_ms bigint NOT NULL,
+    recorded_by text NOT NULL,
+    CONSTRAINT audit_signing_keys_key_id CHECK ((length(key_id) = 16)),
+    CONSTRAINT audit_signing_keys_public_key CHECK ((length(public_key) = 44)),
+    CONSTRAINT audit_signing_keys_recorded_by CHECK (((length(recorded_by) >= 1) AND (length(recorded_by) <= 64)))
+);
+
+CREATE TABLE bootstrap_token_hashing (
+    id bigint NOT NULL,
+    salt bytea NOT NULL,
+    memory_kib bigint NOT NULL,
+    iterations bigint NOT NULL,
+    parallelism bigint NOT NULL,
+    CONSTRAINT bootstrap_token_hashing_id CHECK ((id = 1)),
+    CONSTRAINT bootstrap_token_hashing_iterations CHECK (((iterations >= 1) AND (iterations <= '4294967295'::bigint))),
+    CONSTRAINT bootstrap_token_hashing_memory_kib CHECK (((memory_kib >= 1) AND (memory_kib <= '4294967295'::bigint))),
+    CONSTRAINT bootstrap_token_hashing_parallelism CHECK (((parallelism >= 1) AND (parallelism <= 255))),
+    CONSTRAINT bootstrap_token_hashing_salt CHECK (((octet_length(salt) >= 16) AND (octet_length(salt) <= 64)))
+);
+
+CREATE TABLE bootstrap_tokens (
+    id text NOT NULL,
+    "position" bigint NOT NULL,
+    verifier text NOT NULL,
+    recorded_at_ms bigint NOT NULL,
+    recorded_by text NOT NULL,
+    CONSTRAINT bootstrap_tokens_id CHECK (((length(id) >= 5) AND (length(id) <= 64))),
+    CONSTRAINT bootstrap_tokens_position CHECK ((("position" >= 1) AND ("position" <= 32))),
+    CONSTRAINT bootstrap_tokens_recorded_by CHECK (((length(recorded_by) >= 1) AND (length(recorded_by) <= 64))),
+    CONSTRAINT bootstrap_tokens_verifier CHECK (((length(verifier) >= 1) AND (length(verifier) <= 256)))
+);
+
 CREATE TABLE instance_versions (
     id text NOT NULL,
     binary_version text NOT NULL,
@@ -3621,6 +3660,21 @@ ALTER TABLE ONLY backups
 ALTER TABLE ONLY installation
     ADD CONSTRAINT installation_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY audit_signing_keys
+    ADD CONSTRAINT audit_signing_keys_pkey PRIMARY KEY (key_id);
+
+ALTER TABLE ONLY audit_signing_keys
+    ADD CONSTRAINT audit_signing_keys_public_key_key UNIQUE (public_key);
+
+ALTER TABLE ONLY bootstrap_token_hashing
+    ADD CONSTRAINT bootstrap_token_hashing_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY bootstrap_tokens
+    ADD CONSTRAINT bootstrap_tokens_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY bootstrap_tokens
+    ADD CONSTRAINT bootstrap_tokens_verifier_key UNIQUE (verifier);
+
 ALTER TABLE ONLY instance_versions
     ADD CONSTRAINT instance_versions_pkey PRIMARY KEY (id);
 
@@ -3654,6 +3708,9 @@ DECLARE
 BEGIN
   EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', ctl);
   EXECUTE format('ALTER TABLE %I.backups SET SCHEMA %I', live, ctl);
+  EXECUTE format('ALTER TABLE %I.audit_signing_keys SET SCHEMA %I', live, ctl);
+  EXECUTE format('ALTER TABLE %I.bootstrap_token_hashing SET SCHEMA %I', live, ctl);
+  EXECUTE format('ALTER TABLE %I.bootstrap_tokens SET SCHEMA %I', live, ctl);
   EXECUTE format('ALTER TABLE %I.installation SET SCHEMA %I', live, ctl);
   EXECUTE format('ALTER TABLE %I.instance_versions SET SCHEMA %I', live, ctl);
   EXECUTE format('ALTER TABLE %I.maintenance_revocations SET SCHEMA %I', live, ctl);

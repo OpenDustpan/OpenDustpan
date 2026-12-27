@@ -41,7 +41,7 @@ type Store interface {
 	//   - makes the empty unit of s.Provision with UnitTx.Provision on the
 	//     same transaction, with Provision.Request set to the ID of the
 	//     request, and sets Request.Unit. A request that has a unit keeps it. A
-	//     create of a request whose unit someone deleted starts with no unit,
+	//     unit that someone deleted gives its place to the new one,
 	//   - writes s.Quota through the quota.Tx of the transaction: Reserve
 	//     first, then Record, and sets Revision.Reservation. A create with a
 	//     new reservation also sets Request.QuotaKeys, which must be the keys
@@ -89,11 +89,11 @@ type Store interface {
 	// so no text of them refuses the change. With c.Provision, it makes the
 	// empty unit of a create with UnitTx.Provision and sets Request.Unit. A
 	// request that has a unit keeps it, so a second call makes no second unit.
-	// When someone deleted that unit, the change gives ErrUnitDeleted and makes
-	// none: only a new submit can make another unit. It returns ErrNotFound, ErrConflict, the errors of
-	// CheckTransition,
-	// ErrInvalid for a unit that does not exist or that replaces a unit that
-	// exists, ErrInvalid for a c.Provision that is not the unit of the create or
+	// When someone deleted the unit that this revision got, the change gives
+	// ErrUnitDeleted, with c.Provision and with another c.Unit. The next create
+	// gets a new unit. It returns ErrNotFound, ErrConflict, the errors of
+	// CheckTransition, ErrInvalid for a unit that does not exist or
+	// that replaces a unit that exists, ErrInvalid for a c.Provision that is not the unit of the create or
 	// next to a c.Unit or in a terminal change, and ErrUnitName for a unit of
 	// another request and for a name in use. With c.Provision it also returns the
 	// other errors of UnitTx.Provision.

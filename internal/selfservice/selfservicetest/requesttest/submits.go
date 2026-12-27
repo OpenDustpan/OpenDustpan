@@ -127,9 +127,9 @@ func copies(t *testing.T, h *Harness, n int, state selfservice.RevisionState) {
 	t.Helper()
 
 	exec(t, h, fmt.Sprintf(`INSERT INTO self_service_requests (id, namespace_id, blueprint, name, home_json, ensure,
-unit_name, unit_tool, unit_id, quota_scopes_json, last_revision, applied_revision, version, created_at_ms, updated_at_ms)
+unit_name, unit_tool, unit_id, unit_revision, quota_scopes_json, last_revision, applied_revision, version, created_at_ms, updated_at_ms)
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < %d)
-SELECT 'req-seed' || seq.n, namespace_id, blueprint, 'seed-' || seq.n, home_json, ensure, unit_name, '', '',
+SELECT 'req-seed' || seq.n, namespace_id, blueprint, 'seed-' || seq.n, home_json, ensure, unit_name, '', '', 0,
 quota_scopes_json, 1, 0, 1, created_at_ms, updated_at_ms FROM self_service_requests CROSS JOIN seq
 WHERE name = 'orders-db'`, n))
 	exec(t, h, fmt.Sprintf(`INSERT INTO self_service_revisions (request_id, number, origin, state, operation,
