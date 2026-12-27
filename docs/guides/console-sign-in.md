@@ -464,7 +464,7 @@ approval or the confirmation of a job, which names the sign-in with a passkey.
 For a person with a passkey who did not sign in through OpenID Connect or
 CAS, the server can return `/api/dustpan/v1/sign-in/passkey/begin` in
 `reauthenticate`. Only a local user or a break-glass account can sign in
-there. For an LDAP, plain OAuth 2.0 or trusted-header account, see
+with a passkey. For an LDAP, plain OAuth 2.0 or trusted-header account, see
 [Which method fits](choose-sign-in.md#which-method-fits).
 
 The same rule holds for these changes:

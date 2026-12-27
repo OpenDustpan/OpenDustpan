@@ -80,10 +80,14 @@ address.
 
 ### Before you add the first provider
 
-The first enabled identity provider turns off the password sign-in of local
-users, the set-up of a password and the reset. An LDAP provider does this too.
-The setting `signIn.localPassword.enabled` cannot keep the password sign-in on.
-After that, a local user with no passkey cannot sign in and cannot add one.
+By default, the first enabled identity provider turns off local password
+sign-in, password set-up and password reset. An LDAP provider counts too.
+
+Setting `signIn.localPassword.enabled` to `"true"` keeps password set-up and
+reset available. It does not let a local user sign in with a password alone.
+With an identity provider, even a correct password gets 403 with
+`local-user.second-factor-required`. A local user who has no passkey cannot
+sign in to add one. See [Local users](local-users.md#turn-the-password-sign-in-on-or-off).
 
 So do these steps first:
 
