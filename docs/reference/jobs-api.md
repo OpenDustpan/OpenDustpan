@@ -152,7 +152,8 @@ no profile, so a runner gives it no secrets of a profile.
 ### Edit config values
 
 A start with `edits` changes values in the config files of a stack or
-workspace. The server writes them to git. No runner takes the job, but the
+workspace. The guide [Edit config values through the API](../guides/unit-config-edits.md)
+shows each step. The server writes them to git. No runner takes the job, but the
 namespace must have a runner pool for jobs.
 
 ```json
@@ -242,14 +243,38 @@ The answer has the header `Cache-Control: no-store`.
 | 403 | `gate.rule-failed` | The server cannot evaluate an access limit |
 | 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
 | 409 | `job.base-commit-gone` | The Git host does not have the base commit, or the connection cannot see the repository. Check the connection, then start a new job. |
-| 409 | `job.damaged` | The server cannot read the stored job |
+| 409 | `job.damaged` | The server cannot read the stored job. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
-| 429 | `job.too-many-edits` | The server reads the values of 8 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
+| 429 | `job.too-many-edits` | The server reads the values of 5 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
 | 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 
 A retry with the same `Idempotency-Key` gives the first job, also when the
 branch or the delivery of the unit changed since then.
+
+### The review request of a write-back
+
+A job with a review request waits as `awaiting-state`. The server reads the review
+request from the Git host one time after the delivery. It reads it again after an
+event of the Git host that says that the review request ended, when a server starts,
+after a maintenance, before a cancel and before the job expires.
+
+| What a person did | What the job does |
+| --- | --- |
+| Merged it into the branch of the code location, and the files have the values of the edits | The job gets `delivery.mergedAt` and waits for the state version. A cancel answers 409 with `job.wrong-state`. |
+| Closed it with no merge | The job ends `rejected`. |
+| Merged it into a different branch, or without the values of the edits | The job ends `rejected`. |
+
+The values decide, and not the commit: a squash or a rebase makes a new commit. The
+`reason` of the job says why it ended. A cancel that finds a closed review request answers 200, and
+the job is `rejected`.
+
+When the Git host does not answer in 10 seconds or gives an answer that is not valid,
+the cancel or the expiry goes on. Then its audit entry says that the server could not
+read the review request. A merge time before the delivery or after now is not valid.
+The cleanup of the job then looks for a merge, and the audit log names it.
+When the Git host is slow, the server expires fewer of these jobs each minute, so a
+job can stay longer than 14 days.
 
 ### Retry a start
 
@@ -293,7 +318,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate covers the workspace at a decision point that the job meets, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
-| 429 | `job.too-many-edits` | A namespace can start 10 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
+| 429 | `job.too-many-edits` | A namespace can start 5 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs`, and `feature=job-start` or, for a request with `edits`, `feature=write-back`. |
 | 409 | `job.git-host-refused` | The Git host refused the code location of a write-back, or the namespace does not have the connection. Check the connection, the repository and the branch in the settings of the unit. |
 | 409 | `job.frozen` | A change freeze refuses the start |
@@ -399,7 +424,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 409 | `job.plan-changed` | The plan binding is not the binding of the stored plan |
 | 409 | `job.plan-stale` | The stored plan is too old, the server redacted it, or no plan exists |
 | 409 | `job.conflict` | The job changed while the request ran: read the job again |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 413 | `request.body-too-large` | The body has more than 16 KiB |
 | 422 | `job.invalid` | The verdict is not `approve` or `reject`, the comment is not valid, or a text of `planBinding` is too long |
 
@@ -508,7 +533,7 @@ of a chunk that failed its check.
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
@@ -586,7 +611,7 @@ the values that the list leaves out because it is full. A list holds 200 values.
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
 | 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part. Wait until the phase ends. If it failed, read its log |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period. Start a new job |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values. Read the log of the plan phase |
 | 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing. Read the log of the plan phase |
@@ -648,16 +673,19 @@ runs each tick. The schedule does these steps in this order:
 2. It ends each job that stays too long in one state, with the state `expired`
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
-   14 days for `awaiting-state`. The time starts when the job enters the state.
+   14 days for `awaiting-state`. The time starts when the job enters the state,
+   and again when the server records the merge of a review request.
 3. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
    job back: start a new job. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
-   what holds it. The server writes them, with one audit entry with outcome
-   `denied`, when the reason or the holder changes, and not at each run. A second
-   change freeze is another holder. The dispatch of the job clears both fields.
+   what holds it. The server updates these fields only when the reason or the
+   holder changes. Each time a freeze stops dispatch, the server writes one
+   audit entry with the outcome `denied` for that job. A long freeze can add
+   many entries. For a busy workspace or a manual lock, the server writes an
+   entry only when the reason or the holder changes. Dispatch clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
@@ -730,7 +758,7 @@ launcher gets an error and can send the end of the phase again.
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
-| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
+| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. For a `canceling` job, it says who canceled the job. It can also say that an approval default added a requirement. The field is not there for a job that is `dispatched` or `running`. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
@@ -748,11 +776,13 @@ launcher gets an error and can send the end of the phase again.
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
 | `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service), `files` and `editsPath`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
 | `notice` | In the answer to the start of a write-back only: the values go into git in plain text. |
-| `delivery` | The result of the deliver phase of a write-back job |
+| `delivery` | The result of the deliver phase of a write-back job. `mergedAt` is the time at which a person merged the review request. See [The review request of a write-back](#the-review-request-of-a-write-back). |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
 | `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
-| `verification` | `pending`, `verified` or `unverified`, after the job closed |
+| `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
+| `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
+| `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |
 | `version` | A number that grows with each change of the job record |
 | `createdAt`, `updatedAt` | Times in RFC 3339 format |
 
@@ -770,6 +800,46 @@ they can fail after a rename: start a new job.
 A step never shows its arguments or its variables. The document does not show
 the idempotency key, the durable operation of a phase or
 the item key of a plan or of a log.
+
+### The verification of a write-back
+
+The next state version of the stack or workspace closes a write-back job. The server
+then asks the Git host if the commit of this state version has the change of the job. It
+uses these rules in order, and the first rule that answers gives `verified`:
+
+| `verifiedBy` | Rule |
+| --- | --- |
+| `delivered-commit` | The commit of the state version contains the commit of the job. |
+| `merge-commit` | The commit of the state version contains the commit that the Git host made at the merge. This covers a squash and a rebase. |
+| `content` | The files at the commit of the state version have the values of the edits. Other lines can differ. |
+
+When no rule answers, the job is `unverified`. The job is `unknown` when the server
+cannot find out:
+
+- The Git host gives no answer, or the server cannot open the connection. The server
+  tries again for more than one hour before it writes this result.
+- The Git host cannot compare the commits, and the files do not have the edits.
+- The server cannot read the files, for example because a file is too large or is now a
+  link.
+- The server cannot read the edits of the job.
+
+`verificationReason` has the cause.
+
+The tool reports the commit of the state version, so a person can make it wrong. Do not
+use the verification as an access control. The Pulumi CLI reports the commit of its Git
+checkout. The OpenTofu CLI reports no commit, so a job of a workspace is `unverified`
+with the reason `the state version names no commit`.
+
+The server does this as the principal `housekeeping:job-reconcile`, with the action
+`job:reconcile`. Without this permission the job stays `pending`, and the audit log has
+the denial. A later permission does not start the check again. Each result has an audit
+entry with the rule or the reason.
+
+A job can also stay `pending` after a restore of a backup from the time between the close
+and the result, or when the store of the server fails at the last try. The change itself
+is not at risk: `state` is `succeeded`. The job ended, so it holds no lock and no other
+job waits for it. There is nothing to cancel. To check the change yourself, see
+[the guide](../guides/unit-config-edits.md).
 
 ### Phases
 

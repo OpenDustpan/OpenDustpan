@@ -61,7 +61,8 @@ func publishFlows() []publishFlow {
 
 			return func(ctx context.Context) error {
 				_, err := e.svc.PublishModule(ctx, e.caller, service.ModulePublishRequest{
-					Namespace: acme, Name: "vpc", System: "aws", Version: refusedVersion, Upload: staged.Token,
+					NamespaceID: "",
+					Namespace:   acme, Name: "vpc", System: "aws", Version: refusedVersion, Upload: staged.Token,
 				})
 
 				return err

@@ -180,10 +180,19 @@ func TestFetchCanceledSeriesIsNotKept(t *testing.T) {
 		})(t, w, n)
 	})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	if _, err := fetcher.Install(ctx, tool, fakeVersion); !errors.Is(err, context.DeadlineExceeded) {
+	// The context ends in the wait and not after a time: a time can also end
+	// before the wait, and the error is then the one of the request. The wait of
+	// an hour cannot end first.
+	e2e.SetPause(fetcher, func(ctx context.Context, _ time.Duration) error {
+		cancel()
+
+		return e2e.WaitForRetry(ctx, time.Hour)
+	})
+
+	if _, err := fetcher.Install(ctx, tool, fakeVersion); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got error %v, want the end of the context", err)
 	}
 

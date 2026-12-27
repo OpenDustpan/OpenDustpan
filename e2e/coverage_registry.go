@@ -108,6 +108,7 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},
 		Namespaces:     coverageRegistryNamespaces{},
+		NamespaceIDs:   coverageRegistryNamespaces{},
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,

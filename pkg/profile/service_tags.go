@@ -168,7 +168,7 @@ func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to i
 	}
 
 	return s.authorizeChange(ctx, a, documentChange{
-		p: p, before: before, after: after.doc, arrived: arrival{plain: nil, noID: nil}, stored: true,
+		p: p, before: before, after: after.doc, arrived: arrival{plain: nil, noID: nil}, stored: true, rev: to,
 	})
 }
 
@@ -207,22 +207,25 @@ func (s *Service) revisionDocument(ctx context.Context, a *Actor, p Profile, num
 
 // storedDocument parses the text of the stored revision r of p for a write. The
 // error of a text that does not parse names a part of the text only for a caller
-// with profile:read.
+// with profile:read, and the refusal writes an audit entry.
 func (s *Service) storedDocument(ctx context.Context, a *Actor, p Profile, r Revision) (*Document, error) {
 	doc, err := ParseDocument(r.Document)
 	if err != nil {
 		return nil, fmt.Errorf("stored revision %d of %s: %w", r.Number, p.Name,
-			s.hideNames(ctx, a, p.Namespace, p.ID, err))
+			s.refuseStored(ctx, a, p, r.Number, err))
 	}
 
 	return doc, nil
 }
 
-// refuse writes the audit entry of a change of p that action refused, with
+// refuse writes the audit entry of the change c that the missing actions refused, with
 // the outcome denied, and answers err.
-func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []identity.Action, err error) error {
+func (s *Service) refuse(
+	ctx context.Context, a *Actor, c documentChange, missing []identity.Action, err error,
+) error {
 	e := s.entry(a, record{
-		ns: p.Namespace, action: missing[0], id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
+		ns: c.p.Namespace, action: missing[0], id: c.p.ID, name: c.p.Name, rev: c.rev, kind: audit.KindChange,
+		reason: refusalReason(err),
 	})
 	e.Outcome = audit.OutcomeDenied
 

@@ -294,12 +294,12 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	id := NewID()
 
-	reads, err := s.resolveReads(ctx, a, readsJob{ns: ns, id: id, name: in.Name, doc: doc, before: nil})
+	reads, err := s.resolveReads(ctx, a, readsJob{ns: ns, id: id, name: in.Name, doc: doc, before: nil, rev: 0})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
-	units, err := s.resolveUnits(ctx, a, unitsJob{ns: ns, id: id, name: in.Name}, named)
+	units, err := s.resolveUnits(ctx, a, unitsJob{ns: ns, id: id, name: in.Name, rev: 0}, named)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -315,7 +315,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		DeletionProtection: false,
 	}
 
-	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: nil, doc: doc, rollback: false})
+	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: nil, doc: doc, rollback: false, rev: 0})
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -329,7 +329,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	created, err := s.store.Create(ctx, p, r, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...))
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, s.hideRace(ctx, a, p, err))
+		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, s.refuseRace(ctx, a, p, 0, err))
 	}
 
 	return created, r, nil
@@ -481,13 +481,13 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 	reads, err := s.resolveReads(
 		ctx,
 		a,
-		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads, rev: p.Latest},
 	)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
-	units, err := s.resolveUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name}, named)
+	units, err := s.resolveUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name, rev: p.Latest}, named)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -498,6 +498,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		p,
 		pending{
 			prev: prev.doc, doc: doc, reason: in.Reason, reads: reads, units: units, changes: nil, rollback: false,
+			rev: p.Latest,
 		},
 	)
 }
@@ -528,6 +529,9 @@ type pending struct {
 	// rollback reports that doc is an earlier revision of the profile, so its
 	// IDs are IDs of the profile.
 	rollback bool
+	// rev is the stored revision that the audit entry of a refusal names: that earlier
+	// revision, or the one that a save replaces.
+	rev int
 }
 
 // base is a stored revision that a write builds on or goes back to: its
@@ -546,6 +550,8 @@ type sealJob struct {
 	doc    *Document
 	// rollback reports that doc is an earlier revision of the profile.
 	rollback bool
+	// rev is the stored revision that the audit entry of a refusal names, or 0.
+	rev int
 }
 
 func (s *Service) require(ctx context.Context, a *Actor, ns namespace.Name, action identity.Action) error {
@@ -588,24 +594,57 @@ func (s *Service) entry(a *Actor, r record) audit.Entry {
 	return e
 }
 
-// seal checks the IDs and the right to make the change against the revision that
-// the document replaces, checks each $sealed value, gives an ID to each entry and
-// login block that has none, seals each $secret and returns the text to store and
-// the flags that the document sets or clears.
+// sealedDocument is a document that sealDocument sealed: the text to store, its parsed
+// form and what arrived with no ID.
+type sealedDocument struct {
+	text    []byte
+	doc     *Document
+	arrived arrival
+}
+
+// seal seals the document of job, checks the right to make the change against the
+// revision that the document replaces, and returns the text to store and the flags
+// that the document sets or clears. The refusal of a stored text writes an audit entry
+// and names nothing for a caller with no profile:read.
 func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []flagChange, error) {
-	sc, err := scopeOf(job.p.Namespace, job.p.ID)
+	sealed, err := s.sealDocument(ctx, job)
+	if err != nil {
+		if job.rollback {
+			err = s.refuseStored(ctx, a, job.p, job.rev, err)
+		}
+
+		return nil, nil, err
+	}
+
+	flags, err := s.authorizeChange(ctx, a, documentChange{
+		p: job.p, before: job.before, after: sealed.doc, arrived: sealed.arrived, stored: job.rollback, rev: job.rev,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 
+	return sealed.text, flags, nil
+}
+
+// sealDocument checks the IDs of the document of job against the revision that it
+// replaces, checks each $sealed value, gives an ID to each entry and login block that
+// has none, and seals each $secret.
+func (s *Service) sealDocument(ctx context.Context, job sealJob) (sealedDocument, error) {
+	var none sealedDocument
+
+	sc, err := scopeOf(job.p.Namespace, job.p.ID)
+	if err != nil {
+		return none, err
+	}
+
 	if !job.rollback {
 		if idErr := job.doc.checkKnownIDs(job.before); idErr != nil {
-			return nil, nil, idErr
+			return none, idErr
 		}
 	}
 
 	if sealErr := s.checkSealed(ctx, sc, job.doc); sealErr != nil {
-		return nil, nil, sealErr
+		return none, sealErr
 	}
 
 	arrived := job.doc.assignIDs()
@@ -623,22 +662,15 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []fl
 		return out, nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return none, err
 	}
 
 	after, err := ParseDocument(text)
 	if err != nil {
-		return nil, nil, err
+		return none, err
 	}
 
-	flags, err := s.authorizeChange(ctx, a, documentChange{
-		p: job.p, before: job.before, after: after, arrived: arrived, stored: job.rollback,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return text, flags, nil
+	return sealedDocument{text: text, doc: after, arrived: arrived}, nil
 }
 
 // checkSealed opens each $sealed value of doc under the scope sc, so a value
@@ -662,7 +694,13 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 	}
 
 	if _, err = s.sealer.Decrypt(ctx, sc, sealed); err != nil {
-		if errors.Is(err, secret.ErrDecrypt) {
+		// A server with no key, or with another key, cannot open a good value either. That
+		// is a fault of the server, and not of the document. On a server that has
+		// its key, a hostile text cannot cause it: the ID of the key comes only from the key
+		// row that the server stored for the profile, and a $sealed value holds no ID. On a
+		// server with no key, each $sealed value gives it.
+		fault := errors.Is(err, secret.ErrKeyNotConfigured) || errors.Is(err, secret.ErrWrapperMismatch)
+		if errors.Is(err, secret.ErrDecrypt) && !fault {
 			return fmt.Errorf("%w: a $sealed value does not belong to this profile: send $secret to set a value",
 				ErrInvalid)
 		}
@@ -833,7 +871,11 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		return Profile{}, Revision{}, err
 	}
 
-	stored, flags, err := s.seal(ctx, a, sealJob{p: p, before: ch.prev, doc: ch.doc, rollback: ch.rollback})
+	stored, flags, err := s.seal(
+		ctx,
+		a,
+		sealJob{p: p, before: ch.prev, doc: ch.doc, rollback: ch.rollback, rev: ch.rev},
+	)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -856,7 +898,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		append([]audit.Entry{e}, flagEntries(&e, flags)...),
 	)
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, s.hideRace(ctx, a, p, err))
+		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, s.refuseRace(ctx, a, p, ch.rev, err))
 	}
 
 	return updated, r, nil

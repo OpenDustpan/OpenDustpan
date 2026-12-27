@@ -106,6 +106,11 @@ JSON. Every request has the header `Dustpan-Release` with the release of the
 sender. Every answer has it with the release of the server. A runner may be up
 to two minor releases older than the server. A newer release gets 426 with the
 code `version-ahead`, and an older one gets 426 with `version-unsupported`.
+The answer `version-unsupported` has the range of releases that the server
+accepts in the field `supported`, for example `1.6.x to 1.8.x`. The runner
+shows a valid range in its error, `the server answered 426 version-unsupported,
+and accepts the releases 1.6.x to 1.8.x`, before the message of the server, and
+in the attribute `error.supported` of its log record.
 
 The rules of a request body apply to each JSON body of `/runner/v1`. The body
 is one JSON object and nothing after it, apart from whitespace. Each member
@@ -496,7 +501,9 @@ needs an end record under the current claim for each step of the phase, with the
 exit code 0 or for a step that may fail. A phase with no step does not succeed,
 and an apply phase needs a step that can change resources and that did not end
 with the exit code -1. A step that did not start has the exit code -1, and a step
-that a signal ended has 128 plus the signal number. Otherwise the answer is 400
+that a signal ended has 128 plus the signal number. A plan phase whose steps
+declare an output `plan-display` or `plan-apply` needs a stored plan with each of
+these parts. Otherwise the answer is 400
 `invalid`, and the audit log gets a `runner.finish.refused` entry with outcome
 `denied`. It keeps the first refusal of a runner in each window and counts the
 others in the next entry. The refusal does not end the phase and does not release
@@ -665,7 +672,7 @@ launcher refused because of their repository. Each entry has these fields:
 
 | Field | Content |
 | --- | --- |
-| `reason` | `git-other-repository`: the path names another repository. `git-no-path`: git sent no path. `git-path-invalid`: the path is not a repository path. `git-more-refusals`: the refusals that have no entry of their own. |
+| `reason` | `git-other-repository`: the path names another repository. `git-no-path`: git sent no path. `git-path-invalid`: the path is not a repository path, or it holds a token or the whole value of a run variable. `git-more-refusals`: the refusals that have no entry of their own. |
 | `repository` | The repository of the request, at most 1024 bytes. Only the reason `git-other-repository` has this field. |
 | `count` | The number of requests with this reason and this repository, from 1 to 2147483647. |
 
@@ -714,7 +721,7 @@ one quarter of the room at most.
 Read the entries of a failed sweep with:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "$SERVER/api/audit/entries?organization=acme&pageSize=50"
 ```
 
@@ -1051,7 +1058,8 @@ sweep has no steps, no logs, no plan, no credentials and no finish.
 ## Errors of the protocol
 
 Each answer with a status of 400 or more has the body
-`{"code": "...", "message": "..."}`.
+`{"code": "...", "message": "..."}`. The answer `version-unsupported` also has
+the field `supported`.
 
 | Code | Status | Meaning |
 | --- | --- | --- |

@@ -380,8 +380,9 @@ func (s *Store) CancelDamaged(
 	return stored, nil
 }
 
-// cancelRow sets the row r to canceled at the version after its own, updates
-// it in the transaction tx and appends the audit entries e.
+// cancelRow ends the damaged row r as failed at the version after its own, updates
+// it in the transaction tx and appends the audit entries e. The state is not
+// canceled: nobody can read the steps of the row, so a change can have begun.
 func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -389,7 +390,7 @@ func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	}
 
 	prev := r.Version
-	r.State, r.Wait, r.Version = job.StateCanceled, job.WaitNone, prev+1
+	r.State, r.Wait, r.Version = job.StateFailed, job.WaitNone, prev+1
 	r.UpdatedMs, r.StateChangedMs = now.UnixMilli(), now.UnixMilli()
 
 	changed, err := tx.UpdateJob(ctx, *r, prev)
@@ -1150,33 +1151,34 @@ func rowOf(j *job.Job) (Row, error) {
 // names another namespace or another unit than the row.
 func jobOf(r *Row) (job.Job, error) {
 	j := job.Job{
-		ID:             r.ID,
-		NamespaceID:    r.NamespaceID,
-		Spec:           emptySpec(),
-		State:          r.State,
-		Wait:           r.Wait,
-		WaitsFor:       "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        r.Phase,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: r.Key,
-		RequestHash:    "",
-		Version:        r.Version,
-		CreatedAt:      time.UnixMilli(r.CreatedMs).UTC(),
-		UpdatedAt:      time.UnixMilli(r.UpdatedMs).UTC(),
-		StateChangedAt: time.UnixMilli(r.StateChangedMs).UTC(),
-		StartedByID:    "",
+		ID:               r.ID,
+		NamespaceID:      r.NamespaceID,
+		Spec:             emptySpec(),
+		State:            r.State,
+		Wait:             r.Wait,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          r.Phase,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   r.Key,
+		RequestHash:      "",
+		Version:          r.Version,
+		CreatedAt:        time.UnixMilli(r.CreatedMs).UTC(),
+		UpdatedAt:        time.UnixMilli(r.UpdatedMs).UTC(),
+		StateChangedAt:   time.UnixMilli(r.StateChangedMs).UTC(),
+		StartedByID:      "",
 	}
 
 	if err := decodeBody(r.Body, &j); err != nil {
@@ -1289,27 +1291,28 @@ func noJob() job.Job {
 		Spec:        emptySpec(),
 		State:       "",
 		Wait:        "", WaitsFor: "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        0,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          0,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
 	}
 }
 

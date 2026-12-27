@@ -77,6 +77,25 @@ func TestProviderConfigValidateOAuth(t *testing.T) {
 	}
 }
 
+// TestTheRefusalOfOAuthSettingsHasAFixedText proves that the same bad settings
+// always give the same text. The server reports a damaged provider again when its
+// text changes.
+func TestTheRefusalOfOAuthSettingsHasAFixedText(t *testing.T) {
+	t.Parallel()
+
+	endpoints, claims := validOAuthConfig(), validOAuthConfig()
+	endpoints.OAuth.AuthorizationURL, endpoints.OAuth.TokenURL, endpoints.OAuth.UserinfoURL = "", "", ""
+	claims.OAuth.NameClaim, claims.OAuth.UsernameClaim, claims.OAuth.EmailClaim = "", "", ""
+
+	for want, p := range map[string]session.ProviderConfig{"authorization URL": endpoints, "name claim": claims} {
+		for range 50 {
+			if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "the "+want) {
+				t.Fatalf("Validate = %v, want the refusal of the %s", err, want)
+			}
+		}
+	}
+}
+
 func TestNormalizeEndpoint(t *testing.T) {
 	t.Parallel()
 
@@ -111,7 +130,7 @@ func TestBindProvidersOAuth(t *testing.T) {
 		ID:           "hub",
 		Issuer:       "",
 		UserinfoURL:  "https://api.hub.example/user",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 
 	if err := session.BindProviders(ctx, store, []session.Provider{hub}, time.Now()); err != nil {
@@ -174,8 +193,10 @@ func hubInput() session.ProviderInput {
 		OAuth:               oauth,
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
-		AutoCreate:          true,
-		Enabled:             true,
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -283,9 +304,11 @@ func oauthChange(version int64, set func(*session.ProviderChange)) session.Provi
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             nil,
-		Version:             version,
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    nil,
+		Version:    version,
 	}
 	set(&c)
 

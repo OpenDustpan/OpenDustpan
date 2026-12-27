@@ -137,6 +137,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyGateTables()...)
 	tables = append(tables, pgInventoryChangeTables()...)
 	tables = append(tables, pgCopyWorkspaceTables()...)
+	tables = append(tables, pgCopyRemoteRunTables()...)
 	tables = append(tables, pgCopyIdentityTables()...)
 	tables = append(tables, pgCopySessionTables()...)
 	tables = append(tables, pgCopyImportTables()...)
@@ -148,6 +149,28 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyPreferenceTables()...)
 	tables = append(tables, pgCopyForgeLinkTables()...)
 	tables = append(tables, pgCopyFirstAdministratorTables()...)
+	tables = append(
+		tables,
+		pgCopyTable{
+			table: backup.TablePreviewExemptions,
+			columns: []string{
+				"id",
+				"namespace_id",
+				pgColUnitID,
+				pgColRuleID,
+				pgColRevision,
+				"class_id",
+				pgColPrincipalID,
+				pgColCreatorID,
+				pgColReason,
+				pgColCreatedAtMs,
+				"expiry",
+				"end_ms",
+				pgColRevokedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	)
 	tables = append(tables, pgCopyLocalUserTables()...)
 	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
@@ -471,7 +494,8 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				pgColObject, pgColVersion, "value_path", pgColAtMs, "source_ip", "user_agent",
 				"channel", "agent_run", "agent_session", "args_digest", "break_glass", "delegation_id",
 				"secret_stage", "tool", pgColKind, "outcome", pgColRequestID, "prev_hash", "hash", "value_count",
-				"changes", "object_id", "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"changes", pgColObjectID, "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"subject_name", "subject_namespace",
 			},
 			orderBy: []string{pgColNamespace, pgColSequence},
 		},
@@ -876,7 +900,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
 				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address",
+				"blocker_id", "overlap_address", "strict_case", "refusal_case", "plan_id",
 			},
 			orderBy: []string{"id"},
 		},
@@ -919,7 +943,8 @@ func pgCopySessionTables() []pgCopyTable {
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
 				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
-				"cas_subject_attribute",
+				"cas_subject_attribute", "header_preset", "header_name", "header_issuer", "header_audience",
+				"header_key_url", "header_signer_arn", "header_client_id", "header_trusted_proxies",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -933,7 +958,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
 			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
-			"break_glass",
+			"break_glass", pgColName,
 		},
 		orderBy: []string{"id"},
 	}
@@ -2728,6 +2753,29 @@ func checkStagedBreakGlassAndUnmanaged(ctx context.Context, pool pgQuerier, stag
 	return checkStagedUnmanaged(ctx, pool, staging)
 }
 
+// pgCopyRemoteRunTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func pgCopyRemoteRunTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", pgColWorkspaceID, pgColCreatedBy, pgColCreatedAtMs, "speculative", pgColState, "upload_digest",
+				"upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set", pgColReason,
+			},
+			orderBy: []string{"id"},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", pgColWorkspaceID, "configuration_version_id", pgColCreatedBy, pgColCreatedAtMs, "message",
+				"end_state", pgColReason, pgColEndedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	}
+}
+
 func pgProbeUsage() pgCopyTable {
 	return pgCopyTable{
 		table: "agent_probe_usage",
@@ -2738,3 +2786,8 @@ func pgProbeUsage() pgCopyTable {
 		orderBy: []string{pgColProbeID, "check_name", pgColAttempt},
 	}
 }
+
+const (
+	pgColCreatorID = "creator_id"
+	pgColRuleID    = "rule_id"
+)

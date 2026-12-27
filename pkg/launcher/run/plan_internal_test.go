@@ -57,7 +57,7 @@ func TestWriteToKeepsTheErrorOfTheFile(t *testing.T) {
 func TestReadFromKeepsTheErrorOfTheFile(t *testing.T) {
 	t.Parallel()
 
-	refused := &session.Error{Status: 400, Code: "", RetryAfter: 0}
+	refused := &session.Error{Status: 400, Code: "", RetryAfter: 0, Supported: ""}
 
 	for name, tc := range map[string]struct {
 		file io.Reader

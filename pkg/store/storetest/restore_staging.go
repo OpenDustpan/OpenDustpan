@@ -33,6 +33,7 @@ func restoreStagingCases() []restoreCase {
 			name: "a restore that keeps access compares each namespace by its ID",
 			test: testRestoreKeepAccessComparesIDs,
 		},
+		{name: "a restore keeps the name of a service in the audit log", test: testRestoreKeepsAuditName},
 	}
 }
 

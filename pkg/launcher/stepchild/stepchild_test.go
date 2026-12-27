@@ -181,6 +181,8 @@ func TestStepChildRefuses(t *testing.T) {
 		{"write of 65537 bytes", nil, big, []string{"write", sdir, "profile", "big"}},
 		{"write of another file in the step directory", nil, "x", []string{"write", sdir, ".", "helper.sock"}},
 		{"write of the configuration in the profile parent", nil, "x", []string{"write", root, ".", "tofu.tfrc"}},
+		{"write of the run variables in the profile", nil, "x", []string{"write", root, ".", "run.tfvars"}},
+		{"write of another file of variables", nil, "x", []string{"write", sdir, ".", "b.auto.tfvars"}},
 		{"write of a path as the configuration", nil, "x", []string{"write", sdir, ".", "../tofu.tfrc"}},
 		{"link in a directory that is not the home", nil, "", []string{"link", sdir}},
 		{"link in a relative home", nil, "", []string{"link", "home"}},

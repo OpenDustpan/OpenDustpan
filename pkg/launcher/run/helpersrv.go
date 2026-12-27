@@ -71,6 +71,9 @@ type gitCredential struct {
 	token      string
 	// expires is the time after which the helper server gives no token.
 	expires time.Time
+	// hidden are the run variables of the job, or nil. No record of a refused request
+	// holds one of their texts.
+	hidden *launcher.RunVariables
 }
 
 // held reports whether g is a credential.
@@ -491,9 +494,11 @@ func (s *helperServer) gitRefusal(req *helper.Request) (protocol.GitRefusedReaso
 		return "", ""
 	}
 
-	// A step can put a token in the path. The record of the refusal goes to the
-	// audit log, so it never holds one.
-	if holdsToken(repo, s.token) || holdsToken(repo, s.git.token) {
+	// A step can put a token or a run variable in the path. The record of the
+	// refusal goes to the audit log, so it never holds one. The check reads the
+	// whole path, because repo has no suffix such as .git.
+	if holdsToken(req.Path, s.token) || holdsToken(req.Path, s.git.token) ||
+		holdsVariable(req.Path, s.git.hidden) {
 		return protocol.GitRefusedPath, ""
 	}
 
@@ -503,6 +508,12 @@ func (s *helperServer) gitRefusal(req *helper.Request) (protocol.GitRefusedReaso
 // holdsToken reports whether text holds token, in any letter case.
 func holdsToken(text, token string) bool {
 	return token != "" && strings.Contains(strings.ToLower(text), strings.ToLower(token))
+}
+
+// holdsVariable reports whether text holds a text of vars, in any letter case. Vars is
+// nil for a job with no run variables.
+func holdsVariable(text string, vars *launcher.RunVariables) bool {
+	return vars != nil && slices.ContainsFunc(vars.Texts(), func(v string) bool { return holdsToken(text, v) })
 }
 
 // refuseGit keeps one refused git request for the end of the step. A request

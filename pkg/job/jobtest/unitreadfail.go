@@ -86,6 +86,7 @@ func readFailStart(
 	t.Helper()
 
 	svc, err := job.NewService(job.ServiceConfig{
+		Reviews:       nil,
 		DeletedLimits: nil,
 		Store:         fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
 		Executors:    []job.Executor{readFailExecutor{}},

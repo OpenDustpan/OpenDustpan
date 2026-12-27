@@ -81,3 +81,33 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 | A request | The buffer is full, or the session credential of the step is wrong. | The step can try again. | The request gets 503 or 407 and reaches no host. It has no record. |
 | End of the phase | The job proxy stopped before it sent its records. | None. | The stored records and the audit entry have what the server got. The phase failed with `proxy-lost`. |
 | End of the phase | The server did not take the last records before the claim ended. | None. | The stored records and the audit entry have what the server got. The log of the coordinator has the number of lost records. |
+
+## Credential path for #4094
+
+The record work in #5584 linked #4096 in error. Keep its record design and
+tests. Restore the delivery goal of 8e4836437 under ADR 330 decisions 5 and
+7. Filter by operation, never follow redirects and break the response stream
+on a match. The old method heuristic, redirect walk and fixed body limit
+do not apply. This work changes neither queue shutdown (#6509) nor full
+buffer policy (#6365).
+
+### Agent decisions for the first slice
+
+- Check the same parsed rule snapshot after isolation at handoff, assignment
+  and pool credential retrieval. Recheck on each call because rules can
+  change. This adds reads at handoff but avoids issuing a token for a known
+  failure. A rule for another operation still belongs to the assignment.
+  A concurrent change after the read can still invalidate a later step.
+  Session exchange consumes its token before assignment. Refusal there
+  returns no assignment and opens no proxy log. It cannot undo that exchange.
+- Match exact names and types from ConsumerJobProxy only. Refuse ambiguous
+  bindings instead of choosing by attachment order. Check declarations
+  without evaluating values. Production has no authorized pinned profile
+  input yet, so its set is empty. A declaration alone can never authorize
+  delivery. The pool credential is separate and cannot satisfy a rule.
+- Keep the existing 422 rules-not-renderable response and denial reason.
+  Internally retain jobproxy.ErrCredential. One answer hides which name,
+  type or attachment failed. The guide tells operators how to check the
+  fields without logging names. This follows the fail-closed option in
+  [Envoy credential injection](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/credential_injector_filter)
+  and the [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
