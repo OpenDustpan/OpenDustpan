@@ -17,9 +17,9 @@ const (
 
 // devJobBody is the stored body of a job that the dev person devJobStarter
 // started and the dev person devJobApprover approved, on a gate that needs one
-// approval.
+// approval. It is a plan: a restore ends an open apply and changes its body.
 const devJobBody = `{"spec":{"unit":{"tool":"opentofu","namespace":"acme","name":"net","unitID":"unt-dev"},` +
-	`"operation":"apply","purpose":"","executor":"","location":{"connection":"","repository":"","ref":"",` +
+	`"operation":"plan","purpose":"","executor":"","location":{"connection":"","repository":"","ref":"",` +
 	`"directory":"","revision":""},"steps":[],"pool":"","profile":"","edits":[],"delivery":""},` +
 	`"reason":"","phases":[{"kind":"plan","operation":"","claims":0,"executor":"","steps":[],"stateVersion":"",` +
 	`"plan":null,"gates":[{"type":"approval","name":"","approvals":1,"groups":[],"groupIds":[],"allowSelf":false,` +
