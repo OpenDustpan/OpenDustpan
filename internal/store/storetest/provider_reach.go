@@ -529,8 +529,11 @@ func testReachWriteDuring(t *testing.T, h ProviderReachHarness, p session.Provid
 
 	ctx := t.Context()
 	done := make(chan error, lateWrites)
+	started := false
 
 	err := h.create(t, p)(func(context.Context, principal.GroupReads, []string, []string) error {
+		started = true
+
 		go func() {
 			done <- h.Store.CreatePrincipal(ctx, reachPerson(lateID, "corp:late"),
 				storetest.ServerChange(caseTime(), principal.Ref(lateID)))
@@ -549,8 +552,8 @@ func testReachWriteDuring(t *testing.T, h ProviderReachHarness, p session.Provid
 			return nil
 		}
 	})
-	if err != nil {
-		t.Errorf("create: %v", err)
+	if err != nil || !started {
+		t.Fatalf("create: %v, check run %t; want no error after the check", err, started)
 	}
 
 	for range lateWrites {
