@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -163,7 +164,7 @@ func startChainApprovalOp(
 // the scope for the digest and appends the start entry in the same
 // transaction, so no append lands in between.
 func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
-	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOn, func(q *db.Queries, e audit.Entry) error {
+	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOn, func(tx lockedTx, e audit.Entry) error {
 		var digest audit.Digest
 
 		add := func(row db.AuditEntry) error {
@@ -176,20 +177,20 @@ func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.E
 
 			return nil
 		}
-		if err := walkScope(ctx, q, e.Namespace, add); err != nil {
+		if err := walkScope(ctx, tx.Queries(), e.Namespace, add); err != nil {
 			return err
 		}
 
 		e.Changes = audit.StartChanges(&digest)
 
-		return insertAuditEntry(ctx, q, e, hashStart)
+		return insertAuditEntry(ctx, tx, e, hashStart)
 	})
 }
 
 // EndChain implements audit.ChainStore.
 func (s *Store) EndChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
-	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOff, func(q *db.Queries, e audit.Entry) error {
-		return insertAuditEntry(ctx, q, e, hashLink)
+	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOff, func(tx lockedTx, e audit.Entry) error {
+		return insertAuditEntry(ctx, tx, e, hashLink)
 	})
 }
 
@@ -213,7 +214,7 @@ func (s *Store) LastEntry(ctx context.Context, scope namespace.Name) (audit.Entr
 // advisory lock of the server scope instead, as AppendServer does.
 func (s *Store) appendChainMarker(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, state audit.ChainState,
-	insert func(q *db.Queries, e audit.Entry) error,
+	insert func(tx lockedTx, e audit.Entry) error,
 ) (bool, error) {
 	if err := e.Validate(); err != nil {
 		return false, fmt.Errorf("audit entry: %w", err)
@@ -226,8 +227,8 @@ func (s *Store) appendChainMarker(
 
 	var wrote bool
 
-	run := func(q *db.Queries) error {
-		last, err := lastEntry(ctx, q, e.Namespace)
+	run := func(tx lockedTx) error {
+		last, err := lastEntry(ctx, tx.Queries(), e.Namespace)
 		if err != nil {
 			return err
 		}
@@ -238,16 +239,18 @@ func (s *Store) appendChainMarker(
 
 		wrote = true
 
-		return insert(q, e)
+		return insert(tx, e)
 	}
 
 	var err error
 	if fence.Namespace == audit.ServerScope {
 		err = runServerAuditTx(ctx, s.inMinimumTx, func(tx serverAuditTx) error {
-			return run(tx.q)
+			return run(tx)
 		})
 	} else {
-		err = s.inMinimumFencedUpdateTx(ctx, fence, run)
+		err = s.inMinimumFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+			return run(locked)
+		})
 	}
 
 	if err != nil {

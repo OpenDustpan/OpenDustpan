@@ -809,7 +809,6 @@ pkg/runner: ProxySettings is not reachable
 pkg/runner: ProxySettingsRecord is not reachable
 pkg/runner: Sandbox is not reachable
 pkg/runner: SandboxHandle is not reachable
-pkg/runner: SandboxSpec is not reachable
 pkg/runner: ServiceAccounts is not reachable
 pkg/runner: SessionCancel is not reachable
 pkg/runner: Signed is not reachable

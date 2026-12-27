@@ -648,6 +648,26 @@ func (fx *triggersFixture) checkFireJobs(ctx context.Context, t *testing.T, name
 	})
 }
 
+// turnsOffWithoutAPool turns the trigger off after the last jobs pool is gone,
+// and reads the refusal when the person tries to turn it on.
+func (fx *triggersFixture) turnsOffWithoutAPool(ctx context.Context, t *testing.T, first triggerDoc) {
+	t.Helper()
+	one := fx.triggers(fx.webID) + "/" + first.ID
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger off without a jobs pool", Method: http.MethodPut, Path: one,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"},"enabled":false}`, Want: http.StatusOK,
+		Check: inDoc(`"enabled":false`),
+	})
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger on without a jobs pool", Method: http.MethodPut, Path: one,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"}}`, Want: http.StatusConflict,
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"schedule-triggers"`),
+	})
+}
+
 // firesATrigger fires the trigger by hand and reads the job.
 func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, first triggerDoc) {
 	t.Helper()
@@ -681,7 +701,15 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 	})
 	fx.checkPoolDenial(ctx, t, "unit:run-plan", "a trigger fired")
 	fx.checkFireJobs(ctx, t, "the refused fire stored no job")
+	fx.turnsOffWithoutAPool(ctx, t, first)
 	fx.createJobsPool(ctx, t)
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "turn the trigger on with a jobs pool", Method: http.MethodPut,
+		Path: fx.triggers(fx.webID) + "/" + first.ID,
+		Body: `{"kind":"schedule","frequency":{"preset":"weekly"}}`, Want: http.StatusOK,
+		Check: inDoc(`"enabled":true`),
+	})
 
 	// The extra action of a location is outside the actions of a role today, so
 	// the bootstrap administrator names the location.

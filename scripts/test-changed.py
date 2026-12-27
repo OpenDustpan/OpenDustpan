@@ -17,7 +17,11 @@ script does these steps:
    set of tags in the `//go:build` lines. `go build ./...` leaves these files
    out. The step only compiles and vets, and it runs only if a changed file is
    in such a package or in a package that it imports.
-5. `go test` on those packages and on each package whose tests import one
+5. The tests that read the Go files of other packages, for example the list of
+   the environment variables in ./internal/cli. These packages do not import
+   what they read, so step 6 does not select them. The step runs if a Go file
+   changed. The names are in REPO_SCANS.
+6. `go test` on those packages and on each package whose tests import one
    of them. The flags are the defaults, so the test cache stays valid: no
    -race and no -count. The packages under internal/store/ run in a second
    command with a longer limit, because their suites can take more than 20
@@ -54,6 +58,17 @@ import tempfile
 STORE_PREFIXES = ("pkg/store/", "internal/store/")
 STORE_DIRS = ("internal/store/sqlite", "internal/store/postgres")
 SLOW_PREFIX = "internal/store/"
+
+# The tests that read the Go files of packages that their own package does not
+# import, by the directory of their package. Add a new test of this kind here.
+REPO_SCANS = {
+    "cmd/dustpan-launcher": ["TestOnlyOneHTTPClient"],
+    "cmd/opendustpan": ["TestDocsReadersRunInTestDocs"],
+    "internal/cli": ["TestEveryEnvReadIsDeclaredOrAllowed"],
+    "internal/coderules": ["TestCatalogMatchesCode"],
+    "pkg/freshstep": ["TestEveryFreshCallSiteUsesPolicy"],
+    "pkg/launcher/run": ["TestLauncherStartsOnlyTheStepAndTheSweepHelper"],
+}
 
 # The terms of a //go:build line that the go command sets for the platform or
 # for a flag. Every other term is a tag that somebody must pass with -tags.
@@ -227,6 +242,34 @@ def tagged_checks(files, root):
     return checks
 
 
+def missing_scans(scans, root):
+    """Return the "directory test" names of scans that no test file declares.
+
+    `go test -run` passes when no test has the name, so a renamed test would
+    leave the step without a sign.
+    """
+    missing = []
+    for directory, names in sorted(scans.items()):
+        text = ""
+        path = os.path.join(root, directory)
+        for name in sorted(os.listdir(path)) if os.path.isdir(path) else []:
+            if name.endswith("_test.go"):
+                with open(os.path.join(path, name), encoding="utf-8") as f:
+                    text += f.read()
+        missing += [f"{directory} {n}" for n in names if f"\nfunc {n}(t *testing.T)" not in text]
+    return missing
+
+
+def scan_checks(files, timeout):
+    """Return the (name, tool, argv) of the tests in REPO_SCANS, if a Go file
+    changed."""
+    if not any(f.endswith(".go") for f in files):
+        return []
+    names = "|".join(sorted(n for tests in REPO_SCANS.values() for n in tests))
+    pkgs = ["./" + d for d in sorted(REPO_SCANS)]
+    return [("scans of the repository", "go", ["go", "test", "-timeout", timeout, "-run", f"^({names})$", *pkgs])]
+
+
 def run(args, root):
     print("+ " + " ".join(args), flush=True)
     return subprocess.run(args, cwd=root, check=False).returncode
@@ -345,9 +388,14 @@ def main(argv):
         checks += package_checks(lint_dirs, test_dirs, options["--timeout"], options["--store-timeout"])
     if files:
         checks += tagged_checks(files, root)
+        checks += scan_checks(files, options["--timeout"])
 
     # Run each check, also after a failure, so that one run shows all failures.
     failed = []
+    gone = missing_scans(REPO_SCANS, root)
+    if gone:
+        note("found no test for these names in REPO_SCANS of scripts/test-changed.py: " + ", ".join(gone))
+        failed.append("names of REPO_SCANS")
     for name, tool, argv in checks:
         if shutil.which(tool) is None:
             note(f"{tool} is not installed; skipped {name}")
@@ -424,6 +472,18 @@ def selftest():
     assert touches(["e2e/testdata/x.json"], {"e2e"})
     assert touches(["go.mod"], {"pkg/a"})
     assert not touches(["pkg/b/b.go", "docs/x.md"], {"pkg/a"})
+
+    # The scans run if a Go file changed, in any package.
+    assert scan_checks(["docs/x.md", "Makefile"], "1m") == []
+    [(_, _, argv)] = scan_checks(["docs/x.md", "gone/g.go"], "1m")
+    assert argv[:4] == ["go", "test", "-timeout", "1m"], argv
+    assert argv[-len(REPO_SCANS):] == ["./" + d for d in sorted(REPO_SCANS)], argv
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(os.path.join(tmp, "a"))
+        with open(os.path.join(tmp, "a", "a_test.go"), "w", encoding="utf-8") as f:
+            f.write("package a\n\nfunc TestA(t *testing.T) {}\n")
+        got = missing_scans({"a": ["TestA", "TestB"], "b": ["TestC"]}, tmp)
+        assert got == ["a TestB", "b TestC"], got
 
     # No selected package gives no package check, so no tool gets an empty list.
     assert package_checks([], [], "1m", "2m") == []
