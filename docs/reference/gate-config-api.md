@@ -350,6 +350,9 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
   gets the first answer, with the header `Idempotent-Replayed: true`.
 - Where a write needs a fresh sign-in, a second request needs one too. The
   exception is an ownership rule: its second request needs none.
+- A second request for a [break-glass pass](../guides/gate-break-glass.md#get-a-pass)
+  never gets the pass again. It answers 409 with
+  `request.idempotency-key-replayed-secret`.
 - The server checks the action of the caller again before it sends a stored
   answer. A caller who lost the action gets 403.
 - The body, the query, the `If-Match` header and the `If-None-Match` header are

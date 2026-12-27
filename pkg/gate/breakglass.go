@@ -335,7 +335,8 @@ type BreakGlassStore interface {
 	// ErrInvalid for a pass that NewBreakGlassPass did not make and for an
 	// entry or a fence of another namespace, ErrConflict for a used ID, and
 	// the fence errors of Objects. A failed call keeps nothing and appends
-	// nothing.
+	// nothing. When ctx carries an idempotency.Completion, the last step of the
+	// transaction finishes it with pass.
 	IssueBreakGlassPass(ctx context.Context, pass BreakGlassPass, fence namespace.Fence, e audit.Entry) error
 	// UseBreakGlassPass uses the pass that rec.BreakGlass names, for the
 	// write of rec with key, in one transaction that checks fence. The pass

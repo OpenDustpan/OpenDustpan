@@ -116,6 +116,14 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		return none, err
 	}
 
+	// Both SQL adapters keep the break-glass passes. A store that keeps gates
+	// and no passes stops the start, so a pass is never refused with no cause
+	// that an operator can see.
+	passes, ok := store.(gate.BreakGlassStore)
+	if !ok {
+		return none, fmt.Errorf("%w: %w", ErrMissingOption, errNoPassStore)
+	}
+
 	facts := newInventoryFacts(cfg)
 
 	log := cfg.logger
@@ -130,10 +138,8 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		).withClock(cfg.now),
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
-		// No pass store is wired here, so a break-glass fails closed with
-		// ErrUnavailable.
-		BreakGlass: nil,
-		Authorizer: nil,
+		BreakGlass: passes,
+		Authorizer: cfg.authorizer,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)

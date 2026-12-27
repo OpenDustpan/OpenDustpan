@@ -53,7 +53,7 @@ func (s *Store) IssueBreakGlassPass(
 	}
 
 	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) (any, error) {
-		return nil, tx.InsertPass(ctx, ns, row)
+		return pass, tx.InsertPass(ctx, ns, row)
 	})
 }
 

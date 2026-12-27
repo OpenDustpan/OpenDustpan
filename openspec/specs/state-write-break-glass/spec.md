@@ -1,13 +1,13 @@
 # state-write-break-glass Specification
 
 ## Purpose
-A gate in error in enforce mode refuses every write of its scope until a person saves the gate again. This capability defines a narrow, audited break-glass for that case. A valid pass for the same holder, unit and operation kind permits one write within 15 minutes. A replayed, expired, mismatched or badly reasoned pass refuses the write, and an error in the change fails closed. The pass store, the routes and the proof kind are not wired yet, so a request that sets break-glass is still refused.
+A gate in error in enforce mode refuses every write of its scope until a person saves the gate again. This capability defines a narrow, audited break-glass for that case. A valid pass for the same holder, unit and operation kind permits one write within 15 minutes. A replayed, expired, mismatched or badly reasoned pass refuses the write, and an error in the change fails closed. The capability break-glass-pass defines how a person gets a pass.
 
 ## Requirements
 
 ### Requirement: Pass a gate in error once
 
-When a write evaluation ends in error in enforce mode and a valid pass matches the holder, the unit stable ID and the operation kind, the server SHALL permit the write once within 15 minutes.
+When a write evaluation ends in error in enforce mode and a valid stored pass matches the holder, the namespace, the unit stable ID and the operation kind, the server SHALL permit the write once within 15 minutes. The store SHALL mark the pass used, store the decision record and append the audit entry of the use in one transaction.
 
 #### Scenario: Error pass
 - **WHEN** a gate in enforce mode errors and a valid unused pass matches
@@ -15,19 +15,23 @@ When a write evaluation ends in error in enforce mode and a valid pass matches t
 
 #### Scenario: Passed break-glass is a warning
 - **WHEN** a valid pass lets a write through a gate in error
-- **THEN** the decision result is warn, the record names the audit entry ID, and the gate error stays in the unit results of the record
+- **THEN** the decision result is warn, the record names the pass ID, each gate in error names the pass in BrokenBy, and the gate error stays in the unit results of the record
 
 #### Scenario: Replay
 - **WHEN** the same pass is used a second time
-- **THEN** the decision refuses the write
+- **THEN** the decision refuses the write and the refused record names no pass
 
 #### Scenario: Expired
 - **WHEN** the pass is older than 15 minutes
 - **THEN** the decision refuses the write
 
 #### Scenario: Other unit or kind
-- **WHEN** the pass is used on another unit or operation kind
+- **WHEN** the pass is used on another unit, operation kind, holder or namespace
 - **THEN** the decision refuses the write and consumes no pass
+
+#### Scenario: Failed record rolls the use back
+- **WHEN** the decision record or the audit entry of the use cannot be stored
+- **THEN** the pass stays unused and nothing is stored
 
 ### Requirement: Refuse a bad reason
 
@@ -49,17 +53,13 @@ If a write evaluation holds a deny, then the server SHALL refuse the write when 
 - **WHEN** a deny gate or an approval gate matches, its message fails to render or its approval rule is missing, and a valid pass exists
 - **THEN** the decision refuses the write and consumes no pass
 
+#### Scenario: Store finds a wrong pass
+- **WHEN** the store finds a pass of another ID, key or namespace, or an expired pass
+- **THEN** the check in the transaction of the use refuses it, the pass stays unused, and the decision refuses the write with gate.unavailable
+
 #### Scenario: Store returns a wrong pass
-- **WHEN** the store returns a pass of another key or an expired pass
+- **WHEN** a store skips the check and returns a pass of another ID, key or namespace, or an expired pass
 - **THEN** the decision refuses the write with gate.unavailable
-
-### Requirement: Refuse a bad audit entry ID
-
-If the audit entry ID of a break-glass is not 1 to 128 ASCII letters, digits, `-`, `_` and `.`, or starts with `-` or `.`, then the server SHALL refuse the write with ErrInvalid before any store call.
-
-#### Scenario: Bad audit entry ID refuses with no store call
-- **WHEN** the audit entry ID holds a space, a slash, a non-ASCII character, a control character or too many characters, or starts with `-` or `.`
-- **THEN** the write is refused with ErrInvalid, the store is not called, no pass is used and no record is written
 
 ### Requirement: Fail closed without a store
 
@@ -68,3 +68,19 @@ If no pass store is wired, then the server SHALL refuse a write that sets break-
 #### Scenario: Default port
 - **WHEN** a change sets break-glass and the default port is in use
 - **THEN** the write is refused with gate.unavailable and no pass is used
+
+### Requirement: Refuse a bad pass ID
+
+If the pass ID of a change is not `bgp-` and 20 lowercase letters and digits, then the server SHALL refuse the write with a refusal of the kind ErrInvalid before any store call.
+
+#### Scenario: Bad pass ID refuses with no store call
+- **WHEN** the pass ID has another prefix or length, an upper-case letter, a space, a slash, SQL text, a control character or invalid UTF-8
+- **THEN** the write is refused with a refusal of the kind ErrInvalid, the store is not called, no pass is used and no record is written
+
+### Requirement: Only a person with a record holds a pass
+
+If the principal of a change that names a pass is not a person or has no principal record, then the server SHALL refuse the write with a refusal of the kind ErrInvalid before any store call.
+
+#### Scenario: A service names a pass
+- **WHEN** a service, an agent or a principal with no record sends a change that names a pass
+- **THEN** the write is refused with ErrInvalid and no pass is used
