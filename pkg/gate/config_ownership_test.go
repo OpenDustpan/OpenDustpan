@@ -94,7 +94,7 @@ func newOwnershipService(
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: fakeUsers{},
-		Engine: cedargo.New(), LimitGroups: nil,
+		Engine: cedargo.New(), LimitGroups: nil, Managers: nil,
 		Fresh: fresh,
 		Now:   configNow,
 	})
@@ -286,6 +286,7 @@ func TestOwnershipDelete(t *testing.T) {
 		Users:       fakeUsers{},
 		Engine:      cedargo.New(),
 		LimitGroups: nil,
+		Managers:    nil,
 		Fresh:       nil,
 		Now:         configNow,
 	})
