@@ -544,8 +544,13 @@ func settingExtraActions(level setting.Level) map[string]identity.Action {
 // group of the site administrators, so a caller with less could raise itself.
 //
 // Defense in depth: this check does not rely on the extra action of the
-// setting, which a custom role can hold.
+// setting, which a custom role can hold. The refusal of a job relies neither on
+// the authorizer nor on the recorder of the API.
 func (h *Handler) checkFullSyncCaller(ctx context.Context, p identity.Principal) error {
+	if err := identity.RefuseJobChange("", &p); err != nil {
+		return err
+	}
+
 	ok, err := access.IsSiteAdministrator(ctx, h.authz, p)
 	if err != nil {
 		return err

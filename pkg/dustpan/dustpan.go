@@ -36,10 +36,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -64,11 +66,13 @@ import (
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
@@ -1050,6 +1054,8 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	setSignInFacts(cfg)
+
 	if cacheErr := wrapBlobCache(cfg); cacheErr != nil {
 		return nil, cacheErr
 	}
@@ -1145,8 +1151,8 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens. Each step is one
-// statement here, in this order.
+// when the server issues job tokens, the rule of job tokens and then the rule of
+// canceling jobs. The statements here have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1186,7 +1192,12 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			return none, fmt.Errorf("%w: %T", errJobTokensNeedUnitIDs, cfg.namespaceStore)
 		}
 
-		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
+		// A cancel ends each right of a job token but the last state write and
+		// the unlock. The rule is the outermost one, so no other rule can give a
+		// right back.
+		authz = jobcancel.Rule{
+			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+		}
 	}
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
@@ -1847,6 +1858,11 @@ func newProfileAPIs(
 		profileOutbox = nil
 	}
 
+	deletedUnits, hasDeleted := cfg.inventoryReader.(inventory.DeletedReader)
+	if !hasDeleted {
+		deletedUnits = nil
+	}
+
 	profiles, err := newProfileHandler(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
@@ -1855,6 +1871,7 @@ func newProfileAPIs(
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutbox,
+		units: jobUnits{facts: newInventoryFacts(cfg)}, deletedUnits: deletedUnits,
 	})
 	if err != nil {
 		return profileAPIs{}, err
@@ -2328,7 +2345,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
-		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
@@ -2431,7 +2448,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
-		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
@@ -2711,6 +2728,9 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		TLSConfig:         tlsCfg,
+		// net/http can quote a peer in a line of this log, so a line becomes a
+		// record of the server with no text of it.
+		ErrorLog: log.New(defaultlog.NewWriter(s.logger, time.Now), "", 0),
 	}
 
 	if s.polls != nil {
@@ -4441,28 +4461,23 @@ func withRequestLog(
 	metered requestMetrics,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resolved := addr.resolver.Resolve(r)
-		ctx := clientip.WithAddr(r.Context(), resolved)
-
-		if addr.warns != nil {
-			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
-		}
-
 		id := newRequestID()
 		// A direct assignment keeps the header name of ADR 32. The key is already
 		// in canonical form, so http.Header reads it with Get.
 		w.Header()[requestIDHeader] = []string{id}
 
-		ctx = requestid.WithContext(ctx, id)
-		ctx = authgate.WithRequest(ctx, gateSource(resolved))
-		// The gate answers the adapter from memory, so the check of the durable
-		// claim must have its place before this first authentication.
-		ctx = jobclaim.WithRequest(ctx)
-		// The request log and the adapter resolve the token separately. The
-		// scope keeps one sign-in entry of a temporary administrator for
-		// the request.
-		ctx = tempadmin.WithSignInScope(ctx)
+		ctx := requestid.WithContext(r.Context(), id)
+		// Each step below can panic, for example the authenticator.
+		defer func() { stopPanic(ctx, logger, recover()) }()
 
+		resolved := addr.resolver.Resolve(r)
+		ctx = clientip.WithAddr(ctx, resolved)
+
+		if addr.warns != nil {
+			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
+		}
+
+		ctx = withSignInState(ctx, resolved)
 		r = r.WithContext(ctx)
 
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK, bytes: 0}
@@ -4516,6 +4531,38 @@ func withRequestLog(
 
 		logger.LogAttrs(ctx, level, "request", attrs...)
 	})
+}
+
+// withSignInState returns ctx with the state that the authentications of one request
+// from addr share.
+func withSignInState(ctx context.Context, addr netip.Addr) context.Context {
+	ctx = authgate.WithRequest(ctx, gateSource(addr))
+	// The gate answers the adapter from memory, so the check of the durable
+	// claim must have its place before the first authentication.
+	ctx = jobclaim.WithRequest(ctx)
+
+	// The request log and the adapter resolve the token separately. The scope
+	// keeps one sign-in entry of a temporary administrator for the request.
+	return tempadmin.WithSignInScope(ctx)
+}
+
+// stopPanic logs v, the recovered value of a panic of the request of ctx, with the
+// stack and the type of the value: the log of net/http shows no text, and the value
+// can hold a part of the request. Then it stops the request as net/http does after a
+// panic. It does nothing for nil. As in net/http, only http.ErrAbortHandler itself
+// has no record: an error that wraps it has one.
+func stopPanic(ctx context.Context, logger *slog.Logger, v any) {
+	if v == nil {
+		return
+	}
+
+	if v != any(http.ErrAbortHandler) {
+		logger.ErrorContext(ctx, "a request handler panicked",
+			slog.String("request_id", requestid.FromContext(ctx)),
+			slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
+	}
+
+	panic(http.ErrAbortHandler)
 }
 
 // logRoute answers the route label of the request log line: the matched

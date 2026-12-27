@@ -600,6 +600,41 @@ func checkCoversTheNewGrant(
 	}
 }
 
+// TestTrustDecisionAndADisabledPrincipal proves that a decision to trust counts
+// a disabled service principal that the group acts as, because an enable makes
+// the reach larger again. The end of a trust does not count it, as in the change
+// of the trust alone.
+func TestTrustDecisionAndADisabledPrincipal(t *testing.T) {
+	t.Parallel()
+
+	for name, decide := range map[string]bool{"trust": true, "end the trust": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			g := f.group(t, "ops")
+			caller, _ := f.signInManager(t)
+			f.grant(t, prn("mia"), access.RoleAccountAdministrator, identity.ServerObject())
+			f.installationService(t, "prn-svc-ops", "svc-ops")
+			f.grant(t, prn("svc-ops"), access.RoleInstallationOperator, identity.ServerObject())
+			f.grant(t, g, access.RoleTokenManager, identity.PrincipalObject("prn-svc-ops"))
+			f.trust(t, g)
+			f.disableService(t, "prn-svc-ops")
+
+			in := grantTo(g, access.RoleViewer, identity.ServerObject())
+
+			_, err := decisions(t, f, false).GrantWithTrust(t.Context(), testEntry(), caller, in, &decide)
+			if errors.Is(err, access.ErrTrustDecisionDenied) != decide || (err != nil) != decide {
+				t.Fatalf("decide %t: err = %v, want refused = %t", decide, err, decide)
+			}
+
+			if isTrusted(t, f, g.ID) != decide {
+				t.Fatalf("the group is trusted = %t, want %t", isTrusted(t, f, g.ID), decide)
+			}
+		})
+	}
+}
+
 // TestTrustDecisionCheckFailsClosed proves that the check refuses when the store
 // gives reads that cannot answer the reach.
 func TestTrustDecisionCheckFailsClosed(t *testing.T) {

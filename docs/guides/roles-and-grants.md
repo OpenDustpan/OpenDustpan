@@ -171,7 +171,9 @@ Some rules apply to a create:
   delegation roles.
 - A grant of a delegation role, such as `token-manager`, on a service principal
   needs a caller that holds the reach of that principal. Otherwise the answer is
-  `403`. The reach of a disabled service principal counts as if it were enabled.
+  `403`. Each disabled service principal counts as if it were enabled, also one that
+  the principal acts as through others. The refusal names the disabled
+  principals that you can read. A disabled principal gives the caller nothing.
   See [Access tokens](access-tokens.md) for the reach.
 - The caller must hold every action of the role on that object. Otherwise the
   answer is `403`.
@@ -295,7 +297,9 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 
 The revoke of the last site administrator is refused with `409` and the code
 `access.last-site-administrator`. The refusal writes an audit entry with the
-outcome `failure` and the reason `access.last-site-administrator`.
+outcome `failure` and the reason `access.last-site-administrator`. The rule
+counts only an administrator that can sign in and whose role has no end. See
+[Site administrators](../reference/code-rules.md#site-administrators).
 
 A revoked housekeeping grant (`housekeeping:<purpose>`) stays revoked. The
 server writes these grants only at the install and when it creates a
@@ -333,7 +337,8 @@ a name. An answer that no grant allowed, for example an administrator's,
 carries no such header.
 
 A job token discovers only the namespace of its job, and only through the
-entitlement set. That answer names the grant of the person who started the job,
+start-up reads of its tool: the entitlement set, `GET /api/user` and
+`GET /api/user/organizations/default`. The answer names the grant of the person who started the job,
 also when it is a grant on the namespace or on the installation. See [Jobs and agents](../reference/code-rules.md#jobs-and-agents).
 
 ## Grants on the installation and namespaces

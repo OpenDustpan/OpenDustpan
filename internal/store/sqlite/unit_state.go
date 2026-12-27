@@ -249,15 +249,19 @@ func resolveOriginCommit(ctx context.Context, q *db.Queries, logger *slog.Logger
 // because a portable restore derives the versions of all restored units at
 // once and one call per unit would not scale. A restored version is not final:
 // it predates the delivery of any waiting job, so the final fields are empty.
+// Only restore sets restored_version_id. Later writes and finalization leave
+// it in place even when the current version changes.
 func restoreUnitState(ctx context.Context, tx *sql.Tx) error {
 	if tx == nil {
 		return fmt.Errorf("%w: restore without a transaction", errUnitStateKind)
 	}
 
 	const (
-		columns = "unit_id, namespace_id, version_id, final_version_id, final_commit, final_job, final_at_ms"
-		update  = " ON CONFLICT (unit_id) DO UPDATE SET namespace_id = excluded.namespace_id," +
-			" version_id = excluded.version_id, final_version_id = excluded.final_version_id," +
+		columns = "unit_id, namespace_id, version_id, restored_version_id," +
+			" final_version_id, final_commit, final_job, final_at_ms"
+		update = " ON CONFLICT (unit_id) DO UPDATE SET namespace_id = excluded.namespace_id," +
+			" version_id = excluded.version_id, restored_version_id = excluded.restored_version_id," +
+			" final_version_id = excluded.final_version_id," +
 			" final_commit = excluded.final_commit, final_job = excluded.final_job," +
 			" final_at_ms = excluded.final_at_ms"
 	)
@@ -267,7 +271,7 @@ func restoreUnitState(ctx context.Context, tx *sql.Tx) error {
 	// The WHERE true keeps the parser from reading ON CONFLICT as the ON
 	// clause of the join.
 	workspaces := "INSERT INTO main.unit_state (" + columns + ")" +
-		" SELECT w.id, n.id, " + workspaceVersion + ", '', '', '', 0" +
+		" SELECT w.id, n.id, " + workspaceVersion + ", " + workspaceVersion + ", '', '', '', 0" +
 		" FROM main.workspaces AS w" +
 		" JOIN main.namespaces AS n ON n.name = w.namespace" +
 		" WHERE true" + update
@@ -275,7 +279,7 @@ func restoreUnitState(ctx context.Context, tx *sql.Tx) error {
 	version := "lower(hex(c.digest)) || CASE WHEN c.invalid <> 0 THEN ':invalid' ELSE '' END"
 
 	stacks := "INSERT INTO main.unit_state (" + columns + ")" +
-		" SELECT c.stack_id, n.id, " + version + ", '', '', '', 0" +
+		" SELECT c.stack_id, n.id, " + version + ", " + version + ", '', '', '', 0" +
 		" FROM main.checkpoints AS c" +
 		" JOIN main.updates AS u ON u.stack_id = c.stack_id AND u.id = c.update_id" +
 		" JOIN main.stacks AS st ON st.id = c.stack_id" +

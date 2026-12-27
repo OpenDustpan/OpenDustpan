@@ -148,15 +148,30 @@ func (s *Service) trustDecisionCheck(
 			return nil
 		}
 
-		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g})
+		return s.mayDecide(ctx, granter, grantedReads{ReachReads: reads, grant: g}, decisionTarget(decision))
 	}
+}
+
+// decisionTarget returns how the check of decision reads the reach of the group.
+// A trust gives that reach to the identity provider, so it counts a disabled
+// principal: an enable makes the reach larger again. The end of a trust gives
+// nothing.
+func decisionTarget(decision *bool) readGroupTarget {
+	if decision != nil && *decision {
+		return GroupTargetReachOf
+	}
+
+	return groupReachNow
 }
 
 // mayDecide refuses a decision of granter that changes the trust of the group of
 // the grant in after, unless granter holds what a trust change needs. The reach
 // of the group counts the new grant. The reach of granter does not, or a member
-// of the group would hold the role that the grant is about to give.
-func (s *Service) mayDecide(ctx context.Context, granter identity.Principal, after grantedReads) error {
+// of the group would hold the role that the grant is about to give. read gives
+// the reach of the group.
+func (s *Service) mayDecide(
+	ctx context.Context, granter identity.Principal, after grantedReads, read readGroupTarget,
+) error {
 	if granter.Admin {
 		return nil
 	}
@@ -170,7 +185,7 @@ func (s *Service) mayDecide(ctx context.Context, granter identity.Principal, aft
 	// rely on the check of the escalation, or on a check of the route.
 	err := manageSignIn(granter)(ctx, w)
 	if err == nil {
-		err = w.coverGroup(ctx, granter, after.grant.Subject.ID, group.reach)
+		err = w.coverGroup(ctx, granter, after.grant.Subject.ID, groupTarget{reach: group.reach, read: read})
 	}
 
 	if errors.Is(err, identity.ErrDenied) || errors.Is(err, ErrEscalation) {

@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user journal-corpus upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint sdk-surface subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
@@ -369,7 +369,7 @@ RACE_TEST_FLAGS := -race
 test: ## Go tests; the PostgreSQL suite is skipped unless DUSTPAN_TEST_POSTGRES_URL is set. A package whose code, files and environment did not change gives its cached result.
 	go test $(RACE_TEST_FLAGS) -timeout $(TEST_TIMEOUT) ./...
 
-test-changed: ## Quick local check, not complete; CI runs all checks. go build ./..., the fast repository checks, golangci-lint and nilaway on the packages changed since the merge base with BASE (default origin/main), and go test without -race on them and on the packages whose tests import them. The store suites run only when pkg/store/ or internal/store/ changes.
+test-changed: ## Quick local check, not complete; CI runs all checks. go build ./..., the fast repository checks, golangci-lint and nilaway on the packages changed since the merge base with BASE (default origin/main), go vet of the packages with a build tag (such as e2e) that import a changed package, and go test without -race on them and on the packages whose tests import them. The store suites run only when pkg/store/ or internal/store/ changes.
 	python3 -I scripts/test-changed.py --base '$(BASE)' --timeout $(GO_TEST_TIMEOUT)
 
 test-nocache: ## Go tests as in test, but every package runs again. CI does the same on main every 2 hours, with test-ci-other and test-ci-store, to find flaky tests.
@@ -517,11 +517,18 @@ E2E_TEST_TIMES ?=
 E2E_FOCUS ?=
 
 E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
+# Several tests build the server binary, without -race. Two go commands that run at
+# the same time compile the same packages two times, so one compile runs before the
+# tests and the builds in the tests only link. A run of one scenario does not need it.
+E2E_COMPILE = go build -o /dev/null ./cmd/opendustpan
 E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
 
 e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3), or one scenario (E2E_FOCUS=<pattern>). Not part of check; CI runs it as its own job.
 ifneq ($(strip $(E2E_TEST_JSON)),)
 	python3 -I scripts/go-test-json-text.py --selftest
+endif
+ifeq ($(strip $(E2E_FOCUS)),)
+	$(E2E_COMPILE)
 endif
 ifeq ($(strip $(E2E_SHARD)),)
 	$(E2E_TEXT) $(E2E_GO_TEST) $(if $(strip $(E2E_FOCUS)),-run '^($(E2E_FOCUS))$$') ./e2e/...
@@ -568,6 +575,13 @@ faults: ## Run Toxiproxy network fault tests against a self-started server (down
 
 e2e-journal: ## Drive each verified Pulumi CLI through the journal route, with journaling on and off. Not part of check.
 	E2E_PULUMI_VERSIONS=journal go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -run 'TestPulumiJournalingBothModes|TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalStateMigration' -timeout 60m ./e2e/...
+
+# Name the releases, separated by commas:
+#   make journal-corpus VERSIONS=3.250.0,3.268.0
+journal-corpus: ## Record the journal corpus in internal/pulumijournal/testdata/corpus with the real Pulumi CLIs in VERSIONS (needs Python 3 with venv, downloads the CLIs and their Python SDK). Not part of check.
+	@test -n "$(VERSIONS)" || { echo "journal-corpus: name the Pulumi CLI releases in VERSIONS, for example VERSIONS=3.268.0"; exit 2; }
+	E2E_JOURNAL_CORPUS_UPDATE=1 E2E_PULUMI_VERSIONS="$(VERSIONS)" go test -tags e2e -count=1 -run '^TestRecordJournalCorpus$$' -timeout 60m ./e2e/
+	go test -count=1 -run 'TestCorpus|TestReplayerConformance' ./internal/pulumijournal/
 
 upgrade-test: ## Restart the current binary on the same database and check data, secrets and the held lock survive (downloads CLIs; empty-database case without a v* tag, previous-tag case with one). Not part of check.
 	E2E_SERVER=binary go test -tags "e2e upgrade" $(RACE_TEST_FLAGS) -count=1 -v -timeout 20m ./e2e/ -run TestUpgrade

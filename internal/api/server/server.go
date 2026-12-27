@@ -747,8 +747,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
-		// when a grant of a move target gives more than the caller holds.
-		return keptForbidden(err, access.ErrEscalation.Error()), true
+		// when a grant of a move target gives more than the caller holds. The
+		// check of a member add wraps it too, and its text names the disabled
+		// principals that count.
+		return keptForbidden(err, access.RefusalText(err)), true
 	case errors.Is(err, access.ErrProtectionUnreadable):
 		// The refusal wraps the failed read, which may hold driver detail. The
 		// text is the text of the sentinel.
@@ -1015,8 +1017,8 @@ func activeWorkArgs(err error) []errcode.Value {
 }
 
 // registryFilesRefusal returns the text and the arguments of the answer to a
-// backup that the limits of the registry files refused: the size that passed
-// the limit, in bytes, and the limit. An error that carries no size gives zero
+// backup that the limit of a registry file refused: the size of the file, in
+// bytes, and the limit. An error that carries no size gives zero
 // for both.
 func registryFilesRefusal(err error) (string, []errcode.Value) {
 	refused, ok := errors.AsType[*backup.RegistryFilesTooLargeError](err)
@@ -1027,16 +1029,11 @@ func registryFilesRefusal(err error) (string, []errcode.Value) {
 		}
 	}
 
-	size := refused.Size
-	if refused.Limit == backup.RegistryFileLimitNamespace {
-		size = refused.Total
-	}
-
 	// Defense in depth: the refusal text holds names of a release and a
 	// version, which a publisher chose. Clean stays so that no control
 	// character reaches the answer, also when another layer lets one pass.
 	return denials.Clean(refused.Error(), maxCauseBytes), []errcode.Value{
-		errcode.Quantity("size", size),
+		errcode.Quantity("size", refused.Size),
 		errcode.Quantity("limit", refused.Max),
 	}
 }
