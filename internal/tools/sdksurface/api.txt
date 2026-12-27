@@ -5970,6 +5970,7 @@ func pkg/stack.NewService(cfg pkg/stack.Config) (*pkg/stack.Service, error)
 func pkg/stack.NewUpdates(cfg pkg/stack.UpdatesConfig) (*pkg/stack.Updates, error)
 func pkg/stack.PageStacks(all []pkg/stack.Stack, q pkg/stack.PageQuery) []pkg/stack.Stack
 func pkg/stack.ParseCompletion(s string) (pkg/stack.UpdateStatus, error)
+func pkg/stack.ParseFeatures(data []byte) ([]string, error)
 func pkg/stack.ParseName(s string) (pkg/stack.Name, error)
 func pkg/stack.ParseProjectName(s string) (pkg/stack.ProjectName, error)
 func pkg/stack.ParseRef(ns string, project string, stack string) (pkg/stack.Ref, error)
