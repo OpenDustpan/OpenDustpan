@@ -104,7 +104,7 @@ func NewRequests(cfg RequestsConfig) (*Requests, error) {
 //     request, the blueprint or the runner pools,
 //   - a *CollectionDeniedError, which matches identity.ErrDenied, for a create in
 //     a collection that the requester cannot make units in, or that the namespace
-//     does not have,
+//     does not have and the requester could not read,
 //   - runner.ErrPoolRequired for a namespace with no runner pool for jobs,
 //   - selfservice.ErrInFlight while another revision has not ended,
 //   - selfservice.ErrNotFound for a blueprint version that the namespace of the
