@@ -161,7 +161,7 @@ func modulePublishing(
 	return publishing{
 		view: view,
 		req: PublishRequest{
-			NamespaceID: "",
+			NamespaceID: req.NamespaceID,
 			Namespace:   req.Namespace,
 			Name:        req.Name,
 			Version:     req.Version,

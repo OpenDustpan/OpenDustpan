@@ -96,7 +96,9 @@ func (r registryAPI) publishModule(ctx context.Context, t *testing.T, path strin
 	return r.publishModuleAt(ctx, t, r.base, path, data)
 }
 
-func (r registryAPI) publishModuleAt(ctx context.Context, t *testing.T, target, path string, data []byte) e2e.APIResponse {
+func (r registryAPI) publishModuleAt(
+	ctx context.Context, t *testing.T, target, path string, data []byte,
+) e2e.APIResponse {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"upload": r.stage(ctx, t, data)})
 	if err != nil {

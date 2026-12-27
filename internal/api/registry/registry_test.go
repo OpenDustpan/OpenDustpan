@@ -28,6 +28,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/pagetoken"
@@ -310,7 +311,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 	return fixtureWithIDs(t, signer, authz, nil)
 }
 
-func fixtureWithIDs(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz, ids apiregistry.NamespaceIDs) fixture {
+func fixtureWithIDs(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz, lookup *publishLookup) fixture {
 	t.Helper()
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
@@ -386,8 +387,11 @@ func fixtureWithIDs(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz, 
 		t.Fatalf("idempotency middleware: %v", err)
 	}
 
-	if ids == nil {
-		ids = store.Issuer()
+	var ids apiregistry.NamespaceIDs = store.Issuer()
+	var reverse refusal.Namespaces = namespaces
+	if lookup != nil {
+		lookup.namespaces = namespaces
+		ids, reverse = lookup, lookup
 	}
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
 		Grants:         testGrants{},
@@ -396,7 +400,7 @@ func fixtureWithIDs(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz, 
 		Authenticator:  testAuthn{},
 		Authorizer:     authz.handler,
 		Audit:          store,
-		Namespaces:     namespaces,
+		Namespaces:     reverse,
 		NamespaceIDs:   ids,
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
@@ -1913,8 +1917,10 @@ func checkPublishScopes(t *testing.T, f fixture, pattern, unknown string) {
 }
 
 type publishLookup struct {
-	rec namespace.Namespace
-	err error
+	namespaces *namespace.Service
+	reverseErr error
+	rec        namespace.Namespace
+	err        error
 }
 
 func (l *publishLookup) NamespaceByID(context.Context, namespace.ID) (namespace.Namespace, error) {
@@ -1953,5 +1959,52 @@ func TestPublishIDResolution(t *testing.T) {
 		lookup.err = errPrivateCanary
 		put(string(rec.ID), http.StatusInternalServerError)
 		wantCode(t, "no release", f.call(t, "admin", http.MethodGet, base+suffix, nil), http.StatusNotFound)
+	}
+}
+
+func (l *publishLookup) Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	if l.reverseErr != nil {
+		return namespace.Namespace{}, l.reverseErr
+	}
+
+	return l.namespaces.Get(ctx, name)
+}
+
+func TestPublishIDReplayChecksBinding(t *testing.T) {
+	t.Parallel()
+	lookup := new(publishLookup)
+	f := fixtureWithIDs(t, nil, fixtureAuthorizers(nil, nil, nil), lookup)
+	rec, err := f.store.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := pgpfixture.NewSigner(t)
+	f.trust(t, "acme", signer)
+	for suffix, body := range map[string][]byte{
+		"/providers/payments/versions/1.0.0":  f.publishBody(t, buildSet(t, signer)),
+		"/modules/network/aws/versions/1.0.0": js(t, map[string]string{"upload": f.stageAt(t, base, plainModule(t))}),
+	} {
+		lookup.rec = rec
+		req := request{
+			token: "admin", method: http.MethodPut, body: body,
+			target:  strings.Replace(base, "acme", rec.ID.String(), 1) + suffix,
+			headers: map[string]string{"Idempotency-Key": "repeat" + strings.ReplaceAll(suffix, "/", "-")},
+		}
+		live := f.do(t, req)
+		wantCode(t, "publish", live, http.StatusOK)
+		if replay := f.do(t, req); replay.code != http.StatusOK || replay.body != live.body {
+			t.Fatal("ID replay differs from publication")
+		}
+		lookup.rec.Name = "beta"
+		wantCode(t, "stale binding", f.do(t, req), http.StatusForbidden)
+		lookup.rec = rec
+		lookup.reverseErr = errPrivateCanary
+		got := f.do(t, req)
+		wantCode(t, "reverse lookup failure", got, http.StatusInternalServerError)
+		if strings.Contains(got.body, "private-canary") || strings.Contains(got.body, rec.ID.String()) ||
+			strings.Contains(got.body, "acme") || strings.Contains(got.body, "published_by") {
+			t.Fatal("lookup failure disclosed private data")
+		}
+		lookup.reverseErr = nil
 	}
 }
