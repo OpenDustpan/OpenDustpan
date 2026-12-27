@@ -50,8 +50,8 @@ type currentCallersKey struct{}
 // leaves the server. The decisions made with it use nothing that the request
 // read before, and they give nothing to a principal that is disabled now. The
 // subject of starter counts only for the principal with the ID of starter, so
-// a new principal with the same subject gets nothing. An empty starter compares no
-// ID: use it when the caller does not know the ID. The decisions share
+// a new principal with the same subject gets nothing. An empty starter compares
+// no ID: use it when the caller does not know the ID. The decisions share
 // their own reads, so one check reads the subjects of each caller once.
 func WithCurrentCallers(ctx context.Context, starter Maker) context.Context {
 	return WithRequestCache(context.WithValue(ctx, currentCallersKey{}, starter))
