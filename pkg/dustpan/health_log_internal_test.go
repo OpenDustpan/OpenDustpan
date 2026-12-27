@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
@@ -52,46 +53,110 @@ func probeOnce(ctx context.Context, probe http.Handler) *httptest.ResponseRecord
 	return rec
 }
 
+// logStep is one state of a check, and the text that its line must have.
+type logStep struct {
+	err  error
+	want string
+}
+
 // TestReadinessLogsAChangeOnce proves that the log has one line when a check
 // starts to fail, one when the reason changes and one when it passes again,
 // however many probes ask.
 func TestReadinessLogsAChangeOnce(t *testing.T) {
 	t.Parallel()
 
-	store := &switchPinger{err: nil}
-	probe, logs := loggedReadiness(t, store, time.Minute)
-
-	steps := []struct {
-		err  error
-		want string
-	}{
+	steps := []logStep{
 		{err: nil, want: ""},
 		{
 			err:  fmt.Errorf("ping: %w", storeerr.New(storeerr.ConnectionFailed, errPingCause)),
 			want: `level=WARN msg="readiness check failed" check=store reason="connection failed"`,
 		},
 		{err: fmt.Errorf("ping: %w", namespace.ErrUnavailable), want: `reason="database unavailable"`},
+		{err: &renamedFailureError{name: checkReadOnly}, want: `reason="database refuses writes"`},
 		{err: errPingCause, want: `reason="check failed" error="disk is full"`},
 		{err: nil, want: `level=INFO msg="readiness check passed" check=store`},
 	}
 
-	lines := 0
+	synctest.Test(t, func(t *testing.T) {
+		store := &switchPinger{err: nil}
+		probe, logs := loggedReadiness(t, store, time.Second)
+		lines := 0
 
-	for i, step := range steps {
-		store.err = step.err
+		for i, step := range steps {
+			store.err = step.err
 
-		for range 3 {
+			for range 3 {
+				probeOnce(t.Context(), probe)
+			}
+
+			if step.want != "" {
+				lines++
+			}
+
+			text := logs.String()
+			if got := strings.Count(text, "\n"); got != lines || !strings.Contains(text, step.want) {
+				t.Fatalf("step %d: %d lines, want %d with %q; log:\n%s", i, got, lines, step.want, text)
+			}
+
+			<-time.After(pingLogInterval)
+		}
+	})
+}
+
+// TestReadinessLogLimitsTheRate proves that a check that fails and passes in
+// turn writes one line in each interval, and that the last state gets its line.
+func TestReadinessLogLimitsTheRate(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		store := &switchPinger{err: nil}
+		probe, logs := loggedReadiness(t, store, time.Second)
+
+		for range 100 {
+			store.err = errPingCause
+			probeOnce(t.Context(), probe)
+
+			store.err = nil
 			probeOnce(t.Context(), probe)
 		}
 
-		if step.want != "" {
-			lines++
+		if got := strings.Count(logs.String(), "\n"); got != 1 {
+			t.Fatalf("%d lines in one interval, want 1; log:\n%s", got, logs.String())
 		}
 
-		text := logs.String()
-		if got := strings.Count(text, "\n"); got != lines || !strings.Contains(text, step.want) {
-			t.Fatalf("step %d: %d lines, want %d with %q; log:\n%s", i, got, lines, step.want, text)
+		<-time.After(pingLogInterval)
+		probeOnce(t.Context(), probe)
+
+		if text := logs.String(); strings.Count(text, "\n") != 2 || !strings.Contains(text, "readiness check passed") {
+			t.Fatalf("log = %q, want a second line for the state that stays", text)
 		}
+	})
+}
+
+// unknownMinimum is a check of the minimum that cannot read the store.
+type unknownMinimum struct{}
+
+// CheckBinaryMinimum implements minimumChecker.
+func (unknownMinimum) CheckBinaryMinimum(context.Context) error { return errPingCause }
+
+// TestReadinessLogSkipsAnUnknownMinimum proves that a check that could not
+// read the minimum passes the probe, and that the log does not call it passed.
+func TestReadinessLogSkipsAnUnknownMinimum(t *testing.T) {
+	t.Parallel()
+
+	probe, logs := loggedReadiness(t, stubPinger{err: nil, block: false}, time.Minute)
+
+	rd, ok := probe.(*readiness)
+	if !ok {
+		t.Fatal("newReadinessHandler does not return a readiness")
+	}
+
+	key := pingKey{component: "", check: checkMinimum}
+	rd.notes.last = map[pingKey]pingNote{key: {reason: pingReasonOther, at: time.Time{}}}
+	rd.checks = minimumChecks(unknownMinimum{})
+
+	if rec := probeOnce(t.Context(), probe); rec.Code != http.StatusOK || logs.String() != "" {
+		t.Errorf("answer = %d, log = %q, want 200 and no line", rec.Code, logs.String())
 	}
 }
 
@@ -171,6 +236,7 @@ func TestReadinessLogHidesCredentials(t *testing.T) {
 	}{
 		"connection string": {textError("connect to " + dsn), hiddenPingError},
 		"keyword string":    {textError("connect: host=db PASSWORD=" + canary), hiddenPingError},
+		"short keyword":     {textError("connect: passwd=" + canary), hiddenPingError},
 		"user of a string":  {textError("connect: host=db user=" + canary), hiddenPingError},
 		"secret":            {textError("sign with secret " + canary), hiddenPingError},
 		"token":             {textError("Token " + canary + " refused"), hiddenPingError},
@@ -183,7 +249,11 @@ func TestReadinessLogHidesCredentials(t *testing.T) {
 			"database has no free session",
 		},
 		"second line": {textError("a\r\nlevel=ERROR msg=forged"), "alevel=ERROR msg=forged"},
-		"long text":   {textError(strings.Repeat("x", maxPingErrorBytes) + canary), "x (cut)"},
+		"cut in a character": {
+			textError(strings.Repeat("x", maxPingErrorBytes-1) + "é"),
+			`error="` + strings.Repeat("x", maxPingErrorBytes-1) + ` (cut)"`,
+		},
+		"long text": {textError(strings.Repeat("x", maxPingErrorBytes) + canary), "x (cut)"},
 	}
 
 	for name, tc := range cases {

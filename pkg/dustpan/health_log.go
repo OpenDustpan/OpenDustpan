@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -34,39 +35,55 @@ type pingKey struct {
 	check     string
 }
 
-// pingNotes keeps the last reason of each readiness check, so that the log
-// has a line for each change and not for each probe. An empty reason is a
-// check that passed. The zero value is ready for use.
-type pingNotes struct {
-	mu      sync.Mutex
-	reasons map[pingKey]string
+// pingLogInterval is the shortest time between two lines for one check. The
+// probe is public, and a check at its limit can fail and pass in turn. Without
+// this limit, a caller with many parallel probes could fill the log.
+const pingLogInterval = 10 * time.Second
+
+// pingNote is the last line of a check in the log: its reason, which is empty
+// for a check that passed, and its time.
+type pingNote struct {
+	reason string
+	at     time.Time
 }
 
-// change stores reason for key and reports whether it differs from the last
-// one. The first result of a check that passes is no change.
-func (n *pingNotes) change(key pingKey, reason string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
+// pingNotes keeps the last line of each readiness check, so that the log has a
+// line for each change and not for each probe. The zero value is ready for use.
+type pingNotes struct {
+	mu   sync.Mutex
+	last map[pingKey]pingNote
+}
 
-	if n.reasons[key] == reason {
+// due reports whether reason needs a line at now, and stores it if so. A
+// change in the interval after the last line needs none: when it stays, the
+// next probe after the interval gets the line. The caller holds mu.
+func (n *pingNotes) due(key pingKey, reason string, now time.Time) bool {
+	last, logged := n.last[key]
+	if last.reason == reason || (logged && now.Sub(last.at) < pingLogInterval) {
 		return false
 	}
 
-	if n.reasons == nil {
-		n.reasons = make(map[pingKey]string)
+	if n.last == nil {
+		n.last = make(map[pingKey]pingNote)
 	}
 
-	n.reasons[key] = reason
+	n.last[key] = pingNote{reason: reason, at: now}
 
 	return true
 }
 
 // notePing logs the result of a readiness check when its reason differs from
-// the last one. The answer of the probe is public and names the check only, so
-// the log is the one place with the reason.
+// the last line. The answer of the probe is public and names the check only,
+// so the log is the one place with the reason.
 func (rd *readiness) notePing(ctx context.Context, key pingKey, err error) {
 	reason := pingReason(err)
-	if !rd.notes.change(key, reason) {
+
+	// The lock also covers the write, so that the lines of parallel probes
+	// have the order of their results.
+	rd.notes.mu.Lock()
+	defer rd.notes.mu.Unlock()
+
+	if !rd.notes.due(key, reason, time.Now()) {
 		return
 	}
 

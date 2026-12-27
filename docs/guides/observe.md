@@ -45,6 +45,8 @@ The server log has the reason.
 It has one entry `readiness check failed` when a check starts to fail or fails for a different reason, and one entry `readiness check passed` when the check passes again.
 Each entry names the `check` and the `component`. The entry of a failure also has the `reason` and the `error`.
 The reason is, for example, `connection failed` or `no answer in time`.
+The log gets at most one entry in 10 seconds for each check of a component. A change that stays gets its entry from the first probe after that time.
+A caller that stops before the server answers writes no entry. Give the probe a time limit of more than 2 seconds, because each check has a limit of 2 seconds.
 An error text that looks like it has a credential is hidden.
 The checks `chain-gate` and `claim-loop` do not write these entries.
 

@@ -53,7 +53,7 @@ func TestSDKAnswersCarryACode(t *testing.T) {
 					draining:    atomic.Bool{},
 					streamStop:  nil,
 					drainPeriod: 0,
-					notes:       pingNotes{mu: sync.Mutex{}, reasons: nil},
+					notes:       pingNotes{mu: sync.Mutex{}, last: nil},
 				}).ServeOne(
 					w,
 					r,
