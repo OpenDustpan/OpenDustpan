@@ -1786,6 +1786,7 @@ CREATE TABLE self_service_requests (
     unit_name text NOT NULL,
     unit_tool text NOT NULL,
     unit_id text NOT NULL,
+    unit_revision bigint NOT NULL,
     quota_scopes_json text NOT NULL,
     last_revision bigint NOT NULL,
     applied_revision bigint NOT NULL,
@@ -1795,7 +1796,8 @@ CREATE TABLE self_service_requests (
     CONSTRAINT self_service_requests_applied_revision_check CHECK (((applied_revision >= 0) AND (applied_revision <= last_revision))),
     CONSTRAINT self_service_requests_ensure_check CHECK ((ensure = ANY (ARRAY[''::text, 'present'::text, 'absent'::text]))),
     CONSTRAINT self_service_requests_last_revision_check CHECK ((last_revision >= 1)),
-    CONSTRAINT self_service_requests_unit_check CHECK (((unit_tool = ''::text) = (unit_id = ''::text))),
+    CONSTRAINT self_service_requests_unit_check CHECK ((((unit_tool = ''::text) = (unit_id = ''::text)) AND ((unit_id = ''::text) = (unit_revision = 0)))),
+    CONSTRAINT self_service_requests_unit_revision_check CHECK (((unit_revision >= 0) AND (unit_revision <= last_revision))),
     CONSTRAINT self_service_requests_version_check CHECK ((version >= 1))
 );
 
@@ -2955,6 +2957,9 @@ CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_at
 
 CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
     WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_latest ON follows_deliveries
+    (namespace_id, trigger_id, published_at_ms DESC, version_id COLLATE "C" DESC);
 
 CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 

@@ -98,7 +98,7 @@ func selfServiceBlocked(t *testing.T, env *e2e.Env, name, reason string) {
 const pgDraft = `{
 	"schemaVersion": 1, "name": "pg", "title": "PostgreSQL", "tool": "opentofu",
 	"program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
-	"unitName": "'databases/' + request.name",
+	"unitName": "'databases-' + request.name",
 	"inputs": [
 		{"name": "size", "type": "integer", "maps": "size", "validate": [
 			{"rule": "value >= 1", "message": "Give at least 1."},

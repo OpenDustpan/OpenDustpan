@@ -1710,6 +1710,7 @@ CREATE TABLE self_service_requests (
     unit_name         TEXT    NOT NULL,
     unit_tool         TEXT    NOT NULL,
     unit_id           TEXT    NOT NULL,
+    unit_revision     INTEGER NOT NULL CHECK (unit_revision >= 0 AND unit_revision <= last_revision),
     quota_scopes_json TEXT    NOT NULL,
     last_revision     INTEGER NOT NULL CHECK (last_revision >= 1),
     applied_revision  INTEGER NOT NULL CHECK (applied_revision >= 0 AND applied_revision <= last_revision),
@@ -1717,7 +1718,7 @@ CREATE TABLE self_service_requests (
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL,
     UNIQUE (namespace_id, blueprint, name),
-    CHECK ((unit_tool = '') = (unit_id = ''))
+    CHECK ((unit_tool = '') = (unit_id = '') AND (unit_id = '') = (unit_revision = 0))
 ) STRICT;
 
 CREATE TABLE self_service_revisions (
@@ -2531,6 +2532,9 @@ CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_at
 
 CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
     WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_latest ON follows_deliveries
+    (namespace_id, trigger_id, published_at_ms DESC, version_id DESC);
 
 CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
