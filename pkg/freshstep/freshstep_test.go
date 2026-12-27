@@ -78,7 +78,7 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/freshness.go", "Handler.checkFreshAuth", "checkSignInFreshness"},
 
 		// The callers of a gated check.
-		{"pkg/accesstoken/service.go", "Service.Create", "requireFresh"},
+		{"pkg/accesstoken/service.go", "Service.requireFreshPerson", "requireFresh"},
 		{"pkg/accesstoken/service.go", "Service.Rotate", "requireFresh"},
 		{"pkg/profile/service.go", "Service.authorizeReveal", "requireFresh"},
 		{"internal/trustrulesvc/service_bundle.go", "Service.requireWriter", "requireFresh"},

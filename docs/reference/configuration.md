@@ -108,6 +108,24 @@ server does not detect a missing last batch: if the last journal batch of an
 update is never sent, complete does not refuse it. Cancel the update when its
 batches stop arriving.
 
+### A record with no text of a library
+
+The Go libraries of the server and of the commands write some lines to a log of
+their own. Such a line can hold bytes of a request or of an answer, and these
+bytes can hold a token. The server and the commands do not write that text. They
+write one warning in its place:
+
+- the message `a library wrote a line to the default log, and this record leaves out its text`.
+- `library_line`: the file and the line of the Go source, for example `transport.go:2668`.
+- `dropped`: the count of the lines before it that got no record. The limit is 10 records in one minute.
+
+A TLS handshake that fails at the server gives this record too. The record does
+not hold the reason. Read the reason in the log of the client.
+
+When a request handler panics, the server writes the ERROR line `a request handler panicked`.
+The line has the request ID, the type of the panic value and the stack. It does not
+hold the value.
+
 ## Configuration file
 
 `--config` (`DUSTPAN_CONFIG`) names one YAML file. Each key in the file is

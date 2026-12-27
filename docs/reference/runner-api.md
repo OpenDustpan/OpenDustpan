@@ -443,7 +443,19 @@ Each release with a refusal reason, all rows of the table except the last, adds 
 to the count of refusals of the phase. The third one fails the phase, and the
 change `release` is `phase-failed`. The reason of the job names the last refusal,
 for example `the runner refused this phase 3 times. The last reason is
-image-pull-failed.` Another reason does not count. Use it when the runner itself
+image-pull-failed.` The job names the runner, the reason and the time of each
+refusal in the field `refusals` of the phase. When the plan is stale and the plan
+phase runs again, the count starts at zero and the list is empty.
+
+After the first and the second refusal, the phase goes to another runner first.
+For 2 minutes, the runners that refused the phase do not get it. This applies
+only when another runner of the pool is online, is not draining and has the
+labels that the job requires. When there is no such runner, each runner can get
+the phase at once. The server does not look at the work of the other runners, so
+the phase can wait for a busy runner until the end of the 2 minutes. A give-back
+of another runner does not end that time.
+
+Another reason does not count. Use it when the runner itself
 stops, for example `runner-stopping`.
 
 ## The job session
@@ -535,13 +547,20 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
 and the finish (2 minutes). After that, a renewal gets `claim-lost` and does not
 move the expiry. The claim then expires, and the job ends as canceled. A launcher
 that ignores a cancel cannot keep its claim longer than this.
+
+After a cancel of the job, the server refuses a new step with 409 `canceled`. It
+writes one denied entry with the action `runner.step.refused`, which names the
+claim, the job and the step. The step that runs can still end.
 
 A log chunk has a number from 0. If the launcher sends a chunk again with the same
 number and the same body, the server stores it once. A known number with another body
@@ -696,6 +715,21 @@ comes, the answer is `source-failed`, and `message` has the reason. A job that
 waited during a restore gets it too, because a backup has no code: start the job
 again. A job that names no commit, and a sweep, get `not-found`.
 
+The launcher does not get this code from the Git host. The server gets it, with
+these rules:
+
+- The server checks the resolved address of each connection. It refuses an
+  address that is not public, unless `--git-host-allowed-ranges` allows its
+  range. See [Connect GitHub](../guides/connect-github.md).
+- The server sends the credential of the connection only to the Git host of that
+  connection. It does not follow a redirect.
+
+After a redirect, the answer is `source-failed`. After a refused
+resolved address, the server tries again, because the name can get another
+address. After the last try, the answer is `source-failed`. For each refusal,
+the server writes an audit entry with the action `source:fetch`, the outcome
+`denied` and the reason `redirect` or `address-refused`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
@@ -717,7 +751,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -727,7 +763,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -749,7 +785,13 @@ The token reads only the repository of the code location of the job, on the
 connection of that code location. It expires within one hour. The launcher
 gives it to git only for `git.host`, only over HTTPS and only until
 `git.expiresAt`. A git request for another host, for another port of the host
-or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
+or for a name under the host gets no credential. A job that ends or is canceled
+does not end the token at the Git host: the token works until `git.expiresAt`. A
+pool with the mode `none` or `custom` gets no `git` object.
+
+When the Git host or the budget of the app asks the server to wait, the answer
+is 503 with the error code `unavailable` and the time to wait in `Retry-After`,
+in seconds.
 
 The server writes one audit entry with the event `git-credential-issued` for
 each git credential. The entry names the job, the step, the host, the
@@ -862,7 +904,8 @@ for the settings that the assignment carries.
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
 
 The open of a proxy session also opens the proxy log of the claim. If the server
 cannot store that log, it opens no session.

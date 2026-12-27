@@ -1928,6 +1928,10 @@ func (allowAllReach) GroupTrustCheck(_ context.Context, _ identity.Principal, _ 
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 
+func (allowAllReach) GroupTrustEndCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
 // refuseInWriteReach is a principal.GroupReach whose check before the write
 // allows and whose check in the write transaction refuses: the reach changed
 // between the two checks.
