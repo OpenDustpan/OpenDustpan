@@ -18,15 +18,18 @@ type namedBot struct {
 	secret  string
 }
 
-// newNamedBot creates the service principal name in ns with a token, as the
+// botName is the short name of each service principal of these tests.
+const botName = "ci-deploy"
+
+// newNamedBot creates the service principal botName in ns with a token, as the
 // administrator.
-func newNamedBot(h *rtHarness, ns namespace.Name, name string) namedBot {
+func newNamedBot(h *rtHarness, ns namespace.Name) namedBot {
 	h.t.Helper()
 	h.token = ""
 
 	var bot namedBot
 	h.decode(h.call(http.MethodPost, "/api/server/namespaces/"+ns.String()+"/principals",
-		`{"subject":"`+name+`"}`, http.StatusCreated), &bot)
+		`{"subject":"`+botName+`"}`, http.StatusCreated), &bot)
 
 	var token struct {
 		Secret string `json:"secret"`
@@ -55,7 +58,6 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	t.Parallel()
 
 	const (
-		name     = "ci-deploy"
 		readACME = "/api/server/namespaces/acme/principals"
 		approve  = `{"verdict":"approve"}`
 	)
@@ -68,11 +70,11 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	job := waitingRefresh(h)
 	lock := "/api/inventory/unit-lock?unit=" + url.QueryEscape("opentofu:acme/web")
 
-	first, other := newNamedBot(h, "acme", name), newNamedBot(h, "beta", name)
+	first, other := newNamedBot(h, "acme"), newNamedBot(h, "beta")
 	grantAdmin(h, "acme", first)
 	grantAdmin(h, "beta", other)
 
-	if first.Name != name || other.Name != name || first.Subject == other.Subject {
+	if first.Name != botName || other.Name != botName || first.Subject == other.Subject {
 		t.Fatalf("principals = %q, %q and %q, %q, want one name and two subjects",
 			first.Name, first.Subject, other.Name, other.Subject)
 	}
@@ -91,7 +93,7 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	h.token = ""
 	h.call(http.MethodDelete, readACME+"/"+first.ID, "", http.StatusNoContent)
 
-	again := newNamedBot(h, "acme", name)
+	again := newNamedBot(h, "acme")
 
 	h.token = first.secret
 	h.call(http.MethodGet, readACME, "", http.StatusUnauthorized)
@@ -110,4 +112,60 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 	if !strings.Contains(answer, first.Subject) || !strings.Contains(answer, again.Subject) {
 		t.Errorf("approvals = %s, want one of %s and one of %s", answer, first.Subject, again.Subject)
 	}
+}
+
+// TestRemadeNamespacePrincipalGetsNoStoredAnswer deletes a service principal
+// and makes it again with the same name. The new one sends the request of the
+// old one again, with the same idempotency key. The server runs it as a new
+// request. A stored answer of the old one leaves the count of the administrator.
+func TestRemadeNamespacePrincipalGetsNoStoredAnswer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		item = "/api/dustpan/v1/namespaces/acme/approval-default"
+		key  = "remade-1"
+	)
+
+	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
+
+	put := func(bot namedBot) {
+		t.Helper()
+
+		status, answer := h.sendWithKey(http.MethodPut, h.cluster.URL(0)+item, "Bearer "+bot.secret, `{"count":2}`, key)
+		if status != http.StatusOK {
+			t.Fatalf("PUT as %s = %d, want 200: %s", bot.Subject, status, answer)
+		}
+	}
+	wantCount := func(when string, want int) {
+		t.Helper()
+
+		h.token = ""
+
+		var got struct {
+			Count int `json:"count"`
+		}
+		h.decode(h.call(http.MethodGet, item, "", http.StatusOK), &got)
+
+		if got.Count != want {
+			t.Fatalf("count %s = %d, want %d", when, got.Count, want)
+		}
+	}
+
+	first := newNamedBot(h, "acme")
+	grantAdmin(h, "acme", first)
+	put(first)
+	wantCount("after the first request", 2)
+
+	h.call(http.MethodPut, item, `{"count":5}`, http.StatusOK)
+
+	// The old one gets its stored answer, so its request changes nothing.
+	put(first)
+	wantCount("after the repeat of the old one", 5)
+
+	h.call(http.MethodDelete, "/api/server/namespaces/acme/principals/"+first.ID, "", http.StatusNoContent)
+
+	again := newNamedBot(h, "acme")
+	grantAdmin(h, "acme", again)
+	put(again)
+	wantCount("after the request of the new one", 2)
 }

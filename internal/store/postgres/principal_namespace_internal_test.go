@@ -379,6 +379,7 @@ VALUES ($1, $2, $3, $4, $5, $6)`
 		"temporary admin":      func() error { _, err := f.st.GetTempAdminBySubject(ctx, "pntw-alice"); return err },
 		"principal in a write": func() error { _, err := reads.GetPrincipalBySubject(ctx, "pntw-alice"); return err },
 		"subjects in a write":  func() error { _, err := reads.SubjectsOf(ctx, "pntw-alice"); return err },
+		"grant target":         func() error { _, err := reads.GrantTargetSubjects(ctx, "pntw-alice"); return err },
 	} {
 		if err := read(); !errors.Is(err, principal.ErrAmbiguousSubject) {
 			t.Errorf("%s = %v, want ErrAmbiguousSubject", name, err)
