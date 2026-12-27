@@ -102,6 +102,7 @@ func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
 		CreatedAt:       f.now,
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:              stack.UpdateID(id),
 		Kind:            stack.KindUpdate,

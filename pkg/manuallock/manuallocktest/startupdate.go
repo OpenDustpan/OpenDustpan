@@ -48,6 +48,7 @@ func (f startFixture) create(t *testing.T, kind stack.UpdateKind, dryRun bool) s
 		CreatedAt:       now(),
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:              stack.UpdateID(ident.NewID("")),
 		Kind:            kind,

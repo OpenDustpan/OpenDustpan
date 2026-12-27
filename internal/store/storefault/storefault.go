@@ -764,13 +764,14 @@ func (s *Store) SaveWorkspaceRecording(
 // DeleteWorkspace soft-deletes the workspace called ref, unless a fault
 // fires first.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	if err := s.before(ctx, "DeleteWorkspace"); err != nil {
 		return err
 	}
 
-	return s.inner.DeleteWorkspace(ctx, ref, fence, d)
+	return s.inner.DeleteWorkspace(ctx, ref, guard, fence, d)
 }
 
 // RestoreWorkspace brings back a deleted workspace, unless a fault fires
@@ -1197,6 +1198,15 @@ func (s *Store) GetState(ctx context.Context) (maintenance.State, error) {
 	}
 
 	return s.inner.GetState(ctx)
+}
+
+// LeaveMaintenance leaves maintenance mode, unless a fault fires first.
+func (s *Store) LeaveMaintenance(ctx context.Context) error {
+	if err := s.before(ctx, "LeaveMaintenance"); err != nil {
+		return err
+	}
+
+	return s.inner.LeaveMaintenance(ctx)
 }
 
 // SetState stores the installation state, unless a fault fires first.

@@ -112,6 +112,127 @@ func testMaintenanceStateIfRelease(t *testing.T, s Store) {
 	}
 }
 
+// chainRecords is the part of audit.ChainStore that reads and writes the record.
+type chainRecords interface {
+	ChainRecord(ctx context.Context) (audit.ChainRecord, error)
+	SwapChainRecord(ctx context.Context, old, next audit.ChainRecord) error
+}
+
+// changeChainRecord changes the audit chain record of s.
+func changeChainRecord(t *testing.T, s any, change func(rec *audit.ChainRecord)) {
+	t.Helper()
+
+	chain, ok := s.(chainRecords)
+	if !ok {
+		t.Fatal("the store keeps no audit chain record")
+	}
+
+	rec, err := chain.ChainRecord(t.Context())
+	if err != nil {
+		t.Fatalf("read the audit chain record: %v", err)
+	}
+
+	next := rec
+	change(&next)
+
+	if err := chain.SwapChainRecord(t.Context(), rec, next); err != nil {
+		t.Fatalf("save the audit chain record: %v", err)
+	}
+}
+
+// chainNote answers the note that the chain entered maintenance mode.
+func chainNote(t *testing.T, s any) bool {
+	t.Helper()
+
+	noted := false
+
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { noted = rec.EnteredMaintenance })
+
+	return noted
+}
+
+// testLeaveWhileAChangeWaits leaves maintenance mode while a change of the
+// audit chain waits, as an instance does that read before the wait that nothing
+// holds the mode. The leave must read the wait in its transaction. The rollback
+// of an enter is no leave, and it works during a wait.
+func testLeaveWhileAChangeWaits(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ctx := t.Context()
+
+	if err := s.LeaveMaintenance(ctx); !errors.Is(err, maintenance.ErrStateChanged) {
+		t.Fatalf("leave in normal operation: %v, want ErrStateChanged", err)
+	}
+
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { rec.Pending, rec.EnteredMaintenance = true, true })
+
+	if err := s.LeaveMaintenance(ctx); !errors.Is(err, maintenance.ErrHeld) {
+		t.Errorf("leave while a change waits: %v, want ErrHeld", err)
+	}
+
+	if got, err := s.GetState(ctx); err != nil || got != maintenance.StateMaintenance {
+		t.Errorf("installation state after the refused leave = %q, %v, want maintenance", got, err)
+	}
+
+	if !chainNote(t, s) {
+		t.Error("the refused leave cleared the maintenance note of the audit chain")
+	}
+
+	if err := s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
+		t.Errorf("roll back an enter while a change waits: %v", err)
+	}
+
+	if err := s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter while a change waits: %v", err)
+	}
+
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { rec.Pending = false })
+
+	if err := s.LeaveMaintenance(ctx); err != nil {
+		t.Errorf("leave after the wait ended: %v", err)
+	}
+}
+
+// testLeaveClearsTheChainNote covers the note that the chain entered maintenance
+// mode: it ends with its stay, and an enter clears the note of an earlier stay.
+func testLeaveClearsTheChainNote(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ctx := t.Context()
+	note := func(rec *audit.ChainRecord) { rec.EnteredMaintenance = true }
+
+	if err := s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+
+	changeChainRecord(t, s, note)
+
+	if err := s.LeaveMaintenance(ctx); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+
+	if chainNote(t, s) {
+		t.Error("the leave kept the maintenance note of the audit chain")
+	}
+
+	// An instance can store the note after another instance left already.
+	changeChainRecord(t, s, note)
+
+	if err := s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter again: %v", err)
+	}
+
+	if chainNote(t, s) {
+		t.Error("the enter kept an old maintenance note of the audit chain")
+	}
+}
+
 // testMaintenanceStateIfInvalid covers the conditional write with values
 // outside the known set: any other expected or next value reports
 // ErrInvalidState and changes nothing.

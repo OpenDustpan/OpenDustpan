@@ -437,6 +437,13 @@ type RestoreOperations interface {
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
 
+	// LeaveRestoreMaintenance leaves maintenance mode with the rules of
+	// maintenance.Store.LeaveMaintenance, and clears the maintenance flag of
+	// the checking or applying restore id, in one transaction. It checks f
+	// and records no step. It returns the errors of LeaveMaintenance after the
+	// errors of the fence and the row.
+	LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id RestoreID) error
+
 	// ConfirmRestoreMaintenance checks that the installation state is want,
 	// and records the step of f in one transaction. The result is
 	// EncodeRestoreMaintenance of the maintenance flag of the checking or
@@ -696,6 +703,21 @@ const MaxSwapRollbacks = durable.DefaultExpiryLimit
 // it was before the restore.
 var ErrSwapRollbackLimit = errors.New("restore swap rolled back " + strconv.Itoa(MaxSwapRollbacks) +
 	" times; the live data did not change; see the restore guide")
+
+// ErrLiveDatabaseWide reports a restore into a live SQLite database with a file
+// that group or other users can access. Only a person can repair the file, so
+// the restore ends failed with this text at the first refusal. A new try could
+// end with the limit of the swap rollbacks, whose text does not name the repair.
+var ErrLiveDatabaseWide = errors.New("group or other users can access the live SQLite database file, or its -wal or " +
+	"-shm file; the live data did not change; run chmod 600 on the file that the server log names, " +
+	"then start the restore again")
+
+// ErrLiveDatabaseLinked reports a restore into a live SQLite database with a
+// file that has more than one hard link, for example because a backup tool made
+// one. The restore ends failed at the first refusal, as for ErrLiveDatabaseWide.
+var ErrLiveDatabaseLinked = errors.New("the live SQLite database file, or its -wal or -shm file, has more than one " +
+	"hard link; the live data did not change; run find / -samefile with the file that the server log names, " +
+	"remove the other links, then start the restore again")
 
 // ErrRestoreSwapTryInvalid reports a swap try that ValidateSwapTry refuses.
 var ErrRestoreSwapTryInvalid = errors.New("restore swap try is not valid")
