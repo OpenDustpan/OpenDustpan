@@ -44,10 +44,11 @@ var (
 	// is the error text of the registry row.
 	ErrFailed = errors.New("backup failed")
 	// ErrFinishedElsewhere reports a backup that is finished in the target
-	// while the row of this database still waits: another database with the
-	// same row, for example a copy, wrote it. The backup in the target stays.
-	ErrFinishedElsewhere = errors.New("another database finished this backup in the same target: " +
-		"give each database its own backup target, then run opendustpan backup again")
+	// while the row of this database still waits. Another database with the
+	// same row, for example a copy, or an earlier state of this database that
+	// came back is a possible cause. The backup in the target stays.
+	ErrFinishedElsewhere = errors.New("the target already holds a live pointer of this backup: " +
+		"give each database its own backup target, then start a new backup or restore")
 	// ErrTooLarge reports a SQL part over the target object limit.
 	ErrTooLarge = errors.New("backup SQL part too large")
 )
@@ -989,9 +990,14 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 
 // refuseFinished returns ErrFinishedElsewhere when the target holds the live
 // pointer of backup id, also one that it cannot parse. Only the finish step
-// writes this pointer, and it comes after the write step, so the write step of
-// one database never finds it. A copy of the database can: its row still
-// waits, and its attempt has the same number as the finished one.
+// writes this pointer, and it comes after the write step, so the write step
+// does not find a pointer of its own database. A copy of the database can find
+// one, and so can a database that went back to an earlier state: the row still
+// waits, and its attempt can have the same number as the finished one.
+//
+// The read comes one time, before the deletes. It does not see a pointer that
+// another database writes after it, so two databases that run the same backup
+// at the same time can still remove files of each other.
 //
 // Defense in depth: this check does not rely on the claim check of the target,
 // which reads the claim of its own database only.
@@ -1002,6 +1008,9 @@ func (s *Service) refuseFinished(ctx context.Context, id ID) error {
 	case errors.Is(err, blob.ErrNotFound):
 		return nil
 	case err == nil, errors.Is(err, ErrCorrupt):
+		s.logger.WarnContext(ctx, "backup stopped: the target already holds a live pointer of this backup",
+			slog.String("backup", id.String()))
+
 		return fmt.Errorf("write backup %s: %w", id, ErrFinishedElsewhere)
 	default:
 		return err
