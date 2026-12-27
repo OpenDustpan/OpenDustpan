@@ -68,6 +68,8 @@ type Store interface {
 	//   - ErrUnknownUnit when the unit does not exist in its namespace, or its
 	//     stable ID and its name point to different units.
 	//   - ErrConflict when the stored version is not expected.
+	//   - ErrOverrideForbidden when s sets an apply timing that the stored
+	//     defaults of the namespace forbid (CheckOverride).
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than the unit.
 	//   - namespace.ErrNotFound when the namespace of the unit has no row.

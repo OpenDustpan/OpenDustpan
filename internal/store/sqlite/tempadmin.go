@@ -83,11 +83,13 @@ func (s *Store) ListLastSiteAdministratorExpiries(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	facts := s.facts()
+
 	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
 		NowMs:               codec.Millis(now),
 		UntilMs:             codec.Millis(until),
-		ConfiguredProviders: s.signInFacts.ConfiguredProviders(),
-		StaticPassword:      s.signInFacts.StaticPasswordSignIn(),
+		ConfiguredProviders: facts.ConfiguredProviders(),
+		StaticPassword:      facts.StaticPasswordSignIn(),
 		ServerScope:         serverScopeID,
 		PasswordSetting:     localuser.SettingEnabled,
 		Role:                access.RoleSiteAdministrator,

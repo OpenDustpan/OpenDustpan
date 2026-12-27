@@ -79,6 +79,8 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: cfg.unitSettingsStore, Fences: jobFences{namespaces: svc.namespaces},
 		Connections: cfg.gitHost.store, Pools: cfg.runners, Now: cfg.now,
+		// No part of the server applies before the merge.
+		PreMergeApply: false,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("unit settings service: %w", err)
