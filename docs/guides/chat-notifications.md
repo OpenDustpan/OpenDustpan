@@ -88,13 +88,15 @@ with no success, the server suspends the subscription and appends the notice
 
 ## Send a stopped delivery again
 
-Find the `abandoned` delivery in the history above. Then send it again:
+Find the `abandoned` delivery in the history above. Its `sinkHost` is the host
+that the message goes to now. Then send it again:
 
 ```sh
 curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/deliveries/dlv-.../redeliver
 ```
 
-The answer is 204. The dispatcher then sends it. A delivery from before a
+The answer is 200 with the delivery, now `pending`, and its `sinkHost`. The
+dispatcher then sends it. A delivery from before a
 change of the destination or of the subscription never goes to a place that its
 creator did not approve.

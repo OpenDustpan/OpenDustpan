@@ -279,13 +279,10 @@ func testSubmitProvisions(t *testing.T, h Harness, f fixture) {
 
 	provision := func(s *selfservice.Submission) *selfservice.Submission {
 		s.Request.Unit = identity.Object{}
-		s.Request.UnitName = "databases/from-git"
+		s.Request.UnitName = "databases-from-git"
 		s.Revision.Origin = selfservice.OriginGit
 		s.Revision.Commit = "c0ffee"
-		s.Provision = &selfservice.Provision{
-			Request: "", Tool: "opentofu", Unit: "databases/from-git", Ref: ref(),
-			Blueprint: selfservice.BlueprintRef{Namespace: ns, Name: "postgres"}, Version: 1,
-		}
+		s.Provision = provisionOf(f, "databases-from-git")
 
 		return s
 	}
@@ -296,13 +293,13 @@ func testSubmitProvisions(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("Submit(refused) = %v, want ErrExceeded", err)
 	}
 
-	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases/from-git"); err != nil || ok {
+	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases-from-git"); err != nil || ok {
 		t.Fatalf("Unit() after a refused submit = %v, %v, want none", ok, err)
 	}
 
 	req, _ := submit(t, h, provision(submission(f, none(), selfservice.OperationCreate, "small")), f)
 
-	u, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases/from-git")
+	u, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases-from-git")
 	if err != nil || !ok || u.UnitID() == "" || req.Unit.UnitID() != u.UnitID() {
 		t.Fatalf("Unit() = %v, %v, %v, want the unit of the request %v", u, ok, err, req.Unit)
 	}

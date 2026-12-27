@@ -121,9 +121,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make, to the
-	// calls of the write-back jobs and to the fetch of the code of a job. The worker
-	// component runs the last two.
+	// calls of the write-back jobs, to the fetch of the code of a job and to the
+	// operation that acts on the end of a review request. The worker component runs the
+	// last three.
 	"gitHost": {
+		"newReviewEnded":    "all",
 		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
 		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},

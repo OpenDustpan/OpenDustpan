@@ -64,6 +64,7 @@ func (r *phaseRun) stepGitCredential(
 
 	return gitCredential{
 		host: got.Host, repository: got.Repository, username: got.Username, token: got.Token, expires: got.ExpiresAt,
+		hidden: nil,
 	}, nil
 }
 

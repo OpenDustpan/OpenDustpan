@@ -43,7 +43,7 @@ func gitClock() time.Time { return time.Date(2026, time.December, 18, 12, 0, 0, 
 
 // noGit returns the git credential of a helper that holds none.
 func noGit() gitCredential {
-	return gitCredential{host: "", repository: "", username: "", token: "", expires: time.Time{}}
+	return gitCredential{host: "", repository: "", username: "", token: "", expires: time.Time{}, hidden: nil}
 }
 
 // testGit returns a git credential for host that expires one hour after
@@ -52,6 +52,7 @@ func testGit(host string) gitCredential {
 	return gitCredential{
 		host: host, repository: gitTestRepo, username: gitTestUser, token: gitTestValue,
 		expires: gitClock().Add(time.Hour),
+		hidden:  nil,
 	}
 }
 
@@ -126,6 +127,7 @@ func TestHelperServerGitAnswer(t *testing.T) {
 			gitCredential{
 				host: gitTestHost, repository: gitTestRepo, username: gitTestUser, token: "",
 				expires: gitClock().Add(time.Hour),
+				hidden:  nil,
 			},
 			gitClock(), gitTestHost, emptyAnswer,
 		},
@@ -136,6 +138,7 @@ func TestHelperServerGitAnswer(t *testing.T) {
 			gitCredential{
 				host: gitTestHost, repository: gitTestRepo, username: gitTestUser, token: gitTestValue,
 				expires: time.Time{},
+				hidden:  nil,
 			},
 			gitClock(), gitTestHost, emptyAnswer,
 		},

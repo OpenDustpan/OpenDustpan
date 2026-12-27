@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -393,7 +394,8 @@ func purgeWorkspaceRows(
 }
 
 // deleteWorkspaceBlame deletes the resource change rows, the blame items, the
-// blame cursor, the claim touches and the claims of the workspace id.
+// blame cursor, the claim touches, the claims and the remote runs of the
+// workspace id.
 func deleteWorkspaceBlame(ctx context.Context, q *db.Queries, id workspace.ID) error {
 	if err := q.DeleteWorkspaceResourceChanges(ctx, id.String()); err != nil {
 		return fmt.Errorf("delete resource changes of workspace: %w", err)
@@ -415,7 +417,7 @@ func deleteWorkspaceBlame(ctx context.Context, q *db.Queries, id workspace.ID) e
 		return fmt.Errorf("delete claims of workspace: %w", err)
 	}
 
-	return nil
+	return deleteRemoteRuns(ctx, q, id)
 }
 
 // retentionEnded reports whether the retention period of the deleted unit
@@ -496,17 +498,10 @@ func (s *Store) purgeUnit(
 			return err
 		}
 
-		removed, gateErr := purgeUnitGate(
-			ctx,
-			q,
-			unitGate{ns: fence.Namespace, tool: u.tool, name: deleted.Name, id: u.id},
-			audit.MaxChanges-len(e.Changes),
-		)
+		gateErr := purgeUnitRules(ctx, q, &e, unitGate{ns: fence.Namespace, tool: u.tool, name: deleted.Name, id: u.id})
 		if gateErr != nil {
 			return gateErr
 		}
-
-		e.Changes = append(e.Changes, removed...)
 
 		if err := deleteUnitLinks(ctx, q, fence.Namespace, u.id); err != nil {
 			return err
@@ -533,6 +528,25 @@ func (s *Store) purgeUnit(
 
 		return appendInventoryChange(ctx, q, purged)
 	})
+}
+
+// purgeUnitRules removes the profile attachments and the gate objects of the
+// purged unit u. The audit entry e lists them. The attachments come first: the
+// gate objects fill the room that the changes of the entry have left.
+func purgeUnitRules(ctx context.Context, q *db.Queries, e *audit.Entry, u unitGate) error {
+	err := deleteObjectAttachments(ctx, q, e, u.ns, removedObject{kind: profile.AttachmentUnit, id: u.id})
+	if err != nil {
+		return err
+	}
+
+	removed, err := purgeUnitGate(ctx, q, u, audit.MaxChanges-len(e.Changes))
+	if err != nil {
+		return err
+	}
+
+	e.Changes = append(e.Changes, removed...)
+
+	return nil
 }
 
 // deleteUnitSharingRules removes the sharing rules that name the unit by its

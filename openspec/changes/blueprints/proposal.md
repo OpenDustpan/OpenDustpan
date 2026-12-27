@@ -36,7 +36,8 @@ Evidence for the claims above:
 
 - NEW SQL tables for requests and revisions in each dialect, and a SQL adapter of `selfservice.Store` for SQLite and for PostgreSQL that runs the suite `selfservicetest.Run`
 - NEW end of each revision in flight in a restore, and a narrow view that lets the state write of a job apply its revision
-- NEW adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in the internal wiring
+- NEW adapters of `selfservice.UnitTx` for each tool, in the SQL stores: a change of a create in flight makes its unit and records it in one transaction
+- NEW adapter of `selfservice.UnitRemover` for each tool, in the internal wiring. The port replaces `UnitProvisioner`, whose method `Provision` the change of the store replaces
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
 - NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
 - NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, and `tool` for a version of another tool than the one of the unit
@@ -81,12 +82,12 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and symbol on main. The change specifies only the difference. The line numbers of `internal/selfservice` are those after task 2.1, which changed these files. It does not add the package `pkg/catalog` or `pkg/quota`. The domain lives in `internal/selfservice` and `internal/quota`.
 
-- The request, the revision and the submission: `internal/selfservice/request.go:22` (`Request`), `:64` (`Revision`), `:120` (`Revision.Key`), `:141` (`Submission`), `:167` (`QuotaWrite`).
-- The job start of a revision: `internal/selfservice/request.go:305` (`StartRequestFor`). The idempotency key of the job is the revision key.
-- The start key of the quota operation: `internal/selfservice/request.go:285` (`QuotaKey`). The durable kinds: `:256` (`KindStart`), `:270` (`KindQuota`), `:281` (`KindExpire`).
-- The store port: `internal/selfservice/ports.go:28` (`Store`). `Submit` at `:64` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
-- The service port: `internal/selfservice/ports.go:319` (`Service`). No type on main implements it.
-- The unit ports: `internal/selfservice/ports.go:190` (`UnitTx`) and `:201` (`UnitProvisioner`). No adapter on main implements them.
+- The request, the revision and the submission: `Request`, `Revision`, `Revision.Key`, `Submission` and `QuotaWrite` in `internal/selfservice/request.go`.
+- The job start of a revision: `StartRequestFor` in `internal/selfservice/request.go`. The idempotency key of the job is the revision key.
+- The start key of the quota operation: `QuotaKey` in `internal/selfservice/request.go`. The durable kinds in the same file: `KindStart`, `KindQuota` and `KindExpire`.
+- The store port: `Store` in `internal/selfservice/ports.go`. `Submit` makes the unit and reserves and records quota in the store transaction. The port also has Get, Revision, ListRequests, Change and Extend. Task 2.1 removed ObserveStateVersion, which no code called.
+- The service port: `Service` in `internal/selfservice/ports.go`. No type on main implements it.
+- The unit ports: `UnitTx` and `UnitRemover` in `internal/selfservice/ports.go`. No adapter on main implements them. This change adds the adapters of `UnitTx`.
 - The input check: `internal/selfservice/check.go:96` (`CheckAnswers`) gives one `Failure` for each bad input. `:64` (`CheckError`) matches `ErrCheckFailed`.
 - The request document and its limit: `internal/selfservice/document.go:90` (`ParseDocument`) and `:21` (`MaxDocumentBytes`, 64 KiB).
 - The render adapters for each tool: `internal/selfservice/render/pulumi.go` and `internal/selfservice/render/tofu.go`.
@@ -112,7 +113,9 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "A request has revisions. Each submit of a document makes a new revision of the request, with a number that grows by 1."
 - Quote: "The Catalog makes the unit before its first job. A job needs a unit with a stable unit ID (ADR 100 decision 2)."
 - Quote: "The Catalog starts jobs through `job.Service` only. A revision gives one `job.StartRequest`."
-- Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The package is `internal/selfservice`, by ADR 286 and ADR 272.
+- Quote (decision 6): "The make is idempotent by the request ID."
+- Quote (decision 6): "a second call for one request returns the same unit"
+- Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The store keeps the unit of a request, so a second change of the same create keeps it. Decision 6 gives this rule to the suite of `UnitTx`. Here the suite of the store has it, with the same result for a caller: one revision never gets two units (design.md, decision 18). The package is `internal/selfservice`, by ADR 286 and ADR 272.
 - Conflict: none.
 
 **ADR 115: Quotas and reservations** (not owner-tagged by the rule of `openspec/project.md`. Its context records decisions of the owner of 17 October 2026).
@@ -251,7 +254,7 @@ Questions considered and answered:
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.
 - Which status does a failure of the checks get? ADR 117 decision 5: 422 with every failure. The e2e path test on main expects 422 too.
 - Can a request use a blueprint of another namespace? ADR 218 decision 3: no, answered as not found.
-- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:305`).
+- How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`).
 - What does the request service leave for later? Check, Options, Render, Cancel and the expire schedule. A reservation still ends at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check (`internal/quota/counter.go:140`).
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407 decision 5): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the code `runner.pool-required`, which is on main (design.md, "Runner pool required").
 

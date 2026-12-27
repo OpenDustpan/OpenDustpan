@@ -201,6 +201,11 @@ func uploadSubject(p identity.Principal) bool {
 			(p.Subject == principal.DemoSubject || p.Subject == principal.DevAdminSubject ||
 				uploadLocalSubject.MatchString(p.Subject))
 	}
+	if principal.IsNamespaceSubject(p.Subject) {
+		id, exact := strings.CutPrefix(p.Subject, principal.NamespaceSubjectPrefix)
+
+		return exact && principal.ValidID(id) && (p.Kind == "" || p.Kind == identity.KindService)
+	}
 	return principal.ValidateSubject(p.Subject) == nil
 }
 
@@ -213,6 +218,12 @@ func eligibleRecord(rec principal.Principal, name namespace.Name) bool {
 		if rec.Kind != principal.KindPerson || rec.Source != principal.SourceLocal {
 			return false
 		}
+	}
+	// Defense in depth: the store refuses a subject that does not agree with the
+	// ID and the home of its principal. This check stays so that a damaged row
+	// uploads nothing.
+	if principal.CheckNamespaceSubject(rec) != nil {
+		return false
 	}
 	return rec.Namespace == "" || (rec.Kind == principal.KindService && rec.Namespace == name)
 }

@@ -14,13 +14,19 @@ import (
 // longReason is a length that no audit entry accepts for a reason.
 const longReason = 1 << 16
 
+// someChanges is the hash of the changes of an intent.
+const someChanges = "sha256:c0ffee"
+
 // cleanupCases returns the cases of BeginCommit and SetCleanup.
 func cleanupCases() []recorderCase {
 	return []recorderCase{
 		{"commit: the begin stores the intent and the step together", testBeginCommit},
+		{"commit: a gate during a wait does not hide a push", testPostponeGate},
+		{"commit: many gates end a job, and the next job runs", testManyGates},
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
 		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},
+		{"commit: the expiry of a direct push that began says that the commit can exist", testExpiredPush},
 		{"commit: the reconcile ends a canceled push whose operation is lost", testReconcileLostPush},
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
@@ -30,7 +36,7 @@ func cleanupCases() []recorderCase {
 
 // intentOf returns a valid intent for the job of a.
 func intentOf(a *job.Assignment) job.DeliveryIntent {
-	return job.DeliveryIntent{Branch: "dustpan/" + string(a.Claim.Job), Changes: "sha256:c0ffee"}
+	return job.DeliveryIntent{Branch: "dustpan/" + string(a.Claim.Job), Changes: someChanges}
 }
 
 // wantIntent fails t when the job of a does not have the intent want, or has
@@ -199,6 +205,7 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 
 	for _, tc := range []canceledPush{
 		{"push-given-back", job.DeliveryDirectPush, true, pushGivenBack, true},
+		{"push-postponed", job.DeliveryDirectPush, true, pushPostponed, true},
 		{"push-lost", job.DeliveryDirectPush, true, pushLost, true},
 		{"push-failed", job.DeliveryDirectPush, true, pushFailed, true},
 		{"push-not-begun", job.DeliveryDirectPush, false, pushGivenBack, false},
@@ -224,6 +231,31 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 	}
 }
 
+// testExpiredPush lets the deliver phase of a direct push that began wait until
+// the job expires. The reason tells of the push.
+func testExpiredPush(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeBack(t, h.Harness, f, f.unit, job.DeliveryDirectPush)
+	a := claimOf(t, h.Harness, runnerOne, longRenew, job.KindWriteBack)
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a)); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	if err := h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget); err != nil {
+		t.Fatalf("Postpone = %v", err)
+	}
+
+	runReconcile(t, h.Harness, job.DefaultDispatchTimeout+time.Hour)
+
+	j := jobOf(t, h.Harness, a.Claim.Job)
+	if j.State != job.StateExpired || !strings.Contains(j.Reason, job.TrailerJob+": "+string(j.ID)) {
+		t.Fatalf("job = %s with the reason %q, want expired and the trailer", j.State, j.Reason)
+	}
+}
+
 // canceledPush is one job of testCanceledPush. begin tells whether its commit
 // began, and end how the executor ended the phase.
 type canceledPush struct {
@@ -239,6 +271,7 @@ type pushEnd string
 
 const (
 	pushGivenBack pushEnd = "given back"
+	pushPostponed pushEnd = "postponed"
 	pushLost      pushEnd = "lost"
 	pushFailed    pushEnd = "failed"
 	pushDone      pushEnd = "succeeded"
@@ -261,6 +294,8 @@ func endPush(t *testing.T, h RecorderHarness, a *job.Assignment, end pushEnd) {
 		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of a lost push after the cancel")
 	case pushGivenBack:
 		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack)
+	case pushPostponed:
+		err = h.Claimer.Postpone(t.Context(), a.Claim, longWait, job.WaitGitHostBudget)
 	case pushRefused:
 		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseStepUserRefused)
 	case pushFailed:
@@ -357,7 +392,7 @@ func lostPush(
 ) job.ID {
 	t.Helper()
 
-	intent := job.DeliveryIntent{Branch: strings.Repeat("a", longestBranch), Changes: "sha256:c0ffee"}
+	intent := job.DeliveryIntent{Branch: strings.Repeat("a", longestBranch), Changes: someChanges}
 
 	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intent); err != nil {
 		t.Fatalf("BeginCommit = %v", err)
@@ -450,12 +485,7 @@ func testSetCleanup(t *testing.T, h RecorderHarness) {
 func countEntries(t *testing.T, h RecorderHarness, f fixture) int {
 	t.Helper()
 
-	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
-	if err != nil {
-		t.Fatalf("AuditEntries = %v", err)
-	}
-
-	return len(entries)
+	return auditCount(t, h.Harness, f)
 }
 
 func testSetCleanupInvalid(t *testing.T, h RecorderHarness) {
