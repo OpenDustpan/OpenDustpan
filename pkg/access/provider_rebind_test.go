@@ -3,6 +3,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -204,6 +205,34 @@ func TestProviderRebindNeedsTheReachOfThePeople(t *testing.T) {
 
 			if err != nil && !errors.Is(err, identity.ErrDenied) {
 				t.Fatalf("err = %v, want ErrDenied", err)
+			}
+		})
+	}
+}
+
+// TestProviderRebindFollowsTheReachOfASiteAdministrator proves that a site
+// administrator covers a person with a role in a namespace only while grants
+// on the installation reach the namespaces.
+func TestProviderRebindFollowsTheReachOfASiteAdministrator(t *testing.T) {
+	t.Parallel()
+
+	for _, reaches := range []bool{true, false} {
+		t.Run(strconv.FormatBool(reaches), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixtureWithSettings(t, nil, access.FixedSettings(reaches))
+			f.grant(t, directoryPerson(t, f), access.RoleViewer, identity.NamespaceObject("acme"))
+
+			root := f.person(t, "root")
+			f.grant(t, prn("root"), access.RoleSiteAdministrator, identity.ServerObject())
+
+			err := rebindAs(t, f, root)
+			if reaches && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+
+			if !reaches && !errors.Is(err, access.ErrProviderReach) {
+				t.Fatalf("err = %v, want ErrProviderReach", err)
 			}
 		})
 	}

@@ -172,8 +172,16 @@ The rules:
   provider ID. So a create needs more than `server:manage-sign-in` when the ID
   has people or mapped groups. You must also hold each action that these people
   and groups hold. A disabled person counts, because a person can enable it
-  again. A site administrator holds each action. An ID with no people and no
-  mapped group needs `server:manage-sign-in` only.
+  again. An ID with no people and no mapped group needs
+  `server:manage-sign-in` only.
+- A site administrator holds each action while
+  `access.installationGrantsReachNamespaces` is `true`, the default. With
+  `false`, a site administrator holds no action inside a namespace. The change
+  then answers 403 when a person of the provider has a role in a namespace.
+  See [Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+- The rule does not protect a person with no role and no group. A holder of
+  `server:manage-sign-in` can create a provider for the ID of such a person and
+  sign in as that person.
 - The same rule applies to a `PATCH` that can change who signs in. These
   changes are a new `issuer`, `clientID`, `clientSecret`, `scopes`,
   `authorizationURL`, `tokenURL` or `userinfoURL`, and `enabled` or
@@ -182,9 +190,11 @@ The rules:
   `server:manage-sign-in` only.
 - When you do not hold these actions, the answer is 403 and the server stores
   nothing. The audit entry has the outcome `denied` and names the missing
-  actions. Ask a site administrator to make the change.
+  actions. Ask a person who holds them to make the change, or use the bootstrap
+  administrator token.
 - A restore changes the providers and their records only when the caller holds
-  `server:restore-access`. Any other restore keeps the current ones.
+  `server:restore-access`, or when `restore.replace-access-tables` is `true`.
+  Any other restore keeps the current ones.
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
   for tests. The IDs `dev`, `housekeeping`,

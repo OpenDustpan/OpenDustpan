@@ -139,7 +139,7 @@ func (e providerEnv) providerEntries(t *testing.T, id string) []audit.Entry {
 func (e providerEnv) wantReachRefused(t *testing.T, id string, status int, body string) {
 	t.Helper()
 
-	if status != http.StatusForbidden || !strings.Contains(body, "ask a site administrator") ||
+	if status != http.StatusForbidden || !strings.Contains(body, "bootstrap administrator token") ||
 		strings.Contains(body, "victim") || strings.Contains(body, "grp-victims") {
 		t.Fatalf("answer = %d %s, want 403 with the next step and with no person and no group", status, body)
 	}
