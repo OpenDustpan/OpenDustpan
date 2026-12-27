@@ -1512,7 +1512,10 @@ func requestFlows() []requestFlow {
 				h.complete(run)
 			},
 		},
-		// The budget is 68. The second save replaces the previous checkpoint
+		// The base of the budget is 90. The create meets the gates of
+		// state.write, which holds 20 round trips: the principal record, the
+		// unit facts, the gate configuration, the installation kind and the
+		// decision record. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
 		// round trips, and the mark of the replaced blob holds 1.
 		// The transaction of the create writes
@@ -1524,7 +1527,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			92 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -2405,9 +2408,9 @@ func restoreModel() costModel {
 			breakGlassPassTableTrips -
 			profileReferenceTrips -
 			profileUnitTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips + leaveChainTrips +
-			activeJobScanTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips - remoteRunTableTrips +
+			keptFullSyncTrips + endedBackupMinimumTrips + endedSessionsTrips + keptRunnerTrips +
+			leaveChainTrips + activeJobScanTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2448,6 +2451,11 @@ const endedBackupMinimumTrips = 3
 // the password sign-in at "false", so the rule does not count the providers.
 // The count does not grow with the units.
 const restoredSignInPathTrips = 1
+
+// keptFullSyncTrips is the change in the fixed part for the full sync setting:
+// each swap attempt deletes the staged row and inserts the live row, 2
+// statements. The count does not grow with the units.
+const keptFullSyncTrips = 2
 
 // maintenanceScanSavedTrips is the change in the fixed part for the scan of
 // the active work: each of the 2 scans of a restore read the stacks of the
@@ -2726,6 +2734,14 @@ const profileLabelTrips = 2
 // fewer than perTable gives, as for profile_tags. The count does not grow with
 // the units.
 const profileRetractionTrips = 2
+
+// remoteRunTableTrips is the change in the fixed part for the two tables of the
+// remote runs, configuration_versions and remote_runs. No workspace of this
+// test has a remote run, so the tables hold no row. Each adds 9 round trips, 2
+// fewer than perTable gives, as for profile_tags. The restore adds 1 for the
+// statement that ends the upload capabilities of the backup. The count does not
+// grow with the units.
+const remoteRunTableTrips = 2 + 2 - 1
 
 // sessionKeyTableTrips is the change in the fixed part for session_keys, the
 // table of the session key ring. A backup holds none of its rows, and the

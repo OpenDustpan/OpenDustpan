@@ -317,7 +317,8 @@ A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
 group protected. A disabled principal of the installation counts: the group
 holds a grant on a principal of the installation, and the server can enable
-the principal again. This classification is one of the
+the principal again. A disabled service principal in `actAs` counts too, at
+each place in the list. This classification is one of the
 [code rules](../reference/code-rules.md) that no grant, setting or
 administrator can change.
 
@@ -330,6 +331,7 @@ can see why the group is protected:
 | `action` | The action that the grant gives. When the grant gives a sensitive action and a data action, it is the sensitive one. |
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
+| `disabledPrincipals` | The IDs of the disabled service principals that the group acts as, on any path, and that you may read with `server:read-principals`. They give nothing now. The server can enable them again, so the flag and the check of a member add count them. |
 
 `protectedBy` is `null` when the group is not protected. It is also `null`
 when you may not read the cause: to see the cause, you need
@@ -463,10 +465,11 @@ The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider
 to a protected group. If it cannot check the group, it treats the group as
 protected. A sign-in applies the group claims of the identity provider with
-this function. A claim for a protected group adds no membership. The server
+this function. While full sync is off, a claim for a protected group that is
+not trusted adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it. To
-let the identity provider add members to one protected group, see
-[Trust the identity provider for a group](group-trust-identity-provider.md).
+let the identity provider add members to one protected group, or to every
+group, see [Trust the identity provider for a group](group-trust-identity-provider.md).
 
 When the group claims of a person no longer name a protected group, the
 server suspends the membership in that group. It does not end it. The person
@@ -481,12 +484,14 @@ suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
 ended membership does. The server keeps the last site administrator: when a
 suspension would leave no site administrator that can sign in, the membership stays active and
 the server writes `group-claim:refuse-member` with the reason
-`the removal would leave no site administrator`.
+`the removal would leave no site administrator`. While
+[full sync](group-trust-identity-provider.md#trust-the-identity-provider-for-every-group)
+is on, the server ends the membership and does not suspend it.
 
 A claim add also runs the cover check of a member add through the API. A group
 can hold `principal:manage-tokens` on a service principal of the installation.
 Such a group is protected, so a claim can add a member only when the group
-trusts the identity provider. The reach of the person that the claim adds must
+trusts the identity provider, or while full sync is on. The reach of the person that the claim adds must
 then cover the reach of that service principal. A disabled service principal
 counts as if it were enabled. If the reach does not cover it, the claim adds no
 membership, and the audit entry `group-claim:refuse-member` has the reason
@@ -524,7 +529,11 @@ the group is open. A `true` value marks the group as closed to the identity
 provider.
 
 A caller with `server:manage-groups` changes the switch with
-`PATCH /api/server/groups/{id}`. The body holds the switch as a JSON boolean:
+`PATCH /api/server/groups/{id}`. To open a closed group, the caller also needs a
+reach that covers the reach of the group, and `server:manage-sign-in` when the
+group is protected. When the setting `freshAuthEnabled` is on, a request with the
+value `false` needs a fresh sign-in, so make it in the console. To close a group needs none of these. The body holds the switch as
+a JSON boolean:
 
 ```sh
 curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \

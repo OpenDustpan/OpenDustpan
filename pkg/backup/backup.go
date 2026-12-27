@@ -224,6 +224,8 @@ var Tables = []string{
 	"blob_purges",
 	"workspaces",
 	portTableStateVersions,
+	"configuration_versions",
+	"remote_runs",
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,

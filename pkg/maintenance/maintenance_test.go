@@ -255,6 +255,8 @@ func (f *fakeUpdates) GetUpdate(_ context.Context, _ stack.Ref, id stack.UpdateI
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
+	u.ReadAt = time.Now()
+
 	return u, nil
 }
 
@@ -463,7 +465,9 @@ func (f *fakeWorkspaces) SaveWorkspace(
 }
 
 // DeleteWorkspace implements workspace.Store.
-func (*fakeWorkspaces) DeleteWorkspace(context.Context, workspace.Ref, namespace.Fence, inventory.Deletion) error {
+func (*fakeWorkspaces) DeleteWorkspace(
+	context.Context, workspace.Ref, workspace.DeleteGuard, namespace.Fence, inventory.Deletion,
+) error {
 	return workspace.ErrNotFound
 }
 
@@ -795,6 +799,7 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 		CreatedAt:       time.Now(),
 		StartedAt:       time.Now(),
 		EndedAt:         time.Now(),
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Now().Add(time.Hour), Digest: token.Digest{}},
 		ID:              id,
 		Kind:            stack.KindUpdate,

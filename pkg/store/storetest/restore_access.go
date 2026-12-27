@@ -447,7 +447,7 @@ func updateKeepGroup(t *testing.T, principals principal.Store) {
 	group.Description = "changed after the backup"
 	group.UpdatedAt = now().Add(3 * time.Hour)
 
-	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops")); err != nil {
+	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops"), nil); err != nil {
 		t.Fatalf("update group: %v", err)
 	}
 }

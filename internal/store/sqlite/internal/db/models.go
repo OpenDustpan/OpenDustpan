@@ -312,6 +312,21 @@ type CollectionMember struct {
 	AssignedAtMs  int64
 }
 
+type ConfigurationVersion struct {
+	ID                string
+	WorkspaceID       string
+	CreatedBy         string
+	CreatedAtMs       int64
+	Speculative       bool
+	State             string
+	UploadDigest      []byte
+	UploadExpiresAtMs int64
+	UploadedAtMs      int64
+	BodyMac           []byte
+	FileSet           string
+	Reason            string
+}
+
 type DriftResult struct {
 	UnitID        string
 	NamespaceID   string
@@ -1406,6 +1421,18 @@ type RegistryRelease struct {
 	ReleaseState    string
 }
 
+type RemoteRun struct {
+	ID                     string
+	WorkspaceID            string
+	ConfigurationVersionID string
+	CreatedBy              string
+	CreatedAtMs            int64
+	Message                string
+	EndState               string
+	Reason                 string
+	EndedAtMs              int64
+}
+
 type Restore struct {
 	ID                 string
 	State              string
@@ -1845,10 +1872,12 @@ type TrustRule struct {
 }
 
 type UnitDefault struct {
-	NamespaceID string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	NamespaceID          string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 type UnitSetting struct {

@@ -273,6 +273,10 @@ A proposed change on a forge that people review before a merge: a pull request o
 _Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR, change request
 _Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
+**Apply timing**:
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+_Avoid_: Apply mode, merge mode, deploy strategy
+
 **Merge state**:
 What the Git host says about whether a review request can merge now: clean, conflict, blocked, behind, unstable, draft or unknown. Only clean means that the Git host lets the review request merge. Unknown means that the Git host did not compute the merge yet, or that the server does not know the value. A caller treats each state except clean as "not mergeable".
 _Avoid_: Mergeable (alone)
@@ -745,7 +749,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider or full sync is on.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -1115,6 +1119,14 @@ _Avoid_: Diff (a state diff compares two versions of one unit), delta
 **Job**:
 Work that OpenDustpan asks an executor to do on one unit (ADR 100 decision 19). Its unit is a unit reference with the stable unit ID set, so a rename of the unit keeps its jobs. A change to many units is many jobs. A job has one of four tool-neutral operations: `plan`, `apply`, `destroy` or `refresh`. Each tool maps them to its own commands, and user-facing text keeps the words of the tool. A job is a list of phases. The server fixes the spec of a job at start. A later change of the unit settings or of the branch does not change it.
 _Avoid_: Task, deployment, run (without a tool), operation (alone: name the operation of the job or the durable operation)
+
+**Remote run**:
+A run that the OpenTofu CLI starts on the server with `tofu plan` or `tofu apply`. It plans one configuration version. Its ID is the ID of its job with the prefix `run-`, so a remote run and its job always name each other. A remote run whose job did not start holds the reason itself.
+_Avoid_: Run (alone), cloud run
+
+**Configuration version**:
+One upload of the configuration of a workspace from the OpenTofu CLI, for remote runs. It waits for its upload, and it takes one content. It belongs to one workspace, and only a remote run of that workspace can plan it. Its files are a file set.
+_Avoid_: Upload (alone), state version (that is the state of a workspace)
 
 **Job purpose**:
 The field `purpose` of the job spec. It says why a job runs when its operation alone does not say. `drift-check` is the only value. The server fixes it at start, and it selects the phase list of the operation: a drift check has the one phase `plan`. A job with no purpose has the phases of its operation. The purpose never changes what the policy sees: the policy gets the spec with the purpose.
