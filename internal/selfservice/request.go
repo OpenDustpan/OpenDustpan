@@ -84,8 +84,7 @@ type Revision struct {
 	SubmittedBy string
 	Agent       string
 	// Reservation is the reservation of a create, or empty. A revision from
-	// git that supersedes a create takes over its reservation, so the ID can
-	// be the key of the superseded revision.
+	// git that supersedes a create takes over its reservation.
 	Reservation quota.ReservationID
 	// KeyID is the random part of Key. The store makes it at the submit.
 	KeyID string

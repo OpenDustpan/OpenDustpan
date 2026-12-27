@@ -39,7 +39,8 @@ Evidence for the claims above:
 - NEW adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in the internal wiring
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
 - NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
-- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, and `unit-name` for a unit name that is not valid or in use
+- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, and `tool` for a version of another tool than the one of the unit
+- The quota counter counts two rules with one key one time each
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
 - NEW route POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a submit with Idempotency-Key
 - NEW route GET /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a list
@@ -61,8 +62,8 @@ Out of scope:
 
 Depends on work that is not on main. Until both parts are, no runner applies a request, so the routes stay closed to users (tasks 2.5, 2.6 and 4.2):
 
-- The start of an apply on a runner. Today `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan job only. The change `approval-defaults-take-effect-live` lifts this for OpenTofu.
-- A rendered file set as the source of a job. Today `job.Location` cannot name one, and no code stores one.
+- The start of an apply on a runner. Today `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan job only. The change `approval-defaults-take-effect-live` lifts this for OpenTofu. The Pulumi CLI needs its own part, because `checkRunnerTool` accepts OpenTofu only: issue #5570, step 2, after the plan job of the change `run-pulumi-plan-jobs` and after #5634. It has no OpenSpec change yet.
+- A rendered file set as the source of a job. Today `job.Location` cannot name one, and no code stores one. This change builds it (task 2.7), after the store of uploaded file sets and its job reference are on main.
 
 Depends on (both are on main):
 
@@ -126,7 +127,8 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 6): "The Catalog calls them in a durable operation of the kind `catalog.quota` with the start key `<request ID>/<revision>/quota`"
 - Quote: "The settled count follows the inventory."
 - Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision. A create that failed and whose unit has state settles, also after a restore.
-- Conflict: one, with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
+- Quote (decision 5): "`Reserve` is idempotent by the reservation ID, which is the revision: `<request ID>/<revision>`."
+- Conflict: two. The first is with the reservation ID of decision 5. The service makes the reservation before the store gives a new request its ID, so the ID is random, and the revision keeps it. A retry makes no second reservation, because of the Idempotency-Key and the rule of one revision in flight. The second is with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
 
 **ADR 116: Request states, jobs, approvals and freezes** (not owner-tagged by the rule of `openspec/project.md`. Its context records a decision of the owner).
 
@@ -167,13 +169,15 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 
 **ADR 117: Catalog actions, audit entries, routes and limits** (not owner-tagged).
 
-- Decisions that apply: 5 (current, paths changed by ADR 210).
+- Decisions that apply: 4 (current), 5 (current, paths changed by ADR 210), 6 (current).
+- Quote (decision 4): "A list shows what the caller can read."
+- Quote (decision 6): "They hold no answer value"
 - Changed by: ADR 210 changes. ADR 213 changes decision 2. ADR 213 extends. ADR 222 changes decisions 2, 5, 6 and 7. ADR 230 changes decisions 2, 5, 6 and 7. ADR 286 changes.
 - Current rule: this ADR, with ADR 210, 213, 222, 230, 286.
 - Quote: "the header `Idempotency-Key` makes a retry safe."
 - Quote: "`409` for `catalog.ErrInFlight`, `422` with every failure of the checks"
 - Quote: "A failure of the checks is a list of `{input, code, message}`, so a form can show each failure next to its input."
-- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409.
+- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409. A list checks the action for each request and says when it removed one. The entry of a submit names the agent, the request, the revision and the changed inputs, with no answer.
 - Conflict: none.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged by the rule of `openspec/project.md`).

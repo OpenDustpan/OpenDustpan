@@ -48,28 +48,32 @@ type requestPorts struct {
 	selfservice.Evaluator
 	job.FreezeStore
 
-	order      []string
-	denied     []identity.Action
-	asked      []authorization
-	authErr    error
-	poolErr    error
-	groupErr   error
-	nameErr    error
-	submitErr  error
-	compileErr error
-	stringErr  error
-	auditErr   error
-	storeErr   error
-	unitName   string
-	freezes    []job.Freeze
-	request    selfservice.Request
-	revisions  map[int]selfservice.Revision
-	version    selfservice.Version
-	submitted  []selfservice.Submission
-	entries    []audit.Entry
-	listed     []selfservice.ListFilter
-	fence      namespace.Fence
-	now        time.Time
+	order        []string
+	denied       []identity.Action
+	asked        []authorization
+	authErr      error
+	poolErr      error
+	groupErr     error
+	nameErr      error
+	submitErr    error
+	compileErr   error
+	wrongVersion bool
+	stringErr    error
+	auditErr     error
+	storeErr     error
+	unitName     string
+	freezes      []job.Freeze
+	request      selfservice.Request
+	revisions    map[int]selfservice.Revision
+	version      selfservice.Version
+	submitted    []selfservice.Submission
+	others       []selfservice.Request
+	fenceErr     error
+	checked      []identity.Object
+	entries      []audit.Entry
+	listed       []selfservice.ListFilter
+	fence        namespace.Fence
+	now          time.Time
 }
 
 func (p *requestPorts) Get(_ context.Context, ref selfservice.RequestRef) (selfservice.Request, error) {
@@ -111,7 +115,7 @@ func (p *requestPorts) ListRequests(
 ) ([]selfservice.Request, error) {
 	p.listed = append(p.listed, f)
 
-	return []selfservice.Request{p.request}, nil
+	return append([]selfservice.Request{p.request}, p.others...), nil
 }
 
 func (p *requestPorts) Submit(
@@ -143,6 +147,14 @@ func (p *requestPorts) Version(
 	_ context.Context, _ selfservice.BlueprintRef, n int,
 ) (selfservice.Version, error) {
 	p.order = append(p.order, "version")
+
+	if p.wrongVersion {
+		other := p.version
+		other.Number++
+
+		return other, nil
+	}
+
 	if n != p.version.Number {
 		return selfservice.Version{}, fmt.Errorf("version: %w", selfservice.ErrNotFound)
 	}
@@ -185,7 +197,11 @@ func (p *requestPorts) GroupNames(context.Context, string) ([]string, error) {
 	return []string{"developers"}, p.groupErr
 }
 
-func (p *requestPorts) CheckNew(context.Context, string, namespace.Name, string) error {
+func (p *requestPorts) CheckNew(
+	_ context.Context, _ string, _ namespace.Name, _ string, own identity.Object,
+) error {
+	p.checked = append(p.checked, own)
+
 	return p.nameErr
 }
 
@@ -209,7 +225,7 @@ func (p *requestPorts) Authorize(
 func (p *requestPorts) Now() time.Time { return p.now }
 
 func (p *requestPorts) Fence(context.Context, namespace.Name) (namespace.Fence, error) {
-	return p.fence, nil
+	return p.fence, p.fenceErr
 }
 
 func (p *requestPorts) Append(
@@ -308,7 +324,7 @@ func (p *requestPorts) runSubmit(
 }
 
 func submitOf(d selfservice.Document) selfservice.SubmitRequest {
-	return selfservice.SubmitRequest{BreakGlass: nil, Document: d, Reason: ""}
+	return selfservice.SubmitRequest{BreakGlass: nil, Document: d, Reason: "", Channel: ""}
 }
 
 // withApplied makes a stored request whose revision 1 is applied.
@@ -558,19 +574,22 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		}, selfservice.ErrInvalid, ""},
 		{"reason with a line break", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.Reason = "ok\nlevel=error"
-		}, selfservice.ErrInvalid, ""},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"break-glass with no reason", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.BreakGlass = &job.BreakGlass{Reason: "", Freeze: ""}
-		}, selfservice.ErrInvalid, ""},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"break-glass with a line break", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.BreakGlass = &job.BreakGlass{Reason: "a\nb", Freeze: ""}
-		}, selfservice.ErrInvalid, ""},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"break-glass of an agent", func(_ *requestPorts, a *job.Actor, r *selfservice.SubmitRequest) {
 			a.Agent, r.BreakGlass = "agent-1", &job.BreakGlass{Reason: "outage", Freeze: ""}
-		}, job.ErrAgentDenied, ""},
+		}, job.ErrAgentDenied, audit.OutcomeDenied},
 		{"job token", func(_ *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest) {
 			a.Principal.JobID = "job-1"
-		}, identity.ErrDenied, ""},
+		}, identity.ErrDenied, audit.OutcomeDenied},
+		{"job token with no job", func(_ *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest) {
+			a.Principal.Credential = identity.CredentialJobToken
+		}, identity.ErrDenied, audit.OutcomeDenied},
 		{"no action", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.denied = []identity.Action{selfservice.ActionSelfServiceRequest}
 		}, identity.ErrDenied, audit.OutcomeDenied},
@@ -585,7 +604,7 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		}, errPort, audit.OutcomeFailure},
 		{"destroy of a request that never existed", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.Document.Ensure = selfservice.EnsureAbsent
-		}, selfservice.ErrInvalid, audit.OutcomeFailure},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"revision in flight", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.request.ID, p.request.Last = "req-1", 1
 			p.request.Ref = selfservice.RequestRef{Namespace: "payments", Blueprint: "postgres", Name: "orders-db"}
@@ -597,16 +616,22 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		}, selfservice.ErrInFlight, audit.OutcomeDenied},
 		{"unknown blueprint version", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.Document.Blueprint.Version = 9
-		}, selfservice.ErrNotFound, audit.OutcomeFailure},
+		}, selfservice.ErrNotFound, audit.OutcomeDenied},
+		{"store that gives another version", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.wrongVersion = true
+		}, selfservice.ErrNotFound, audit.OutcomeDenied},
+		{"agent with a hidden character", func(_ *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest) {
+			a.Agent = "agent\n1"
+		}, selfservice.ErrInvalid, ""},
 		{"blueprint of another namespace", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.version.Namespace = "other"
-		}, selfservice.ErrNotFound, audit.OutcomeFailure},
+		}, selfservice.ErrNotFound, audit.OutcomeDenied},
 		{"active freeze", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.freezes = []job.Freeze{freezeAt(p.now)}
 		}, job.ErrFrozen, audit.OutcomeDenied},
 		{"break-glass with no active freeze", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.BreakGlass = &job.BreakGlass{Reason: "outage", Freeze: "frz-9"}
-		}, selfservice.ErrInvalid, audit.OutcomeFailure},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"groups that fail", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.groupErr = errPort
 		}, errPort, audit.OutcomeFailure},
@@ -615,7 +640,7 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		}, errPort, audit.OutcomeFailure},
 		{"home that the blueprint does not allow", func(_ *requestPorts, _ *job.Actor, r *selfservice.SubmitRequest) {
 			r.Document.Home = gitHome("platform/live", "")
-		}, selfservice.ErrInvalid, audit.OutcomeFailure},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"fence of another namespace", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.fence.Namespace = "other"
 		}, namespace.ErrFenced, ""},
@@ -770,6 +795,112 @@ func TestRequestsSubmitRetired(t *testing.T) {
 	}
 }
 
+// TestRequestsSubmitDestroysWithARetiredVersion proves that a destroy can pin a
+// retired version that the request never applied.
+func TestRequestsSubmitDestroysWithARetiredVersion(t *testing.T) {
+	t.Parallel()
+
+	for ensure, refused := range map[selfservice.Ensure]bool{
+		selfservice.EnsureAbsent: false, selfservice.EnsurePresent: true,
+	} {
+		p := newRequestPorts(t)
+		p.withApplied(t)
+		p.version.Number, p.version.Retired = 2, true
+
+		d := document("2")
+		d.Ensure, d.Blueprint.Version = ensure, 2
+
+		_, err := p.runSubmit(t, person(), submitOf(d))
+		if errors.Is(err, selfservice.ErrCheckFailed) != refused || (err == nil) == refused {
+			t.Fatalf("Submit(%s) = %v, want a refusal: %v", ensure, err, refused)
+		}
+	}
+}
+
+// TestRequestsSubmitKeepsTheTool proves that a new version cannot change the tool
+// of the unit.
+func TestRequestsSubmitKeepsTheTool(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.withApplied(t)
+	p.version.Number, p.version.Blueprint.Tool = 2, "pulumi"
+
+	d := document("3")
+	d.Blueprint.Version = 2
+	checkFailedCheck(t, p, d, string(selfservice.FailureTool))
+}
+
+// TestRequestsSubmitChecksTheNameOfEachCreate proves that a create of a stored
+// request checks its name again and gives its own unit.
+func TestRequestsSubmitChecksTheNameOfEachCreate(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.withApplied(t)
+	p.request.Ensure = selfservice.EnsureAbsent
+	p.nameErr = fmt.Errorf("name: %w", selfservice.ErrUnitName)
+
+	checkFailedCheck(t, p, document("3"), string(selfservice.FailureUnitName))
+
+	if len(p.checked) != 1 || p.checked[0] != p.request.Unit {
+		t.Fatalf("checked %+v, want the unit of the request", p.checked)
+	}
+}
+
+// TestRequestsSubmitNamesTheAgent proves the agent block, the unit ID and the
+// changes of the entry of an accepted and of a refused submit.
+func TestRequestsSubmitNamesTheAgent(t *testing.T) {
+	t.Parallel()
+
+	for channel, wantRun := range map[audit.Channel]string{audit.ChannelAgent: "run-1", audit.ChannelMCP: ""} {
+		for _, refused := range []bool{false, true} {
+			p := newRequestPorts(t)
+			p.withApplied(t)
+
+			if refused {
+				p.poolErr = runner.ErrPoolRequired
+			}
+
+			a := person()
+			a.Agent = "run-1"
+
+			req := submitOf(document("3"))
+			req.Channel = channel
+
+			_, err := p.runSubmit(t, a, req)
+			if (err != nil) != refused {
+				t.Fatalf("Submit() = %v, want a refusal: %v", err, refused)
+			}
+
+			entries := p.entries
+			if !refused {
+				entries = p.submitted[0].Audit
+			}
+
+			if entries[0].Channel != channel {
+				t.Fatalf("channel = %s, want %s", entries[0].Channel, channel)
+			}
+
+			checkAgentEntry(t, &entries[0], wantRun)
+		}
+	}
+}
+
+func checkAgentEntry(t *testing.T, e *audit.Entry, wantRun string) {
+	t.Helper()
+
+	if e.Origin == nil || e.Origin.Session() != "run-1" || e.Origin.Run() != wantRun {
+		t.Fatalf("agent block = %+v, want the session run-1 and the run %q", e.Origin, wantRun)
+	}
+
+	if changes := audit.EncodeChanges(e.Changes); e.ObjectID != "unt-1" ||
+		!strings.Contains(changes, `"key":"request","new":"orders-db"`) ||
+		!strings.Contains(changes, `"key":"request-id","new":"req-1"`) {
+		t.Fatalf("entry on the unit %q with %s", e.ObjectID, changes)
+	}
+}
+
 // TestRequestsSubmitBreakGlass proves that a break-glass passes a freeze, with the
 // action on the namespace and an entry of the kind override.
 func TestRequestsSubmitBreakGlass(t *testing.T) {
@@ -780,6 +911,7 @@ func TestRequestsSubmitBreakGlass(t *testing.T) {
 
 	req := submitOf(document("3"))
 	req.BreakGlass = &job.BreakGlass{Reason: "outage of the orders", Freeze: "frz-other"}
+	req.Reason = "a larger database"
 
 	if _, err := p.runSubmit(t, person(), req); err != nil {
 		t.Fatal(err)
@@ -795,6 +927,10 @@ func TestRequestsSubmitBreakGlass(t *testing.T) {
 		s.Audit[0].Kind != audit.KindOverride ||
 		s.Audit[0].Reason != "outage of the orders" {
 		t.Fatalf("submission = %+v", s)
+	}
+
+	if changes := audit.EncodeChanges(s.Audit[0].Changes); !strings.Contains(changes, "a larger database") {
+		t.Fatalf("changes = %s, want the reason of the submit", changes)
 	}
 }
 
@@ -883,6 +1019,30 @@ func TestRequestsSubmitDenialIsNoOracle(t *testing.T) {
 	}
 }
 
+// TestRequestsSubmitDenialHidesTheNamespace proves that a denial has the same
+// error for a namespace that does not exist.
+func TestRequestsSubmitDenialHidesTheNamespace(t *testing.T) {
+	t.Parallel()
+
+	texts := make([]string, 0, 2)
+
+	for _, fenceErr := range []error{nil, fmt.Errorf("payments: %w", namespace.ErrNotFound)} {
+		p := newRequestPorts(t)
+		p.denied, p.fenceErr = []identity.Action{selfservice.ActionSelfServiceRequest}, fenceErr
+
+		_, err := p.runSubmit(t, person(), submitOf(document("3")))
+		if !errors.Is(err, identity.ErrDenied) || errors.Is(err, namespace.ErrNotFound) {
+			t.Fatalf("Submit() = %v, want ErrDenied only", err)
+		}
+
+		texts = append(texts, err.Error())
+	}
+
+	if texts[0] != texts[1] {
+		t.Fatalf("texts = %q, want one text", texts)
+	}
+}
+
 // TestRequestsSubmitDeniesAnUnknownObject proves that a submit whose action has no
 // object is a denial: an applied request with no unit is a fault of the data.
 func TestRequestsSubmitDeniesAnUnknownObject(t *testing.T) {
@@ -934,7 +1094,8 @@ func TestRequestsSubmitJoinsTheAuditError(t *testing.T) {
 	}
 }
 
-// TestRequestsGet proves the object of a read, before and after the unit exists.
+// TestRequestsGet proves the action and the object of a read, before and after the
+// unit exists.
 func TestRequestsGet(t *testing.T) {
 	t.Parallel()
 
@@ -942,9 +1103,10 @@ func TestRequestsGet(t *testing.T) {
 		p := newRequestPorts(t)
 		p.withApplied(t)
 
-		want := selfservice.ObjectUnit
+		action, kind := selfservice.ActionSelfServiceRead, selfservice.ObjectUnit
 		if !withUnit {
-			p.request.Unit, want = identity.Object{}, selfservice.ObjectNamespace
+			p.request.Unit = identity.Object{}
+			action, kind = selfservice.ActionSelfServiceRequest, selfservice.ObjectBlueprint
 		}
 
 		req, rev, err := p.service(t).Get(t.Context(), person(), "payments", "req-1")
@@ -952,33 +1114,29 @@ func TestRequestsGet(t *testing.T) {
 			t.Fatalf("Get() = %+v, %+v, %v", req, rev, err)
 		}
 
-		if len(p.asked) != 1 || p.asked[0].action != selfservice.ActionSelfServiceRead ||
-			p.asked[0].object.Kind != want || p.asked[0].object.Unit != p.request.Unit {
-			t.Fatalf("asked %+v, want a read on the %s", p.asked, want)
+		if len(p.asked) != 1 || p.asked[0].action != action ||
+			p.asked[0].object.Kind != kind || p.asked[0].object.Unit != p.request.Unit {
+			t.Fatalf("asked %+v, want %s on the %s", p.asked, action, kind)
 		}
 	}
 }
 
 // TestRequestsGetRefuses proves that a caller learns nothing about a request that
-// it cannot read.
+// it cannot read: each answer is the same text, and each one is in the audit log.
 func TestRequestsGetRefuses(t *testing.T) {
 	t.Parallel()
+
+	read := []identity.Action{selfservice.ActionSelfServiceRead}
 
 	for _, tc := range []struct {
 		name   string
 		ns     namespace.Name
 		id     selfservice.RequestID
 		denied []identity.Action
-		want   error
 	}{
-		{"unknown request", "payments", "req-2", nil, selfservice.ErrNotFound},
-		{"request of another namespace", "other", "req-1", nil, selfservice.ErrNotFound},
-		{
-			"no action", "payments", "req-1",
-			[]identity.Action{selfservice.ActionSelfServiceRead},
-			selfservice.ErrNotFound,
-		},
-		{"no namespace", "", "req-1", nil, selfservice.ErrInvalid},
+		{"unknown request", "payments", "req-2", nil},
+		{"request of another namespace", "other", "req-1", nil},
+		{"no action", "payments", "req-1", read},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -988,47 +1146,121 @@ func TestRequestsGetRefuses(t *testing.T) {
 			p.fence.Namespace, p.denied = tc.ns, tc.denied
 
 			req, rev, err := p.service(t).Get(t.Context(), person(), tc.ns, tc.id)
-			if !errors.Is(err, tc.want) || errors.Is(err, identity.ErrDenied) {
-				t.Fatalf("Get() = %v, want %v", err, tc.want)
+			if !errors.Is(err, selfservice.ErrNotFound) || errors.Is(err, identity.ErrDenied) ||
+				err.Error() != "read self-service request: "+selfservice.ErrNotFound.Error() {
+				t.Fatalf("Get() = %v, want the one text", err)
 			}
 
 			if req.ID != "" || rev.Number != 0 {
 				t.Fatalf("a refused read gave %+v, %+v", req, rev)
 			}
+
+			if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied ||
+				p.entries[0].Kind != audit.KindReadAccess {
+				t.Fatalf("entries = %+v, want one denied read", p.entries)
+			}
 		})
 	}
 }
 
-// TestRequestsList proves that a list needs a namespace and the action on it.
-func TestRequestsList(t *testing.T) {
+// TestRequestsReadNeedsANamespace proves that an empty namespace selects nothing.
+func TestRequestsReadNeedsANamespace(t *testing.T) {
 	t.Parallel()
 
 	p := newRequestPorts(t)
 	p.withApplied(t)
 
-	svc := p.service(t)
+	if _, _, err := p.service(t).Get(t.Context(), person(), "", "req-1"); !errors.Is(err, selfservice.ErrInvalid) {
+		t.Fatalf("Get(no namespace) = %v, want ErrInvalid", err)
+	}
 
 	var f selfservice.ListFilter
 
-	_, err := svc.List(t.Context(), person(), f)
+	_, err := p.service(t).List(t.Context(), person(), f)
 	if !errors.Is(err, selfservice.ErrInvalid) || len(p.listed) != 0 {
 		t.Fatalf("List(no namespace) = %v with %d reads, want ErrInvalid", err, len(p.listed))
 	}
+}
 
-	f.Namespace = "payments"
+// TestRequestsList proves that a list has only the requests that the caller can
+// read, and says when it removed one.
+func TestRequestsList(t *testing.T) {
+	t.Parallel()
 
-	got, err := svc.List(t.Context(), person(), f)
-	if err != nil || len(got) != 1 {
-		t.Fatalf("List() = %+v, %v", got, err)
+	for _, tc := range []struct {
+		name    string
+		denied  []identity.Action
+		want    []selfservice.RequestID
+		removed bool
+	}{
+		{"all", nil, []selfservice.RequestID{"req-1", "req-2"}, true},
+		{
+			"units only",
+			[]identity.Action{selfservice.ActionSelfServiceRequest},
+			[]selfservice.RequestID{"req-1"},
+			true,
+		},
+		{
+			"nothing",
+			[]identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead},
+			nil, true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newRequestPorts(t)
+			p.withApplied(t)
+			p.denied, p.others = tc.denied, otherRequests(p.request)
+
+			f := selfservice.ListFilter{
+				Namespace: "payments", Blueprint: "", UnitID: "", States: nil, After: "", Limit: 3,
+			}
+
+			got, err := p.service(t).List(t.Context(), person(), f)
+			if err != nil || got.Removed != tc.removed || got.Next != "req-3" {
+				t.Fatalf("List() = %+v, %v", got, err)
+			}
+
+			ids := make([]selfservice.RequestID, 0, len(got.Requests))
+			for i := range got.Requests {
+				ids = append(ids, got.Requests[i].ID)
+			}
+
+			if !slices.Equal(ids, tc.want) {
+				t.Fatalf("List() = %v, want %v", ids, tc.want)
+			}
+
+			if (len(p.entries) == 1) != (len(tc.want) == 0) {
+				t.Fatalf("entries = %+v, want one only for an empty page", p.entries)
+			}
+		})
 	}
+}
 
-	p.denied = []identity.Action{selfservice.ActionSelfServiceRead}
-	if _, err = svc.List(t.Context(), person(), f); !errors.Is(err, selfservice.ErrNotFound) || len(p.listed) != 1 {
-		t.Fatalf("List(no action) = %v with %d reads, want ErrNotFound", err, len(p.listed))
-	}
+// otherRequests returns a request with no unit, and a request of another
+// namespace, which only a store with a fault gives.
+func otherRequests(first selfservice.Request) []selfservice.Request {
+	second, third := first, first
+	second.ID, second.Unit = "req-2", identity.Object{}
+	third.ID, third.Ref.Namespace = "req-3", "other"
 
-	if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied {
-		t.Fatalf("entries = %+v, want the denial", p.entries)
+	return []selfservice.Request{second, third}
+}
+
+// TestRequestsListFails proves that an authorizer that fails gives no page.
+func TestRequestsListFails(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.withApplied(t)
+	p.authErr = errPort
+
+	f := selfservice.ListFilter{Namespace: "payments", Blueprint: "", UnitID: "", States: nil, After: "", Limit: 0}
+
+	got, err := p.service(t).List(t.Context(), person(), f)
+	if !errors.Is(err, errPort) || len(got.Requests) != 0 || len(p.entries) != 1 {
+		t.Fatalf("List() = %+v, %v with %d entries, want the error", got, err, len(p.entries))
 	}
 }
 

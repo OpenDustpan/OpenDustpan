@@ -296,6 +296,10 @@ type SubmitRequest struct {
 	BreakGlass *job.BreakGlass
 	Document   Document
 	Reason     string
+	// Channel is the channel of the audit entries. Empty takes the one of the
+	// context. An agent call sets it, because the context has only api or
+	// console.
+	Channel audit.Channel
 }
 
 // SubmitResult is the answer of a submit. Unchanged is true when the

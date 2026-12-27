@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -35,8 +36,10 @@ type Groups interface {
 // UnitNames checks the name of a new unit.
 type UnitNames interface {
 	// CheckNew returns an error wrapping selfservice.ErrUnitName for a name
-	// that the tool refuses and for the name of a unit that exists.
-	CheckNew(ctx context.Context, tool string, ns namespace.Name, name string) error
+	// that the tool refuses and for the name of a unit that exists. The unit
+	// own can exist: it is the unit of the request, compared by its stable ID,
+	// or the zero value for a request with no unit.
+	CheckNew(ctx context.Context, tool string, ns namespace.Name, name string, own identity.Object) error
 }
 
 // RequestsConfig holds the dependencies of the request service. Each one is
@@ -106,15 +109,18 @@ func NewRequests(cfg RequestsConfig) (*Requests, error) {
 func (s *Requests) Submit(
 	ctx context.Context, a job.Actor, req selfservice.SubmitRequest,
 ) (selfservice.SubmitResult, error) {
-	if err := checkSubmit(&a, &req); err != nil {
-		// The names of the document are not checked here, so no audit entry
-		// can name its object.
-		return selfservice.SubmitResult{}, err
+	// Defense in depth: ParseDocument validates the document too; this check
+	// stays so that a new caller cannot skip it. A document that is not valid
+	// names no object, so its refusal has no audit entry.
+	if err := req.Document.Validate(); err != nil {
+		return selfservice.SubmitResult{}, fmt.Errorf("self-service document: %w", err)
 	}
 
 	var w submit
 
 	w.svc, w.actor, w.req, w.doc = s, &a, &req, &req.Document
+	// Until the stored request is read, the submit counts as a create.
+	w.op = selfservice.OperationCreate
 
 	out, err := w.run(ctx)
 	if err != nil {
@@ -124,15 +130,8 @@ func (s *Requests) Submit(
 	return out, nil
 }
 
-// checkSubmit checks what needs no store: the document, the texts and the kind
-// of the caller.
+// checkSubmit checks what needs no store: the texts and the kind of the caller.
 func checkSubmit(a *job.Actor, req *selfservice.SubmitRequest) error {
-	// Defense in depth: ParseDocument validates the document too; this check
-	// stays so that a new caller cannot skip it.
-	if err := req.Document.Validate(); err != nil {
-		return fmt.Errorf("self-service document: %w", err)
-	}
-
 	if err := audit.ValidateReason(req.Reason); err != nil {
 		return fmt.Errorf("%w: the reason of the submit: %w", selfservice.ErrInvalid, err)
 	}
@@ -181,6 +180,10 @@ type submit struct {
 func (w *submit) run(ctx context.Context) (selfservice.SubmitResult, error) {
 	var none selfservice.SubmitResult
 
+	if err := checkSubmit(w.actor, w.req); err != nil {
+		return none, err
+	}
+
 	if err := w.read(ctx); err != nil {
 		return none, err
 	}
@@ -226,10 +229,10 @@ func (w *submit) read(ctx context.Context) error {
 	if opErr != nil {
 		// The check of the action comes first, so that this answer tells a
 		// caller with no action nothing about the request.
-		w.op = selfservice.OperationCreate
-	} else {
-		w.op = op
+		op = selfservice.OperationCreate
 	}
+
+	w.op = op
 
 	if err := w.call().authorize(ctx); err != nil {
 		return err
@@ -343,6 +346,14 @@ func (w *submit) build(ctx context.Context) (*selfservice.Submission, error) {
 		}
 	}
 
+	// A create after a destroy or a failed create keeps the stored name, and
+	// another unit can have the name now.
+	if w.op == selfservice.OperationCreate {
+		if nameErr := w.checkUnitName(ctx, request.UnitName); nameErr != nil {
+			return nil, nameErr
+		}
+	}
+
 	deadline := selfservice.RevisionDeadline(selfservice.OriginAPI, now)
 
 	write, keys, err := w.quota(groups, now, deadline)
@@ -354,9 +365,21 @@ func (w *submit) build(ctx context.Context) (*selfservice.Submission, error) {
 		request.QuotaKeys = keys
 	}
 
+	call := w.call()
+	call.changes = append(call.changes, w.changedInputs()...)
+
+	entry, err := call.entry(ctx, audit.OutcomeSuccess)
+	if err != nil {
+		return nil, err
+	}
+
+	// The store gives the revision this number, because it refuses the submit
+	// when the request changed since the read.
+	entry.Version = strconv.Itoa(w.stored.Last + 1)
+
 	return &selfservice.Submission{
 		Quota: write, Provision: nil, Request: request, Revision: w.revision(breakGlass, deadline),
-		Audit: []audit.Entry{w.call().entry(ctx, audit.OutcomeSuccess, w.changes())}, Supersedes: 0,
+		Audit: []audit.Entry{entry}, Supersedes: 0,
 	}, nil
 }
 
@@ -479,9 +502,13 @@ func (w *submit) write(
 	return selfservice.SubmitResult{Request: request, Revision: revision, Unchanged: false}, nil
 }
 
+// errRequestNotFound is the one answer to a read of a request that does not exist
+// and of a request that the caller cannot read, so the text tells nothing.
+var errRequestNotFound = fmt.Errorf("read self-service request: %w", selfservice.ErrNotFound)
+
 // Get returns the request id of ns and its last revision. It gives
-// selfservice.ErrNotFound for an ID that the namespace does not have and for a
-// request that the caller cannot read.
+// selfservice.ErrNotFound with one text for an ID that the namespace does not
+// have and for a request that the caller cannot read.
 func (s *Requests) Get(
 	ctx context.Context, a job.Actor, ns namespace.Name, id selfservice.RequestID,
 ) (selfservice.Request, selfservice.Revision, error) {
@@ -498,28 +525,106 @@ func (s *Requests) Get(
 	return req, rev, nil
 }
 
-// List returns the requests of f.Namespace that f selects, by ID. The caller
-// needs self-service:read on the namespace.
+// ListResult is one page of requests. Removed is true when the caller cannot
+// read each request of the page. Next is the ID to give as ListFilter.After for
+// the next page, or empty after the last one. It can be the ID of a removed
+// request, because a page can have no request that the caller can read.
+type ListResult struct {
+	Requests []selfservice.Request
+	Next     selfservice.RequestID
+	Removed  bool
+}
+
+// List returns the requests of f.Namespace that f selects and that the caller can
+// read, by ID. It checks the action for each request.
 func (s *Requests) List(
 	ctx context.Context, a job.Actor, f selfservice.ListFilter,
-) ([]selfservice.Request, error) {
+) (ListResult, error) {
+	var none ListResult
+
 	// An empty namespace would select the requests of each namespace, and
 	// readCall refuses it.
 	call, err := s.readCall(&a, f.Namespace)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 
-	if err = call.authorize(ctx); err != nil {
-		return nil, call.fail(ctx, err)
-	}
-
-	out, err := s.cfg.Store.ListRequests(ctx, f)
+	f, err = f.Checked()
 	if err != nil {
-		return nil, call.fail(ctx, fmt.Errorf("list self-service requests: %w", err))
+		return none, fmt.Errorf("list self-service requests: %w", err)
+	}
+
+	page, err := s.cfg.Store.ListRequests(ctx, f)
+	if err != nil {
+		return none, call.fail(ctx, fmt.Errorf("list self-service requests: %w", err))
+	}
+
+	out := ListResult{Requests: make([]selfservice.Request, 0, len(page)), Next: "", Removed: false}
+	if len(page) == f.Limit {
+		out.Next = page[len(page)-1].ID
+	}
+
+	for i := range page {
+		can, readErr := s.canRead(ctx, &a, f.Namespace, &page[i])
+		if readErr != nil {
+			return none, call.fail(ctx, readErr)
+		}
+
+		if can {
+			out.Requests = append(out.Requests, page[i])
+		}
+	}
+
+	out.Removed = len(out.Requests) < len(page)
+
+	// A page with nothing left is a denial, and it writes one entry.
+	if out.Removed && len(out.Requests) == 0 {
+		if err = call.record(ctx, audit.OutcomeDenied, "the caller cannot read a request of the page"); err != nil {
+			return none, fmt.Errorf("audit the list of self-service requests: %w", err)
+		}
 	}
 
 	return out, nil
+}
+
+// canRead reports whether the caller has the action to read req in ns.
+func (s *Requests) canRead(
+	ctx context.Context, a *job.Actor, ns namespace.Name, req *selfservice.Request,
+) (bool, error) {
+	// Defense in depth: the store selects by the namespace too. This check stays
+	// so that a request of another namespace never reaches the page.
+	if req.Ref.Namespace != ns {
+		return false, nil
+	}
+
+	r := readRequirement(req)
+
+	err := s.cfg.Authorizer.Authorize(ctx, a.Principal, r.Action, r.Object)
+	if errors.Is(err, identity.ErrDenied) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("authorize self-service request: %w", err)
+	}
+
+	return true, nil
+}
+
+// readRequirement returns the action that a read of req needs:
+// self-service:read on its unit, or self-service:request on its blueprint before
+// the unit exists.
+func readRequirement(req *selfservice.Request) selfservice.Requirement {
+	object := selfservice.Object{
+		Unit: req.Unit, Kind: selfservice.ObjectUnit, Namespace: req.Ref.Namespace, Blueprint: req.Ref.Blueprint,
+	}
+	if req.Unit.IsUnit() {
+		return selfservice.Requirement{Action: selfservice.ActionSelfServiceRead, Object: object}
+	}
+
+	object.Kind = selfservice.ObjectBlueprint
+
+	return selfservice.Requirement{Action: selfservice.ActionSelfServiceRequest, Object: object}
 }
 
 // readRequest reads a request and its last revision, and checks the action between
@@ -533,6 +638,10 @@ func (s *Requests) readRequest(
 	)
 
 	req, err := s.cfg.Store.GetByID(ctx, ns, id)
+	if errors.Is(err, selfservice.ErrNotFound) {
+		return noRequest, noRevision, errRequestNotFound
+	}
+
 	if err != nil {
 		return noRequest, noRevision, fmt.Errorf("read self-service request: %w", err)
 	}
@@ -541,15 +650,10 @@ func (s *Requests) readRequest(
 	// so that a request of another namespace is never read with the grants on
 	// this one.
 	if req.Ref.Namespace != ns {
-		return noRequest, noRevision, fmt.Errorf("read self-service request: %w", selfservice.ErrNotFound)
+		return noRequest, noRevision, errRequestNotFound
 	}
 
-	// Before the unit exists, the object of the read is the namespace.
-	if req.Unit.IsUnit() {
-		call.requirements[0].Object = selfservice.Object{
-			Unit: req.Unit, Kind: selfservice.ObjectUnit, Namespace: ns, Blueprint: req.Ref.Blueprint,
-		}
-	}
+	call.requirements = []selfservice.Requirement{readRequirement(&req)}
 
 	err = call.authorize(ctx)
 	if err != nil {

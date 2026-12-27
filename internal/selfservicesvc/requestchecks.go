@@ -17,7 +17,7 @@ import (
 func (w *submit) check() error {
 	b := &w.version.Blueprint
 
-	failures := w.versionFailures()
+	failures := append(w.versionFailures(), w.toolFailures()...)
 	failures = append(failures, unsupportedRules(b)...)
 
 	answers := selfservice.CheckAnswers(b, w.doc)
@@ -56,6 +56,22 @@ func (w *submit) versionFailures() []selfservice.Failure {
 		Input: "", Code: selfservice.FailureRetired,
 		Message: fmt.Sprintf("Version %d of the blueprint %s is retired. Use another version.",
 			w.version.Number, w.version.Blueprint.Name),
+	}}
+}
+
+// toolFailures checks that a new version keeps the tool of the unit. A unit has
+// one tool for its whole life.
+func (w *submit) toolFailures() []selfservice.Failure {
+	unit := w.stored.Unit
+	if !unit.IsUnit() || unit.Tool() == w.version.Blueprint.Tool {
+		return nil
+	}
+
+	return []selfservice.Failure{{
+		Input: "", Code: selfservice.FailureTool,
+		Message: fmt.Sprintf("The unit is of the tool %s, and version %d of the blueprint %s is for %s."+
+			" Use a version for %s.", unit.Tool(), w.version.Number, w.version.Blueprint.Name,
+			w.version.Blueprint.Tool, unit.Tool()),
 	}}
 }
 
@@ -184,8 +200,8 @@ func checkGitHome(b *selfservice.Blueprint, home *selfservice.Home) error {
 	}
 }
 
-// unitName computes the name of the unit of a first submit. A later submit keeps
-// the stored name.
+// unitName computes the name of the unit of a first submit, which build then
+// checks. A later submit keeps the stored name.
 func (w *submit) unitName(ctx context.Context, groups []string) (string, error) {
 	b := &w.version.Blueprint
 
@@ -224,7 +240,7 @@ func (w *submit) unitName(ctx context.Context, groups []string) (string, error) 
 	default:
 	}
 
-	return name, w.checkUnitName(ctx, name)
+	return name, nil
 }
 
 // checkUnitName refuses a name that no unit reference can have, that the tool
@@ -236,7 +252,7 @@ func (w *submit) checkUnitName(ctx context.Context, name string) error {
 	// stays so that a name with a path or a control character never gets there.
 	_, err := identity.UnitObject(tool, w.doc.Namespace, name)
 	if err == nil {
-		err = w.svc.cfg.UnitNames.CheckNew(ctx, tool, w.doc.Namespace, name)
+		err = w.svc.cfg.UnitNames.CheckNew(ctx, tool, w.doc.Namespace, name, w.stored.Unit)
 	} else {
 		err = fmt.Errorf("%w: %w", selfservice.ErrUnitName, err)
 	}

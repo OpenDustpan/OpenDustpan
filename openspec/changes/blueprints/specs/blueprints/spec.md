@@ -40,6 +40,14 @@ If a submit pins a retired blueprint version that is not the version of the last
 - **WHEN** a submit pins the retired version that its applied revision has
 - **THEN** the server accepts it
 
+### Requirement: Keep the tool of the unit
+
+If a submit pins a blueprint version for another tool than the one of the unit, then the server SHALL refuse it.
+
+#### Scenario: Version for another tool
+- **WHEN** an update of an OpenTofu workspace pins a version for the Pulumi CLI
+- **THEN** the server refuses it with a failure of the code `tool`
+
 ### Requirement: Refuse a submit during a freeze
 
 If a change freeze of the namespace is active and the submit has no break-glass, then the server SHALL refuse it. If a submit has a break-glass and no freeze is active, then the server SHALL refuse it.
@@ -58,7 +66,11 @@ If a caller has no action for a request, then the server SHALL answer a read as 
 
 #### Scenario: Read with no action
 - **WHEN** a caller with no `self-service:read` reads a request by its ID
-- **THEN** the server answers not found, and writes the denial to the audit log
+- **THEN** the server answers with the text of a missing request, and writes the denial to the audit log
+
+#### Scenario: List with some requests that the caller cannot read
+- **WHEN** a caller lists requests and can read only some of them
+- **THEN** the server returns only these, and says that it removed requests
 
 #### Scenario: Request of another namespace
 - **WHEN** a caller reads the ID of a request through another namespace
@@ -66,7 +78,7 @@ If a caller has no action for a request, then the server SHALL answer a read as 
 
 #### Scenario: Submit with no action
 - **WHEN** a caller with no action submits a document
-- **THEN** the denial has the same text for a request that exists and for one that does not
+- **THEN** the denial has the same text for a request that exists, for one that does not, and for a namespace that does not exist
 
 ### Requirement: Refuse past quota
 
@@ -75,6 +87,10 @@ If a create exceeds a quota rule, then the server SHALL refuse the create and ma
 #### Scenario: Units quota
 - **WHEN** a create exceeds a units rule
 - **THEN** the server answers 422 with a failure of the code `quota`, and makes no unit and no reservation
+
+#### Scenario: Two windows of one scope
+- **WHEN** a blueprint has two request limits for one scope, with two windows
+- **THEN** one submit counts one time in each window
 
 ### Requirement: Other namespace
 
