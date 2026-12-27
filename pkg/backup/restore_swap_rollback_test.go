@@ -132,8 +132,8 @@ func TestRestoreSwapSucceedsBelowRollbackLimit(t *testing.T) {
 }
 
 // TestRestoreNamesALiveFileThatStaysOpen proves that a restore whose live
-// database file is not private in each try ends failed with the text that
-// names the repair, and not with the limit of the swap rollbacks.
+// database file is not private ends failed at the first refusal, with the text
+// that names the repair, and that the refusal is no swap that rolled back.
 func TestRestoreNamesALiveFileThatStaysOpen(t *testing.T) {
 	t.Parallel()
 
@@ -144,10 +144,14 @@ func TestRestoreNamesALiveFileThatStaysOpen(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			row, _, _ := runSwapRollbacks(t, backup.MaxSwapRollbacks+20, cause)
+			row, tries, audit := runSwapRollbacks(t, backup.MaxSwapRollbacks+20, cause)
 
 			if row.State != backup.RestoreFailed || row.Error != cause.Error() {
 				t.Fatalf("restore = state %q, error %q; want failed with %q", row.State, row.Error, cause.Error())
+			}
+
+			if tries != 1 || audit != (swapRollbackAudit{first: 0, limit: 0}) {
+				t.Fatalf("swap tries = %d, rollback audit entries = %+v; want one try and no entry", tries, audit)
 			}
 		})
 	}
