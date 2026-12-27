@@ -165,6 +165,9 @@ The platform must be observable and intuitive. A user must be able to see and ex
   testify (depguard bans them). Logging is `log/slog` with an injected logger.
 - Tests: standard `testing` only, black-box `_test` packages, `t.Parallel()`,
   table-driven where it helps. Use `t.Context()`.
+  A new test of `pkg/dustpan` that needs a SQLite database opens
+  `sqlitetest.Path(t)`, a copy of a migrated database. Only a test of the first
+  open or of the migration opens a new file.
 - Security code: write one table of hostile cases for each layer. The layers are the port adapter, the service and the HTTP handler. For each guard, show a test that fails when you remove the guard.
 
 ## APIs

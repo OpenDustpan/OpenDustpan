@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -58,25 +59,9 @@ func raceUpdateWrite(t *testing.T, raw *pgx.Conn, statement string, write func()
 
 	go func() { done <- write() }()
 
-	blocked := func() bool {
-		var waiting int
-
-		const ask = `SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`
-
-		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatalf("clear the activity snapshot: %v", err)
-		}
-
-		if err := tx.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
-			t.Fatalf("ask for the lock waiters: %v", err)
-		}
-
-		return waiting > 0
-	}
-
 	// Each round trip is the pause between two asks. A write that does not
 	// wait ends the loop with its answer.
-	for !blocked() {
+	for !postgres.BlocksASession(t, tx) {
 		select {
 		case err := <-done:
 			t.Errorf("the write did not wait for the open change: it returned %v", err)
