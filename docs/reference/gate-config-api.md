@@ -474,6 +474,13 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
   part of the request. The same key with another one of them gets 422 with
   `request.idempotency-key-reused`.
 - A key belongs to one caller, one method and one path.
+- A key belongs to one collection, stack or workspace too. When you delete the
+  object and make a new one with the same name, the key of a request on the old
+  object gets 422 with `request.idempotency-key-reused`. Send a new key. While
+  no object has the name, the key gets the first answer.
+- When a new object takes the name while the first request runs, the request
+  gets 404 and changes nothing. The code is `collection.not-found` or
+  `unit.not-found`.
 - A refused call stores no answer, so the key stays free. The exception is a
   call that gets 428: the server stores that answer. Send a new key with the
   `If-Match` header.
@@ -899,6 +906,7 @@ Each answer holds the field `errorCode`.
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `GET $SERVER/api/dustpan/v1/me/grants` |
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token. For an ownership rule, see [the changes that an access token can make](#changes-that-an-access-token-can-make). | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `GET $SCOPE/approval-rules` |
+| 404 | `collection.not-found` | The collection was deleted while a request with an `Idempotency-Key` ran | Read the collection again, then repeat the call |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match`. For an access limit: also when another limit of the installation or of the namespace changed during the save. | Read the version with `GET $SCOPE/approval-default`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
