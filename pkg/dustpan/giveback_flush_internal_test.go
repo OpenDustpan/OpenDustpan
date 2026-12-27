@@ -2,12 +2,12 @@ package dustpan
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -60,7 +60,7 @@ func TestShutdownFlushWritesGiveBackCounts(t *testing.T) {
 func newGiveBackFlushServer(t *testing.T) (*settings, func(context.Context)) {
 	t.Helper()
 
-	st, err := OpenStore(t.Context(), "sqlite:"+filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := OpenStore(t.Context(), "sqlite:"+sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}
