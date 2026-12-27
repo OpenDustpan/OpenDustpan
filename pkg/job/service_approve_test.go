@@ -84,7 +84,7 @@ func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.P
 		Approvals:    nil,
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
-		Refusals:     0,
+		Refusals:     nil,
 	}
 }
 

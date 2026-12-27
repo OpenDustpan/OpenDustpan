@@ -235,7 +235,9 @@ const (
 	ErrorCodeJobInvalid                            ErrorCode = "job.invalid"
 	ErrorCodeJobLimit                              ErrorCode = "job.limit"
 	ErrorCodeJobLogGone                            ErrorCode = "job.log-gone"
+	ErrorCodeJobLogMatchNotFound                   ErrorCode = "job.log-match-not-found"
 	ErrorCodeJobLogNotAvailable                    ErrorCode = "job.log-not-available"
+	ErrorCodeJobLogOtherRedaction                  ErrorCode = "job.log-other-redaction"
 	ErrorCodeJobNoRequirement                      ErrorCode = "job.no-requirement"
 	ErrorCodeJobNotAwaitingApproval                ErrorCode = "job.not-awaiting-approval"
 	ErrorCodeJobNotFound                           ErrorCode = "job.not-found"
@@ -384,6 +386,7 @@ const (
 	ErrorCodeProfileLimit                          ErrorCode = "profile.limit"
 	ErrorCodeProfileNeverStore                     ErrorCode = "profile.never-store"
 	ErrorCodeProfileNotFound                       ErrorCode = "profile.not-found"
+	ErrorCodeProfileObjectNotFound                 ErrorCode = "profile.object-not-found"
 	ErrorCodeProfileProvider                       ErrorCode = "profile.provider"
 	ErrorCodeProfileReference                      ErrorCode = "profile.reference"
 	ErrorCodeProfileRoutingChangeNeedsOpen         ErrorCode = "profile.routing-change-needs-open"
@@ -614,6 +617,7 @@ const (
 	ErrorCodeWorkspaceAlreadyExists                ErrorCode = "workspace.already-exists"
 	ErrorCodeWorkspaceChangedConcurrently          ErrorCode = "workspace.changed-concurrently"
 	ErrorCodeWorkspaceClientEncrypted              ErrorCode = "workspace.client-encrypted"
+	ErrorCodeWorkspaceDeleteOverride               ErrorCode = "workspace.delete-override"
 	ErrorCodeWorkspaceInvalidName                  ErrorCode = "workspace.invalid-name"
 	ErrorCodeWorkspaceLockMismatch                 ErrorCode = "workspace.lock-mismatch"
 	ErrorCodeWorkspaceLocked                       ErrorCode = "workspace.locked"
@@ -623,6 +627,7 @@ const (
 	ErrorCodeWorkspaceNotLocked                    ErrorCode = "workspace.not-locked"
 	ErrorCodeWorkspaceOverrideRefused              ErrorCode = "workspace.override-refused"
 	ErrorCodeWorkspacePendingStateVersion          ErrorCode = "workspace.pending-state-version"
+	ErrorCodeWorkspaceStateChanged                 ErrorCode = "workspace.state-changed"
 	ErrorCodeWorkspaceTooManyPending               ErrorCode = "workspace.too-many-pending"
 )
 

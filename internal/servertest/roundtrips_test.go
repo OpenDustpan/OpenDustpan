@@ -2407,7 +2407,7 @@ func restoreModel() costModel {
 			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips - collectionDefaultsTableTrips +
 			endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips,
+			endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2419,6 +2419,12 @@ func restoreModel() costModel {
 // against the cost of a table in the model. The dev strip counts no rows in it, which
 // saves 2. The check of the staged rows reads it once, which costs 1.
 const collectionDefaultsTableTrips = 2 - 1
+
+// leaveChainTrips is the change in the fixed part for the record of the audit
+// chain at the maintenance mode of a restore: the enter and the leave each clear
+// its note, and the leave first locks the installation state and the record. The
+// count does not grow with the units.
+const leaveChainTrips = 4
 
 // endedSessionsTrips is the change in the fixed part for the end of the
 // sessions in the swap transaction: it reads the clock of the database, ends

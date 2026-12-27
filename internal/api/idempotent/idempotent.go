@@ -410,8 +410,10 @@ func (m *Middleware) run(w http.ResponseWriter, r *http.Request, ref idempotency
 	// outside that transaction could keep an answer for an operation that
 	// rolled back, so the middleware keeps nothing and frees the key.
 	// A request that wrote nothing has no such transaction, so end stores its
-	// answer.
-	if !completion.Stored() && !completion.WroteNothing() && rec.code() >= http.StatusOK &&
+	// answer. That is the full answer and not the one of buildAnswer, so a
+	// route whose answer holds a secret keeps nothing here.
+	storable := completion.WroteNothing() && c.SecretAnswer == nil
+	if !completion.Stored() && !storable && rec.code() >= http.StatusOK &&
 		rec.code() < http.StatusMultipleChoices {
 		faultlog.LogFault(r.Context(), m.logger, "keyed route answered success and its store did not call Finish",
 			faultlog.CauseUnclassified, "idempotent.finish")
