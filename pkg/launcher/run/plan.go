@@ -465,16 +465,32 @@ func (s *sourceError) keep(err error) error {
 }
 
 // readFrom calls send with the size bytes of r. An error of r is errPlanRead and
-// not an error of the server, so the caller does not try the upload again.
+// not an error of the server, so the caller does not try the upload again. An
+// answer that ends the phase, and a canceled call, stay the error.
 func readFrom(r io.Reader, size int64, send func(io.Reader) error) error {
 	source := &sourceError{r: r, left: size, err: atomic.Pointer[error]{}}
 
 	err := send(source)
-	if failure := source.err.Load(); failure != nil {
-		return *failure
+
+	failure := source.err.Load()
+	if failure == nil || errors.Is(err, session.ErrClaimLost) || errors.Is(err, session.ErrPlanStale) ||
+		errors.Is(err, context.Canceled) {
+		return err
 	}
 
-	return err
+	return *failure
+}
+
+// planFileFault returns the text of a fault of the plan file on this machine, or an
+// empty text.
+func planFileFault(err error) string {
+	for _, fault := range []error{ErrPlanFile, errPlanRead, errPlanFileMissing} {
+		if errors.Is(err, fault) {
+			return fault.Error()
+		}
+	}
+
+	return ""
 }
 
 // emptyFile removes the content of f.
@@ -524,11 +540,10 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 		return canceledReason
 	case errors.Is(err, context.Canceled):
 		return stopReason
-	case errors.Is(err, ErrPlanFile):
-		return "the launcher could not " + what + ": " + ErrPlanFile.Error()
-	case errors.Is(err, errPlanRead):
-		return "the launcher could not " + what + ": " + errPlanRead.Error()
-	case errors.As(err, &answer):
+	case planFileFault(err) != "":
+		return "the launcher could not " + what + ": " + planFileFault(err)
+	// An answer 429 or 5xx can come from a proxy, so it is no refusal by the server.
+	case errors.As(err, &answer) && !errors.Is(err, session.ErrUnavailable):
 		return "the launcher could not " + what + ": the server did not accept the call"
 	default:
 		return "the launcher could not " + what + ": the call to the server failed"

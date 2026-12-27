@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -93,13 +94,40 @@ func TestReadFromKeepsTheErrorOfTheFile(t *testing.T) {
 	}
 }
 
-// TestHashPlanFileNamesTheRead checks the error of a file that is shorter than its
-// size: the reason of the step then says that the launcher could not read it.
+// TestReadFromKeepsTheEndOfThePhase breaks the file of an upload that also ends for
+// another reason. The launcher must see that reason: with a lost claim it reports
+// nothing more.
+func TestReadFromKeepsTheEndOfThePhase(t *testing.T) {
+	t.Parallel()
+
+	for _, end := range []error{session.ErrClaimLost, session.ErrPlanStale, context.Canceled} {
+		err := readFrom(iotest.ErrReader(errFull), 4, func(body io.Reader) error {
+			if _, err := io.Copy(io.Discard, body); err == nil {
+				t.Error("the body gives no error")
+			}
+
+			return end
+		})
+		if !errors.Is(err, end) || errors.Is(err, errPlanRead) {
+			t.Errorf("readFrom = %v, want %v only", err, end)
+		}
+	}
+}
+
+// brokenAt is a file whose read fails.
+type brokenAt struct{}
+
+func (brokenAt) ReadAt([]byte, int64) (int, error) { return 0, errFull }
+
+// TestHashPlanFileNamesTheRead checks the error of a file that the launcher cannot
+// read, or that is shorter than its size: the reason of the step then says that the launcher could not read it.
 func TestHashPlanFileNamesTheRead(t *testing.T) {
 	t.Parallel()
 
-	if sum, err := hashPlanFile(strings.NewReader("pl"), 4); !errors.Is(err, errPlanRead) {
-		t.Errorf("hashPlanFile = %q, %v, want errPlanRead", sum, err)
+	for name, file := range map[string]io.ReaderAt{"short": strings.NewReader("pl"), "unreadable": brokenAt{}} {
+		if sum, err := hashPlanFile(file, 4); !errors.Is(err, errPlanRead) {
+			t.Errorf("%s: hashPlanFile = %q, %v, want errPlanRead", name, sum, err)
+		}
 	}
 }
 

@@ -215,6 +215,11 @@ func TestPlanPhaseFailsWithoutAStoredPlan(t *testing.T) {
 				return nil, errors.ErrUnsupported
 			}
 		}, "the call to the server failed"},
+		{"a proxy that answers for the server", write, planPath, func(f *fakeServer) {
+			f.streamAnswer = func(int, *session.StreamRequest) (*session.Response, error) {
+				return &session.Response{Status: 502, Body: nil, RetryAfter: 0}, nil
+			}
+		}, "the call to the server failed"},
 		{"a commit that the server refuses", write, planPath, func(f *fakeServer) {
 			f.commitAnswer = refusal(409, protocol.ErrorConflict)
 		}, "the server did not accept the call"},
@@ -679,6 +684,55 @@ func TestAPlanFileThatChangesNamesTheFile(t *testing.T) {
 	if f.streams != 1 {
 		t.Errorf("the launcher sent the file %d times, want 1", f.streams)
 	}
+}
+
+// TestALostClaimWinsOverABrokenPlanFile cuts the plan file during its upload, and the
+// server answers that the claim is lost. The launcher then reports nothing.
+func TestALostClaimWinsOverABrokenPlanFile(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(planStep("plan", "printf %s '"+planText+"' > tfplan", output(planKind, planPath)))
+	cfg := config(t, f)
+	file := filepath.Join(checkout(t, cfg), planPath)
+
+	f.streamAnswer = func(_ int, req *session.StreamRequest) (*session.Response, error) {
+		if err := os.Truncate(file, 2); err != nil {
+			t.Errorf("truncate: %v", err)
+		}
+
+		if body, err := io.ReadAll(req.Body); err == nil {
+			t.Errorf("the body = %q, want an error", body)
+		}
+
+		return refusal(409, protocol.ErrorClaimLost), nil
+	}
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+
+	if f.finish != nil {
+		t.Errorf("finish = %+v, want no report", f.finish)
+	}
+}
+
+// TestAPlanFileThatGoesAwayNamesTheFile deletes the file during the download of the
+// plan. The server sent all of the plan, so the reason does not blame it.
+func TestAPlanFileThatGoesAwayNamesTheFile(t *testing.T) {
+	t.Parallel()
+
+	f := applyFake(step("apply", "true"))
+	cfg := config(t, f)
+	file := filepath.Join(checkout(t, cfg), planPath)
+
+	f.streamAnswer = func(_ int, req *session.StreamRequest) (*session.Response, error) {
+		if err := os.Remove(file); err != nil {
+			t.Errorf("remove: %v", err)
+		}
+
+		return f.servePart(req)
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+	wantFailed(t, f, "the launcher could not read the plan to apply: the plan file does not exist")
 }
 
 // TestATransportWithNoStreamsStoresNoPlan checks that a transport that cannot
