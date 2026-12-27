@@ -1233,6 +1233,9 @@
           "record": {
             "type": "string"
           },
+          "unansweredGates": {
+            "type": "boolean"
+          },
           "unit": {
             "type": "string"
           },
@@ -1248,6 +1251,7 @@
           "operationKind",
           "reason",
           "record",
+          "unansweredGates",
           "unit",
           "unitID"
         ],
@@ -2965,6 +2969,9 @@
           "skipped": {
             "type": "boolean"
           },
+          "unanswered": {
+            "type": "boolean"
+          },
           "version": {
             "format": "int64",
             "type": "integer"
@@ -2981,6 +2988,7 @@
           "outcome",
           "policy",
           "skipped",
+          "unanswered",
           "version"
         ],
         "type": "object"

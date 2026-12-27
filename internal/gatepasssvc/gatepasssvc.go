@@ -240,6 +240,10 @@ func (s *Service) newPass(
 		return none, err
 	}
 
+	if len(rec.UnansweredGates()) > 0 {
+		pass = pass.WithUnansweredGates()
+	}
+
 	if !slices.ContainsFunc(rec.GatesInError(), func(g gate.PolicyResult) bool { return g.Final }) {
 		return pass, nil
 	}
@@ -294,7 +298,7 @@ func checkOwnWrite(rec *gate.Record, id gate.RecordID, ns namespace.Name, subjec
 // one write of rec. The gate service checks this again when it uses the pass.
 func checkInError(rec *gate.Record) error {
 	// The record says if gates in error were the only reason. The gates alone
-	// cannot say it: an engine that did not answer, a missing approval rule and
+	// cannot say it: an answer of the engine that is not trusted, a missing approval rule and
 	// a message that does not render show an error in the gates too.
 	if !rec.OnlyGateErrors || rec.Result != gate.ResultError || len(rec.Units) != 1 ||
 		len(rec.GatesInError()) == 0 {

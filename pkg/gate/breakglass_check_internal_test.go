@@ -116,6 +116,20 @@ func TestPassedRecordNamesEnforcedGatesOnly(t *testing.T) {
 	}
 }
 
+// TestPassableKind checks the kinds of refusal that a pass can lift, alone.
+func TestPassableKind(t *testing.T) {
+	t.Parallel()
+
+	for kind, want := range map[error]bool{
+		ErrRuleFailed: true, ErrNoAnswer: true,
+		ErrUnavailable: false, ErrDenied: false, ErrLimited: false, ErrFinal: false, ErrInvalid: false,
+	} {
+		if got := passableKind(kind); got != want {
+			t.Errorf("passableKind(%v) = %v, want %v", kind, got, want)
+		}
+	}
+}
+
 // TestPassKeyNeedsAStableID gives the key of a pass a unit with no stable ID
 // directly, because the read of the unit refuses such a unit before.
 func TestPassKeyNeedsAStableID(t *testing.T) {

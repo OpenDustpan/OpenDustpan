@@ -27,6 +27,8 @@ const (
 type fakePasses struct {
 	err error
 	got []gatepasssvc.Request
+	// unanswered makes each pass one for unanswered gates.
+	unanswered bool
 }
 
 func (f *fakePasses) Issue(_ context.Context, req *gatepasssvc.Request) (gatepasssvc.Issued, error) {
@@ -51,6 +53,10 @@ func (f *fakePasses) Issue(_ context.Context, req *gatepasssvc.Request) (gatepas
 	pass, err := gate.NewBreakGlassPass(req.Reason, key, gate.RecordID(req.Record), time.UnixMilli(1_700_000_000_000))
 	if err != nil {
 		return none, err
+	}
+
+	if f.unanswered {
+		pass = pass.WithUnansweredGates()
 	}
 
 	return gatepasssvc.Issued{Pass: pass, Unit: obj}, nil
@@ -82,10 +88,26 @@ func postPass(t *testing.T, h testHandler, path, token, body string) (*httptest.
 	return rec, out
 }
 
+// TestIssueBreakGlassAnswersTheUnansweredMark checks that the answer shows
+// whether the pass covers a gate that nobody evaluated.
+func TestIssueBreakGlassAnswersTheUnansweredMark(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []bool{false, true} {
+		passes := &fakePasses{err: nil, got: nil, unanswered: want}
+		h := buildWith(t, passHolder(), newFakeRecords(), passes, &testAudit{entries: nil})
+
+		rec, out := postPass(t, h, breakGlassPath, testToken, reasonBody)
+		if rec.Code != http.StatusCreated || out["unansweredGates"] != want {
+			t.Errorf("answer = %d %v, want 201 and unansweredGates %v", rec.Code, out, want)
+		}
+	}
+}
+
 func TestIssueBreakGlassAnswersThePass(t *testing.T) {
 	t.Parallel()
 
-	passes := &fakePasses{err: nil, got: nil}
+	passes := &fakePasses{err: nil, got: nil, unanswered: false}
 	h := buildWith(t, passHolder(), newFakeRecords(), passes, &testAudit{entries: nil})
 
 	rec, out := postPass(t, h, breakGlassPath, testToken, reasonBody)
@@ -176,7 +198,7 @@ func TestIssueBreakGlassRefusesAtTheBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			passes, sink := &fakePasses{err: nil, got: nil}, &testAudit{entries: nil}
+			passes, sink := &fakePasses{err: nil, got: nil, unanswered: false}, &testAudit{entries: nil}
 			h := buildWith(t, tc.authz, newFakeRecords(), passes, sink)
 
 			rec, _ := postPass(t, h, tc.path, tc.token, tc.body)
@@ -244,7 +266,13 @@ func TestIssueBreakGlassAnswersEachRefusal(t *testing.T) {
 			t.Parallel()
 
 			sink := &testAudit{entries: nil}
-			h := buildWith(t, passHolder(), newFakeRecords(), &fakePasses{err: wrap(tc.err), got: nil}, sink)
+			h := buildWith(
+				t,
+				passHolder(),
+				newFakeRecords(),
+				&fakePasses{err: wrap(tc.err), got: nil, unanswered: false},
+				sink,
+			)
 
 			rec, out := postPass(t, h, breakGlassPath, testToken, reasonBody)
 			if rec.Code != tc.status || out["errorCode"] != tc.code {
@@ -269,7 +297,7 @@ func TestIssueBreakGlassAnswersEachRefusal(t *testing.T) {
 func TestPassRefusalsOfTwoCausesAreTwoEntries(t *testing.T) {
 	t.Parallel()
 
-	sink, passes := &testAudit{entries: nil}, &fakePasses{err: gatepasssvc.ErrStaleSignIn, got: nil}
+	sink, passes := &testAudit{entries: nil}, &fakePasses{err: gatepasssvc.ErrStaleSignIn, got: nil, unanswered: false}
 	h := buildWith(t, passHolder(), newFakeRecords(), passes, sink)
 
 	for range 3 {

@@ -131,6 +131,7 @@
           "final": false,
           "matched": true,
           "error": false,
+          "unanswered": false,
           "diagnostic": "",
           "skipped": false,
           "brokenBy": "",
