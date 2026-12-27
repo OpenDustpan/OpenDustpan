@@ -436,6 +436,7 @@ func newServiceBackedHandlerAt(
 		GitHost:            nil,
 		Idempotency:        settingsIdempotency(t, st),
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        checks,
 		FirstAdministrator: newRouteFirstAdmin(t, st, routePrincipals),
 		LockRecorder:       nil,
@@ -1186,6 +1187,13 @@ func checkRouteScope(t *testing.T, route apiserver.Route, public map[string]bool
 		checkPublicRoute(t, route, public)
 	case apiserver.ScopeAuthorized:
 		checkAuthorizedRoute(t, route, public)
+	case apiserver.ScopeSignOut:
+		// A break-glass session passes this scope with no entry of the request.
+		if pattern != "POST /api/server/sign-out" {
+			t.Fatalf("route %q has the scope of the sign-out", pattern)
+		}
+
+		checkAuthorizedRoute(t, route, public)
 	default:
 		t.Fatalf("route %q declares no scope", pattern)
 	}
@@ -1878,6 +1886,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -2074,6 +2083,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -2132,6 +2142,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

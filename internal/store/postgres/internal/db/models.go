@@ -183,6 +183,13 @@ type AuditEntry struct {
 	SubjectNamespace string
 }
 
+type AuditSigningKey struct {
+	KeyID        string
+	PublicKey    string
+	RecordedAtMs int64
+	RecordedBy   string
+}
+
 type AuditSinkCursor struct {
 	Sink        string
 	Namespace   string
@@ -216,6 +223,22 @@ type BlobPurge struct {
 	UnitID      string
 	PurgedAtMs  int64
 	NamespaceID string
+}
+
+type BootstrapToken struct {
+	ID           string
+	Position     int64
+	Verifier     string
+	RecordedAtMs int64
+	RecordedBy   string
+}
+
+type BootstrapTokenHashing struct {
+	ID          int64
+	Salt        []byte
+	MemoryKib   int64
+	Iterations  int64
+	Parallelism int64
 }
 
 type BreakGlassReview struct {
@@ -1628,6 +1651,7 @@ type Session struct {
 	AuthTimeMs   int64
 	EndedAtMs    pgtype.Int8
 	EndReason    string
+	SignInReason string
 	SourceIp     string
 	UserAgent    string
 	Generation   int64

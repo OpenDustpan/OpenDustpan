@@ -27,6 +27,22 @@ func (f *fakeReader) Canceling(context.Context, string) (bool, error) {
 	return f.canceling, f.err
 }
 
+// ApplyStepRuns implements jobcancel.Reader. No step runs.
+func (f *fakeReader) ApplyStepRuns(context.Context, string) (bool, error) { return false, nil }
+
+// stepCancels is an jobcancel.Reader with one answer about the cancel and one about
+// the step.
+type stepCancels struct {
+	canceling, runs bool
+	err             error
+}
+
+// Canceling implements jobcancel.Reader.
+func (s stepCancels) Canceling(context.Context, string) (bool, error) { return s.canceling, nil }
+
+// ApplyStepRuns implements jobcancel.Reader.
+func (s stepCancels) ApplyStepRuns(context.Context, string) (bool, error) { return s.runs, s.err }
+
 // cancelRulePrincipal returns the principal of a job token of the job jobID.
 func cancelRulePrincipal(jobID string) identity.Principal {
 	var p identity.Principal
@@ -43,7 +59,7 @@ func cancelRulePrincipal(jobID string) identity.Principal {
 func TestRuleAuthorize(t *testing.T) {
 	t.Parallel()
 
-	unit := jobUnitObject(t, "acme", "web/prod", "unt-1")
+	unit := jobUnitObject(t)
 
 	person := cancelRulePrincipal("")
 	person.Credential = ""
@@ -165,7 +181,7 @@ func TestRuleAnUnknownJobGoesToTheNextRule(t *testing.T) {
 		t.Context(),
 		cancelRulePrincipal("job-1"),
 		identity.ActionUnitRead,
-		jobUnitObject(t, "acme", "web/prod", "unt-1"),
+		jobUnitObject(t),
 	)
 	if !errors.Is(err, identity.ErrDenied) || len(next.seen) != 1 {
 		t.Fatalf("Authorize = %v with %d checks of the next authorizer, want its denial", err, len(next.seen))
@@ -179,7 +195,7 @@ func TestRuleListObjects(t *testing.T) {
 
 	wide := identity.Scope{
 		Namespaces: nil, Collections: nil,
-		Units: []identity.Object{jobUnitObject(t, "acme", "web/prod", "unt-1")}, Principals: nil,
+		Units: []identity.Object{jobUnitObject(t)}, Principals: nil,
 	}
 
 	tests := []struct {
@@ -209,6 +225,61 @@ func TestRuleListObjects(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) || (len(scope.Units) != 0) != tc.wantAll {
 				t.Fatalf("ListObjects = %+v, %v, want all = %v and %v", scope, err, tc.wantAll, tc.wantErr)
 			}
+		})
+	}
+}
+
+// TestRuleEncryptsForARunningApplyStep sends actions straight to the rule, with
+// a next authorizer that allows everything. A running apply step gives only the encryption.
+func TestRuleEncryptsForARunningApplyStep(t *testing.T) {
+	t.Parallel()
+
+	runs := stepCancels{canceling: true, runs: true, err: nil}
+	idle := stepCancels{canceling: true, runs: false, err: nil}
+
+	for _, tc := range []struct {
+		name   string
+		jobs   stepCancels
+		action identity.Action
+		want   error
+	}{
+		{"encrypt while the step runs", runs, identity.ActionUnitEncrypt, nil},
+		{"encrypt with no step", idle, identity.ActionUnitEncrypt, identity.ErrJobCanceling},
+		{"decrypt while the step runs", runs, identity.ActionUnitDecrypt, identity.ErrJobCanceling},
+		{"secrets while the step runs", runs, identity.ActionUnitReadSecrets, identity.ErrJobCanceling},
+		{"read while the step runs", runs, identity.ActionUnitRead, identity.ErrJobCanceling},
+		{"write while the step runs", runs, identity.ActionUnitWrite, identity.ErrJobCanceling},
+		{
+			"a job that is gone",
+			stepCancels{canceling: true, runs: true, err: identity.ErrJobNotFound},
+			identity.ActionUnitEncrypt, identity.ErrJobCanceling,
+		},
+		{
+			"a store that cannot answer",
+			stepCancels{canceling: true, runs: true, err: errCancelsDown},
+			identity.ActionUnitEncrypt, errCancelsDown,
+		},
+		{
+			"a job that nobody canceled",
+			stepCancels{canceling: false, runs: false, err: nil},
+			identity.ActionUnitEncrypt, nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			next := new(allowingAuthorizer)
+			rule := jobcancel.Rule{Next: next, Jobs: tc.jobs}
+
+			err := rule.Authorize(
+				t.Context(), cancelRulePrincipal("job-1"), tc.action, jobUnitObject(t),
+			)
+
+			if reached := len(next.seen) == 1; reached != (tc.want == nil) {
+				t.Fatalf("the next authorizer ran = %v, with the error %v", reached, err)
+			}
+
+			checkCancelAnswer(t, err, tc.want, tc.action)
 		})
 	}
 }
@@ -385,14 +456,14 @@ func TestRuleDiscoveryGrant(t *testing.T) {
 	}
 }
 
-// jobUnitObject returns the reference of a unit with the stable ID id.
-func jobUnitObject(t *testing.T, ns namespace.Name, name, id string) identity.Object {
+// jobUnitObject returns the reference of the unit of the job.
+func jobUnitObject(t *testing.T) identity.Object {
 	t.Helper()
 
-	obj, err := identity.UnitObject("pulumi", ns, name)
+	obj, err := identity.UnitObject("pulumi", "acme", "web/prod")
 	if err != nil {
-		t.Fatalf("unit %s/%s of pulumi: %v", ns, name, err)
+		t.Fatalf("unit of the job: %v", err)
 	}
 
-	return obj.WithUnitID(id)
+	return obj.WithUnitID("unt-1")
 }
