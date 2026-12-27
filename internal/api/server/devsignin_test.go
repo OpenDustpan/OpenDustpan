@@ -203,6 +203,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Now:                nil,
 		AuditSinks:         nil,
 		SignIn: &apiserver.SignIn{
+			CASAllowedRanges:    nil,
 			Service:             newTestSignInService(t, d.st, d.sessions, d.principals),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
@@ -227,6 +228,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Workers:           nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
+		Agreement:         nil,
 		StoreChecks:       nil,
 		LockRecorder:      nil,
 		NamespaceRecorder: nil,

@@ -49,9 +49,16 @@ func plantUnit(r *rig, ns, tool, name string) string {
 	}
 
 	r.store.plant(trigger.Trigger{
-		ID: "trg-long", Unit: graph.Unit{Namespace: namespace.Name(ns), Tool: tool, ID: unitID},
-		Kind: trigger.KindSchedule, Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""},
-		Source: noUnit(), Enabled: true, LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+		ID:          "trg-long",
+		Unit:        graph.Unit{Namespace: namespace.Name(ns), Tool: tool, ID: unitID},
+		Kind:        trigger.KindSchedule,
+		Frequency:   trigger.Frequency{Preset: cron.PresetDaily, Cron: ""},
+		Source:      noUnit(),
+		Enabled:     true,
+		LastSaver:   ada,
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-" + ada,
 	})
 
 	return fmt.Sprintf("/api/dustpan/v1/namespaces/%s/units/%s/triggers/trg-long/fire", ns, unitID)

@@ -15,7 +15,7 @@ import (
 // noOAuth returns the empty OAuth settings of a provider in the OIDC mode.
 func noOAuth() session.OAuthSettings {
 	return session.OAuthSettings{
-		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 		EmailClaim: "",
 	}
 }
@@ -26,7 +26,7 @@ func validProviderConfig() session.ProviderConfig {
 	return session.ProviderConfig{
 		CreatedAt: at, UpdatedAt: at, ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example/realms/corp",
 		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
-		OAuth: noOAuth(), Version: 1, AutoCreate: true, Enabled: true,
+		OAuth: noOAuth(), CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: true, Enabled: true,
 	}
 }
 
@@ -111,10 +111,11 @@ func TestReservedProviderIDCoversTheReservedSubjects(t *testing.T) {
 	t.Parallel()
 
 	purposes := principal.HousekeepingPurposes()
-	subjects := make([]string, 0, len(purposes)+7)
+	subjects := make([]string, 0, len(purposes)+8)
 	subjects = append(subjects, principal.DevAdminSubject, principal.LocalSubjectPrefix+"alice",
 		identity.NamespaceServicePrefix+"acme", string(principal.RemovalSourceIdentityProvider)+":corp",
-		string(principal.RemovalSourceSCIMToken)+":scim-1", "sign-in:corp", "token:unknown")
+		string(principal.RemovalSourceSCIMToken)+":scim-1", "sign-in:corp", "token:unknown",
+		principal.NamespaceSubjectPrefix+"prn-1")
 
 	for _, p := range purposes {
 		subjects = append(subjects, p.Subject())

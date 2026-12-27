@@ -134,7 +134,7 @@ func principalColumns() []Column {
 		table(
 			backup.TablePrincipals,
 			none(ownID, "id"),
-			none(ownData, "subject", "display_name", "kind", "source", "break_glass"),
+			none(ownData, "subject", "name", "display_name", "kind", "source", "break_glass"),
 			none(timeText, "created_at_ms", "updated_at_ms", "deleted_at_ms", "disabled_at_ms", "last_active_at_ms",
 				"last_sign_in_at_ms"),
 			refs(NamespaceID, "the namespace that owns the principal", "namespace_id"),
@@ -281,7 +281,7 @@ func signInColumns() []Column {
 			none(ownID, "id"),
 			kept(backup.TablePrincipals, "principal_id"),
 			kept(backup.TableOIDCProviders, "provider"),
-			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation"),
+			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation", "sign_in_reason"),
 			none(timeText, "created_at_ms", "last_seen_at_ms", "auth_time_ms", "ended_at_ms"),
 		),
 		table(
@@ -306,9 +306,10 @@ func signInColumns() []Column {
 		table(
 			backup.TableSignInProviders,
 			none(ownID, "provider_id"),
-			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url"),
+			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url",
+				"cas_server_url", "cas_subject_attribute"),
 			none(ownData, "display_name", "client_secret", "scopes", "auto_create", "enabled", "version", "mode",
-				"subject_claim", "name_claim", "username_claim", "email_claim"),
+				"name_claim", "username_claim", "email_claim"),
 			none(timeText, "created_at_ms", "updated_at_ms"),
 		),
 		table(
@@ -317,6 +318,13 @@ func signInColumns() []Column {
 			none("the key-encryption key of the server, which is outside the database", "wrapper_id"),
 			none(ownData, "ciphertext"),
 			none(timeText, "created_at_ms"),
+		),
+		// The value of ref is the scope of the installation key that seals the
+		// row. The restore keeps the row of that key too.
+		table(
+			backup.TableAgentHMACKey,
+			kept(backup.TableInstallationSecretKeys, "ref"),
+			none(ownData, "ciphertext"),
 		),
 	)
 }

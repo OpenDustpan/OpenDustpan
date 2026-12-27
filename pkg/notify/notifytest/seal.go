@@ -161,7 +161,7 @@ func testSinkSecretsSealed(t *testing.T, h Harness) {
 		t.Fatalf("PutSink: %v", err)
 	}
 
-	got, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
+	got, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
 	if err != nil || len(got) != len(put) {
 		t.Fatalf("SinkSecrets = %d items (%v), want %d", len(got), err, len(put))
 	}
@@ -206,7 +206,7 @@ func refuseForeignSeals(t *testing.T, h Harness, fence namespace.Fence) {
 		}
 	}
 
-	_, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), "snk-2")
+	_, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-2")
 	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets after the refused puts: err = %v, want ErrNotFound", err)
 	}

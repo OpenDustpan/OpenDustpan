@@ -91,6 +91,9 @@ const (
 	ReasonLocalPrincipalGone = "principal of the local user was not found"
 	ReasonDisableLastAdmin   = "identity provider reports the last administrator as disabled, and the server keeps the person"
 	ReasonGenerationChanged  = "session generation changed during the sign-in"
+	// ReasonSubjectMissing is a code of the catalog: an administrator finds a
+	// provider that sends no sub claim by it.
+	ReasonSubjectMissing = errcode.SignInSubjectMissing
 )
 
 // Answer tells an HTTP adapter which answer a refusal gets.
@@ -321,8 +324,12 @@ func SourceOf(kind session.MethodKind) (principal.Source, bool) {
 		return principal.SourceLDAP, true
 	}
 
-	// SAML, CAS and the trusted header get their source with the first
-	// adapter of the method. The local methods make no principal here. An
+	if kind == session.MethodCAS {
+		return principal.SourceCAS, true
+	}
+
+	// SAML and the trusted header get their source with the first adapter of
+	// the method. The local methods make no principal here. An
 	// empty or unknown kind has no source.
 	return "", false
 }
@@ -429,7 +436,7 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID,
+		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID, Reason: "",
 		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
 	})
 
@@ -483,7 +490,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	out := s.startSession(ctx, e, &session.Start{
 		AuthTime: a.AuthTime, PrincipalID: a.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Alert: nil,
+		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Reason: "", Alert: nil,
 	})
 
 	if errors.Is(out.err, session.ErrGenerationChanged) {

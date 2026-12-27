@@ -106,6 +106,13 @@ func (l *restoreServiceLive) RecordRestoreReport(
 	return l.registry.setDevReport(ctx, id, report)
 }
 
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (l *restoreServiceLive) LeaveRestoreMaintenance(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID,
+) error {
+	return l.SetRestoreMaintenance(ctx, f, id, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 // SetRestoreMaintenance implements backup.RestoreOperations.
 func (l *restoreServiceLive) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
@@ -519,10 +526,10 @@ func (m applyMode) apply(ctx context.Context, l *restoreServiceLive) (backup.Kee
 	}
 
 	l.mu.Lock()
-	expired := l.dev.expiredLeases
+	expired, runners := l.dev.expiredLeases, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging over the applies of the
@@ -711,7 +718,7 @@ func (m *restoreServiceMaintenance) LeaveWith(ctx context.Context, w maintenance
 		return nil
 	}
 
-	if err := w.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
+	if err := w.LeaveMaintenance(ctx); err != nil {
 		return fmt.Errorf("leave: %w", err)
 	}
 

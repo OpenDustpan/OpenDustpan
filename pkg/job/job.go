@@ -84,12 +84,13 @@ var (
 	// the lock (manuallock.LockedError), which names the holder and the
 	// reason. A phase that runs already is not affected.
 	ErrLocked = errors.New("a manual lock covers the unit")
-	// ErrUnprovenSuccess reports a success of a phase that the step records of
-	// the phase do not support. An error that wraps it wraps ErrInvalid too.
-	ErrUnprovenSuccess = errors.New("the step records do not support the success of the phase")
+	// ErrUnprovenSuccess reports a success of a phase that the step records or the
+	// stored plan of the phase do not support. An error that wraps it wraps ErrInvalid too.
+	ErrUnprovenSuccess = errors.New("the records of the phase do not support its success")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
+	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
@@ -102,8 +103,10 @@ var (
 	// change.propose or state.write covers. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
-	// ErrCheckUnavailable reports that a start check could not run. Check
-	// it before ErrGateEnforced. A failed gate read matches both errors.
+	// ErrCheckUnavailable reports that a start check could not run. Check it
+	// before each refusal, because the error also matches the refusal: a failed
+	// gate read matches ErrGateEnforced, and a failed read of the unit matches
+	// ErrInvalid and ErrUnitOutsideFence.
 	ErrCheckUnavailable = errors.New("a start check is unavailable")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
@@ -465,8 +468,9 @@ type Job struct {
 	NamespaceID namespace.ID
 	Spec        Spec
 	State       State
-	// Wait tells why a queued job does not dispatch now. It is empty when
-	// the job is not queued, or when nothing holds it.
+	// Wait tells why a queued job does not dispatch now, or why a dispatched
+	// write-back job waits. It is empty in every other state, and when nothing
+	// holds the job.
 	Wait WaitReason
 	// WaitsFor names what holds a queued job: the ID of the other job or of the
 	// change freeze, or the kind of the object with the manual lock (unit,
@@ -476,7 +480,8 @@ type Job struct {
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
 	// which names the state versions that made its plan stale. A recheck
-	// that adds an approval wait records ReasonApprovalDefault.
+	// that adds an approval wait records ReasonApprovalDefault. A dispatch
+	// clears the reason.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.
@@ -522,6 +527,9 @@ type Job struct {
 	// delivered commit. A durable operation of KindVerify sets it after the
 	// state write, through the forge.
 	Verification Verification
+	// VerificationNote says how the server came to Verification. It is nil before the
+	// result.
+	VerificationNote *VerificationNote
 	// IdempotencyKey is the key of the start. Two starts with one key give
 	// one job.
 	IdempotencyKey string
@@ -535,11 +543,25 @@ type Job struct {
 	Version   int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// StateChangedAt is the time of the last change of State. UpdatedAt also
+	// StateChangedAt is the time of the last change of State, or of the record of a
+	// merge, which starts the wait for the state version again. UpdatedAt also
 	// moves for a write that keeps the state, so only this time tells how long
 	// the job has been in its state. The reconcile schedule reads it for the
 	// queue, dispatch and state timeouts.
 	StateChangedAt time.Time
+}
+
+// Refusal is one claim of a phase that a runner refused. It names the runner,
+// so that a person can find a host with a fault.
+type Refusal struct {
+	// Runner is the owner of the refused claim.
+	Runner string
+	Reason ReleaseReason
+	At     time.Time
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is zero when no other runner could
+	// take the phase: then every runner can take it at once.
+	OthersFirstUntil time.Time
 }
 
 // Phase is one phase of a job and its record.
@@ -552,8 +574,11 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
-	// Refusals counts the claims that a runner refused for this phase.
-	Refusals int
+	// Waits counts the claims that Claimer.Postpone gave back.
+	Waits int
+	// Refusals are the claims that a runner refused for this phase, the
+	// oldest first. The refusal number MaxRefusals fails the phase.
+	Refusals []Refusal
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string
@@ -561,6 +586,9 @@ type Phase struct {
 	// the phase runs again from its first step, and the records of the
 	// earlier claims stay.
 	Steps []StepRecord
+	// ProxyLogs are the logs of the job proxies of the phase, one for each
+	// claim that opened a proxy session, in order.
+	ProxyLogs []ProxyLog
 	// StateVersion is the current state version of the unit at the last
 	// claim of a plan phase. The store sets it in the transaction of the
 	// claim. PutPlan copies it to the stored plan, and fails the phase when
@@ -735,20 +763,22 @@ const (
 	// VerificationPending: the job closed, and the verify operation has not
 	// asked the forge yet.
 	VerificationPending Verification = "pending"
-	// VerificationVerified: the commit of the state version contains the
-	// delivered commit.
+	// VerificationVerified: the commit of the state version holds the change of the job.
+	// VerificationNote names the rule that showed it.
 	VerificationVerified Verification = "verified"
 	// VerificationUnverified: the state version reported no commit, or a
-	// commit that does not contain the delivered commit. The console shows
+	// commit that does not hold the change of the job. The console shows
 	// it.
 	VerificationUnverified Verification = "unverified"
+	// VerificationUnknown: the Git host gave no answer, so the server does not know.
+	VerificationUnknown Verification = "unknown"
 )
 
 // Valid reports whether v is one of the verification results of this
 // package. VerificationNone, the empty result, is one of them.
 func (v Verification) Valid() bool {
 	switch v {
-	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified:
+	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified, VerificationUnknown:
 		return true
 	default:
 		return false

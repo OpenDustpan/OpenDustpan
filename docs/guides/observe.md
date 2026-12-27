@@ -41,6 +41,15 @@ The names are:
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |
 
+The server log has the reason.
+It has one entry `readiness check failed` when a check starts to fail or fails for a different reason, and one entry `readiness check passed` when the check passes again.
+Each entry names the `check` and the `component`. The entry of a failure also has the `reason` and the `error`.
+The reason is, for example, `connection failed` or `no answer in time`.
+The log gets at most one entry in 10 seconds for each check of a component. A change that stays gets its entry from the first probe after that time.
+A caller that stops before the server answers writes no entry. The server checks one component after the other, for at most 2 seconds each. So give the probe a time limit of more than 4 seconds with both components, and of more than 2 seconds with one.
+An error text that looks like it has a credential is hidden.
+The checks `chain-gate` and `claim-loop` do not write these entries.
+
 The body has media type `application/json`.
 Both probes stay public and need no sign-in.
 Both log at `debug`.
@@ -290,7 +299,7 @@ groups:
 ## Request log
 
 One middleware writes one line for each request.
-Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter` and, for a signed-in request, `subject`.
+Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter`, `client_ip` when the server knows the address and, for a signed-in request, `subject`.
 The route is the pattern only, never the path.
 Probe and metrics requests log at `debug`.
 `--log-level` (`DUSTPAN_LOG_LEVEL`) sets the level.
@@ -302,6 +311,36 @@ Values are `json` and `text`.
 The server escapes each control character in a log value as visible text, for example `\n` for a line feed.
 Thus a value cannot start a new log line.
 The server also escapes invisible format characters, for example U+200D, as `\u` escapes, such as `\u200d`.
+
+### Find a refusal of the runner API
+
+Each answer has a request ID in the header `X-Request-Id`.
+When the runner API refuses a request, the server writes the line `runner request refused` with this ID as `request_id`.
+The line also holds the `status` and the `code` of the answer.
+It can hold `error`, when the answer does not give the full reason.
+A value that the client sent in quotes shows as `[removed]`.
+A refusal before the server verifies the key or the token of the caller logs at `debug`, with no `error`.
+Examples are a release that the server does not accept and a proof that is not valid.
+Thus a caller with no credentials cannot fill the log.
+To find a runner that the server refuses for its release or its join token, look in the audit log.
+The actions `runner.request.refused` and `runner.join.refused` give the reason.
+`--log-level debug` also shows the line with the request ID.
+An answer with a status of 500 or more has the line `runner request failed`.
+
+### Find who fills the memory of large requests
+
+Many answers of `503` on the state and update routes can mean that a few accounts hold the memory budget of large request bodies.
+Two accounts that send slowly together can hold it for up to 5 minutes at a time.
+[Large request bodies](../reference/code-rules.md#large-request-bodies) gives the limits.
+
+1. In the request log, look for requests with a `duration_ms` of more than 60000 on the routes that answer `503` to others.
+   The server writes the line of a request at its end, so a request that still runs has no line yet.
+2. Read `subject` and `client_ip` of these lines.
+   A request with the token of an update or with an upload URL has no `subject`.
+   Then compare its `client_ip` with the lines that have a `subject`.
+3. If the requests are not honest, [disable the principal](principals-and-groups.md#disable-and-enable).
+   It then cannot sign in or use its tokens.
+   A request that already runs can continue until its limit of 5 minutes.
 
 ## Send the application log to other targets
 

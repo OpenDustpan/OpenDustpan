@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -282,7 +283,7 @@ func MarkAllTempAdminForTest(bodies ...any) []any {
 // PrincipalBodiesForTest returns one body of each type that holds a person.
 func PrincipalBodiesForTest() []any {
 	p := principalResponse{
-		ID: "p1", Subject: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
+		ID: "p1", Subject: "", Name: "", DisplayName: "", Kind: "person", Source: "", CreatedAt: "", UpdatedAt: "",
 		DisabledAt: nil, Namespace: "", GroupCount: 0, TemporaryAdministrator: false, TemporaryExpiresAt: nil,
 	}
 	m := memberResponse{AddedAt: "", Principal: p}
@@ -421,6 +422,11 @@ func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
 
 	cfg.Admin = admin
 	h.signIn.admin, h.signIn.methods = admin, cfg.StepMethod
+}
+
+// OwnershipEntriesForTest calls ownershipEntries, the read of the text of when.
+func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error) {
+	return ownershipEntries(raw)
 }
 
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry

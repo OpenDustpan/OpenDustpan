@@ -23,8 +23,18 @@ func pgCopyLocalUserTables() []pgCopyTable {
 		{
 			table: "passkeys",
 			columns: []string{
-				"id", pgColPrincipalID, pgColName, "credential_id", "public_key", "transports", "aaguid", "sign_count",
-				"backup_eligible", pgColCreatedAtMs, "last_used_at_ms", "suspended_at_ms",
+				"id",
+				pgColPrincipalID,
+				pgColName,
+				"credential_id",
+				pgColPublicKey,
+				"transports",
+				"aaguid",
+				"sign_count",
+				"backup_eligible",
+				pgColCreatedAtMs,
+				"last_used_at_ms",
+				"suspended_at_ms",
 			},
 			orderBy: []string{"id"},
 		},
@@ -44,7 +54,7 @@ func pgPasskeyChallengeColumns() []string {
 // a backup leaves out.
 func pgLocalUserResetColumns() []string {
 	return []string{
-		"id", "user_id", pgColPrincipalID, "digest", "purpose", pgColCreatedBy, "reason", "revoke_access_tokens",
+		"id", "user_id", pgColPrincipalID, "digest", pgColPurpose, pgColCreatedBy, "reason", "revoke_access_tokens",
 		pgColCreatedAtMs, "expires_at_ms",
 	}
 }

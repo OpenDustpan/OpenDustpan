@@ -73,8 +73,28 @@ The server SHALL give a value of an expression only to an access that each secre
 - **THEN** the profile API shows the access `write` for `x`, and the merged tree of an open has the access `write` and the secret mark for `x`
 
 #### Scenario: Expression reads an import
-- **WHEN** an expression reads a value that the document does not hold
+- **WHEN** an expression reads a value that the document does not hold, or a map with a later expression
 - **THEN** the read of the revision shows the access `unknown`, and the merged tree of an open has the computed access
+
+#### Scenario: Expression that computes null
+- **WHEN** an expression that reads a write secret computes null, and another expression looks if its key is there
+- **THEN** the merged tree of an open has the access `write` and the secret mark for the second value
+
+#### Scenario: Computed null over a value of an import
+- **WHEN** an expression that reads a write secret computes null, and an import gives a plain value at, under or above its key
+- **THEN** a plan gets the same values as when the expression computes another value
+
+#### Scenario: Plain value over a computed null
+- **WHEN** a profile puts a plain value at a key where an expression of its import computed null
+- **THEN** the value has no access, because it tells nothing about the expression
+
+#### Scenario: Never-store value decides if a path has a value
+- **WHEN** an expression of an import reads a never-store value, and its result decides if a path of the merged tree has a value
+- **THEN** an open that asks this path, or all paths, answers 422 with `profile.never-store` and the same text for each result with which the open does not fail with another error
+
+#### Scenario: Literal secret of an import that the profile replaces
+- **WHEN** a profile replaces a literal secret of an import with a plain value or a map
+- **THEN** the other values of the profile get no mark of that secret, and an open gives them
 
 #### Scenario: Expression reads both
 - **WHEN** an expression reads a read secret and a write secret

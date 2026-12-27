@@ -28,8 +28,8 @@ func (stubFences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, 
 
 type stubUnits struct{}
 
-func (stubUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, nil
+func (stubUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Current: withTestID(unit), Collection: "", Labels: nil}, nil
 }
 
 // subjects gives the Subject of each principal by its subject, with the
@@ -65,6 +65,7 @@ func newServiceWithProducers(producers []gate.Producer) (*gate.Service, error) {
 		KindReader: fixedKind("production"),
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -83,6 +84,7 @@ func TestNewServiceNeedsPorts(t *testing.T) {
 		KindReader: nil,
 		IsDev:      nil,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        nil,
 	})
@@ -124,8 +126,13 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 			AuthAt:            time.Time{},
 			BreakGlassAccount: false,
 			Job: &gate.JobClaim{
-				Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{unitObject(t, "net")},
-				Ref: "", RefProtected: false, EventSource: "",
+				Job:          "42",
+				Phase:        "apply",
+				PassedApply:  passedApply,
+				Units:        []identity.Object{withTestID(unitObject(t, "net"))},
+				Ref:          "",
+				RefProtected: false,
+				EventSource:  "",
 			},
 		},
 		Author:     "alice",
@@ -134,6 +141,7 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 		Holders:    nil,
 		PlanLock:   planLock,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 		State:      nil,
 		PathSets:   nil,
@@ -241,21 +249,14 @@ func TestLimitedAuthorizerScopeNotExact(t *testing.T) {
 func TestLimitedAuthorizer(t *testing.T) {
 	t.Parallel()
 
-	inner := grants{allow: map[string]bool{"breakglass": true, "admin": true}}
-	auth := gate.LimitedAuthorizer(inner, newService(t))
+	inner := grants{allow: map[string]bool{"admin": true}}
+	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+	auth := gate.LimitedAuthorizer(inner, e.svc)
 	obj := identity.NamespaceObject("acme")
 
-	err := auth.Authorize(t.Context(), principal("breakglass", false), identity.ActionNamespaceRead, obj)
+	err := auth.Authorize(t.Context(), principal("admin", true), identity.ActionNamespaceRead, obj)
 	if err != nil {
-		t.Fatalf("Authorize(break-glass account) = %v, want nil: it is outside the access limits", err)
-	}
-
-	// A namespace is not checked yet: that failure is not an access refusal, so
-	// it keeps its cause and does not match identity.ErrDenied. The call is
-	// still refused.
-	err = auth.Authorize(t.Context(), principal("admin", true), identity.ActionNamespaceRead, obj)
-	if errors.Is(err, identity.ErrDenied) || !errors.Is(err, gate.ErrUnavailable) {
-		t.Fatalf("Authorize(admin) = %v, want ErrUnavailable without identity.ErrDenied", err)
+		t.Fatalf("Authorize(a grant and no limit) = %v, want nil", err)
 	}
 
 	err = auth.Authorize(t.Context(), principal("mallory", false), identity.ActionNamespaceRead, obj)
@@ -311,13 +312,6 @@ func TestLimitedAuthorizerErrorKinds(t *testing.T) {
 	err = auth.Authorize(t.Context(), principal("ci", false), identity.ActionUnitWrite, unit)
 	if !errors.Is(err, gate.ErrLimited) || !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("Authorize(limited unit) = %v, want ErrLimited and identity.ErrDenied", err)
-	}
-
-	ns := identity.NamespaceObject("acme")
-
-	err = auth.Authorize(t.Context(), principal("ci", false), identity.ActionNamespaceRead, ns)
-	if err == nil || !errors.Is(err, gate.ErrUnavailable) || errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("Authorize(namespace) = %v, want ErrUnavailable without identity.ErrDenied", err)
 	}
 }
 

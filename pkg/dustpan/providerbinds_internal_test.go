@@ -46,7 +46,14 @@ func waitingServer(mode time.Duration) (*Server, *int) {
 	srv.signInProviders = providerBinding{
 		store: modeBindings{now: srv.now, until: srv.now().Add(mode), calls: calls}, binds: newProviderBinds(),
 		providers: []session.Provider{
-			{ID: "corp", Issuer: "https://idp.example", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""},
+			{
+				ID:                  "corp",
+				Issuer:              "https://idp.example",
+				UserinfoURL:         "",
+				DirectoryURL:        "",
+				CASServerURL:        "",
+				CASSubjectAttribute: "",
+			},
 		},
 	}
 

@@ -62,7 +62,15 @@ func (t triggers) Put(ctx context.Context, tr trigger.Trigger, fence namespace.F
 	if tr.RunAsID != "" {
 		return trigger.ErrRunAs
 	}
-	return t.writeTrigger(ctx, tr, fence, e, nil)
+	return t.writeTrigger(ctx, tr, fence, e, triggerstore.WriteChecks{Binding: nil, JobPool: false})
+}
+
+// PutWithPool requires a current jobs pool for a manager save that is on.
+func (t triggers) PutWithPool(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+	if tr.RunAsID != "" {
+		return trigger.ErrRunAs
+	}
+	return t.writeTrigger(ctx, tr, f, e, triggerstore.SaveChecks(tr, nil))
 }
 
 // PutBound checks the binding in the fenced write transaction.
@@ -76,7 +84,7 @@ func (t triggers) PutBound(
 	if tr.RunAsID == "" || e.Subject != tr.LastSaver {
 		return trigger.ErrRunAs
 	}
-	return t.writeTrigger(ctx, tr, f, e, &b)
+	return t.writeTrigger(ctx, tr, f, e, triggerstore.SaveChecks(tr, &b))
 }
 
 // Get implements trigger.Store. A row that fails its checks is not served.
@@ -271,6 +279,7 @@ func (x triggerTx) Upsert(ctx context.Context, r triggerstore.Row) error {
 		SourceNamespace:  r.SourceNamespace,
 		SourceTool:       r.SourceTool,
 		SourceUnitID:     r.SourceUnitID,
+		Paths:            r.Paths,
 		Enabled:          r.Enabled,
 		LastSaverSubject: r.LastSaverSubject,
 		LastSaverID:      r.LastSaverID,
@@ -379,8 +388,9 @@ func (t triggers) writeTrigger(
 	tr trigger.Trigger,
 	fence namespace.Fence,
 	e audit.Entry,
-	b *trigger.Binding,
+	checks triggerstore.WriteChecks,
 ) error {
+	b := checks.Binding
 	if err := triggerstore.CheckPut(tr, fence, e); err != nil {
 		return err
 	}
@@ -397,6 +407,13 @@ func (t triggers) writeTrigger(
 		if b != nil {
 			if err := b.Check(ctx, grantReads{q: q}, tr); err != nil {
 				return err
+			}
+		}
+		// Defense in depth: DeletePool takes the same namespace row lock.
+		if checks.JobPool {
+			pools, err := listRunnerPools(ctx, q, tr.Unit.Namespace)
+			if poolErr := triggerstore.CheckJobPool(tr.Unit.Namespace, pools, err); poolErr != nil {
+				return poolErr
 			}
 		}
 		return triggerstore.ApplyPut(ctx, triggerTx{q: q}, tr, e.At, func(r triggerstore.Row) {
