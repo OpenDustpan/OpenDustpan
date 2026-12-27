@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -22,7 +23,8 @@ func TestRecordClientSerialNeedsAnAcceptedClaim(t *testing.T) {
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
-		Plans: claimplantest.Managed,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

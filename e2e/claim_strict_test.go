@@ -99,6 +99,19 @@ func dataSourceClaimTakesTurns(t *testing.T, env *e2e.Env) {
 		}, headers)
 	}
 
+	// The rule for a job that only plans comes before the turns: the plan of job B
+	// reads a data source, and its refusal stores no claim.
+	register(issuedB.Token, runB.job, "aws_instance.b", http.StatusForbidden, func(body string) error {
+		if !strings.Contains(body, "the job has no apply phase") {
+			return fmt.Errorf("%w: the refusal does not say why: %s", errStrictClaim, body)
+		}
+
+		return nil
+	})
+
+	env.AddApplyPhaseToJob(ctx, t, runA.job)
+	env.AddApplyPhaseToJob(ctx, t, runB.job)
+
 	register(issuedA.Token, runA.job, "aws_instance.a", http.StatusCreated, nil)
 	register(issuedB.Token, runB.job, "aws_instance.b", http.StatusConflict, func(body string) error {
 		if !strings.Contains(body, protocol.ErrorClaimOverlap) || !strings.Contains(body, `case data-source"`) {

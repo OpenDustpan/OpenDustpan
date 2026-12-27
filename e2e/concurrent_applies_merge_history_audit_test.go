@@ -125,6 +125,9 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	b, credB := secondJobToken(ctx, t, env)
 	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	claimA := run.register(t, a.job, credA.Token, "aws_instance.a")
 	claimB := run.register(t, b.job, credB.Token, "aws_instance.b")
 	// Only a job that passed the apply decision writes state.
@@ -408,6 +411,9 @@ func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	storeClaimPlan(ctx, t, b, claimPlanManaged)
 	run := mergeRun{env: env, ws: ws, base: base.id}
 	baseSerial := run.currentSerial(t, base.id)
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, a.job)
+	env.AddApplyPhaseToJob(ctx, t, b.job)
 	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")
 	claimB := run.register(t, b.job, credB.Token, "terraform_data.b")
 	// Only a job that passed the apply decision writes state.

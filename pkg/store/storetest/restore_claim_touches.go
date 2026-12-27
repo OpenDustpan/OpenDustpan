@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -66,14 +67,15 @@ func restoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory, kind
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: claims,
-		Versions:   claims,
-		Deleted:    nil,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      claims,
-		Now:        nil,
-		Lease:      0,
+		Workspaces:    claims,
+		Versions:      claims,
+		Deleted:       nil,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         claims,
+		Now:           nil,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

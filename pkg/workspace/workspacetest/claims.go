@@ -61,7 +61,7 @@ type claimSeeder interface {
 	// SaveWorkspace stores w, for the case that locks a workspace.
 	SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	deleteStore
 	// PutLock puts a manual lock, as the lock store does.
 	PutLock(ctx context.Context, l manuallock.Lock, fence namespace.Fence, e audit.Entry) error
 }
@@ -205,14 +205,15 @@ func newClaimWorld(t *testing.T, b ClaimBackend) *claimWorld {
 	w.wsAcme2 = w.wsAcme + "-2"
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: b,
-		Versions:   b,
-		Deleted:    b,
-		Manual:     nil,
-		Plans:      claimplantest.Managed,
-		Store:      b,
-		Now:        w.now,
-		Lease:      0,
+		Workspaces:    b,
+		Versions:      b,
+		Deleted:       b,
+		Manual:        nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         b,
+		Now:           w.now,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -1925,14 +1926,15 @@ func (w *claimWorld) registryOver(
 	t.Helper()
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: w.backend,
-		Versions:   w.backend,
-		Deleted:    w.backend,
-		Manual:     manual,
-		Plans:      claimplantest.Managed,
-		Store:      st,
-		Now:        w.now,
-		Lease:      0,
+		Workspaces:    w.backend,
+		Versions:      w.backend,
+		Deleted:       w.backend,
+		Manual:        manual,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         st,
+		Now:           w.now,
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -2082,7 +2084,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 
 	d := inventory.Deletion{Entry: claimEntry(w.acme), PurgeAfter: claimNow().Add(time.Hour)}
 
-	if err := w.backend.DeleteWorkspace(t.Context(), gone.Ref, w.acme, d); err != nil {
+	if err := ForceDelete(t.Context(), w.backend, gone.Ref, w.acme, d); err != nil {
 		t.Fatalf("delete the workspace: %v", err)
 	}
 
