@@ -246,6 +246,8 @@ const (
 	ErrorCodeJobLogNotAvailable                    ErrorCode = "job.log-not-available"
 	ErrorCodeJobLogOtherRedaction                  ErrorCode = "job.log-other-redaction"
 	ErrorCodeJobNoRequirement                      ErrorCode = "job.no-requirement"
+	ErrorCodeJobNoResourceClaim                    ErrorCode = "job.no-resource-claim"
+	ErrorCodeJobNoSource                           ErrorCode = "job.no-source"
 	ErrorCodeJobNotAwaitingApproval                ErrorCode = "job.not-awaiting-approval"
 	ErrorCodeJobNotFound                           ErrorCode = "job.not-found"
 	ErrorCodeJobPlanChanged                        ErrorCode = "job.plan-changed"

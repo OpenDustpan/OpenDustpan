@@ -108,7 +108,7 @@ func testPostponeGate(t *testing.T, rh RecorderHarness) {
 
 	h := rh.Harness
 	f := setUp(t, h)
-	guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+	guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil}
 	c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
 
 	for i, begins := range []bool{false, true} {
@@ -172,7 +172,7 @@ func testManyGates(t *testing.T, rh RecorderHarness) {
 	for i, gates := range [][]job.EnforcedGate{
 		{long, long}, slices.Repeat([]job.EnforcedGate{long}, many), {hugeScope}, {badScope},
 	} {
-		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil}
 		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
 		req := request(runnerOne, time.Minute, job.KindWriteBack)
 		first := deliverJob(t, h, f, unitName(units))

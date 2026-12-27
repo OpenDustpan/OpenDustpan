@@ -455,8 +455,12 @@ type svcGates struct {
 	mu       sync.Mutex
 	enforced []job.EnforcedGate
 	err      error
-	asked    []string
+	// missing is the answer of MissingParts.
+	missing error
+	asked   []string
 }
+
+func (g *svcGates) MissingParts() error { return g.missing }
 
 func (g *svcGates) Enforced(_ context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
 	g.mu.Lock()
@@ -586,7 +590,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
-		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
+		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil},
 		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil, appendErr: nil},
 		unit:    unit,
 		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
@@ -2178,6 +2182,23 @@ func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
 	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3"))
 	if !errors.Is(err, job.ErrGateEnforced) || len(r.store.creates) != 0 {
 		t.Fatalf("Start = %v with %d jobs, want ErrGateEnforced and no job", err, len(r.store.creates))
+	}
+}
+
+// TestStartWithEditsNeedsNoPartOfAnApply proves that a write-back starts while the
+// server cannot run an apply, and with a gate that only an apply meets.
+func TestStartWithEditsNeedsNoPartOfAnApply(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.missing = job.ErrNoSource
+	r.gates.enforced = []job.EnforcedGate{
+		{Scope: "installation", ID: "no-applies", Point: "change.apply"},
+		{Scope: "installation", ID: "no-plans", Point: "change.planned"},
+	}
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3")); err != nil || len(r.store.creates) != 1 {
+		t.Fatalf("Start = %v with %d jobs, want one job", err, len(r.store.creates))
 	}
 }
 
