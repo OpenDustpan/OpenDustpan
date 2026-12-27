@@ -6,6 +6,12 @@
 //
 // The loop holds no expiry that the server did not send, and no lease that
 // the pool did not set.
+//
+// The answer to a claim holds a handoff token. When an answer has more bytes than
+// its Content-Length, net/http writes these bytes to the default logger of the
+// package log. This package does not change that logger, because it belongs to the
+// program: a program that uses net/http for the calls must send its default
+// logger to a place that keeps no text, for example log.SetOutput(io.Discard).
 package client
 
 import (

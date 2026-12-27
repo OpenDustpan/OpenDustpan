@@ -71,6 +71,7 @@ func cases() []suiteCase {
 	out = append(out, defaultsCases()...)
 	out = append(out, entryCases()...)
 	out = append(out, idempotencyCases()...)
+	out = append(out, timingCases()...)
 
 	return out
 }
@@ -89,7 +90,7 @@ const (
 	writeMs = 1_700_000_000_000
 	// caseCount is the number of cases of the suite, for the capacity of the
 	// list.
-	caseCount = 48
+	caseCount = 53
 )
 
 // writeTime returns the time of the audit entries of the cases.
@@ -99,7 +100,14 @@ func writeTime() time.Time {
 
 // poolDefaults returns the unit defaults of ns that name pool.
 func poolDefaults(ns namespace.Name, pool string) unitsettings.NamespaceDefaults {
-	return unitsettings.NamespaceDefaults{Namespace: ns, Pool: pool, Version: 0, UpdatedAt: time.Time{}}
+	return unitsettings.NamespaceDefaults{
+		Namespace:            ns,
+		Pool:                 pool,
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
+	}
 }
 
 // auditEntry returns a valid audit entry for a write in ns.
@@ -137,7 +145,7 @@ func settingsFor(unit identity.Object) unitsettings.Settings {
 			Directory:  "stacks/prod",
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: "direct-push", Files: []string{"Pulumi.prod.yaml"}},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: true},
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: true}, ApplyTiming: "",
 	}
 }
 

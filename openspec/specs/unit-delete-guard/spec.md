@@ -1,7 +1,7 @@
 # unit-delete-guard Specification
 
 ## Purpose
-The delete guard keeps a person from dropping the record of live resources by mistake. It covers the forced delete of a stack through the Pulumi Cloud-compatible API: the separate action `unit:delete-forced`, the refusal, and the audit entries. It does not cover the delete of an OpenTofu workspace, which needs `unit:manage` only, or the refusal of a delete without force.
+The delete guard keeps a person from dropping the record of live resources by mistake. It covers the forced delete of a stack through the Pulumi Cloud-compatible API and the delete of a workspace through the TFE-compatible API: the separate action `unit:delete-forced`, the refusal, and the audit entries. It does not cover the refusal of a stack delete without force.
 
 ## Requirements
 
