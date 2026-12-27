@@ -109,7 +109,7 @@ func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, bo
 		) (writebacksvc.ReviewHost, error) {
 			return svc.forgeSvc.Open(ctx, e, ns, id)
 		},
-		Principal: reconciler, Authorizer: cfg.authorizer, Now: cfg.now, Logger: logger,
+		Principal: reconciler, Authorizer: cfg.authorizer, Now: cfg.now, Sleep: nil, Logger: logger,
 		Ready: func(ctx context.Context) error { return takesWrites(ctx, state) }, Audit: log,
 	})
 	if err != nil {
@@ -154,6 +154,10 @@ func (s *Server) writeBackKinds() []durable.KindSpec {
 	kinds := []durable.KindSpec{s.writeBackCleaner.Kind()}
 	if s.writeBackReviews != nil {
 		kinds = append(kinds, s.writeBackReviews.Kind())
+	}
+
+	if s.reviewEnded != nil {
+		kinds = append(kinds, s.reviewEnded.Kind())
 	}
 
 	return kinds
@@ -210,6 +214,10 @@ func (s *Server) startWriteBack(ctx context.Context, sweeps *sync.WaitGroup) err
 
 	for range writeBackCleanupLoops {
 		sweeps.Go(func() { runner.Run(ctx) })
+	}
+
+	if s.writeBackReviews != nil {
+		sweeps.Go(func() { s.writeBackReviews.KeepUp(ctx, s.tracked()) })
 	}
 
 	return nil

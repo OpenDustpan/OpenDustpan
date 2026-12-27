@@ -36,7 +36,7 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:grant-expiry` | Ends the grants whose expiry passed. | `housekeeping-grant-expiry` | none | Each minute. |
 | `housekeeping:history-retention` | Redacts history items after their retention period. | none | `housekeeping-history-retention` | Not scheduled in this version. |
 | `housekeeping:issuer-rotation` | Rotates the signing keys of the issuer of each namespace, and checks the copy of the keys. | none | `housekeeping-issuer-rotation` | Each 24 hours. |
-| `housekeeping:job-reconcile` | Ends the jobs that stopped with no result. Reads the review request of a write-back job through the Git host connection of its namespace, and records its merge or its close. | none | `housekeeping-job-reconcile` | Each minute, and after the delivery of a review request. |
+| `housekeeping:job-reconcile` | Ends the jobs that stopped with no result. Reads the review request of a write-back job through the Git host connection of its namespace, and records its merge or its close. | none | `housekeeping-job-reconcile` | Each minute, after the delivery of a review request, after an event that says that a review request ended, and when a server starts. |
 | `housekeeping:name-lock-prune` | Deletes old counts of failed sign-ins by name. | `housekeeping-name-lock-prune` | none | Each hour. |
 | `housekeeping:profile-purge` | Purges the deleted profiles whose recovery window ended. | none | `housekeeping-profile-purge` | Each hour. |
 | `housekeeping:saved-view-cleanup` | Deletes the saved views of a deleted owner. | none | `housekeeping-saved-view-cleanup` | Not scheduled in this version. |
