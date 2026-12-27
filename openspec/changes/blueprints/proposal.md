@@ -140,7 +140,7 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 5): "The API and blueprints name the collection directly."
 - Quote (decision 5): "Rules and TFE projects apply only to units that a CLI makes."
 - Effect: The collection of a request comes from its blueprint, never from a placement rule. The requester needs `collection:create-unit` on it, next to `self-service:request` on the blueprint. The text of decision 4 is about a unit that a CLI makes. Decision 5 and ADR 51 lead a blueprint to the same check.
-- Difference on purpose, with the error of decision 4: the refusal names the collection only to a requester who can read it. A requester of a blueprint often has no grant on the collection, and with the name the answer would tell that the collection exists. For the same reason, a requester who cannot read the collection gets the same answer when the collection is gone. The audit entry always has the ID and the name. The person who runs a CLI gave the project or the stack name, so the name of the collection tells them less.
+- Difference on purpose, with the error of decision 4: the refusal names the collection only to a requester who can read it. A requester of a blueprint often has no grant on the collection, and with the name the answer would tell that the collection exists. For the same reason, a requester who cannot read the collection gets the same answer when the collection is gone. The audit entry always has the ID, and the name when the server found the collection. The person who runs a CLI gave the project or the stack name, so the name of the collection tells them less.
 - Conflict: none.
 
 **ADR 362: Owner decisions of 8 November 2026** (owner-tagged, decision 1).
