@@ -25,7 +25,11 @@ func TestOpenGroupProtectedFailsClosed(t *testing.T) {
 	ports.reach.Settings = emptySettings{Settings: nil}
 
 	none := new(Service)
+
 	missing := none.reachReady()
+	if missing == nil {
+		t.Fatal("a service with no reach ports is ready")
+	}
 
 	for _, tt := range []struct {
 		name string
