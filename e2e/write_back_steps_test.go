@@ -3,7 +3,10 @@
 package e2e_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -313,12 +316,21 @@ func (s *writeBackScenario) editThroughReview(t *testing.T) {
 		t.Fatalf("read main: %v", err)
 	}
 
+	files := s.files(t, "main")
 	id := s.edit(t, "large")
 	number := s.opened(t, id)
+	edited, err := s.host.fake.Events().Head(writeBackRepo, "dustpan/"+id)
+	if err != nil || edited.Parent != before.ID {
+		t.Fatalf("the parent of the commit = %s, %v; want %s: one commit for the job", edited.Parent, err, before.ID)
+	}
+
+	s.onlyTheValueChanges(t, "dustpan/"+id, files, "small", "large")
 
 	if head, headErr := s.host.fake.Events().Head(writeBackRepo, "main"); headErr != nil || head.ID != before.ID {
 		t.Fatalf("main = %s, %v; want no commit before the merge", head.ID, headErr)
 	}
+
+	s.planHides(t, "large")
 
 	if err = s.host.fake.Events().MergePull(writeBackRepo, number); err != nil {
 		t.Fatalf("merge the pull request: %v", err)
@@ -350,18 +362,38 @@ func (s *writeBackScenario) closeRejects(t *testing.T) {
 	s.waitFor(t, id, writeBackRejected, anyJob)
 }
 
-// editDirectly edits a value with the delivery direct-push.
+// editDirectly edits a value with the delivery direct-push. GitHub answers 503 to the
+// first push and makes no commit. The server pushes again, and that push makes the one
+// commit of the job. The server limits the edits in a minute, so one edit proves both.
 func (s *writeBackScenario) editDirectly(t *testing.T) {
 	t.Helper()
 
+	before, err := s.host.fake.Events().Head(writeBackRepo, "main")
+	if err != nil {
+		t.Fatalf("read main: %v", err)
+	}
+
+	files, seen := s.files(t, "main"), s.host.fake.Events().Calls()
+
+	s.host.fake.Events().BusyCommits(1)
+
 	id := s.edit(t, "huge")
 	job := s.waitFor(t, id, writeBackWaits, anyJob)
-	s.checkCommit(t, "main", &job)
 
 	if job.Delivery.ReviewRequest != "" {
 		t.Fatalf("delivery = %+v, want no review request", job.Delivery)
 	}
 
+	pushes := s.pushAnswers(seen)
+	if !slices.Equal(pushes, []int{http.StatusServiceUnavailable, http.StatusOK}) {
+		t.Fatalf("the pushes got the answers %v, want a 503 and then a success", pushes)
+	}
+
+	if head := s.checkCommit(t, "main", &job); head.Parent != before.ID {
+		t.Fatalf("the parent of the commit = %s, want %s: one commit for the job", head.Parent, before.ID)
+	}
+
+	s.onlyTheValueChanges(t, "main", files, "large", "huge")
 	s.planShows(t, "huge")
 	s.deploys(t)
 	s.verified(t, id, "delivered-commit")
@@ -384,14 +416,7 @@ func (s *writeBackScenario) lostAnswerMakesOneCommit(t *testing.T) {
 	id := s.edit(t, "medium")
 	job := s.waitFor(t, id, writeBackWaits, anyJob)
 
-	var pushes []int
-
-	for _, r := range s.host.fake.Events().Requests()[seen:] {
-		if r.URI == "/graphql" {
-			pushes = append(pushes, r.Status)
-		}
-	}
-
+	pushes := s.pushAnswers(seen)
 	if !slices.Equal(pushes, []int{http.StatusServiceUnavailable}) {
 		t.Fatalf("the pushes got the answers %v, want one push with a lost answer", pushes)
 	}
@@ -403,6 +428,61 @@ func (s *writeBackScenario) lostAnswerMakesOneCommit(t *testing.T) {
 	s.planShows(t, "medium")
 	s.deploys(t)
 	s.verified(t, id, "delivered-commit")
+}
+
+// pushAnswers returns the status of each push after the first seen requests. The delete of
+// a branch is no push.
+func (s *writeBackScenario) pushAnswers(seen int) []int {
+	var pushes []int
+
+	for _, r := range s.host.fake.Events().Requests()[seen:] {
+		if r.URI == "/graphql" && githubfake.IsCommitCall(r.Body) {
+			pushes = append(pushes, r.Status)
+		}
+	}
+
+	return pushes
+}
+
+// files returns the files of the repository at ref.
+func (s *writeBackScenario) files(t *testing.T, ref string) map[string][]byte {
+	t.Helper()
+
+	files, err := s.host.fake.Events().Files(writeBackRepo, ref)
+	if err != nil {
+		t.Fatalf("read the files of %s: %v", ref, err)
+	}
+
+	return files
+}
+
+// onlyTheValueChanges proves that ref has the files of before, with the value to in
+// place of from in the config file and no other change.
+func (s *writeBackScenario) onlyTheValueChanges(
+	t *testing.T, ref string, before map[string][]byte, from, to string,
+) {
+	t.Helper()
+
+	want, config := maps.Clone(before), writeBackDir+s.file
+	want[config] = bytes.Replace(before[config], []byte(from), []byte(to), 1)
+
+	if got := s.files(t, ref); !maps.EqualFunc(got, want, bytes.Equal) || bytes.Equal(want[config], before[config]) {
+		t.Fatalf("files of %s = %q, want %q", ref, got, want)
+	}
+}
+
+// planHides checks out main and proves that the plan of the CLI does not have the value.
+func (s *writeBackScenario) planHides(t *testing.T, value string) {
+	t.Helper()
+
+	s.checkout(t, "main")
+	s.host.env.Step(t.Context(), t, step("write-back: the plan does not show "+value, func(r e2e.Result) error {
+		if strings.Contains(r.Stdout, value) {
+			return fmt.Errorf("%w: the plan shows %q before the merge:\n%s", errJobDoc, value, r.Stdout)
+		}
+
+		return nil
+	}, s.plan...))
 }
 
 // refusalFailsTheJob protects the branch, so GitHub refuses the push.
