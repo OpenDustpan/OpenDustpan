@@ -607,7 +607,6 @@ func (g garbageRun) filter(ctx context.Context, objects []blob.Object) ([]blob.K
 		case objectItemKey:
 			asked = append(asked, part)
 			keys[part] = objects[i].Key
-		case objectKept:
 		default:
 		}
 	}
