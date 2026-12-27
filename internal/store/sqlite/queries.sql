@@ -1243,12 +1243,16 @@ JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = ? AND w.deleted_at_ms IS NULL
 ORDER BY w.name;
 
--- name: ReadWorkspacesByID :many
-SELECT sqlc.embed(w), n.id AS namespace_id,
-       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+-- name: ListStateOwners :many
+-- The workspaces of state versions for the backup, live and deleted: a backup
+-- holds the state of a deleted workspace until its retention period ends. No
+-- other read may use this query, because each other read hides a deleted
+-- workspace.
+SELECT w.id, w.namespace, n.id AS namespace_id, CAST(COALESCE(w.deleted_name, w.name) AS TEXT) AS name,
+       CAST(w.deleted_at_ms IS NOT NULL AS INTEGER) AS deleted
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
-WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids'))) AND w.deleted_at_ms IS NULL;
+WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids')));
 
 -- name: CountWorkspacePage :one
 -- The count of the live workspaces of a namespace whose name holds the
@@ -2338,6 +2342,12 @@ FROM group_members m JOIN principals p ON p.id = m.principal_id
 WHERE m.group_id = sqlc.arg('group_id') AND m.removed_at_ms IS NULL
   AND p.subject >= sqlc.arg('low')
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR p.subject < sqlc.arg('high'));
+
+-- name: CountProviderMembersOfGroup :one
+-- The current memberships of one group that an identity provider manages,
+-- active or suspended: each source except local.
+SELECT COUNT(*) FROM group_members
+WHERE group_id = ? AND source <> 'local' AND removed_at_ms IS NULL;
 
 -- name: CountActiveBreakGlassMembers :one
 -- The break-glass persons that are active members of one group. The floor
@@ -3952,21 +3962,21 @@ ORDER BY wrapper_id;
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 WHERE provider_id = ?;
 
 -- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 ORDER BY provider_id;
 
@@ -3980,6 +3990,7 @@ SET issuer = sqlc.arg('issuer'), display_name = sqlc.arg('display_name'), client
     authorization_url = sqlc.arg('authorization_url'), token_url = sqlc.arg('token_url'),
     userinfo_url = sqlc.arg('userinfo_url'), name_claim = sqlc.arg('name_claim'),
     username_claim = sqlc.arg('username_claim'), email_claim = sqlc.arg('email_claim'),
+    cas_server_url = sqlc.arg('cas_server_url'), cas_subject_attribute = sqlc.arg('cas_subject_attribute'),
     updated_at_ms = sqlc.arg('updated_at_ms'), version = sqlc.arg('version')
 WHERE provider_id = sqlc.arg('provider_id') AND version = sqlc.arg('version') - 1;
 
@@ -4626,9 +4637,10 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND scope_key = sqlc.arg(scope_key);
 -- name: InsertGateBreakGlassPass :exec
 -- The issue of a break-glass pass. A pass ends 15 minutes after its issue.
 INSERT INTO gate_break_glass_passes (id, namespace_id, holder, unit_id, operation_kind, record_id, reason,
-                                     issued_at_ms, expires_at_ms)
+                                     issued_at_ms, expires_at_ms, final_gates, unanswered_gates)
 VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(holder), sqlc.arg(unit_id), sqlc.arg(operation_kind),
-        sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms));
+        sqlc.arg(record_id), sqlc.arg(reason), sqlc.arg(issued_at_ms), sqlc.arg(expires_at_ms),
+        sqlc.arg(final_gates), sqlc.arg(unanswered_gates));
 
 -- name: UseGateBreakGlassPass :one
 -- The use of a break-glass pass, in one conditional statement: it marks the
@@ -4645,7 +4657,7 @@ WHERE id = sqlc.arg(id)
   AND used_at_ms = 0
   AND issued_at_ms <= sqlc.arg(window_start_ms)
   AND expires_at_ms > sqlc.arg(window_end_ms)
-RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms;
+RETURNING id, holder, unit_id, operation_kind, record_id, reason, issued_at_ms, final_gates, unanswered_gates;
 
 -- name: InsertGateRecord :exec
 INSERT INTO gate_records (id, namespace_id, point, change_kind, change_id, at_ms, last_at_ms, count, refusal_key, body)
@@ -6670,11 +6682,13 @@ WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscription
 DELETE FROM notification_deliveries
 WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
 
--- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+-- name: SkipPendingNotificationDeliveriesOfSink :exec
+-- The sink of the delivery decides, not its subscription: the subscription can
+-- send to another sink now and come back later.
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = sqlc.arg(delivered_at_ms), owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
+WHERE scope = sqlc.arg(scope) AND sink_id = sqlc.arg(sink_id) AND state = 'pending';
 
 -- name: GetNotificationDelivery :one
 SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,

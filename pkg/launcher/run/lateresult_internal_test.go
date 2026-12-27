@@ -360,13 +360,15 @@ func (t *guardTransport) lastFinish() protocol.Finish {
 }
 
 // lateRun returns a run with one step that changes resources, and its server.
+// The phase is a plan phase, because a phase that changes resources needs code and this
+// server has none. The rules of the late result read only the steps.
 func lateRun(t *testing.T) (*phaseRun, *guardTransport) {
 	t.Helper()
 
 	s := stepOf()
 	s.Name, s.ChangesResources = "one", true
 
-	a := assignmentOf("job-1", "apply")
+	a := assignmentOf("job-1", "plan")
 	a.Steps = []protocol.Step{s}
 
 	tr := newGuardTransport()

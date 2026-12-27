@@ -24,7 +24,7 @@ func TestNotificationConformance(t *testing.T) {
 		st := s.Notifications()
 
 		return notifytest.Harness{
-			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Outbox: st, Subscriptions: st, Sinks: st, Deliveries: st, Domain: sinkDomain{s: s},
 			Objects: nil, Units: nil,
 		}
 	})
@@ -61,7 +61,7 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 		}
 
 		return notifytest.Harness{
-			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Outbox: st, Subscriptions: wired, Sinks: s.NotificationSinks(), Deliveries: st, Domain: sinkDomain{s: s},
 			Objects: nil, Units: nil,
 		}
 	})
@@ -199,7 +199,7 @@ func TestNotificationFilterObjectsConformance(t *testing.T) {
 		st := s.Notifications()
 
 		return notifytest.Harness{
-			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
+			Outbox: st, Subscriptions: st, Sinks: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
 		}
 	})
 }

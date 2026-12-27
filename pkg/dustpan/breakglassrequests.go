@@ -87,7 +87,7 @@ func (a breakGlassRequestAudit) recordRefused(ctx context.Context, e audit.Entry
 		Principal: e.Subject,
 		Action:    session.ActionBreakGlassRequest,
 		Kind:      "session",
-		Scope:     string(audit.ServerScope),
+		Scope:     audit.ServerScope,
 	}
 	decision := a.limiter.Allow(key)
 

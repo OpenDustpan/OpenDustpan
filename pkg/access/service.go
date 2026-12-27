@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -125,6 +126,9 @@ type Service struct {
 	// holder reads the holder of a grant in the transaction of a write,
 	// when the Service runs in one. Nil reads the directory.
 	holder principalReader
+	// trustFresh asks for a fresh authentication before a decision on the trust
+	// of a group. WithTrustDecisions sets it.
+	trustFresh freshstep.Guard
 }
 
 // NewService returns a Service. Store, Directory, Namespaces and Authorizer
@@ -163,6 +167,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		settings:   cfg.Settings,
 		limits:     cfg.LimitGroups,
 		holder:     nil,
+		trustFresh: freshstep.Guard{},
 	}, nil
 }
 
@@ -372,21 +377,19 @@ type GrantInput struct {
 // "<principal ID>: <holder>, <holder>", with the lines sorted by principal
 // ID.
 func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Principal, in GrantInput) (Grant, error) {
-	g, _, err := grantWithReference(ctx, s, e, granter, in)
-
-	return g, err
+	return s.GrantWithTrust(ctx, e, granter, in, nil)
 }
 
 // grantWithReference returns the reference from the write transaction
 // only after the store accepts the grant.
 func grantWithReference(
-	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in GrantInput,
+	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in decidedInput,
 ) (Grant, *grantReference, error) {
 	if err := identity.RefuseJobChange(e.JobID, &granter); err != nil {
 		return Grant{}, nil, err
 	}
 
-	role, err := s.GetRole(ctx, in.Role)
+	role, err := s.grantedRole(ctx, granter, in)
 	if err != nil {
 		return Grant{}, nil, err
 	}
@@ -395,7 +398,7 @@ func grantWithReference(
 		return Grant{}, nil, err
 	}
 
-	fence, err := s.checkGrant(ctx, in, role)
+	fence, err := s.checkGrant(ctx, in.GrantInput, role)
 	if err != nil {
 		return Grant{}, nil, err
 	}
@@ -446,20 +449,33 @@ func grantWithReference(
 	// transaction of the write, so a revoke, a membership change or a role
 	// update that commits first is visible to the check.
 	compare := s.grantCheck(granter, in.Object, chain, role.ID)
+	decided := s.trustDecisionCheck(ctx, granter, g, in.decision)
 
 	var ref *grantReference
-	check := func(ctx context.Context, reads GrantReads) error {
-		var checkErr error
-		ref, checkErr = compare(ctx, reads)
+	check := compareThenDecide(compare, decided, &ref)
 
-		return checkErr
-	}
-
-	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
+	if err := s.storeGrant(ctx, e, g, grantWrite{fence: fence, decision: in.decision, check: check}); err != nil {
 		return Grant{}, nil, fmt.Errorf("create grant: %w", err)
 	}
 
 	return g, ref, nil
+}
+
+// compareThenDecide returns the check of a grant write: compare, whose answer
+// goes to ref, and then decided.
+func compareThenDecide(
+	compare func(context.Context, GrantReads) (*grantReference, error), decided GrantCheck, ref **grantReference,
+) GrantCheck {
+	return func(ctx context.Context, reads GrantReads) error {
+		answer, err := compare(ctx, reads)
+		if err != nil {
+			return err
+		}
+
+		*ref = answer
+
+		return decided(ctx, reads)
+	}
 }
 
 // ConnectGrantCheck returns the check that the connect store runs for the
@@ -1329,19 +1345,24 @@ func (s *Service) getRoleFromReads(ctx context.Context, id string) (Role, error)
 	return s.GetRole(ctx, id)
 }
 
-// isSiteAdministrator reports whether the access decision makes caller a
-// site administrator: the bootstrap administrator, or a caller whom the
+// isSiteAdministrator is IsSiteAdministrator with the authorizer of s.
+func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Principal) (bool, error) {
+	return IsSiteAdministrator(ctx, s.authz, caller)
+}
+
+// IsSiteAdministrator reports whether the access decision of authz makes caller
+// a site administrator: the bootstrap administrator, or a caller whom the
 // decision allows every action of the site-administrator role on the
 // installation. A caller that the decision refuses one action is not a site
 // administrator. It returns the error of a decision that fails for another
 // reason than a denial.
-func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Principal) (bool, error) {
+func IsSiteAdministrator(ctx context.Context, authz identity.Authorizer, caller identity.Principal) (bool, error) {
 	if caller.Admin {
 		return true, nil
 	}
 
 	for _, action := range builtInActions(RoleSiteAdministrator) {
-		err := s.authz.Authorize(ctx, caller, action, identity.ServerObject())
+		err := authz.Authorize(ctx, caller, action, identity.ServerObject())
 		if err == nil {
 			continue
 		}
