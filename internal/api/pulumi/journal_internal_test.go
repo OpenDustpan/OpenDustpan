@@ -88,9 +88,9 @@ func TestNegotiateJournalVersion(t *testing.T) {
 	const (
 		inRange  = "pulumi-cli/1 (v3.260.0; linux)"
 		oldest   = "pulumi-cli/1 (v3.250.0; linux)"
-		newest   = "pulumi-cli/1 (v3.268.0; linux)"
+		newest   = "pulumi-cli/1 (v3.283.0; linux)"
 		tooOld   = "pulumi-cli/1 (v3.249.9; linux)"
-		tooNew   = "pulumi-cli/1 (v3.268.1; linux)"
+		tooNew   = "pulumi-cli/1 (v3.283.1; linux)"
 		devBuild = "pulumi-cli/1 (v3.260.0-dev.0; linux)"
 		unknown  = "curl/8.0"
 	)
