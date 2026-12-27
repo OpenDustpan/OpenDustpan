@@ -30,8 +30,7 @@ func claimed(ctx context.Context, tx Tx, pc job.PhaseClaim) (job.Job, error) {
 	}
 
 	if !runsPhase(&j, pc) {
-		return job.Job{}, fmt.Errorf("%w: %w: job %s is %s at phase %d", job.ErrClaimLost, durable.ErrClaimLost, j.ID,
-			j.State, j.Current)
+		return job.Job{}, job.LostClaim(&j)
 	}
 
 	if claimErr := tx.CheckClaim(ctx, pc.Claim); claimErr != nil {

@@ -915,6 +915,30 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 	})
 }
 
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL test of the restored jobs", envURL)
+	}
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s := open(t, base)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, url: "", t: t},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
+	})
+}
+
 // TestRecorderAppliesTheConfiguredLogRetention proves that the expiry of a
 // log version is its creation time plus the job log period that the recorder
 // got: two days here, not the default.
