@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -91,7 +92,8 @@ func exchangeCode(
 // redirect and reads the whole answer in its transport.
 func exchangeClient(c *http.Client) *http.Client {
 	// Defense in depth: NewPlain gives a client with the same redirect rule.
-	// This rule stays so that no constructor can leave it out.
+	// This rule stays so that no constructor can leave it out. It does not rely
+	// on the transport, which removes the target of a redirect.
 	return noRedirect(&http.Client{
 		Transport: wholeAnswer{next: c.Transport}, CheckRedirect: nil, Jar: c.Jar, Timeout: c.Timeout,
 	})
@@ -106,9 +108,13 @@ type wholeAnswer struct {
 
 // RoundTrip implements http.RoundTripper. It does not wrap an error, because
 // url.Error finds a timeout only in the error itself.
+//
+// It removes the Location header. The net/http package writes a Location that it
+// cannot read into its error, and a provider can put the request there.
 func (t wholeAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
 	if err == nil {
+		resp.Header.Del("Location")
 		err = readWhole(resp)
 	}
 
@@ -130,4 +136,51 @@ func readWhole(resp *http.Response) error {
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 
 	return err
+}
+
+// invalidClient is the OAuth error code for a client that the token endpoint does
+// not authenticate.
+const invalidClient = "invalid_client"
+
+// knownErrorCode reports whether code is an error code that OAuth 2.0 defines.
+func knownErrorCode(code string) bool {
+	switch code {
+	case invalidClient, "invalid_request", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+		"invalid_scope", "server_error", "temporarily_unavailable":
+		return true
+	default:
+		return false
+	}
+}
+
+// exchangeError returns ErrProvider for a failed code exchange. For an answer of
+// the token endpoint, it keeps only the HTTP status and an error code that OAuth
+// 2.0 defines. The body of the answer and any other error code stay out, because
+// a provider can echo the request in them, with the code and the client secret.
+func exchangeError(err error) error {
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) || re.Response == nil {
+		return fmt.Errorf("%w: code exchange: %w", ErrProvider, err)
+	}
+
+	status := re.Response.StatusCode
+
+	switch {
+	case re.ErrorCode == "":
+		return refusedError{err: fmt.Errorf("%w: code exchange: status %d", ErrProvider, status)}
+	case !knownErrorCode(re.ErrorCode):
+		return refusedError{err: fmt.Errorf(
+			"%w: code exchange: status %d, with an error code that OAuth 2.0 does not define", ErrProvider, status,
+		)}
+	case re.ErrorCode == invalidClient:
+		return refusedError{err: fmt.Errorf(
+			"%w: code exchange: status %d, error %q: the provider refused the client ID, the client secret or "+
+				"the client authentication method; see docs/guides/console-sign-in.md",
+			ErrProvider, status, re.ErrorCode,
+		)}
+	default:
+		return refusedError{
+			err: fmt.Errorf("%w: code exchange: status %d, error %q", ErrProvider, status, re.ErrorCode),
+		}
+	}
 }

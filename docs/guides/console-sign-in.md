@@ -111,8 +111,9 @@ follows no redirect of the token endpoint.
 Some providers let you choose one method for each client, for example the
 setting "Token endpoint authentication method". Choose `client_secret_basic`
 there when the document names it. Else the sign-in fails, and the log line
-`sign-in refused` holds the error of the provider, for example
-`invalid_client`.
+`sign-in refused` holds the status and the error code of the provider, for
+example `invalid_client`. The log leaves out an error code that OAuth 2.0 does
+not define, because it can hold a secret.
 
 A provider whose document names no method, but that takes the client secret only
 in the body of the request, does not work.

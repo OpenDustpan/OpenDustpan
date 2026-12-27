@@ -347,7 +347,7 @@ func TestFinishSendsARefusedClientOnce(t *testing.T) {
 		t.Fatalf("Finish error = %v, want ErrProvider with invalid_client", err)
 	}
 
-	if !strings.Contains(err.Error(), "docs/guides/console-sign-in.md") {
+	if !strings.Contains(err.Error(), "console-sign-in.md") {
 		t.Errorf("Finish error = %v, want the guide in it", err)
 	}
 

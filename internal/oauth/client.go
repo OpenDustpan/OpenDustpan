@@ -480,40 +480,6 @@ func (c *Client) Finish(ctx context.Context, code string, p Pending) (Identity, 
 	return c.checkClaims(idToken, p)
 }
 
-// invalidClient is the OAuth error code for a client that the token endpoint does
-// not authenticate.
-const invalidClient = "invalid_client"
-
-// exchangeError returns ErrProvider for a failed code exchange. For an
-// answer of the token endpoint, it keeps only the HTTP status and the
-// OAuth error code. The body of the answer stays out, because a provider
-// can echo the request in it.
-func exchangeError(err error) error {
-	var re *oauth2.RetrieveError
-	if errors.As(err, &re) && re.Response != nil {
-		if re.ErrorCode == invalidClient {
-			return refusedError{err: fmt.Errorf(
-				"%w: code exchange: status %d, error %q: the provider refused the client ID, the client secret or "+
-					"the client authentication method; see docs/guides/console-sign-in.md",
-				ErrProvider, re.Response.StatusCode, re.ErrorCode,
-			)}
-		}
-
-		if re.ErrorCode != "" {
-			return refusedError{err: fmt.Errorf(
-				"%w: code exchange: status %d, error %q",
-				ErrProvider,
-				re.Response.StatusCode,
-				re.ErrorCode,
-			)}
-		}
-
-		return refusedError{err: fmt.Errorf("%w: code exchange: status %d", ErrProvider, re.Response.StatusCode)}
-	}
-
-	return fmt.Errorf("%w: code exchange: %w", ErrProvider, err)
-}
-
 // idClaims are the claims that Finish reads after go-oidc checked the
 // token.
 type idClaims struct {
