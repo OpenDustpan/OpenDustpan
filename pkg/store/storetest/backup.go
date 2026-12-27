@@ -815,7 +815,8 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		stop(at)
 
 		at = at.Add(notify.RetryWait(n))
-		if err := deliveries.Redeliver(ctx, d.ID, at, acme.Fence(), entry("notification:redeliver", at)); err != nil {
+		_, _, err := deliveries.Redeliver(ctx, d.ID, at, acme.Fence(), entry("notification:redeliver", at))
+		if err != nil {
 			t.Fatalf("redeliver delivery %s: %v", d.ID, err)
 		}
 	}

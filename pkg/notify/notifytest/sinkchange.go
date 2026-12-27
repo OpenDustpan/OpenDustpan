@@ -146,8 +146,8 @@ func testRedeliverAfterSinkChange(t *testing.T, h Harness) {
 	redeliver := func(when string, want error) {
 		t.Helper()
 
-		err := h.Deliveries.Redeliver(
-			t.Context(), "dlv-1", now().Add(notify.RetryWait(1)), fence, manage(),
+		err := redeliverErr(
+			h.Deliveries.Redeliver(t.Context(), "dlv-1", now().Add(notify.RetryWait(1)), fence, manage()),
 		)
 		if !errors.Is(err, want) || (want == nil && err != nil) {
 			t.Fatalf("Redeliver %s: err = %v, want %v", when, err, want)

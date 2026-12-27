@@ -58,6 +58,7 @@ type deliveryWire struct {
 	Attempts              int        `json:"attempts"`
 	CreatedAt             time.Time  `json:"createdAt"`
 	RedeliverableAt       *time.Time `json:"redeliverableAt"`
+	SinkHost              string     `json:"sinkHost"`
 	RedeliveryLimit       int        `json:"redeliveryLimit"`
 	RedeliveriesRemaining int        `json:"redeliveriesRemaining"`
 	Version               int64      `json:"version"`
@@ -743,8 +744,10 @@ func TestRedeliver(t *testing.T) {
 		fmt.Sprintf(`{"version":2,"sink":%q,"state":"active"}`, sub.Sink)))
 	wantCode(t, "resume", resume, http.StatusOK)
 
-	wantCode(t, "redeliver", f.do(t, send("admin", http.MethodPost, deliveriesBase+"/"+done.ID+"/redeliver", "")),
-		http.StatusNoContent)
+	again := f.do(t, send("admin", http.MethodPost, deliveriesBase+"/"+done.ID+"/redeliver", ""))
+	wantCode(t, "redeliver", again, http.StatusOK)
+
+	checkRedelivered(t, decode[deliveryWire](t, again), done.ID)
 
 	entries := f.entries(t)
 	if last := entries[len(entries)-1]; last.ObjectID != done.ID || len(last.Changes) != 1 ||
@@ -758,6 +761,16 @@ func TestRedeliver(t *testing.T) {
 		if d.ID == done.ID && (d.State != "pending" || d.Attempts != 0) {
 			t.Errorf("delivery after redeliver = %+v, want pending with no attempts", d)
 		}
+	}
+}
+
+// checkRedelivered checks the answer of the first redelivery of the delivery id.
+func checkRedelivered(t *testing.T, got deliveryWire, id string) {
+	t.Helper()
+
+	if got.ID != id || got.State != "pending" || got.Attempts != 0 ||
+		got.RedeliveriesRemaining != notify.MaxAttempts-1 {
+		t.Errorf("answer of the redelivery = %+v, want %s pending, with one redelivery less", got, id)
 	}
 }
 
@@ -1254,7 +1267,7 @@ func (f fixture) redeliverAndStop(t *testing.T, ns namespace.Namespace, d notify
 		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	if err := store.Redeliver(t.Context(), d.ID, at, ns.Fence(), entry); err != nil {
+	if _, _, err := store.Redeliver(t.Context(), d.ID, at, ns.Fence(), entry); err != nil {
 		t.Fatalf("Redeliver at %s: %v", at, err)
 	}
 
@@ -1343,7 +1356,7 @@ func TestSubscriptionWritesAreIdempotent(t *testing.T) {
 
 	for range 2 {
 		wantCode(t, "keyed redeliver", f.do(t, keyed(send("admin", http.MethodPost, target, ""), "redeliver-1")),
-			http.StatusNoContent)
+			http.StatusOK)
 	}
 
 	entries := f.subscriptionEntries(t)
@@ -1368,8 +1381,9 @@ func TestSubscriptionWritesAreAudited(t *testing.T) {
 
 	wantCode(t, "replace", f.do(t, send("admin", http.MethodPut, subscriptionsBase+"/"+sub.ID,
 		`{"version":1,"sink":"`+sub.Sink+`","state":"active","filter":{"types":["lock.*"]}}`)), http.StatusOK)
-	wantCode(t, "redeliver", f.do(t, send("admin", http.MethodPost, deliveriesBase+"/"+done.ID+"/redeliver", "")),
-		http.StatusNoContent)
+	again := f.do(t, send("admin", http.MethodPost, deliveriesBase+"/"+done.ID+"/redeliver", ""))
+	wantCode(t, "redeliver", again, http.StatusOK)
+
 	wantCode(t, "delete", f.do(t, send("admin", http.MethodDelete, subscriptionsBase+"/"+sub.ID, "")),
 		http.StatusNoContent)
 
