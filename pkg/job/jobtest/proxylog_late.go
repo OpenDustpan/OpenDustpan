@@ -203,22 +203,39 @@ func testLateStaleNoKeyBlob(t *testing.T, h RecorderHarness) {
 	a := openedProxy(t, h, f)
 	endPhase(t, h, a)
 
-	b := proxyBatch(t, proxyrecord.PartStart)
+	later := proxyLogsOf(t, h, a)[0].EndedAt.Add(time.Second)
+	records := proxyBatch(t, proxyrecord.PartStart).Records()
+	records[0].Time = later
+
+	afterEnd, err := proxyrecord.NewRecordBatch(records)
+	if err != nil {
+		t.Fatalf("NewRecordBatch = %v", err)
+	}
+
 	counted := &countingPuts{Store: h.Blobs, puts: atomic.Int64{}}
 	rec := recorderOver(t, h, h.Records, counted)
 
-	refused := func(name string, c job.PhaseClaim, want error) {
-		err := rec.AppendProxyRecords(t.Context(), c, job.ProxyAppend{
+	send := func(name string, c job.PhaseClaim, b proxyrecord.RecordBatch, newest time.Time, want error) {
+		appendErr := rec.AppendProxyRecords(t.Context(), c, job.ProxyAppend{
 			Session: sessionOne, Seq: 0, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes,
 		})
-		if n := counted.puts.Load(); !errors.Is(err, want) || n != 0 {
-			t.Errorf("late first batch with %s = %v with %d key blobs; want %v and none", name, err, n, want)
+		if n := counted.puts.Load(); !errors.Is(appendErr, want) || n != 0 {
+			t.Errorf("late first batch with %s = %v with %d key blobs; want %v and none", name, appendErr, n, want)
 		}
 
-		reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}
-		if _, err = h.Records.ReserveLogChunk(t.Context(), c, job.ProxyLogStep, reserve, nil); !errors.Is(err, want) {
-			t.Errorf("late reserve of the store with %s = %v; want %v", name, err, want)
+		reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: newest}
+
+		_, reserveErr := h.Records.ReserveLogChunk(t.Context(), c, job.ProxyLogStep, reserve, nil)
+		if !errors.Is(reserveErr, want) {
+			t.Errorf("late reserve of the store with %s = %v; want %v", name, reserveErr, want)
 		}
+	}
+
+	// A request after the end of the phase does not change the answer: the claim comes
+	// before the records.
+	refused := func(name string, c job.PhaseClaim, want error) {
+		send(name, c, proxyBatch(t, proxyrecord.PartStart), time.Time{}, want)
+		send(name+" and a request after the end", c, afterEnd, later, want)
 	}
 
 	owner, operation := a.Claim, a.Claim
@@ -228,7 +245,7 @@ func testLateStaleNoKeyBlob(t *testing.T, h RecorderHarness) {
 	refused("another owner", owner, job.ErrClaimLost)
 	refused("another operation", operation, job.ErrClaimLost)
 
-	if _, err := h.Domain.BumpFence(t.Context(), a.Claim.Fence); err != nil {
+	if _, err = h.Domain.BumpFence(t.Context(), a.Claim.Fence); err != nil {
 		t.Fatalf("BumpFence = %v", err)
 	}
 

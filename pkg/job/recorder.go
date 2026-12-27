@@ -405,6 +405,14 @@ func provesRollback(err error) bool {
 	return false
 }
 
+// keyUnused reports whether err from the store proves that no record names the
+// item key that the write prepared: err proves a rollback, or it is another
+// refusal that the store returns before it commits.
+func keyUnused(err error) bool {
+	return provesRollback(err) || errors.Is(err, secret.ErrShredded) || errors.Is(err, ErrTransition) ||
+		errors.Is(err, history.ErrInProgress) || errors.Is(err, history.ErrRedacted)
+}
+
 // checkPlanUploads returns ErrInvalid for no part, a kind that is not a plan
 // output, or a kind twice.
 func checkPlanUploads(parts []PlanUpload) error {
@@ -572,13 +580,7 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		}
 	}
 
-	// The store makes the same check on its own clock. The check here comes before
-	// the key blob, so a late batch that the store would refuse writes no blob.
-	if lateErr := CheckLateRecords(j, key, a.newest); lateErr != nil {
-		return lateErr
-	}
-
-	newLog, err := r.newLogVersion(ctx, j, &c, key, seq)
+	newLog, err := r.newLogVersion(ctx, j, &c, key, a)
 	if err != nil {
 		return err
 	}
@@ -591,8 +593,12 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		newLog,
 	)
 	if err != nil {
-		// The commit can be unknown, so the key blob of newLog stays.
-		// If no record names it, nothing deletes it now.
+		// After an error that does not prove a rollback the commit can be
+		// unknown, so the key blob of newLog stays. Nothing deletes it now.
+		if newLog != nil && keyUnused(err) {
+			r.sealer.DiscardItemKey(ctx, newLog.Key)
+		}
+
 		return err
 	}
 
@@ -880,9 +886,9 @@ func (r *DurableRecorder) jobOf(ctx context.Context, c PhaseClaim) (Job, error) 
 // It returns nil, and writes no blob, when the step has a log or the chunk is
 // not chunk 0: the store then decides.
 func (r *DurableRecorder) newLogVersion(
-	ctx context.Context, j *Job, c *PhaseClaim, k StepKey, seq int,
+	ctx context.Context, j *Job, c *PhaseClaim, k StepKey, a *chunkRead,
 ) (*NewLog, error) {
-	if seq != 0 || !openWithNoLog(j, k) {
+	if a.seq != 0 || !openWithNoLog(j, k) {
 		return nil, nil //nolint:nilnil // The store decides a chunk that is not a first chunk.
 	}
 
@@ -902,6 +908,13 @@ func (r *DurableRecorder) newLogVersion(
 
 	if staleErr := staleBeforeBlob(j, c, k.LateAt, &ns); staleErr != nil {
 		return nil, staleErr
+	}
+
+	// The store makes the same check after its check of the claim, on its own
+	// clock. The check here comes before the key blob, so a late batch that the
+	// store would refuse writes no blob.
+	if lateErr := CheckLateRecords(j, k, a.newest); lateErr != nil {
+		return nil, lateErr
 	}
 
 	key, err := r.sealer.PrepareItemKey(ctx, ref, ns)

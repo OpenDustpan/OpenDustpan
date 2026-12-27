@@ -276,7 +276,9 @@ type ItemKeyTx interface {
 	// returns secret.ErrShredded with the stored record when the record for
 	// p.Ref is shredded, namespace.ErrFenced when the namespace of p is not the
 	// namespace of the fence, and secret.ErrItemKeyAttemptExpired when the
-	// deadline of p passed. From this call on, the deadline of p bounds the
+	// deadline of p passed or the start of p is outside the attempt window by
+	// the clock of the database. The transaction must roll back on an error. From this call on, the deadline of p
+	// bounds the
 	// transaction: a commit after it fails with
 	// secret.ErrItemKeyAttemptExpired. For a p that is Stored, it writes
 	// nothing, and returns secret.ErrKeyNotFound when the record is gone.

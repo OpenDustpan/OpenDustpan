@@ -656,6 +656,13 @@ linters:
         # already checked. Only the guarded wrappers of unavailable.go call them.
         - pattern: ^forward(Exec|Query|QueryRow|ConnExec|ConnQuery|ConnPrepare|StmtExec|StmtQuery|BatchExec|BatchQuery|BatchRow|Prepare|CopyFrom)$
           msg: A forwarder runs text that nobody checked; only the guarded wrappers of unavailable.go call it. Run SQL through a statement instead.
+        # A prepared item key names a blob that its sealer wrote. A key of this
+        # constructor can name a blob that does not exist, and a store would then
+        # commit a record whose content never opens. The exclusion below allows
+        # it in tests and in the packages of the conformance suites.
+        - pattern: ^secret\.NewPreparedItemKey$
+          pkg: ^opendustpan\.org/opendustpan/pkg/secret$
+          msg: Only a test makes a prepared item key by hand; call PrepareItemKey of a secret.ItemSealer, which writes the blob first.
       analyze-types: true
 
     funlen:
@@ -881,6 +888,11 @@ linters:
         linters:
           - forbidigo
         text: ident\.IsHiddenRune
+      # A test and a conformance suite prepare keys that name no blob.
+      - path: (_test\.go$|[a-z]test/[^/]+\.go$)
+        linters:
+          - forbidigo
+        text: Only a test makes a prepared item key
       # The binary entry point is the only place allowed to exit.
       - path: ^cmd/
         linters:

@@ -32,8 +32,8 @@ const MaxItemKeyVersion = 1 << 20
 // blob before it starts the transaction that commits the record, so a blob
 // without a record can belong to a write that still commits. The attempt starts
 // before the put, and the store commits no record later than
-// ItemKeyAttemptDeadline (30 minutes) after that start, so no write commits
-// later than that after its put. The period of 1 hour is longer than the
+// ItemKeyAttemptDeadline (30 minutes) after that start. The clock of the
+// database gives the start and decides. The period of 1 hour is longer than the
 // deadline, plus the lease of an instance (30 seconds), plus
 // ItemKeyBlobClockSkew (15 minutes), the largest clock difference between the
 // server and the blob store that the rule allows.

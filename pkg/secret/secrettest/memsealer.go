@@ -57,7 +57,7 @@ func (m *MemorySealer) PrepareItemKey(
 		return secret.PreparedItemKey{}, err
 	}
 
-	return secret.NewPreparedItemKey(rec, secret.AttemptDeadline(ctx, rec.CreatedAt))
+	return secret.NewPreparedItemKey(rec, rec.CreatedAt, secret.AttemptDeadline(ctx, rec.CreatedAt))
 }
 
 // DiscardItemKey implements secret.ItemSealer. The sealer writes no blob, so it

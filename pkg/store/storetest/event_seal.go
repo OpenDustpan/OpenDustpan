@@ -66,6 +66,8 @@ func RunEventSealing(t *testing.T, newStore EventSealFactory) {
 		{name: "a stale fence creates no update and no key record", test: testUpdateStaleFence},
 		{name: "a second create of one update keeps the first key record", test: testUpdateKeyStored},
 		{name: "a failed key blob write starts no create", test: testUpdateFailedKeyBlob},
+		{name: "a create that the store refuses leaves no key blob", test: testUpdateRefusedKeyBlob},
+		{name: "an unknown answer of a create keeps the key blob", test: testUpdateUnknownKeyBlob},
 		{name: "a slow blob store does not hold the namespace", test: testUpdateSlowBlobs},
 		{name: "a payload moved to another sequence does not open", test: testEventSwapSequence},
 		{name: "a payload moved to another update does not open", test: testEventSwapUpdate},
@@ -491,6 +493,100 @@ func testUpdateFailedKeyBlob(t *testing.T, r *sealRig) {
 
 	if store.creates != 0 {
 		t.Errorf("the service created %d updates with no key blob", store.creates)
+	}
+}
+
+// errLostCreate is the answer of a store that does not know if it committed.
+var errLostCreate = errors.New("lost the answer of the create")
+
+// changedCreates changes the creates that reach the store.
+type changedCreates struct {
+	EventSealStore
+
+	create func(u stack.Update, key secret.PreparedItemKey, fence namespace.Fence) error
+}
+
+func (c changedCreates) CreateUpdate(
+	_ context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
+) error {
+	return c.create(u, key, fence)
+}
+
+// wantKeyBlobs fails t unless blobs holds want item key blobs.
+func wantKeyBlobs(t *testing.T, blobs blob.Store, name string, want int) {
+	t.Helper()
+
+	page, err := blobs.ListPage(t.Context(), blob.PageRequest{Prefix: "", After: "", Limit: blob.MaxPageLimit})
+	if err != nil {
+		t.Fatalf("list key blobs: %v", err)
+	}
+
+	if len(page.Objects) != want {
+		t.Errorf("%s: %d key blobs, want %d", name, len(page.Objects), want)
+	}
+}
+
+// testUpdateRefusedKeyBlob ends the fence between the write of the key blob and the
+// create. The refusal proves that no record names the blob.
+func testUpdateRefusedKeyBlob(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	blobs := openCaseBlobsIn(t, t.TempDir())
+	store := changedCreates{
+		EventSealStore: r.store,
+		create: func(u stack.Update, key secret.PreparedItemKey, fence namespace.Fence) error {
+			wantKeyBlobs(t, blobs, "before the create", 1)
+
+			fence.FailoverVersion--
+
+			return r.store.CreateUpdate(t.Context(), u, key, fence)
+		},
+	}
+
+	_, err := sealUpdates(t, store, blobs).Create(t.Context(), r.ref, mutating())
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("create with a fence that ended = %v, want ErrFenced", err)
+	}
+
+	wantKeyBlobs(t, blobs, "after the refusal", 0)
+}
+
+// testUpdateUnknownKeyBlob loses the answer of a create, with and without a commit,
+// and gives a refusal for a create that did commit. The key blob stays each time: a
+// record can name it.
+func testUpdateUnknownKeyBlob(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name    string
+		answer  error
+		commits bool
+	}{
+		{name: "a lost answer with no commit", answer: errLostCreate, commits: false},
+		{name: "a lost answer after a commit", answer: errLostCreate, commits: true},
+		{name: "a refusal after a commit", answer: namespace.ErrFenced, commits: true},
+	} {
+		blobs := openCaseBlobsIn(t, t.TempDir())
+		store := changedCreates{
+			EventSealStore: r.store,
+			create: func(u stack.Update, key secret.PreparedItemKey, fence namespace.Fence) error {
+				if tc.commits {
+					// A preview needs no lock, so each case can commit.
+					if err := r.store.CreateUpdate(t.Context(), u, key, fence); err != nil {
+						t.Fatalf("%s: create: %v", tc.name, err)
+					}
+				}
+
+				return tc.answer
+			},
+		}
+
+		_, err := sealUpdates(t, store, blobs).Create(t.Context(), r.ref, preview())
+		if !errors.Is(err, tc.answer) {
+			t.Fatalf("%s: create = %v, want %v", tc.name, err, tc.answer)
+		}
+
+		wantKeyBlobs(t, blobs, tc.name, 1)
 	}
 }
 

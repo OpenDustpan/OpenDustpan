@@ -119,7 +119,7 @@ func preparedWithID(t *testing.T, ref secret.ItemRef, id secret.ItemKeyID) secre
 	k := p.Record()
 	k.ID = id
 
-	out, err := secret.NewPreparedItemKey(k, p.Deadline())
+	out, err := secret.NewPreparedItemKey(k, p.Started(), p.Deadline())
 	if err != nil {
 		t.Fatalf("prepare item key %s: %v", id, err)
 	}

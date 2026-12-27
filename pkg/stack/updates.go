@@ -572,14 +572,19 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 
 	// The wrapped key goes to the blob store before the transaction, so a slow
 	// blob store never holds the namespace. The update ID is new, so a create
-	// that succeeds used this key. After an error the commit can be unknown,
-	// so the blob stays. If no record names it, nothing deletes it now.
+	// that succeeds used this key.
 	key, err := s.sealer.PrepareItemKey(ctx, item, ns)
 	if err != nil {
 		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)
 	}
 
 	if err := s.updates.CreateUpdate(ctx, u, key, ns.Fence()); err != nil {
+		// After an error that does not prove a rollback the commit can be
+		// unknown, so the blob stays. Nothing deletes it now.
+		if createRefused(err) {
+			s.sealer.DiscardItemKey(ctx, key)
+		}
+
 		if errors.Is(err, secret.ErrInvalidItemRef) {
 			// The transaction resolved another stack ID: the stack was deleted
 			// and made again after the read above.
@@ -590,6 +595,21 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 	}
 
 	return u, nil
+}
+
+// createRefused reports whether err from CreateUpdate proves that the store did not
+// commit the update. Only the errors that the store returns before it commits do.
+func createRefused(err error) bool {
+	for _, target := range []error{
+		namespace.ErrFenced, namespace.ErrNotFound, ErrNotFound, secret.ErrInvalidItemRef, secret.ErrShredded,
+		blob.ErrAttemptExpired,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Start starts the update and hands out its lease. A mutating update fails

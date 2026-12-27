@@ -134,6 +134,10 @@ func (tx redactKeyTx) CreateItemKey(_ context.Context, p secret.PreparedItemKey)
 		return secret.ItemKey{}, err
 	}
 
+	if err := secret.CheckAttemptStarted(p.Started(), tx.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
 	tx.m.keys[k.Ref] = k
 
 	return k, nil

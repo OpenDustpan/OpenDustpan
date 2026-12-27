@@ -232,7 +232,7 @@ func reserveRequest(
 	key, err := secret.NewPreparedItemKey(secret.ItemKey{
 		CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: next.ItemKey, WrapperID: "builtin-1",
 		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{2}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
-	}, at.Add(secret.ItemKeyAttemptDeadline))
+	}, at, at.Add(secret.ItemKeyAttemptDeadline))
 	if err != nil {
 		t.Fatalf("prepare item key of %s: %v", ref, err)
 	}

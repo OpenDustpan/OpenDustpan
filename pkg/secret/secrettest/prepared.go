@@ -29,16 +29,37 @@ func PreparedKeyFor(tb testing.TB, ref secret.ItemRef, left time.Duration) secre
 	return preparedKeyOf(tb, ref, "builtin-1", left)
 }
 
+// PreparedKeyStarted returns the key of PreparedKeyFor with an attempt that started
+// at started on the clock of the database. It is for a case where that clock and the
+// clock of the process differ, and for a start that a store must refuse.
+func PreparedKeyStarted(
+	tb testing.TB, ref secret.ItemRef, started time.Time, left time.Duration,
+) secret.PreparedItemKey {
+	tb.Helper()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	p, err := secret.NewPreparedItemKey(newItemKeyAt(ref, "builtin-1", now), started, now.Add(left))
+	if err != nil {
+		tb.Fatalf("prepare item key of %s: %v", ref, err)
+	}
+
+	return p
+}
+
+// fixtureAge is the age of the attempt of a fixture key. The store refuses a start
+// after its clock, so the age lets the clock of a test database be a little behind.
+const fixtureAge = time.Minute
+
 // preparedKeyOf is PreparedKeyFor with the wrapper ID wrapperID.
 func preparedKeyOf(
 	tb testing.TB, ref secret.ItemRef, wrapperID string, left time.Duration,
 ) secret.PreparedItemKey {
 	tb.Helper()
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Millisecond)
 
-	p, err := secret.NewPreparedItemKey(newItemKeyAt(ref, wrapperID, now.Truncate(time.Millisecond)),
-		now.Truncate(time.Millisecond).Add(left))
+	p, err := secret.NewPreparedItemKey(newItemKeyAt(ref, wrapperID, now), now.Add(-fixtureAge), now.Add(left))
 	if err != nil {
 		tb.Fatalf("prepare item key of %s: %v", ref, err)
 	}

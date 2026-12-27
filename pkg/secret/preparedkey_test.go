@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -35,15 +36,17 @@ func TestNewPreparedItemKeyChecksTheRecord(t *testing.T) {
 	t.Parallel()
 
 	good := preparedRecord(t, "u1")
-	deadline := good.CreatedAt.Add(secret.ItemKeyAttemptDeadline)
+	start := good.CreatedAt
+	deadline := start.Add(secret.ItemKeyAttemptDeadline)
 
-	p, err := secret.NewPreparedItemKey(good, deadline)
+	p, err := secret.NewPreparedItemKey(good, start, deadline)
 	if err != nil {
 		t.Fatalf("a valid record: %v", err)
 	}
 
-	if p.Record() != good || p.Ref() != good.Ref || !p.Deadline().Equal(deadline) || p.Stored() {
-		t.Errorf("prepared key = %+v, want the record and the deadline", p)
+	if p.Record() != good || p.Ref() != good.Ref || !p.Started().Equal(start) || !p.Deadline().Equal(deadline) ||
+		p.Stored() {
+		t.Errorf("prepared key = %+v, want the record, the start and the deadline", p)
 	}
 
 	for name, change := range map[string]func(k *secret.ItemKey, deadline *time.Time){
@@ -62,7 +65,7 @@ func TestNewPreparedItemKeyChecksTheRecord(t *testing.T) {
 		k, d := good, deadline
 		change(&k, &d)
 
-		if _, err := secret.NewPreparedItemKey(k, d); !errors.Is(err, secret.ErrInvalidItemRef) {
+		if _, err := secret.NewPreparedItemKey(k, start, d); !errors.Is(err, secret.ErrInvalidItemRef) {
 			t.Errorf("%s: err = %v, want ErrInvalidItemRef", name, err)
 		}
 	}
@@ -75,7 +78,7 @@ func TestPreparedItemKeyCheckItem(t *testing.T) {
 
 	k := preparedRecord(t, "u1")
 
-	p, err := secret.NewPreparedItemKey(k, k.CreatedAt.Add(time.Minute))
+	p, err := secret.NewPreparedItemKey(k, k.CreatedAt, k.CreatedAt.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -106,5 +109,34 @@ func TestPreparedItemKeyCheckItem(t *testing.T) {
 
 	if err := zero.CheckItem(none); !errors.Is(err, secret.ErrInvalidItemRef) {
 		t.Errorf("the zero key for the zero item: err = %v, want ErrInvalidItemRef", err)
+	}
+}
+
+// TestCheckAttemptStarted checks the window of an attempt on one clock. There is no
+// allowed skew: a start after the clock is refused also when it is near.
+func TestCheckAttemptStarted(t *testing.T) {
+	t.Parallel()
+
+	now := garbageNow()
+
+	for name, tc := range map[string]struct {
+		started time.Time
+		ok      bool
+	}{
+		"now":                   {now, true},
+		"at the deadline":       {now.Add(-secret.ItemKeyAttemptDeadline), true},
+		"no start":              {time.Time{}, false},
+		"past the deadline":     {now.Add(-secret.ItemKeyAttemptDeadline - time.Millisecond), false},
+		"after the clock":       {now.Add(time.Millisecond), false},
+		"a day after the clock": {now.Add(25 * time.Hour), false},
+	} {
+		err := secret.CheckAttemptStarted(tc.started, now)
+		if tc.ok != (err == nil) {
+			t.Errorf("%s: err = %v, want accepted %v", name, err, tc.ok)
+		}
+
+		if err != nil && (!errors.Is(err, secret.ErrItemKeyAttemptExpired) || !errors.Is(err, blob.ErrAttemptExpired)) {
+			t.Errorf("%s: err = %v, want ErrItemKeyAttemptExpired and blob.ErrAttemptExpired", name, err)
+		}
 	}
 }

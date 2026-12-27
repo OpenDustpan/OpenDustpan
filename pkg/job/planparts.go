@@ -184,8 +184,12 @@ func (r *DurableRecorder) reserveNew(
 		Key: key,
 	})
 	if err != nil {
-		// The commit can be unknown, so the key blob stays. If no
-		// record names it, nothing deletes it now.
+		// After an error that does not prove a rollback the commit can be
+		// unknown, so the key blob stays. Nothing deletes it now.
+		if keyUnused(err) {
+			r.sealer.DiscardItemKey(ctx, key)
+		}
+
 		return PlanRef{}, fmt.Errorf("reserve plan %s: %w", planID, err)
 	}
 

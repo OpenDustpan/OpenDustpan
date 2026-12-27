@@ -35,6 +35,8 @@ type SealerRig struct {
 	// withIndex builds a sealer with the key-encryption key of Sealer, the
 	// blobs of the rig and the given index.
 	withIndex func(secret.ItemKeyIndex) secret.ItemSealer
+	// withClock is withIndex for a server whose own clock is now.
+	withClock func(idx secret.ItemKeyIndex, now func() time.Time) secret.ItemSealer
 	// withBlobs builds a sealer with the key-encryption key of Sealer, the index
 	// of the rig and the given blob store.
 	withBlobs func(blob.Store) secret.ItemSealer
@@ -209,9 +211,11 @@ func NewSealerRig(t *testing.T, index ItemKeyStore, blobs blob.Store) *SealerRig
 
 	wrapper := newTestWrapper(t)
 
-	rig.withIndex = func(idx secret.ItemKeyIndex) secret.ItemSealer {
+	rig.withIndex = func(idx secret.ItemKeyIndex) secret.ItemSealer { return rig.withClock(idx, time.Now) }
+
+	rig.withClock = func(idx secret.ItemKeyIndex, now func() time.Time) secret.ItemSealer {
 		s, buildErr := secret.NewItemKeySealer(secret.ItemSealerConfig{
-			Index: idx, Blobs: itemBlobs, Wrapper: wrapper, Namespaces: index, Now: time.Now,
+			Index: idx, Blobs: itemBlobs, Wrapper: wrapper, Namespaces: index, Now: now,
 		})
 		if buildErr != nil {
 			t.Fatalf("item key sealer: %v", buildErr)
@@ -284,6 +288,16 @@ func RunItemSealer(t *testing.T, newRig SealerFactory) {
 		{name: "a rolled-back item transaction leaves no record", test: testSealerRollback},
 		{name: "a failed blob write gives no prepared key and no record", test: testSealerFailedPut},
 		{name: "a discard deletes only a blob that no record names", test: testSealerDiscard},
+		{
+			name: "a discard after a sure refusal keeps the blob of another writer of the item",
+			test: testSealerDiscardRival,
+		},
+		{
+			name: "a writer that sleeps past the cleanup writes no record, whatever its own clock says",
+			test: testSealerSleep,
+		},
+		{name: "a wrong clock of the writer does not stop a write in time", test: testSealerWrongClock},
+		{name: "a discard keeps a blob that a record names", test: testSealerDiscardCommitted},
 		{name: "a stored key of another namespace is ErrFenced", test: testSealerStoredOtherFence},
 		{name: "a record of another item does not open", test: testSealerOtherRecord},
 		{name: "the binding must match", test: testSealerBinding},
@@ -1610,6 +1624,146 @@ func testSealerDiscard(t *testing.T, r *SealerRig) {
 
 	if n := len(keyBlobs(t, r, r.Acme.ID)); n != 1 {
 		t.Errorf("item key blobs after the discards = %d, want 1", n)
+	}
+}
+
+// pastIndex answers the read of the time as an earlier read did: the time was then
+// ago before now.
+type pastIndex struct {
+	secret.ItemKeyIndex
+
+	ago time.Duration
+}
+
+func (i pastIndex) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, now, err := i.ItemKeyIndex.GetItemKeyNow(ctx, ref)
+
+	return k, now.Add(-i.ago), err
+}
+
+// clockError is the error of a wrong clock of a writer, and the length of its sleep.
+const clockError = 25 * time.Hour
+
+// testSealerSleep writes the key blob and lets the writer sleep for 25 hours, while a
+// cleanup deletes the blob. The read of the prepare gives the time of 25 hours ago, as
+// it was before the sleep. For the first writer the own clock was 25 hours ahead at
+// that read, so it said the time that the database says now. For the second one it
+// was 25 hours behind. No writer may commit: its record would name no blob.
+func testSealerSleep(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	past := pastIndex{ItemKeyIndex: r.Index, ago: clockError}
+
+	for name, now := range map[string]func() time.Time{
+		"pln-ahead":  time.Now,
+		"pln-behind": func() time.Time { return time.Now().Add(-2 * clockError) },
+	} {
+		ref := sealerRef(t, "unit-one", secret.ItemKindPlan, name)
+
+		p, err := r.withClock(past, now).PrepareItemKey(t.Context(), ref, r.Acme)
+		if err != nil {
+			t.Fatalf("%s: prepare: %v", name, err)
+		}
+
+		// The cleanup finds a blob that no record names.
+		r.Sealer.DiscardItemKey(t.Context(), p)
+
+		if n := len(keyBlobs(t, r, r.Acme.ID)); n != 0 {
+			t.Fatalf("%s: item key blobs after the cleanup = %d, want 0", name, n)
+		}
+
+		if _, err = r.Index.SeedItemKey(t.Context(), p, r.fence()); !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+			t.Errorf("%s: write after the sleep = %v, want ErrItemKeyAttemptExpired", name, err)
+		}
+
+		if _, err = r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+			t.Errorf("%s: the late write left a record that names no blob: err = %v", name, err)
+		}
+	}
+}
+
+// testSealerWrongClock writes with a clock that is 25 hours ahead and one that is 25
+// hours behind. The clock of the database gives the start, so both writes commit.
+func testSealerWrongClock(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	for name, wrong := range map[string]time.Duration{"pln-ahead": clockError, "pln-behind": -clockError} {
+		ref := sealerRef(t, "unit-one", secret.ItemKindPlan, name)
+		sealer := r.withClock(r.Index, func() time.Time { return time.Now().Add(wrong) })
+
+		if _, err := newKeyVia(t.Context(), r, sealer, ref, r.fence()); err != nil {
+			t.Errorf("%s: write in time: %v", name, err)
+		}
+	}
+}
+
+// staleIndex is an index that does not see a record, as a stale read does.
+type staleIndex struct {
+	secret.ItemKeyIndex
+}
+
+func (staleIndex) GetItemKey(context.Context, secret.ItemRef) (secret.ItemKey, error) {
+	return secret.ItemKey{}, secret.ErrKeyNotFound
+}
+
+// testSealerDiscardRival refuses the write of the attempt A for sure, and commits
+// the attempt B for the same item before the discard of A. The blob of B stays and
+// its content opens. This is so also when the read of the discard does not see the
+// record of B: only the name of the blob, which is unique to each attempt, then
+// keeps the blob of B.
+func testSealerDiscardRival(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	plain := []byte("content of the attempt B")
+
+	for name, sealer := range map[string]secret.ItemSealer{
+		"pln-seen": r.Sealer, "pln-unseen": r.withIndex(staleIndex{ItemKeyIndex: r.Index}),
+	} {
+		ref := sealerRef(t, "unit-one", secret.ItemKindPlan, name)
+		a, b := mustPrepare(t, r, ref), mustPrepare(t, r, ref)
+		refuseKey(t, r, a)
+
+		if _, err := r.Index.SeedItemKey(t.Context(), b, r.fence()); err != nil {
+			t.Fatalf("%s: write of the attempt B: %v", name, err)
+		}
+
+		sealed := sealItem(t, r, ref, sealerBinding(), plain)
+		before := len(keyBlobs(t, r, r.Acme.ID))
+		sealer.DiscardItemKey(t.Context(), a)
+		checkOneBlobOf(t, r, b.Record())
+
+		if n := len(keyBlobs(t, r, r.Acme.ID)); n != before-1 {
+			t.Errorf("%s: item key blobs after the discard = %d, want %d: only the blob of A goes", name, n, before-1)
+		}
+
+		got, err := openSealed(t.Context(), r.Sealer, ref, sealerBinding(), sealed)
+		if err != nil || !bytes.Equal(got, plain) {
+			t.Errorf("%s: content of the attempt B after the discard of A = %q, %v, want it to open", name, got, err)
+		}
+	}
+}
+
+// testSealerDiscardCommitted discards an attempt that did commit, as a caller does
+// that reads an error of the commit as a sure refusal. The record names the blob of
+// the attempt, so the blob stays and the content opens.
+func testSealerDiscardCommitted(t *testing.T, r *SealerRig) {
+	t.Helper()
+
+	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-committed")
+	a := mustPrepare(t, r, ref)
+
+	if _, err := r.Index.SeedItemKey(t.Context(), a, r.fence()); err != nil {
+		t.Fatalf("write the record: %v", err)
+	}
+
+	plain := []byte("content of a commit that nobody saw")
+	sealed := sealItem(t, r, ref, sealerBinding(), plain)
+	r.Sealer.DiscardItemKey(t.Context(), a)
+	checkOneBlobOf(t, r, a.Record())
+
+	got, err := openSealed(t.Context(), r.Sealer, ref, sealerBinding(), sealed)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Errorf("content after the discard = %q, %v, want it to open", got, err)
 	}
 }
 

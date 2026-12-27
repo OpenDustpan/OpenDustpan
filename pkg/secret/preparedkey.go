@@ -17,7 +17,11 @@ import (
 // It holds no raw key and no wrapped key. The zero value is not valid: every
 // store refuses it.
 type PreparedItemKey struct {
-	// deadline is the attempt deadline. It counts from before the blob write.
+	// started is the time on the clock of the database before the blob write. The
+	// store compares it with the same clock when it writes the record.
+	started time.Time
+	// deadline is the attempt deadline. It counts from before the blob write, on
+	// the clock of the process.
 	deadline time.Time
 	key      ItemKey
 	// ns is the namespace whose scope holds the blob. It is empty for a value
@@ -28,14 +32,15 @@ type PreparedItemKey struct {
 	stored bool
 }
 
-// NewPreparedItemKey returns the prepared key of the record k with the attempt
-// deadline deadline. It writes no blob. Only the sealer writes the blob of a
+// NewPreparedItemKey returns the prepared key of the record k, whose attempt
+// started at started and has the deadline deadline. It writes no blob. Only the sealer writes the blob of a
 // key, so only the suites and the tests of a store call this function: a
 // record that it leads to can name a blob that does not exist. It returns
 // ErrInvalidItemRef for a record that no sealer makes: a reference, an ID or
 // blob parts that are not valid, no wrapper, no creation time, a shred time, no
-// deadline, or a deadline more than ItemKeyAttemptDeadline after the creation.
-func NewPreparedItemKey(k ItemKey, deadline time.Time) (PreparedItemKey, error) {
+// deadline, or a deadline more than ItemKeyAttemptDeadline after the creation. It
+// does not check started: the store does, with the clock of the database.
+func NewPreparedItemKey(k ItemKey, started, deadline time.Time) (PreparedItemKey, error) {
 	if err := checkRef(k.Ref); err != nil {
 		return PreparedItemKey{}, err
 	}
@@ -60,7 +65,7 @@ func NewPreparedItemKey(k ItemKey, deadline time.Time) (PreparedItemKey, error) 
 		return PreparedItemKey{}, fmt.Errorf("%w: item key %q has no attempt deadline", ErrInvalidItemRef, k.ID)
 	}
 
-	return PreparedItemKey{deadline: deadline, key: k, ns: "", stored: false}, nil
+	return PreparedItemKey{started: started, deadline: deadline, key: k, ns: "", stored: false}, nil
 }
 
 // Ref returns the reference of the item that the key is for. It is the zero
@@ -77,6 +82,11 @@ func (p PreparedItemKey) Stored() bool { return p.stored }
 // Deadline returns the attempt deadline: the store commits the record before
 // it, or not at all. The zero value has the zero time, which is always past.
 func (p PreparedItemKey) Deadline() time.Time { return p.deadline }
+
+// Started returns the time on the clock of the database before the blob write. The
+// store refuses the record unless CheckAttemptStarted accepts it. The zero value has
+// the zero time, which is always refused.
+func (p PreparedItemKey) Started() time.Time { return p.started }
 
 // CheckItem returns ErrInvalidItemRef unless p is the key of the item want. A
 // store calls it in the transaction that creates the item, with the reference

@@ -126,6 +126,10 @@ func (t *memKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) 
 		return secret.ItemKey{}, err
 	}
 
+	if err := secret.CheckAttemptStarted(p.Started(), time.Now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
 	t.staged[k.Ref] = k
 
 	return k, nil
@@ -186,6 +190,14 @@ func (m *memKeyIndex) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	}
 
 	return k, nil
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex. The clock of the process is the
+// clock of the database here.
+func (m *memKeyIndex) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, time.Now(), err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex.

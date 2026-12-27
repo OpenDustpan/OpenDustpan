@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -47,6 +48,7 @@ func RunItemKeys(t *testing.T, newStore ItemKeyFactory) {
 		{name: "create then get returns the same record", test: testItemKeyCreateGet},
 		{name: "a second seed returns the first record", test: testItemKeyCreateTwice},
 		{name: "get of a missing record is ErrKeyNotFound", test: testItemKeyMissing},
+		{name: "the read with the time answers as get, with and without a record", test: testItemKeyNow},
 		{name: "kinds and items of one scope have their own keys", test: testItemKeyDistinctRefs},
 		{name: "shred marks the record and get answers ErrShredded", test: testItemKeyShred},
 		{name: "a second shred keeps the first shred time", test: testItemKeyShredTwice},
@@ -55,6 +57,10 @@ func RunItemKeys(t *testing.T, newStore ItemKeyFactory) {
 		{name: "a stale fence refuses create and shred", test: testItemKeyFenced},
 		{name: "a valid fence of another namespace refuses create and shred", test: testItemKeyOtherNamespaceFence},
 		{name: "a prepared key whose deadline passed writes no record", test: testItemKeyLatePrepared},
+		{
+			name: "an attempt outside its window by the clock of the database writes no record",
+			test: testItemKeyAttemptWindow,
+		},
 		{name: "the zero value of a prepared key is refused", test: testItemKeyZeroPrepared},
 		{name: "list pages the records of one scope by ID", test: testItemKeyList},
 		{name: "wrapper IDs leave out shredded records", test: testItemKeyWrapperIDs},
@@ -480,6 +486,106 @@ func testItemKeyLatePrepared(t *testing.T, s ItemKeyStore) {
 	if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
 		t.Errorf("a late key left a record: err = %v", getErr)
 	}
+}
+
+// keyNow returns the time on the clock of the database.
+func keyNow(t *testing.T, s ItemKeyStore, ref secret.ItemRef) time.Time {
+	t.Helper()
+
+	_, now, err := s.GetItemKeyNow(t.Context(), ref)
+	if err != nil && !errors.Is(err, secret.ErrKeyNotFound) && !errors.Is(err, secret.ErrShredded) {
+		t.Fatalf("read the clock of the database: %v", err)
+	}
+
+	return now
+}
+
+// testItemKeyAttemptWindow sends prepared keys straight to the store, each with a
+// fresh deadline of the process and a start that no attempt in time has.
+func testItemKeyAttemptWindow(t *testing.T, s ItemKeyStore) {
+	t.Helper()
+	fence := itemKeyNamespace(t, s)
+
+	const day = 25 * time.Hour
+
+	now := keyNow(t, s, itemRef(t, "stk-one", secret.ItemKindState, "upd-clock"))
+
+	for name, started := range map[string]time.Time{
+		"upd-no-start":     {},
+		"upd-near-future":  now.Add(time.Minute),
+		"upd-far-future":   now.Add(day),
+		"upd-past-the-end": now.Add(-secret.ItemKeyAttemptDeadline - time.Second),
+		"upd-day-old":      now.Add(-day),
+	} {
+		ref := itemRef(t, "stk-one", secret.ItemKindState, name)
+
+		_, err := s.SeedItemKey(t.Context(), PreparedKeyStarted(t, ref, started, secret.ItemKeyAttemptDeadline), fence)
+		if !errors.Is(err, secret.ErrItemKeyAttemptExpired) || !errors.Is(err, blob.ErrAttemptExpired) {
+			t.Errorf("%s: write = %v, want ErrItemKeyAttemptExpired and blob.ErrAttemptExpired", name, err)
+		}
+
+		if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
+			t.Errorf("%s: the refused write left a record: err = %v", name, getErr)
+		}
+	}
+
+	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-in-time")
+	young := now.Add(-secret.ItemKeyAttemptDeadline + time.Minute)
+
+	key := PreparedKeyStarted(t, ref, young, secret.ItemKeyAttemptDeadline)
+
+	if _, err := s.SeedItemKey(t.Context(), key, fence); err != nil {
+		t.Errorf("write of an attempt in time: %v", err)
+	}
+}
+
+// testItemKeyNow compares the read with the time to the plain read: with no
+// record, with a record and with a shredded record. The time is there each time.
+func testItemKeyNow(t *testing.T, s ItemKeyStore) {
+	t.Helper()
+	fence := itemKeyNamespace(t, s)
+	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-now")
+	last := keyNow(t, s, ref)
+
+	check := func(name string, want error) {
+		plain, plainErr := s.GetItemKey(t.Context(), ref)
+		got, now, err := s.GetItemKeyNow(t.Context(), ref)
+
+		if !errors.Is(err, want) || !errors.Is(plainErr, want) || !sameItemKey(got, plain) {
+			t.Errorf("%s: read with the time = %+v, %v, plain read = %+v, %v, want the same and %v",
+				name, got, err, plain, plainErr, want)
+		}
+
+		if now.IsZero() || now.Before(last) {
+			t.Errorf("%s: time = %s, want a time from %s on", name, now, last)
+		}
+
+		last = now
+	}
+
+	check("no record", secret.ErrKeyNotFound)
+
+	if _, err := s.SeedItemKey(t.Context(), PreparedKey(t, ref), fence); err != nil {
+		t.Fatalf("seed item key: %v", err)
+	}
+
+	check("a record", nil)
+
+	// The record of an item is not the answer for another item or namespace.
+	for _, other := range []secret.ItemRef{
+		itemRef(t, "stk-one", secret.ItemKindState, "upd-other"), itemRef(t, "stk-two", secret.ItemKindState, "upd-now"),
+		itemRef(t, "stk-one", secret.ItemKindPlan, "upd-now"),
+	} {
+		if _, now, err := s.GetItemKeyNow(t.Context(), other); !errors.Is(err, secret.ErrKeyNotFound) || now.IsZero() {
+			t.Errorf("read of %s = %s, %v, want ErrKeyNotFound and a time", other, now, err)
+		}
+	}
+
+	if _, err := s.ShredItemKey(t.Context(), ref, itemKeyTime(), fence); err != nil {
+		t.Fatalf("shred item key: %v", err)
+	}
+
+	check("a shredded record", secret.ErrShredded)
 }
 
 // testItemKeyZeroPrepared sends the zero value of a prepared key straight to the

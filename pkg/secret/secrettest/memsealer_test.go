@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -32,8 +33,12 @@ func memoryRef(t *testing.T, item string) secret.ItemRef {
 // memoryNamespace returns the namespace called name.
 func memoryNamespace(name namespace.Name) namespace.Namespace {
 	return namespace.Namespace{
-		ID: namespace.NewID(), CreatedAt: fixedNow(), Name: name, PrimaryInstallation: "local",
-		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+		ID:                  namespace.NewID(),
+		CreatedAt:           time.UnixMilli(1_700_000_000_000).UTC(),
+		Name:                name,
+		PrimaryInstallation: "local",
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}
 }
 

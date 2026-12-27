@@ -24,9 +24,6 @@ func TestItemKeySuite(t *testing.T) {
 	secrettest.RunItemKeys(t, func(*testing.T) secrettest.ItemKeyStore { return newMemItemKeys(time.Now) })
 }
 
-// fixedNow is the clock of the suites that need no real time.
-func fixedNow() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }
-
 // memItemKeys keeps namespaces and item key records in memory.
 type memItemKeys struct {
 	namespaces map[namespace.Name]namespace.Namespace
@@ -108,7 +105,17 @@ func (t memItemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKe
 		return secret.ItemKey{}, err
 	}
 
-	return t.createRecord(p.Record())
+	stored, err := t.createRecord(p.Record())
+	if err != nil || stored.ID != p.Record().ID {
+		return stored, err
+	}
+
+	// The process and the database are one here, with one clock.
+	if err := secret.CheckAttemptStarted(p.Started(), t.m.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	return stored, nil
 }
 
 func (t memItemKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
@@ -181,6 +188,14 @@ func (m *memItemKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	}
 
 	return k, nil
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex. The clock of the process is the
+// clock of the database here.
+func (m *memItemKeys) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 func (m *memItemKeys) ShredItemKey(
@@ -307,6 +322,6 @@ func TestItemSealerSuite(t *testing.T) {
 
 		t.Cleanup(func() { _ = blobs.Close() }) //nolint:errcheck // Test cleanup.
 
-		return secrettest.NewSealerRig(t, newMemItemKeys(fixedNow), blobs)
+		return secrettest.NewSealerRig(t, newMemItemKeys(time.Now), blobs)
 	})
 }

@@ -96,7 +96,9 @@ type mem struct {
 	tool       string
 	kind       secret.ItemKind
 	entries    []audit.Entry
-	mu         sync.Mutex
+	// now is the clock of the database, which is the clock of the process here.
+	now func() time.Time
+	mu  sync.Mutex
 }
 
 func newMem(tool string, kind secret.ItemKind) *mem {
@@ -106,6 +108,7 @@ func newMem(tool string, kind secret.ItemKind) *mem {
 		redactions: map[history.RedactionID]history.Redaction{},
 		tombstones: map[history.TombstoneID]history.Tombstone{},
 		items:      map[history.ItemRef]*memItem{},
+		now:        time.Now,
 		tool:       tool,
 		kind:       kind,
 		entries:    nil,
@@ -155,6 +158,13 @@ func (m *mem) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey,
 	default:
 		return k, nil
 	}
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex.
+func (m *mem) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 func (m *mem) ShredItemKey(

@@ -114,13 +114,14 @@ func lateCommitOnTheContext(t *testing.T) {
 
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	started := databaseTime(t, s)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	attempt, txCtx, cancel := s.newAttempt(t.Context())
 	defer cancel()
 
 	err := s.inFencedTx(txCtx, fence, func(q *db.Queries) error {
-		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).createRecord(txCtx, late); err != nil {
+		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).createRecord(txCtx, late, started); err != nil {
 			return err
 		}
 
@@ -176,10 +177,11 @@ func TestCreateItemKeyNeedsAnAttempt(t *testing.T) {
 	s := openInternalTemplated(t)
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	started := databaseTime(t, s)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	err := s.inFencedTx(t.Context(), fence, func(q *db.Queries) error {
-		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).createRecord(t.Context(), late)
+		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).createRecord(t.Context(), late, started)
 
 		return err
 	})

@@ -44,7 +44,7 @@ func seedItemKey(t *testing.T, s *Store) secret.ItemRef {
 		t.Fatalf("item ref: %v", err)
 	}
 
-	if _, err = s.SeedItemKey(t.Context(), secrettest.PreparedKey(t, ref), ns.Fence()); err != nil {
+	if _, err = s.SeedItemKey(t.Context(), keyNow(t, s, ref), ns.Fence()); err != nil {
 		t.Fatalf("create item key: %v", err)
 	}
 
@@ -242,13 +242,15 @@ func TestItemKeyStoreRefusesHostileShredAndList(t *testing.T) {
 func storeRecord(t *testing.T, s *Store, k secret.ItemKey, fence namespace.Fence) error {
 	t.Helper()
 
+	started := databaseTime(t, s)
+
 	return jobRunner{s: s}.Write(t.Context(), fence, func(tx jobstore.Tx) error {
 		keys, ok := tx.ItemKeys(fence).(itemKeyTx)
 		if !ok {
 			t.Fatal("the transaction has no item key part of this store")
 		}
 
-		_, err := keys.createRecord(t.Context(), k)
+		_, err := keys.createRecord(t.Context(), k, started)
 
 		return err
 	})
@@ -491,6 +493,7 @@ func lateWriteCase(t *testing.T, test func(t *testing.T, s *Store, write lateWri
 		s := openInternalTemplated(t)
 		ref := seedItemKey(t, s)
 		late := lateItemKey(t, ref)
+		lateKey := keyNow(t, s, late.Ref)
 
 		test(t, s, func(ctx context.Context, s *Store) {
 			clock, ended := s.now, false
@@ -512,7 +515,7 @@ func lateWriteCase(t *testing.T, test func(t *testing.T, s *Store, write lateWri
 				waitPast(600 * time.Millisecond)
 
 				_, writeErr = tx.ItemKeys(fence).
-					CreateItemKey(context.WithoutCancel(ctx), secrettest.PreparedKey(t, late.Ref))
+					CreateItemKey(context.WithoutCancel(ctx), lateKey)
 				ended = true
 
 				return writeErr
@@ -528,6 +531,27 @@ func lateWriteCase(t *testing.T, test func(t *testing.T, s *Store, write lateWri
 			}
 		})
 	})
+}
+
+// databaseTime returns the time on the clock of the database. A case can run on a
+// fake clock of the process.
+func databaseTime(t *testing.T, s *Store) time.Time {
+	t.Helper()
+
+	at, err := s.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock of the database: %v", err)
+	}
+
+	return at
+}
+
+// keyNow returns a prepared key of ref that starts now by the clock of the
+// database.
+func keyNow(t *testing.T, s *Store, ref secret.ItemRef) secret.PreparedItemKey {
+	t.Helper()
+
+	return secrettest.PreparedKeyStarted(t, ref, databaseTime(t, s), secret.ItemKeyAttemptDeadline)
 }
 
 // lateItemKey returns a new record in the namespace of ref, for another item.

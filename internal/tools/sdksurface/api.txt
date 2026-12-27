@@ -4349,6 +4349,7 @@ func (pkg/secret.PreparedItemKey).CheckItem(want pkg/secret.ItemRef) error
 func (pkg/secret.PreparedItemKey).Deadline() time.Time
 func (pkg/secret.PreparedItemKey).Record() pkg/secret.ItemKey
 func (pkg/secret.PreparedItemKey).Ref() pkg/secret.ItemRef
+func (pkg/secret.PreparedItemKey).Started() time.Time
 func (pkg/secret.PreparedItemKey).Stored() bool
 func (pkg/secret.Scope).String() string
 func (pkg/session.CSRF).GoString() string
@@ -5727,6 +5728,7 @@ func pkg/savedview/savedviewtest.CaseNames() []string
 func pkg/savedview/savedviewtest.Run(t *testing.T, newHarness pkg/savedview/savedviewtest.Factory)
 func pkg/secret.AttemptDeadline(ctx context.Context, start time.Time) time.Time
 func pkg/secret.CheckAttemptDeadline(deadline time.Time, now time.Time) error
+func pkg/secret.CheckAttemptStarted(started time.Time, databaseNow time.Time) error
 func pkg/secret.CheckInstallationWrapper(ctx context.Context, keys pkg/secret.InstallationKeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.CheckWrapper(ctx context.Context, keys pkg/secret.KeyStore, wrapper pkg/secret.Wrapper) error
 func pkg/secret.InstallationScope(id string) (pkg/secret.Scope, error)
@@ -5737,7 +5739,7 @@ func pkg/secret.NewItemKeyBlobs(store pkg/blob.Store, refusals internal/scopeaud
 func pkg/secret.NewItemKeyID() pkg/secret.ItemKeyID
 func pkg/secret.NewItemKeySealer(cfg pkg/secret.ItemSealerConfig) (*pkg/secret.ItemKeySealer, error)
 func pkg/secret.NewItemRef(scope pkg/secret.Scope, kind pkg/secret.ItemKind, item string) (pkg/secret.ItemRef, error)
-func pkg/secret.NewPreparedItemKey(k pkg/secret.ItemKey, deadline time.Time) (pkg/secret.PreparedItemKey, error)
+func pkg/secret.NewPreparedItemKey(k pkg/secret.ItemKey, started time.Time, deadline time.Time) (pkg/secret.PreparedItemKey, error)
 func pkg/secret.NewScope(ns pkg/namespace.Name, id string) (pkg/secret.Scope, error)
 func pkg/secret.NewService(cfg pkg/secret.Config) (*pkg/secret.Service, error)
 func pkg/secret.OpenInstallationKey(ctx context.Context, wrapper pkg/secret.Wrapper, k pkg/secret.WrappedKey) ([]byte, error)
@@ -5750,6 +5752,7 @@ func pkg/secret/secrettest.NewMemorySealer() *pkg/secret/secrettest.MemorySealer
 func pkg/secret/secrettest.NewSealerRig(t *testing.T, index pkg/secret/secrettest.ItemKeyStore, blobs pkg/blob.Store) *pkg/secret/secrettest.SealerRig
 func pkg/secret/secrettest.PreparedKey(tb testing.TB, ref pkg/secret.ItemRef) pkg/secret.PreparedItemKey
 func pkg/secret/secrettest.PreparedKeyFor(tb testing.TB, ref pkg/secret.ItemRef, left time.Duration) pkg/secret.PreparedItemKey
+func pkg/secret/secrettest.PreparedKeyStarted(tb testing.TB, ref pkg/secret.ItemRef, started time.Time, left time.Duration) pkg/secret.PreparedItemKey
 func pkg/secret/secrettest.Run(t *testing.T, newStore pkg/secret/secrettest.Factory)
 func pkg/secret/secrettest.RunInstallation(t *testing.T, newStore pkg/secret/secrettest.InstallationFactory)
 func pkg/secret/secrettest.RunItemKeys(t *testing.T, newStore pkg/secret/secrettest.ItemKeyFactory)
@@ -7952,7 +7955,7 @@ type pkg/secret.ItemKeyBlobInfo struct{Attempt string; MD5 [16]byte; Size int64;
 type pkg/secret.ItemKeyBlobNamer func(ctx context.Context, b pkg/secret.ItemKeyBlob) (bool, error)
 type pkg/secret.ItemKeyBlobs struct{}
 type pkg/secret.ItemKeyID string
-type pkg/secret.ItemKeyIndex interface{GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); ListItemKeyWrapperIDs(ctx context.Context) ([]string, error); ListItemKeys(ctx context.Context, scope pkg/secret.Scope, after pkg/secret.ItemKeyID, limit int) ([]pkg/secret.ItemKey, error); ShredItemKey(ctx context.Context, ref pkg/secret.ItemRef, at time.Time, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)}
+type pkg/secret.ItemKeyIndex interface{GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); GetItemKeyNow(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, time.Time, error); ListItemKeyWrapperIDs(ctx context.Context) ([]string, error); ListItemKeys(ctx context.Context, scope pkg/secret.Scope, after pkg/secret.ItemKeyID, limit int) ([]pkg/secret.ItemKey, error); ShredItemKey(ctx context.Context, ref pkg/secret.ItemRef, at time.Time, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)}
 type pkg/secret.ItemKeySealer struct{}
 type pkg/secret.ItemKind string
 type pkg/secret.ItemRef struct{Scope pkg/secret.Scope; Kind pkg/secret.ItemKind; Item string}
@@ -8288,7 +8291,7 @@ type pkg/store/storetest.KindFactory func(t *testing.T) pkg/installation.KindSto
 type pkg/store/storetest.LateKeyCase func(t *testing.T, test func(t *testing.T))
 type pkg/store/storetest.LateKeyFactory func(t *testing.T) pkg/store/storetest.LateKeyRig
 type pkg/store/storetest.LateKeyRig struct{Store pkg/store/storetest.LateKeyStore; Jobs internal/store/jobstore.Runner; SetAttemptDeadline func(d time.Duration); SetNow func(now func() time.Time); UpdateClockReads int}
-type pkg/store/storetest.LateKeyStore interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); pkg/stack.UpdateStore; pkg/store/storetest.StackReader}
+type pkg/store/storetest.LateKeyStore interface{CreateNamespace(ctx context.Context, ns pkg/namespace.Namespace) error; CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; DatabaseNow(ctx context.Context) (time.Time, error); GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); pkg/stack.UpdateStore; pkg/store/storetest.StackReader}
 type pkg/store/storetest.LimitGroupsBenchStore interface{pkg/gate.Store; pkg/namespace.Store; pkg/principal.GroupStore}
 type pkg/store/storetest.LiveMarkerFactory func(t *testing.T) pkg/store/storetest.LiveMarkerStore
 type pkg/store/storetest.LiveMarkerStore interface{SetMarker(ctx context.Context, table string, column string, id string, value *int64) error; pkg/store/storetest.RevocationStore; pkg/store/storetest.WorkspaceStore; pkg/access.RoleStore}

@@ -110,27 +110,32 @@ func (s *ItemKeySealer) PrepareItemKey(
 	}
 
 	// The attempt starts before the blob write, so the time from the write to
-	// the commit is always shorter than the attempt. The deadline bounds elapsed
-	// time, and the stores and ctx use the clock of the process. So it does not
-	// use the configured clock, which gives the times of the records only.
+	// the commit is always shorter than the attempt. The store decides on the
+	// clock of the database, so the start comes from that clock: a clock of this
+	// host that is ahead would make a late commit look early.
+	//
+	// Defense in depth: the deadline bounds elapsed time on the clock of the
+	// process, as the stores and ctx do. It stays so that a late write ends also
+	// when the clock of the database is wrong. It does not use the configured
+	// clock, which gives the times of the records only.
 	deadline := AttemptDeadline(ctx, time.Now())
 
-	existing, err := s.index.GetItemKey(ctx, ref)
+	existing, started, err := s.index.GetItemKeyNow(ctx, ref)
 
 	switch {
 	case err == nil || errors.Is(err, ErrShredded):
-		return PreparedItemKey{deadline: deadline, key: existing, ns: ns.ID, stored: true}, nil
+		return PreparedItemKey{started: started, deadline: deadline, key: existing, ns: ns.ID, stored: true}, nil
 	case !errors.Is(err, ErrKeyNotFound):
 		return PreparedItemKey{}, fmt.Errorf("prepare item key of %s: %w", ref, err)
 	default:
 	}
 
-	key, err := s.putNewKey(ctx, ref, ns.ID)
+	key, err := s.putNewKeyBefore(ctx, deadline, ref, ns.ID)
 	if err != nil {
 		return PreparedItemKey{}, err
 	}
 
-	return PreparedItemKey{deadline: deadline, key: key, ns: ns.ID, stored: false}, nil
+	return PreparedItemKey{started: started, deadline: deadline, key: key, ns: ns.ID, stored: false}, nil
 }
 
 // discardTimeout bounds the delete of the blob of a prepared key that no
@@ -168,8 +173,10 @@ func (s *ItemKeySealer) DiscardItemKey(ctx context.Context, p PreparedItemKey) {
 		return
 	}
 
-	// The key is unique to the attempt of p, so the delete never removes a
-	// blob of another write. After a failed delete the blob stays.
+	// Defense in depth: the check above keeps the blob of the stored record. The
+	// key stays unique to the attempt of p, so that the delete never removes the
+	// blob of another write of the same item, whatever the index answered. After
+	// a failed delete the blob stays.
 	if err = s.blobs.Delete(ctx, p.ns, blobKey); err != nil {
 		return
 	}
@@ -391,6 +398,23 @@ func (s *ItemKeySealer) refuseInvalidRecord(ctx context.Context, ref ItemRef, er
 	}
 
 	return s.blobs.RefuseInvalidRecord(ctx, ns.ID, err)
+}
+
+// putNewKeyBefore is putNewKey with a bound. No store accepts the key after
+// deadline, so a blob write that does not end must not hold the caller longer. It
+// then returns ErrItemKeyAttemptExpired.
+func (s *ItemKeySealer) putNewKeyBefore(
+	ctx context.Context, deadline time.Time, ref ItemRef, ns namespace.ID,
+) (ItemKey, error) {
+	putCtx, cancel := context.WithDeadlineCause(ctx, deadline, ErrItemKeyAttemptExpired)
+	defer cancel()
+
+	key, err := s.putNewKey(putCtx, ref, ns)
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(putCtx), ErrItemKeyAttemptExpired) {
+		return ItemKey{}, fmt.Errorf("%w: %w", ErrItemKeyAttemptExpired, err)
+	}
+
+	return key, err
 }
 
 // putNewKey wraps a new item key for ref, writes its blob in the scope of the

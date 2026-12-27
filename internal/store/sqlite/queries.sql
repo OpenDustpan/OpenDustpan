@@ -6871,9 +6871,11 @@ DELETE FROM drift_results
 WHERE drift_results.unit_id = sqlc.arg(unit_id)
   AND drift_results.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
--- name: InsertItemKey :execrows
+-- name: InsertItemKey :one
 -- The caller checks the fence in the same transaction. A record for the same
--- item is not written: the caller reads the stored record.
+-- item is not written, and the statement returns no row: the caller reads the
+-- stored record. The row holds the clock of the database, which the caller
+-- compares with the start of the attempt.
 INSERT INTO item_keys (
     id, namespace_id, scope_id, kind, item, wrapper_id, created_at_ms, shredded_at_ms, blob_version, blob_size, blob_md5,
     blob_attempt
@@ -6883,7 +6885,8 @@ VALUES (
     sqlc.arg(scope_id), sqlc.arg(kind), sqlc.arg(item), sqlc.arg(wrapper_id), sqlc.arg(created_at_ms), 0,
     sqlc.arg(blob_version), sqlc.arg(blob_size), sqlc.arg(blob_md5), sqlc.arg(blob_attempt)
 )
-ON CONFLICT (namespace_id, scope_id, kind, item) DO NOTHING;
+ON CONFLICT (namespace_id, scope_id, kind, item) DO NOTHING
+RETURNING CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS now_ms;
 
 -- name: GetItemKey :one
 SELECT k.id, n.name AS namespace, k.scope_id, k.kind, k.item, k.wrapper_id, k.created_at_ms, k.shredded_at_ms,
@@ -6892,6 +6895,28 @@ FROM item_keys AS k
 JOIN namespaces AS n ON n.id = k.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND k.scope_id = sqlc.arg(scope_id) AND k.kind = sqlc.arg(kind)
   AND k.item = sqlc.arg(item);
+
+-- name: GetItemKeyNow :one
+-- The clock of the database, and the record of the item with it. There is always one
+-- row: without a record its id is empty. One statement reads both, so a writer
+-- gets the start of its attempt with no second round trip.
+SELECT
+    CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS now_ms,
+    CAST(COALESCE(k.id, '') AS TEXT) AS id,
+    CAST(COALESCE(k.scope_id, '') AS TEXT) AS scope_id,
+    CAST(COALESCE(k.kind, '') AS TEXT) AS kind,
+    CAST(COALESCE(k.item, '') AS TEXT) AS item,
+    CAST(COALESCE(k.wrapper_id, '') AS TEXT) AS wrapper_id,
+    CAST(COALESCE(k.created_at_ms, 0) AS INTEGER) AS created_at_ms,
+    CAST(COALESCE(k.shredded_at_ms, 0) AS INTEGER) AS shredded_at_ms,
+    CAST(COALESCE(k.blob_version, 0) AS INTEGER) AS blob_version,
+    CAST(COALESCE(k.blob_size, 0) AS INTEGER) AS blob_size,
+    CAST(COALESCE(k.blob_md5, '') AS BLOB) AS blob_md5,
+    CAST(COALESCE(k.blob_attempt, '') AS TEXT) AS blob_attempt
+FROM (SELECT 1 AS one) AS always
+LEFT JOIN item_keys AS k
+    ON k.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+    AND k.scope_id = sqlc.arg(scope_id) AND k.kind = sqlc.arg(kind) AND k.item = sqlc.arg(item);
 
 -- name: ShredItemKey :execrows
 -- Only a record that is not shredded changes, so a second shred keeps the

@@ -81,7 +81,9 @@ type memArtifacts struct {
 	logs       map[history.ItemRef]*memLogVersion
 	kind       secret.ItemKind
 	entries    []audit.Entry
-	mu         sync.Mutex
+	// now is the clock of the database, which is the clock of the process here.
+	now func() time.Time
+	mu  sync.Mutex
 }
 
 func newMemArtifacts(kind secret.ItemKind) *memArtifacts {
@@ -92,6 +94,7 @@ func newMemArtifacts(kind secret.ItemKind) *memArtifacts {
 		plans:      map[history.ItemRef]*memPlan{},
 		logs:       map[history.ItemRef]*memLogVersion{},
 		kind:       kind,
+		now:        time.Now,
 		entries:    nil,
 		mu:         sync.Mutex{},
 	}
@@ -290,6 +293,13 @@ func (m *memArtifacts) GetItemKey(_ context.Context, ref secret.ItemRef) (secret
 	default:
 		return k, nil
 	}
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex.
+func (m *memArtifacts) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex.

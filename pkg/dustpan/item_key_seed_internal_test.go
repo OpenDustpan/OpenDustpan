@@ -19,7 +19,8 @@ import (
 // seedStore is a SQLite store with the seed of the item key suites. The store has
 // no method that writes a record with no item, so the seed writes the row with SQL.
 // It makes the checks of the store in one transaction: the fence, the namespace of
-// the record, and the deadline of the key before the write and before the commit.
+// the record, the start of the attempt, and the deadline of the key before the
+// write and before the commit.
 type seedStore struct {
 	*sqlite.Store
 
@@ -96,6 +97,15 @@ func (s *seedStore) insert(
 
 	if deadlineErr := secret.CheckAttemptDeadline(p.Deadline(), s.now()); deadlineErr != nil {
 		return deadlineErr
+	}
+
+	databaseNow, err := s.DatabaseNow(ctx)
+	if err != nil {
+		return err
+	}
+
+	if startErr := secret.CheckAttemptStarted(p.Started(), databaseNow); startErr != nil {
+		return startErr
 	}
 
 	r := codec.ToItemKeyRow(p.Record())

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -119,6 +120,7 @@ func TestTheDatabaseEndsALateCommit(t *testing.T) {
 	s := openForSavedViews(t)
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	started := databaseTime(t, s)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 	now := time.UnixMilli(1_700_000_000_000)
 	SetNowForTest(s, func() time.Time { return now })
@@ -128,7 +130,8 @@ func TestTheDatabaseEndsALateCommit(t *testing.T) {
 	attempt := s.newAttempt(t.Context())
 
 	err := s.inFencedTx(t.Context(), fence, func(q *db.Queries) error {
-		if _, err := (itemKeyTx{q: q, fence: fence, attempt: attempt}).createRecord(t.Context(), late); err != nil {
+		keys := itemKeyTx{q: q, fence: fence, attempt: attempt}
+		if _, err := keys.createRecord(t.Context(), late, started); err != nil {
 			return err
 		}
 
@@ -154,14 +157,56 @@ func TestCreateItemKeyNeedsAnAttempt(t *testing.T) {
 	s := openForSavedViews(t)
 	ref := seedItemKey(t, s)
 	late := lateItemKey(t, ref)
+	started := databaseTime(t, s)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
 	err := s.inFencedTx(context.WithoutCancel(t.Context()), fence, func(q *db.Queries) error {
-		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).createRecord(t.Context(), late)
+		_, err := (itemKeyTx{q: q, fence: fence, attempt: nil}).createRecord(t.Context(), late, started)
 
 		return err
 	})
 	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		t.Fatalf("a write with no attempt = %v, want ErrItemKeyAttemptExpired", err)
+	}
+}
+
+// TestItemKeyWriteUsesTheTimeOfTheStatement proves that the write compares the start
+// of the attempt with the time of the statement, not with the start of the
+// transaction. A transaction that waited for a lock is older than its attempt here,
+// and an attempt whose window ends during the wait is refused.
+func TestItemKeyWriteUsesTheTimeOfTheStatement(t *testing.T) {
+	t.Parallel()
+
+	s := openForSavedViews(t)
+	ref := seedItemKey(t, s)
+	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+	late := lateItemKey(t, ref)
+
+	write := func(started func() time.Time) error {
+		return jobRunner{s: s}.Write(t.Context(), fence, func(tx jobstore.Tx) error {
+			keys, ok := tx.ItemKeys(fence).(itemKeyTx)
+			if !ok {
+				t.Fatal("the job transaction gives no itemKeyTx")
+			}
+
+			at := started()
+
+			waitPast(300 * time.Millisecond)
+
+			_, err := keys.createRecord(t.Context(), late, at)
+
+			return err
+		})
+	}
+
+	err := write(func() time.Time {
+		return databaseTime(t, s).Add(100*time.Millisecond - secret.ItemKeyAttemptDeadline)
+	})
+	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+		t.Errorf("write of an attempt that ended during the transaction = %v, want ErrItemKeyAttemptExpired", err)
+	}
+
+	if err = write(func() time.Time { return databaseTime(t, s) }); err != nil {
+		t.Errorf("write of an attempt that is younger than its transaction: %v", err)
 	}
 }

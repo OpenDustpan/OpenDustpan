@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
@@ -23,6 +24,9 @@ type LateKeyStore interface {
 	CreateNamespace(ctx context.Context, ns namespace.Namespace) error
 	CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error
 	GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error)
+	// DatabaseNow gives the clock of the database. A case can run on a fake
+	// clock of the process, so its keys start by the clock of the database.
+	DatabaseNow(ctx context.Context) (time.Time, error)
 }
 
 // LateKeyRig is one store of the late item key cases.
@@ -81,6 +85,7 @@ func RunLateItemKeyCommits(t *testing.T, run LateKeyCase, newRig LateKeyFactory)
 		{name: "a job write whose commit comes after the deadline fails", test: lateJobCommit},
 		{name: "a job write whose commit comes after the deadline of its item key fails", test: lateJobKeyCommit},
 		{name: "a record write after the deadline is refused before the commit", test: lateRecordWrite},
+		{name: "an attempt that is old by the clock of the database writes no record", test: oldByTheDatabase},
 		{name: "a job write ends at the deadline of the context of its caller", test: lateJobContext},
 		{name: "a job write that fails after its item key record leaves no record", test: jobKeyRollback},
 		{name: "a job read transaction writes no item key record", test: lateJobRead},
@@ -143,6 +148,26 @@ func lateRef(t *testing.T, fence namespace.Fence, item string) secret.ItemRef {
 	return ref
 }
 
+// databaseNow returns the time on the clock of the database.
+func databaseNow(t *testing.T, r LateKeyRig) time.Time {
+	t.Helper()
+
+	at, err := r.Store.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock of the database: %v", err)
+	}
+
+	return at
+}
+
+// lateRigKey returns a prepared key of ref that starts now by the clock of the
+// database, and has left to its deadline on the clock of the process.
+func lateRigKey(t *testing.T, r LateKeyRig, ref secret.ItemRef, left time.Duration) secret.PreparedItemKey {
+	t.Helper()
+
+	return secrettest.PreparedKeyStarted(t, ref, databaseNow(t, r), left)
+}
+
 // sleepFor waits for d.
 func sleepFor(d time.Duration) {
 	timer := time.NewTimer(d)
@@ -165,7 +190,7 @@ func createLateUpdate(
 	u := newUpdate(f.ref, id, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	}, "", 0)
-	key := secrettest.PreparedKeyFor(t, UpdateKey(t, r.Store, u).Ref(), left)
+	key := lateRigKey(t, r, UpdateKey(t, r.Store, u).Ref(), left)
 
 	return key.Ref(), r.Store.CreateUpdate(t.Context(), u, key, f.fence)
 }
@@ -270,6 +295,7 @@ func lateJob(t *testing.T, r LateKeyRig, left, before, after time.Duration) (sec
 	ref := lateRef(t, f.fence, "pln-late")
 
 	began := false
+	started := databaseNow(t, r)
 
 	err := r.Jobs.Write(t.Context(), f.fence, func(tx jobstore.Tx) error {
 		began = true
@@ -278,7 +304,7 @@ func lateJob(t *testing.T, r LateKeyRig, left, before, after time.Duration) (sec
 
 		// The key gets its deadline here, so the write is in time also when a
 		// slow machine starts the transaction late.
-		key := secrettest.PreparedKeyFor(t, ref, left)
+		key := secrettest.PreparedKeyStarted(t, ref, started, left)
 		if _, err := tx.ItemKeys(f.fence).CreateItemKey(t.Context(), key); err != nil {
 			return err
 		}
@@ -331,7 +357,7 @@ func lateRecordWrite(t *testing.T, r LateKeyRig) {
 
 	f := newLateFixture(t, r)
 	ref := lateRef(t, f.fence, "pln-record")
-	late := secrettest.PreparedKeyFor(t, ref, -time.Second)
+	late := lateRigKey(t, r, ref, -time.Second)
 
 	var writeErr error
 
@@ -347,6 +373,66 @@ func lateRecordWrite(t *testing.T, r LateKeyRig) {
 	wantNoLateRecord(t, r, err, ref)
 }
 
+// oldByTheDatabase gives the keys an attempt that is older than the attempt
+// deadline by the clock of the database, and in time by the clock of the process,
+// as after a suspend of the host. No check of the process sees the end. An attempt
+// that is a minute younger than the deadline commits.
+func oldByTheDatabase(t *testing.T, r LateKeyRig) {
+	t.Helper()
+
+	f := newLateFixture(t, r)
+
+	wantOld := func(name string, err error, ref secret.ItemRef) {
+		if !errors.Is(err, blob.ErrAttemptExpired) {
+			t.Errorf("%s with an old attempt = %v, want blob.ErrAttemptExpired", name, err)
+		}
+
+		wantNoLateRecord(t, r, err, ref)
+	}
+
+	keyOf := func(ref secret.ItemRef, age time.Duration) secret.PreparedItemKey {
+		key := secrettest.PreparedKeyStarted(t, ref, databaseNow(t, r).Add(-age), secret.ItemKeyAttemptDeadline)
+		// The clock of the process stopped, so half of the attempt is left.
+		r.SetNow(func() time.Time { return key.Deadline().Add(-secret.ItemKeyAttemptDeadline / 2) })
+
+		return key
+	}
+
+	const margin = time.Minute
+
+	update := func(id string, age time.Duration) (secret.ItemRef, error) {
+		u := newUpdate(f.ref, id, mutating(), "", 0)
+		key := keyOf(UpdateKey(t, r.Store, u).Ref(), age)
+
+		return key.Ref(), r.Store.CreateUpdate(t.Context(), u, key, f.fence)
+	}
+
+	write := func(item string, age time.Duration) (secret.ItemRef, error) {
+		key := keyOf(lateRef(t, f.fence, item), age)
+
+		return key.Ref(), r.Jobs.Write(t.Context(), f.fence, func(tx jobstore.Tx) error {
+			_, err := tx.ItemKeys(f.fence).CreateItemKey(t.Context(), key)
+
+			return err
+		})
+	}
+
+	ref, err := update("u-old", blob.AttemptDeadline+margin)
+	wantOld("update", err, ref)
+	wantNoLateUpdate(t, r, f, "u-old")
+
+	ref, err = write("pln-old", blob.AttemptDeadline+margin)
+	wantOld("job write", err, ref)
+
+	if _, err = update("u-young", blob.AttemptDeadline-margin); err != nil {
+		t.Errorf("update with an attempt in time: %v", err)
+	}
+
+	if _, err = write("pln-young", blob.AttemptDeadline-margin); err != nil {
+		t.Errorf("job write with an attempt in time: %v", err)
+	}
+}
+
 // lateJobContext gives the transaction no deadline but the one of the context of
 // the call. The record write is in time and the commit is late.
 func lateJobContext(t *testing.T, r LateKeyRig) {
@@ -355,13 +441,15 @@ func lateJobContext(t *testing.T, r LateKeyRig) {
 	f := newLateFixture(t, r)
 	ref := lateRef(t, f.fence, "pln-context")
 
+	key := lateRigKey(t, r, ref, inTimeDeadline)
+
 	ctx, cancel := context.WithTimeout(t.Context(), lateDeadline)
 	defer cancel()
 
 	var writeErr error
 
 	err := r.Jobs.Write(ctx, f.fence, func(tx jobstore.Tx) error {
-		_, writeErr = tx.ItemKeys(f.fence).CreateItemKey(ctx, secrettest.PreparedKey(t, ref))
+		_, writeErr = tx.ItemKeys(f.fence).CreateItemKey(ctx, key)
 		if writeErr != nil {
 			return writeErr
 		}
@@ -390,10 +478,12 @@ func jobKeyRollback(t *testing.T, r LateKeyRig) {
 	ref := lateRef(t, f.fence, "pln-rollback")
 
 	write := func(result error) error {
+		key := lateRigKey(t, r, ref, inTimeDeadline)
+
 		return r.Jobs.Write(t.Context(), f.fence, func(tx jobstore.Tx) error {
 			keys := tx.ItemKeys(f.fence)
 
-			created, err := keys.CreateItemKey(t.Context(), secrettest.PreparedKey(t, ref))
+			created, err := keys.CreateItemKey(t.Context(), key)
 			if err != nil {
 				return err
 			}
@@ -428,9 +518,10 @@ func lateJobRead(t *testing.T, r LateKeyRig) {
 
 	f := newLateFixture(t, r)
 	ref := lateRef(t, f.fence, "pln-read")
+	key := lateRigKey(t, r, ref, inTimeDeadline)
 
 	err := r.Jobs.Read(t.Context(), func(tx jobstore.Tx) error {
-		_, err := tx.ItemKeys(f.fence).CreateItemKey(t.Context(), secrettest.PreparedKey(t, ref))
+		_, err := tx.ItemKeys(f.fence).CreateItemKey(t.Context(), key)
 
 		return err
 	})

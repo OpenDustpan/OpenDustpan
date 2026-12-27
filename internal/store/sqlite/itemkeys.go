@@ -97,7 +97,7 @@ func (t itemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) 
 		t.attempt.deadline = p.Deadline()
 	}
 
-	return t.createRecord(ctx, p.Record())
+	return t.createRecord(ctx, p.Record(), p.Started())
 }
 
 // GetItemKey implements jobstore.ItemKeyTx.
@@ -123,7 +123,9 @@ func (t itemKeyTx) storedItemKey(ctx context.Context, p secret.PreparedItemKey) 
 // stored record either way, so two writers of the first save of one item agree
 // on one key. It refuses a write after the attempt deadline of the
 // transaction.
-func (t itemKeyTx) createRecord(ctx context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+func (t itemKeyTx) createRecord(
+	ctx context.Context, k secret.ItemKey, started time.Time,
+) (secret.ItemKey, error) {
 	// Defense in depth: the transaction checked the failover version of the
 	// namespace of the fence only. This check stays so that a record of one
 	// namespace never lands under the fence of another namespace.
@@ -137,9 +139,10 @@ func (t itemKeyTx) createRecord(ctx context.Context, k secret.ItemKey) (secret.I
 			secret.ErrItemKeyAttemptExpired)
 	}
 
-	// Defense in depth: the deadline of the context of the transaction and
-	// the check before the commit stop a late commit too. This check stays so
-	// that a write that starts after the deadline never reaches the database.
+	// Defense in depth: the deadline of the context of the transaction, the
+	// check before the commit and the clock of the database stop a late commit
+	// too. This check stays so that a write that starts after the deadline
+	// never reaches the database.
 	if err := secret.CheckAttemptDeadline(t.attempt.deadline, t.attempt.now()); err != nil {
 		return secret.ItemKey{}, err
 	}
@@ -148,13 +151,27 @@ func (t itemKeyTx) createRecord(ctx context.Context, k secret.ItemKey) (secret.I
 
 	row := codec.ToItemKeyRow(k)
 
-	_, err := t.q.InsertItemKey(ctx, db.InsertItemKeyParams{
+	nowMs, err := t.q.InsertItemKey(ctx, db.InsertItemKeyParams{
 		ID: row.ID, Namespace: row.Namespace, ScopeID: row.ScopeID, Kind: row.Kind, Item: row.Item,
 		WrapperID: row.WrapperID, CreatedAtMs: row.CreatedAtMs, BlobVersion: row.BlobVersion,
 		BlobSize: row.BlobSize, BlobMd5: row.BlobMd5, BlobAttempt: row.BlobAttempt,
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		// The item has a record already, so this write made none.
+		return t.GetItemKey(ctx, k.Ref)
+	}
+
 	if err != nil {
 		return secret.ItemKey{}, fmt.Errorf("insert item key: %w", err)
+	}
+
+	// Defense in depth: the deadline above counts on the clock of the process,
+	// which can stop while the host is suspended. This check stays so that an
+	// attempt that is old by the clock of the database never commits: a cleanup
+	// can have deleted its blob. The start comes from the same clock, before the
+	// blob write, so the check does not rely on the clock of the process.
+	if err := secret.CheckAttemptStarted(started, codec.FromMillis(nowMs)); err != nil {
+		return secret.ItemKey{}, err
 	}
 
 	return t.GetItemKey(ctx, k.Ref)
@@ -199,6 +216,43 @@ func itemKeyOf(ctx context.Context, q *db.Queries, ref secret.ItemRef) (secret.I
 	}
 
 	return codec.FromItemKeyRow(codec.ItemKeyRow(row))
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex.
+//
+// The clock of a SQLite database is the wall clock of the host of the process. It
+// covers a suspend of the host, because the wall clock goes on and the monotonic
+// clock can stop. It covers a host whose wall clock is wrong by a constant, because
+// the read and the commit use the same clock. It does not cover a wall clock that
+// somebody sets back between the read and the commit by less than the time that
+// passed, and it does not agree with the clock of the blob store by itself.
+func (s *Store) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row, err := s.queries.GetItemKeyNow(ctx, db.GetItemKeyNowParams{
+		Namespace: ref.Scope.Namespace.String(), ScopeID: ref.Scope.ID, Kind: string(ref.Kind), Item: ref.Item,
+	})
+	if err != nil {
+		return secret.ItemKey{}, time.Time{}, fmt.Errorf("select item key and time: %w", err)
+	}
+
+	now := codec.FromMillis(row.NowMs)
+
+	if row.ID == "" {
+		return secret.ItemKey{}, now, fmt.Errorf("item key of %s: %w", ref, secret.ErrKeyNotFound)
+	}
+
+	k, err := shreddedAsError(codec.FromItemKeyRow(codec.ItemKeyRow{
+		ID: row.ID, Namespace: ref.Scope.Namespace.String(), ScopeID: row.ScopeID, Kind: row.Kind, Item: row.Item,
+		WrapperID: row.WrapperID, CreatedAtMs: row.CreatedAtMs, ShreddedAtMs: row.ShreddedAtMs,
+		BlobVersion: row.BlobVersion, BlobSize: row.BlobSize, BlobMd5: row.BlobMd5, BlobAttempt: row.BlobAttempt,
+	}))
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemKey{}, time.Time{}, err
+	}
+
+	return k, now, err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex. Only a record that is not

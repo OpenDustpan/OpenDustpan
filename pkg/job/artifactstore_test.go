@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/blob/blobfault"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -58,6 +59,9 @@ type artStore struct {
 	logAnswer *job.LogRef
 	// otherUnit makes a read answer a record of another unit of the namespace.
 	otherUnit bool
+	// reserveAnswer, when set, is the error that a reserve answers after it stored
+	// the version.
+	reserveAnswer error
 	// failRedact is the number of calls of RedactItem that fail.
 	failRedact int
 	calls      []string
@@ -210,6 +214,10 @@ func (a artRedactions) ReserveLogVersion(_ context.Context, p job.LogVersionRese
 
 	key := p.Key.Record()
 	s.reserved[p.ID] = key
+
+	if s.reserveAnswer != nil {
+		return job.LogRef{}, s.reserveAnswer
+	}
 
 	var out job.LogRef
 
@@ -422,7 +430,7 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 	store := &artStore{
 		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, reserved: map[string]secret.ItemKey{},
 		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, logAnswer: nil,
-		otherUnit: false, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
+		otherUnit: false, reserveAnswer: nil, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
 	}
 
 	r := &artRig{
@@ -696,6 +704,42 @@ func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 
 	if text := readAll(t, next); text != redacted || strings.Contains(text, "hunter2") {
 		t.Errorf("new version = %q, want the text with no secret", text)
+	}
+}
+
+// TestArtifactStoreDiscardsTheKeyOfARefusedReserve proves that ReplaceLog discards the
+// prepared key after an answer that proves a rollback, and keeps it after an answer
+// that does not.
+func TestArtifactStoreDiscardsTheKeyOfARefusedReserve(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		answer error
+		want   int
+	}{
+		{namespace.ErrFenced, 1},
+		{job.ErrConflict, 1},
+		{job.ErrInvalid, 1},
+		{history.ErrInProgress, 1},
+		{history.ErrRedacted, 1},
+		{secret.ErrShredded, 1},
+		{blob.ErrAttemptExpired, 1},
+		// The commit can come after the deadline, so this error proves nothing.
+		{secret.ErrItemKeyAttemptExpired, 0},
+		{errArtInjected, 0},
+		{context.Canceled, 0},
+	} {
+		r := newArtRig(t)
+		r.store.reserveAnswer = tc.answer
+
+		_, err := r.art.ReplaceLog(t.Context(), r.replacement(artOld, "token=[redacted]"))
+		if !errors.Is(err, tc.answer) {
+			t.Errorf("ReplaceLog = %v, want %v", err, tc.answer)
+		}
+
+		if n := len(*r.sealer.discarded); n != tc.want {
+			t.Errorf("ReplaceLog with the answer %v discarded %d item keys, want %d", tc.answer, n, tc.want)
+		}
 	}
 }
 
