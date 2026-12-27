@@ -203,7 +203,12 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 	pool := makeLoopPool(t, env)
 	runner := env.JoinFakeRunner(ctx, t, e2e.Namespace, pool, "builder")
 
-	passed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: true, Message: ""})
+	passed := runLoopJob(
+		t,
+		env,
+		runner,
+		protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+	)
 	started := recv.waitFor(t, passed, "job.started")
 
 	if started.Scope != e2e.Namespace || started.Object != "opentofu:"+e2e.Namespace+"/"+loopUnit ||
@@ -215,7 +220,12 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 		t.Fatalf("job.succeeded has the sequence %d, want more than %d", ended.Sequence, started.Sequence)
 	}
 
-	failed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker})
+	failed := runLoopJob(
+		t,
+		env,
+		runner,
+		protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker, ResourcesLeft: nil, LeaseLost: false},
+	)
 	recv.waitFor(t, failed, "job.failed")
 	// The server does not order its sends, so job.started can arrive after job.failed.
 	// It has only the signature of the first key, and the receiver gives that key up next.

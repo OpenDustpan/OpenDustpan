@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -20,8 +21,8 @@ import (
 // in letter case, a member that occurs two times (also when one name uses an
 // escape, and also in a value that the server ignores), invalid UTF-8 and data
 // after the object. So a second member can never change a value that the first
-// member set. The error wraps errBadBody. The answer to the client holds only the
-// text of errBadBody, never the text of the body.
+// member set. The error wraps errBadBody, and names the fault with no text of the
+// body, see bodyFault. The answer to the client holds only the text of errBadBody.
 func decodeBody(body []byte, v any) (int, error) {
 	// This read comes first, so that a body with too much unknown content costs little.
 	//
@@ -32,14 +33,43 @@ func decodeBody(body []byte, v any) (int, error) {
 		ignored: 0, ignoredBytes: 0,
 	}
 	if err := r.value(reflect.TypeOf(v)); err != nil {
-		return 0, fmt.Errorf("%w: %w", errBadBody, err)
+		return 0, bodyFault(err)
 	}
 
 	if err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(false)); err != nil {
-		return 0, fmt.Errorf("%w: %w", errBadBody, err)
+		return 0, bodyFault(err)
 	}
 
 	return r.ignored, nil
+}
+
+// ruleError is the text of a rule of this package that a body breaks. It holds no
+// text of the client.
+type ruleError string
+
+func (e ruleError) Error() string { return errBadBody.Error() + ": " + string(e) }
+
+// Unwrap returns errBadBody.
+func (ruleError) Unwrap() error { return errBadBody }
+
+// bodyFault returns the error of a body that decodeBody could not read. It names the
+// kind of the fault and its position, never a name or a value of the body: the
+// decoder quotes them, and a body can hold a token. An error of no known kind gives
+// errBadBody only.
+func bodyFault(err error) error {
+	if rule, ok := errors.AsType[ruleError](err); ok {
+		return rule
+	}
+
+	if fault, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+		return fmt.Errorf("%w: the JSON is not valid at byte %d", errBadBody, fault.ByteOffset)
+	}
+
+	if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+		return fmt.Errorf("%w: a member has a wrong type at byte %d", errBadBody, fault.ByteOffset)
+	}
+
+	return errBadBody
 }
 
 // The bounds of the unknown content of one body. A later release adds a few small
@@ -129,13 +159,13 @@ func (r *memberReader) member(members map[string]reflect.Type, name string) erro
 
 	for known := range members {
 		if strings.EqualFold(known, name) {
-			return fmt.Errorf("%w: a member name has another letter case than %q", errBadBody, known)
+			return ruleError("a member name has another letter case than " + known)
 		}
 	}
 
 	r.ignored++
 	if r.ignored > maxIgnoredMembers {
-		return fmt.Errorf("%w: a body has at most %d unknown members", errBadBody, maxIgnoredMembers)
+		return ruleError(fmt.Sprintf("a body has at most %d unknown members", maxIgnoredMembers))
 	}
 
 	return r.skipUnknown()
@@ -174,7 +204,7 @@ func (r *memberReader) skipUnknown() error {
 
 		r.ignoredBytes += r.dec.InputOffset() - before
 		if r.ignoredBytes > maxIgnoredBytes {
-			return fmt.Errorf("%w: the unknown members of a body hold at most %d bytes", errBadBody, maxIgnoredBytes)
+			return ruleError(fmt.Sprintf("the unknown members of a body hold at most %d bytes", maxIgnoredBytes))
 		}
 
 		if r.dec.StackDepth() == depth {

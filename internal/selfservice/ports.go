@@ -15,23 +15,35 @@ import (
 // store adapter implements it in its own SQL and runs the suite in package
 // selfservicetest. Each write checks fence in its transaction and returns an
 // error that wraps namespace.ErrFenced when the fence is stale, and appends
-// its audit entries in the same transaction.
+// its audit entries in the same transaction. A write with no audit entry
+// returns audit.ErrInvalidEntry.
+//
+// A write that starts a durable operation returns an error that wraps
+// durable.ErrFinished when an operation with that start key already ended, and
+// writes nothing: that operation never runs again.
+//
+// Two writes are not in this port, because each one runs in a transaction of
+// another store. The swap of a restore ends each revision in flight. The final
+// state write of the job of a revision applies the revision.
 type Store interface {
 	// Submit stores s: it creates the request at its first revision, with
 	// s.Request.Version 0, or updates it at s.Request.Version, and stores
 	// the revision in StateAccepted, in one transaction. For a revision of
 	// OriginAPI it starts the durable operation of KindStart with the start
-	// key of Revision.Key. The store sets the ID of a new request, the
-	// number of the revision, which is the last number plus 1, and
+	// key of Revision.Key. The store sets the ID of a new request, the key ID
+	// of the revision, the number of the revision, which is the last number plus 1, and
 	// Request.Last. In the same transaction, it:
 	//   - moves the revision s.Supersedes to StateSuperseded, with
 	//     CheckSupersede, and gives its unit and its reservation to the new
-	//     revision when both are creates,
+	//     revision when both are creates. When only the old one is a create,
+	//     it starts the operation of KindQuota of the old one,
 	//   - makes the empty unit of s.Provision with UnitTx.Provision on the
 	//     same transaction, with Provision.Request set to the ID of the
 	//     request, and sets Request.Unit,
 	//   - writes s.Quota through the quota.Tx of the transaction: Reserve
-	//     first, then Record, and sets Revision.Reservation.
+	//     first, then Record, and sets Revision.Reservation. A create with a
+	//     new reservation also sets Request.QuotaKeys, which must be the keys
+	//     of the reservation.
 	//
 	// When one of these fails, the store keeps none of them: no request, no
 	// revision, no unit, no reservation and no request in a window. It
@@ -39,46 +51,56 @@ type Store interface {
 	// for a create of a request that exists, and for a supersede that
 	// CheckSupersede refuses or that names a revision that is not the last;
 	// ErrInFlight when a revision of the request has not ended and
-	// s.Supersedes is 0; ErrInvalid for a revision with no deadline, a
-	// reservation whose end time is not the deadline, or a new reservation
+	// s.Supersedes is 0; ErrInvalid for a decision to deny, a
+	// blueprint version that does not exist, a home or a unit name that
+	// differs from the stored request, a unit that does not exist, a
+	// reservation of a revision that is not a create or with other keys than
+	// Request.QuotaKeys, other keys than the stored request has in a submit
+	// with no new reservation, a revision with no deadline, a reservation whose end time is not the deadline, or a new
+	// reservation
 	// next to a supersede that moves one; ErrUnitName for a unit of
 	// s.Provision that another request or no request owns; and the errors
 	// of quota.Tx, such as an *quota.ExceededError.
 	Submit(ctx context.Context, s *Submission, fence namespace.Fence) (Request, Revision, error)
 	// Get returns the request ref, or ErrNotFound.
 	Get(ctx context.Context, ref RequestRef) (Request, error)
+	// GetByID returns the request id of the namespace ns. It returns
+	// ErrNotFound for an ID that no request has, for an ID of another
+	// namespace and for a text that is no request ID.
+	GetByID(ctx context.Context, ns namespace.Name, id RequestID) (Request, error)
 	// Revision returns revision n of the request id, or ErrNotFound.
 	Revision(ctx context.Context, id RequestID, n int) (Revision, error)
-	// ListRequests returns the requests that f selects, by ID.
+	// ListRequests returns the requests that f selects, by ID, at most one
+	// page: f.Limit, or DefaultListLimit for the limit 0. It returns
+	// ErrInvalid for a limit outside 0 to MaxListLimit and for a filter that
+	// is not valid (ListFilter.Checked).
 	ListRequests(ctx context.Context, f ListFilter) ([]Request, error)
 	// Change applies c to the revision c.Number of the request c.Ref, with
 	// CheckTransition, at c.Version of the request, and appends e, in one
 	// transaction. A change to StateApplied also sets Request.Applied and
-	// Request.Ensure. A change to a terminal state of a create starts the
-	// durable operation of KindQuota, with the start key of QuotaKey. It
-	// returns ErrNotFound, ErrConflict, and the errors of CheckTransition.
+	// Request.Ensure, and it needs c.Applied and an entry with the changes of
+	// c.Applied, so that the revision and the audit log say how it was
+	// applied. Without them it returns ErrInvalid and audit.ErrInvalidEntry. A
+	// change to a terminal state of a create starts the
+	// durable operation of KindQuota, with the start key of QuotaKey. The
+	// store keeps ClipReason of the reason and ClipFailures of the failures,
+	// so no text of them refuses the change. It
+	// returns ErrNotFound, ErrConflict, the errors of CheckTransition,
+	// ErrInvalid for a unit that does not exist or that replaces a unit that
+	// exists, and ErrUnitName for a unit of another request.
 	Change(ctx context.Context, c RevisionChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 	// Extend applies d to a revision in flight, at or after ExtendLead before
 	// its deadline, whose job has not ended, at d.Version of the request, in
-	// one transaction: it
-	// moves the deadline of the revision to d.Deadline and, for a revision
-	// with a reservation, the end time of the reservation to the same time,
-	// through the quota.Tx of the transaction (SetEnd). It changes no state,
+	// one transaction, and appends e: it moves the deadline of the revision
+	// to d.Deadline and, for a revision with a reservation, the end time of
+	// the reservation to the same time, through the quota.Tx of the
+	// transaction (SetEnd). It changes no state,
 	// deletes no unit and starts no durable operation. The expire schedule
 	// calls it after ExpiryOf. It returns ErrNotFound, ErrConflict for a
 	// stale version, ErrFinished for a terminal revision, ErrInvalid for a
-	// deadline that is not after the old one, and the errors of quota.Tx.
-	Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence) (Revision, error)
-	// ObserveStateVersion applies a final state version to the revision from
-	// git that waits for it, in the transaction of the state write: the
-	// revision of the unit of v in StateAwaitingState with no job, whose
-	// commit is exactly the commit of v, or, when v has no commit, whose
-	// render was at or before v. That revision becomes StateApplied. A state
-	// version at another commit applies no revision, also at a commit that
-	// descends from the commit of the revision: the team's CI renders each
-	// commit, so the render of a newer commit supersedes the older revision.
-	// It returns the revision that changed, and false when none did.
-	ObserveStateVersion(ctx context.Context, v job.StateVersion, fence namespace.Fence) (Revision, bool, error)
+	// deadline that is not after the old one and for a revision that is not
+	// ExtendDue, and the errors of quota.Tx.
+	Extend(ctx context.Context, d DeadlineChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 }
 
 // BlueprintStore is the persistence port for blueprints: one draft and the
@@ -165,7 +187,9 @@ type Provision struct {
 // transaction of the SQL store. It passes the SQL store adapter a
 // constructor that takes the transaction of the adapter and returns a
 // UnitTx, and the adapter calls the constructor once in each Submit that
-// has a Provision. The suite RunUnitTx in package selfservicetest states the
+// has a Provision. It also writes the inventory entry of the unit on that
+// transaction: the store refuses a unit that the inventory does not have. The
+// suite RunUnitTx in package selfservicetest states the
 // rules.
 type UnitTx interface {
 	// Provision is UnitProvisioner.Provision on the transaction: it is
@@ -265,13 +289,17 @@ type RequestFiles interface {
 
 // SubmitRequest is the body of a submit: the document, the reason of the
 // change, and an optional break-glass through an active freeze.
-// IdempotencyKey makes a retry safe.
+// The API makes a retry safe with the idempotency record of the call, so the
+// request has no key.
 type SubmitRequest struct {
-	BreakGlass     *job.BreakGlass
-	Document       Document
-	Reason         string
-	IdempotencyKey string
-	Channel        audit.Channel
+	// BreakGlass is nil for no break-glass. The service sets its Freeze.
+	BreakGlass *job.BreakGlass
+	Document   Document
+	Reason     string
+	// Channel is the channel of the audit entries. Empty takes the one of the
+	// context. An agent call sets it, because the context has only api or
+	// console.
+	Channel audit.Channel
 }
 
 // SubmitResult is the answer of a submit. Unchanged is true when the
@@ -295,7 +323,8 @@ type OptionsQuery struct {
 // Self-service requests call. It checks the actions of Requirements, runs the
 // checks at each recheck point, writes the audit entries, and starts jobs
 // through job.Service. Each method that takes a request returns ErrNotFound
-// when the principal lacks self-service:read on the unit of the request.
+// when the principal lacks self-service:read on the unit of the request, or
+// self-service:request on its blueprint while the request has no unit.
 type Service interface {
 	// Submit checks req at PointSubmit and stores a revision. It returns a
 	// *CheckError that matches ErrCheckFailed with every failure, ErrInFlight,
@@ -322,8 +351,8 @@ type Service interface {
 	// Submit does, ErrPathMismatch, ErrConflict for a supersede that
 	// CheckSupersede refuses, and the errors of RequestFiles.
 	Render(ctx context.Context, a job.Actor, r RenderRequest) (Rendered, error)
-	// Get returns the request ref.
-	Get(ctx context.Context, a job.Actor, ref RequestRef) (Request, error)
+	// Get returns the request id of ns and its last revision.
+	Get(ctx context.Context, a job.Actor, ns namespace.Name, id RequestID) (Request, Revision, error)
 	// Cancel cancels the revision in flight of ref through job.Service, and
 	// returns the error of the job model, for example job.ErrDelivered.
 	Cancel(ctx context.Context, a job.Actor, ref RequestRef, reason string) (Revision, error)

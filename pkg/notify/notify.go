@@ -155,8 +155,8 @@ const (
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
 	TokenExpiryWarning = Type("token.expiry-warning")
 	// LastSiteAdministratorExpiring reports a temporary administrator that
-	// expires soon, when no other site administrator exists. It goes to the
-	// administrators of the installation.
+	// expires soon, when no other site administrator can sign in after that.
+	// It goes to the administrators of the installation.
 	LastSiteAdministratorExpiring Type = "site-administrator.last-expiring"
 	// ServiceTokenExpiryWarning reports, in the scope of a namespace, that an
 	// access token of a service principal of the namespace expires soon.

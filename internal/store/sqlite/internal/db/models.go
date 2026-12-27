@@ -181,6 +181,13 @@ type AuditEntry struct {
 	JobID         string
 }
 
+type AuditSigningKey struct {
+	KeyID        string
+	PublicKey    string
+	RecordedAtMs int64
+	RecordedBy   string
+}
+
 type AuditSinkCursor struct {
 	Sink        string
 	Namespace   string
@@ -214,6 +221,22 @@ type BlobPurge struct {
 	UnitID      string
 	PurgedAtMs  int64
 	NamespaceID string
+}
+
+type BootstrapToken struct {
+	ID           string
+	Position     int64
+	Verifier     string
+	RecordedAtMs int64
+	RecordedBy   string
+}
+
+type BootstrapTokenHashing struct {
+	ID          int64
+	Salt        []byte
+	MemoryKib   int64
+	Iterations  int64
+	Parallelism int64
 }
 
 type BreakGlassReview struct {
@@ -350,6 +373,8 @@ type DurableOperation struct {
 	CreatedAtMs         int64
 	UpdatedAtMs         int64
 	RequiredLabels      string
+	AvoidOwners         string
+	AvoidUntilMs        int64
 }
 
 type DurableSchedule struct {
@@ -433,17 +458,19 @@ type ForgeLinkRequest struct {
 }
 
 type GateBreakGlassPass struct {
-	ID            string
-	NamespaceID   string
-	Holder        string
-	UnitID        string
-	OperationKind string
-	RecordID      string
-	Reason        string
-	IssuedAtMs    int64
-	ExpiresAtMs   int64
-	UsedAtMs      int64
-	UsedRecordID  string
+	ID              string
+	NamespaceID     string
+	Holder          string
+	UnitID          string
+	OperationKind   string
+	RecordID        string
+	Reason          string
+	IssuedAtMs      int64
+	ExpiresAtMs     int64
+	UsedAtMs        int64
+	UsedRecordID    string
+	FinalGates      int64
+	UnansweredGates int64
 }
 
 type GateObject struct {
@@ -1573,6 +1600,46 @@ type SelfServiceBlueprintVersion struct {
 	Retired       int64
 }
 
+type SelfServiceRequest struct {
+	ID              string
+	NamespaceID     string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+type SelfServiceRevision struct {
+	RequestID        string
+	Number           int64
+	Origin           string
+	State            string
+	Operation        string
+	BlueprintVersion int64
+	GitCommit        string
+	JobID            string
+	JobVersion       int64
+	SubmittedBy      string
+	Agent            string
+	Reason           string
+	ReservationID    string
+	KeyID            string
+	DeadlineAtMs     int64
+	DocumentJson     string
+	RecordJson       string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+}
+
 type Session struct {
 	ID           string
 	PrincipalID  string
@@ -1583,6 +1650,7 @@ type Session struct {
 	AuthTimeMs   int64
 	EndedAtMs    sql.NullInt64
 	EndReason    string
+	SignInReason string
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
@@ -1803,10 +1871,12 @@ type TrustRule struct {
 }
 
 type UnitDefault struct {
-	NamespaceID string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	NamespaceID          string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 type UnitSetting struct {
@@ -1818,13 +1888,14 @@ type UnitSetting struct {
 }
 
 type UnitState struct {
-	UnitID         string
-	NamespaceID    string
-	VersionID      string
-	FinalVersionID string
-	FinalCommit    string
-	FinalJob       string
-	FinalAtMs      int64
+	UnitID            string
+	NamespaceID       string
+	VersionID         string
+	RestoredVersionID string
+	FinalVersionID    string
+	FinalCommit       string
+	FinalJob          string
+	FinalAtMs         int64
 }
 
 type UnmanagedScan struct {

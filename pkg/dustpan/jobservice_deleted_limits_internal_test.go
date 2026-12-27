@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 const (
@@ -71,8 +72,13 @@ func deleteNetwork(t *testing.T, env *artifactEnv) {
 
 	entry := nsChange(env.ns.CreatedAt, env.ns.Name, "delete")
 
-	err = env.store.DeleteWorkspace(t.Context(), workspace.Ref{Namespace: env.ns.Name, Name: name}, env.ns.Fence(),
-		inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(inventory.DeletedRetention)})
+	err = workspacetest.ForceDelete(
+		t.Context(),
+		env.store,
+		workspace.Ref{Namespace: env.ns.Name, Name: name},
+		env.ns.Fence(),
+		inventory.Deletion{Entry: entry, PurgeAfter: entry.At.Add(inventory.DeletedRetention)},
+	)
 	if err != nil {
 		t.Fatalf("delete the workspace: %v", err)
 	}
@@ -126,7 +132,7 @@ func checkCancel(t *testing.T, env *artifactEnv, unitID string) error {
 	p := adaPrincipal()
 	p.Kind = ""
 
-	limits := newDeletedUnitLimits(env.cfg, env.svc.gates.CheckAccess, env.store)
+	limits := newDeletedUnitLimits(env.cfg, env.svc.gates, env.store)
 
 	return limits.checkDeletedUnit(t.Context(), p, job.ActionJobCancel, env.ns.Name, unitID)
 }
@@ -283,6 +289,7 @@ func TestDeletedUnitLimitsFailClosed(t *testing.T) {
 				units:       jobUnits{facts: inventoryFacts{reader: gone, ids: nil, deleted: nil}},
 				collections: emptyCollections{err: nil},
 				check:       func(context.Context, gate.AccessCall) error { return nil },
+				known:       knowsAll,
 				snapshots:   noLimit{},
 			}
 			tc.mod(&l)

@@ -423,8 +423,12 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
-	if m.open(ns, j.Spec.Unit.UnitID()) >= job.MaxOpenPerUnit || m.open(ns, "") >= job.MaxOpenPerNamespace {
-		return job.Job{}, false, job.ErrLimit
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+		return job.Job{}, false, err
 	}
 
 	now := time.Now().UTC()
@@ -758,6 +762,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 // settle sets the state, the version, the wait reason and the reason of next
 // after the event of c moved the job from the version prev to state to.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
@@ -765,10 +770,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued. A dispatch ends each wait, so the
-	// reason of the wait goes.
-	if to.Terminal() || c.Event == job.EventReplan || c.Event == job.EventDispatch {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }
@@ -1372,10 +1374,10 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
-// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -1383,7 +1385,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
@@ -1400,7 +1403,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
@@ -1605,7 +1608,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 
@@ -1773,7 +1776,11 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		err = m.durable.Release(ctx, c.End.Claim)
+		if c.End.Avoid != nil {
+			err = m.durable.ReleaseAvoiding(ctx, c.End.Claim, *c.End.Avoid)
+		} else {
+			err = m.durable.Release(ctx, c.End.Claim)
+		}
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}

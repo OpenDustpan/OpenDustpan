@@ -120,6 +120,7 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 				Holders:    nil,
 				PlanLock:   false,
 				BreakGlass: "",
+				Caller:     nil,
 				Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 				State:      tc.state,
 				PathSets:   nil,
@@ -164,6 +165,7 @@ func TestStateWriteFactsOfAnUnlockedWrite(t *testing.T) {
 			Holders:    nil,
 			PlanLock:   false,
 			BreakGlass: "",
+			Caller:     nil,
 			Fence:      namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 			State: &StateChange{
 				Current: current, Resources: 2, Removed: []string{"t.b", "t.a", "t.b"}, Unavailable: "",

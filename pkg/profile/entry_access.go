@@ -28,7 +28,8 @@ func parseAccess(n *yaml.Node) (string, error) {
 }
 
 // EffectiveAccess returns the access of a static secret, with the default when
-// the entry has none. It is empty for a plain value.
+// the entry has none, and the access of an expression in a View. It is empty for a
+// value that reads no secret.
 func (e *Entry) EffectiveAccess() string {
 	if e.Secret && e.Access == "" {
 		return AccessDefault
@@ -47,7 +48,7 @@ func OpenAccessCount(entries []Entry) int {
 		access := entries[i].EffectiveAccess()
 		writes = writes || access == AccessWrite
 
-		if access == AccessDefault {
+		if entries[i].Secret && access == AccessDefault {
 			count++
 		}
 	}

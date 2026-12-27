@@ -94,7 +94,7 @@ func newOwnershipService(
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: fakeUsers{},
-		Engine: cedargo.New(), LimitGroups: nil,
+		Engine: cedargo.New(), LimitGroups: nil, Managers: nil,
 		Fresh: fresh,
 		Now:   configNow,
 	})
@@ -219,13 +219,14 @@ func TestOwnershipEntriesRefusals(t *testing.T) {
 		want error
 		text string
 	}{
-		"no result":            {platformRule(gate.OwnershipEntry{If: "true", Result: ""}), 0, gate.ErrInvalid, "when[0] has no result"},
-		"not Cedar":            {platformRule(never(destroys), never("a b")), 0, gate.ErrInvalid, "when[1]"},
-		"second policy":        {platformRule(never("true }; permit (principal, action, resource) when { true")), 0, gate.ErrInvalid, "when[0]"},
-		"unknown fact":         {platformRule(never("context.secret")), 0, gate.ErrInvalid, "when[0]"},
-		"no check of the plan": {platformRule(never("context.plan.destroy > 0")), 0, gate.ErrInvalid, "when[0]"},
-		"scope is empty":       {noScope, 0, gate.ErrInvalid, "scope"},
-		"nobody can approve":   {nobody, 0, gate.ErrApprovers, ""},
+		"no result":               {platformRule(gate.OwnershipEntry{If: "true", Result: ""}), 0, gate.ErrInvalid, "when[0] has no result"},
+		"not Cedar":               {platformRule(never(destroys), never("a b")), 0, gate.ErrInvalid, "when[1]"},
+		"second policy":           {platformRule(never("true }; permit (principal, action, resource) when { true")), 0, gate.ErrInvalid, "when[0]"},
+		"unknown fact":            {platformRule(never("context.secret")), 0, gate.ErrInvalid, "when[0]"},
+		"no check of the plan":    {platformRule(never("context.plan.destroy > 0")), 0, gate.ErrInvalid, "when[0]"},
+		"plan under another name": {platformRule(never("(if true then context else context).plan.destroy > 0")), 0, gate.ErrInvalid, "directly after context"},
+		"scope is empty":          {noScope, 0, gate.ErrInvalid, "scope"},
+		"nobody can approve":      {nobody, 0, gate.ErrApprovers, ""},
 		"many path set names": {
 			platformRule(slices.Repeat([]gate.OwnershipEntry{never(pathNames(8))}, 9)...),
 			0, gate.ErrLimit, "72 times, above 64",
@@ -286,6 +287,7 @@ func TestOwnershipDelete(t *testing.T) {
 		Users:       fakeUsers{},
 		Engine:      cedargo.New(),
 		LimitGroups: nil,
+		Managers:    nil,
 		Fresh:       nil,
 		Now:         configNow,
 	})
