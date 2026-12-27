@@ -153,7 +153,8 @@ grep -q "no key-encryption key is set" "$WORK/nokey.out" \
 
 echo "smoke-image: starting the trial command"
 docker run -d --name "$CONTAINER-trial" -p 127.0.0.1::8080 "$IMAGE" dev --listen 0.0.0.0:8080 >/dev/null
-TRIAL_PORT="$(docker port "$CONTAINER-trial" 8080/tcp | head -n 1)"
+TRIAL_PORT="$(docker port "$CONTAINER-trial" 8080/tcp)"
+TRIAL_PORT="${TRIAL_PORT%%$'\n'*}"
 TRIAL_PORT="${TRIAL_PORT##*:}"
 trial_ready=""
 for _ in $(seq 1 60); do
@@ -178,7 +179,8 @@ docker run -d --name "$CONTAINER" -p 127.0.0.1::8080 \
   --database sqlite:/data/dustpan.db --listen :8080 \
   --console-dir /console >/dev/null
 
-HOSTPORT="$(docker port "$CONTAINER" 8080/tcp | head -n 1)"
+HOSTPORT="$(docker port "$CONTAINER" 8080/tcp)"
+HOSTPORT="${HOSTPORT%%$'\n'*}"
 HOSTPORT="${HOSTPORT##*:}"
 BASE="https://127.0.0.1:$HOSTPORT"
 
@@ -193,8 +195,12 @@ for _ in $(seq 1 60); do
 done
 
 echo "smoke-image: creating namespace acme through the API"
-docker exec -e DUSTPAN_ADMIN_TOKEN "$CONTAINER" \
-  /opendustpan namespace create --server https://localhost:8080 --ca-file /certs/cert.pem acme | grep -q "created namespace acme" \
+# No pipe into grep -q or head here: each stops early, so the writer can get
+# SIGPIPE, and pipefail then fails a good run.
+CREATED="$(docker exec -e DUSTPAN_ADMIN_TOKEN "$CONTAINER" \
+  /opendustpan namespace create --server https://localhost:8080 --ca-file /certs/cert.pem acme)" \
+  || fail "namespace create failed"
+grep -q "created namespace acme" <<<"$CREATED" \
   || fail "namespace create did not report the namespace"
 
 echo "smoke-image: checking GET /api/capabilities"
@@ -207,7 +213,8 @@ if ! grep -q "batch-encrypt" "$CAP_OUT"; then
 fi
 
 echo "smoke-image: checking GET / (console page)"
-if ! curl -sSf --cacert "$CERT_DIR/cert.pem" "$BASE/" | grep -q "opendustpan smoke console"; then
+PAGE="$(curl -sSf --cacert "$CERT_DIR/cert.pem" "$BASE/")" || fail "GET / did not answer 200"
+if ! grep -q "opendustpan smoke console" <<<"$PAGE"; then
   fail "GET / did not serve the console page"
 fi
 
