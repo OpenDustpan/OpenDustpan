@@ -430,8 +430,35 @@ func testChangeDeletedUnit(t *testing.T, h Harness, f fixture) {
 	c.Provision, c.Number = provisionOf(f, newWorkspace), rev.Number
 	mustChange(t, h, f, c)
 
-	if u := get(t, h).Unit; u.UnitID() == "" || u.UnitID() == failed.Unit.UnitID() {
-		t.Fatalf("unit after the new create = %v, want a new unit", u)
+	made := get(t, h)
+	if made.Unit.UnitID() == "" || made.Unit.UnitID() == failed.Unit.UnitID() {
+		t.Fatalf("unit after the new create = %v, want a new unit", made.Unit)
+	}
+
+	wantNoOtherUnit(t, h, f, &made, c)
+}
+
+// wantNoOtherUnit deletes the unit of req, and checks that a second run of the
+// change c gets no other one.
+func wantNoOtherUnit(t *testing.T, h Harness, f fixture, req *selfservice.Request, c selfservice.RevisionChange) {
+	t.Helper()
+
+	if err := h.Domain.DeleteUnit(t.Context(), f.fence, req.Unit); err != nil {
+		t.Fatalf("DeleteUnit() = %v", err)
+	}
+
+	// The refusal is about the deleted unit, also when its name is in use again.
+	if _, err := h.Domain.CreateUnit(t.Context(), f.fence, toolOpenTofu, newWorkspace); err != nil {
+		t.Fatalf("CreateUnit() = %v", err)
+	}
+
+	c.Version = req.Version
+
+	_, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
+		entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
+	})
+	if !errors.Is(err, selfservice.ErrUnitDeleted) {
+		t.Fatalf("Change(after a delete of the unit) = %v, want ErrUnitDeleted", err)
 	}
 }
 
@@ -470,19 +497,8 @@ func testChangeRestoredUnit(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("unit after the restore = %v, want %v", kept.Unit, failed.Unit)
 	}
 
-	// This revision got the unit too, so a second delete ends it as well.
-	if err := h.Domain.DeleteUnit(t.Context(), f.fence, kept.Unit); err != nil {
-		t.Fatalf("DeleteUnit() = %v", err)
-	}
-
-	c.Version = kept.Version
-
-	_, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
-		entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
-	})
-	if !errors.Is(err, selfservice.ErrUnitDeleted) {
-		t.Fatalf("Change(after the second delete) = %v, want ErrUnitDeleted", err)
-	}
+	// This revision got the unit too.
+	wantNoOtherUnit(t, h, f, &kept, c)
 }
 
 // unitCreates counts the audit entries of the creates of a unit.
