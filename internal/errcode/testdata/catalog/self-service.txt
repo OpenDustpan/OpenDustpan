@@ -4,3 +4,6 @@ self-service.blueprint-limit
 self-service.blueprint-not-found
 self-service.blueprint-stale
 self-service.blueprint-too-large
+self-service.check-failed
+self-service.request-in-flight
+self-service.request-not-found

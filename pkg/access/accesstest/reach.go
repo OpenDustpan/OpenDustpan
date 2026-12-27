@@ -14,7 +14,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // reachStore is what the reach cases need: the grants and roles, the
@@ -49,6 +51,9 @@ func reachCases() []struct {
 		{name: "a grant on a deleted unit gives nothing", test: testReachDeletedUnit},
 		{name: "a grant on a collection with another stable ID gives nothing", test: testReachStaleCollection},
 		{name: "a disabled principal is no act-as target", test: testReachDisabled},
+		{name: "a target reach counts a disabled principal in a chain", test: testTargetReachDisabledChain},
+		{name: "a data role behind a disabled principal protects the group", test: testTargetReachDisabledDataRole},
+		{name: "a target reach counts a disabled principal of a namespace", test: testTargetReachDisabledBot},
 		{name: "reach of each operator action", test: testReachOperators},
 		{name: "reach covers holds each action on each object", test: testReachCovers},
 		{name: "reach stops on a cycle", test: testReachCycle},
@@ -159,11 +164,11 @@ func mustCreateService(t *testing.T, s reachStore, id, subject string) {
 func mustCreateBot(t *testing.T, s reachStore, id, subject string, ns namespace.Name) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at(0), UpdatedAt: at(0), ID: id, Subject: subject, DisplayName: "",
 		Kind: principal.KindService, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0,
 		DisabledAt: time.Time{}, BreakGlass: false,
-	}
+	})
 
 	fence := fenceOf(t, s, ns)
 	if err := s.CreateNamespacePrincipal(t.Context(), p, fence, scoped(entry(), ns)); err != nil {
@@ -219,6 +224,31 @@ func reachHas(t *testing.T, r access.Reach, action identity.Action, obj identity
 	got, err := r.Has(t.Context(), action, obj)
 	if err != nil {
 		t.Fatalf("reach holds %s on %q: %v", action, obj.String(), err)
+	}
+
+	return got
+}
+
+// targetReachOf returns the target reach of the principal id.
+func targetReachOf(t *testing.T, s reachStore, id string) access.Reach {
+	t.Helper()
+
+	r, err := access.TargetReachOf(t.Context(), reachConfig(s), id)
+	if err != nil {
+		t.Fatalf("target reach of %q: %v", id, err)
+	}
+
+	return r
+}
+
+// targetGives reports whether the target reach r gives action on obj, and
+// fails t on a resolver error.
+func targetGives(t *testing.T, r access.Reach, action identity.Action, obj identity.Object) bool {
+	t.Helper()
+
+	got, err := r.Gives(t.Context(), action, obj)
+	if err != nil {
+		t.Fatalf("target reach gives %s on %q: %v", action, obj.String(), err)
 	}
 
 	return got
@@ -615,7 +645,8 @@ func testReachDeletedUnit(t *testing.T, s access.Store) {
 		access.Units
 		namespace.Store
 		CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-		DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+		workspace.Store
+		workspace.StateStore
 	})
 	if !ok {
 		t.Skip("the store keeps no workspaces")
@@ -640,8 +671,8 @@ func testReachDeletedUnit(t *testing.T, s access.Store) {
 	deleted.Namespace, deleted.Action, deleted.Object = "acme", "unit:manage", "opentofu:acme/gone"
 	deletion := inventory.Deletion{Entry: deleted, PurgeAfter: deleted.At.Add(time.Hour)}
 
-	deleteErr := ws.DeleteWorkspace(
-		ctx,
+	deleteErr := workspacetest.ForceDelete(
+		ctx, ws,
 		workspace.Ref{Namespace: "acme", Name: name},
 		fenceOf(t, s, "acme"),
 		deletion,
@@ -951,38 +982,31 @@ func testReachCovers(t *testing.T, s access.Store) {
 		"grt-account", principalSubject("prn-account"), access.RoleAccountAdministrator, server,
 	))
 
-	admin := reachOf(t, rs, "prn-admin")
-	viewer := reachOf(t, rs, "prn-viewer")
-	other := reachOf(t, rs, "prn-other")
-	empty := reachOf(t, rs, "prn-empty")
-	account := reachOf(t, rs, "prn-account")
-	direct := reachOf(t, rs, "prn-deploy")
-
 	cases := []struct {
-		a    access.Reach
-		b    access.Reach
+		a    string
+		b    string
 		name string
 		want bool
 	}{
-		{name: "an admin covers a viewer on the same namespace", a: admin, b: viewer, want: true},
-		{name: "a viewer does not cover an admin", a: viewer, b: admin, want: false},
-		{name: "an equal reach covers itself", a: viewer, b: other, want: true},
-		{name: "every reach covers an empty reach", a: viewer, b: empty, want: true},
-		{name: "an empty reach covers nothing else", a: empty, b: viewer, want: false},
+		{name: "an admin covers a viewer on the same namespace", a: "prn-admin", b: "prn-viewer", want: true},
+		{name: "a viewer does not cover an admin", a: "prn-viewer", b: "prn-admin", want: false},
+		{name: "an equal reach covers itself", a: "prn-viewer", b: "prn-other", want: true},
+		{name: "every reach covers an empty reach", a: "prn-viewer", b: "prn-empty", want: true},
+		{name: "an empty reach covers nothing else", a: "prn-empty", b: "prn-viewer", want: false},
 		{
 			name: "an account administrator does not cover an operator",
-			a:    account, b: direct, want: false,
+			a:    "prn-account", b: "prn-deploy", want: false,
 		},
 		{
 			name: "an operator does not cover an account administrator",
-			a:    direct, b: account, want: false,
+			a:    "prn-deploy", b: "prn-account", want: false,
 		},
 	}
 
 	for i := range cases {
 		tc := &cases[i]
 
-		if got := reachCovers(t, tc.a, tc.b); got != tc.want {
+		if got := reachCovers(t, reachOf(t, rs, tc.a), targetReachOf(t, rs, tc.b)); got != tc.want {
 			t.Errorf("%s: covers = %t, want %t", tc.name, got, tc.want)
 		}
 	}
@@ -1044,10 +1068,10 @@ func testReachCycle(t *testing.T, s access.Store) {
 		}
 	}
 
-	left, right := reachOf(t, rs, "prn-left"), reachOf(t, rs, "prn-right")
-	if !reachCovers(t, left, right) || !reachCovers(t, right, left) {
-		t.Errorf("the two sides of a cycle cover each other = %t, %t; want true, true",
-			reachCovers(t, left, right), reachCovers(t, right, left))
+	for _, side := range [][2]string{{"prn-left", "prn-right"}, {"prn-right", "prn-left"}} {
+		if !reachCovers(t, reachOf(t, rs, side[0]), targetReachOf(t, rs, side[1])) {
+			t.Errorf("%s does not cover %s, want each side of a cycle to cover the other", side[0], side[1])
+		}
 	}
 }
 
@@ -1062,7 +1086,7 @@ type protectedCase struct {
 func groupReachOf(t *testing.T, s reachStore, id string) access.Reach {
 	t.Helper()
 
-	r, err := access.GroupReachOf(t.Context(), reachConfig(s), id)
+	r, err := access.GroupTargetReachOf(t.Context(), reachConfig(s), id)
 	if err != nil {
 		t.Fatalf("reach of group %q: %v", id, err)
 	}
@@ -1197,6 +1221,199 @@ func sensitiveGroupCases(t *testing.T, s reachStore, server identity.Object) []p
 	return out
 }
 
+// dataActionProtects says for each data action whether a group that holds it
+// on the installation is protected. A new data action needs a row here, so
+// that somebody decides it: checkDataActionsDecided fails without the row.
+func dataActionProtects() map[identity.Action]bool {
+	return map[identity.Action]bool{
+		identity.ActionBlueprintPublish:                  true,
+		identity.ActionBlueprintRead:                     false,
+		identity.ActionBlueprintRetire:                   true,
+		identity.ActionChangeOrderAuthor:                 true,
+		identity.ActionChangeOrderRead:                   false,
+		identity.ActionCollectionCreate:                  true,
+		identity.ActionCollectionCreateUnit:              true,
+		identity.ActionCollectionDelete:                  true,
+		identity.ActionCollectionManageAccess:            true,
+		identity.ActionCollectionRead:                    false,
+		identity.ActionCollectionReadAccess:              false,
+		identity.ActionCollectionSetContext:              true,
+		identity.ActionCollectionUpdate:                  true,
+		identity.ActionJobApprove:                        true,
+		identity.ActionJobCancel:                         true,
+		identity.ActionJobCleanUp:                        true,
+		identity.ActionJobRead:                           false,
+		identity.ActionJobReadLogs:                       true,
+		identity.ActionJobReadPlans:                      true,
+		identity.ActionJobReconcile:                      true,
+		identity.ActionNamespaceAdmin:                    true,
+		identity.ActionNamespaceBreakGateError:           true,
+		identity.ActionNamespaceManageAccess:             true,
+		identity.ActionNamespaceManageAgentRuns:          true,
+		identity.ActionNamespaceManageFreezes:            true,
+		identity.ActionNamespaceManageGates:              true,
+		identity.ActionNamespaceManageGitHostConnections: true,
+		identity.ActionNamespaceManageIssuer:             true,
+		identity.ActionNamespaceManageNotifications:      true,
+		identity.ActionNamespaceManagePlacementRules:     true,
+		identity.ActionNamespaceManagePrincipalTokens:    true,
+		identity.ActionNamespaceManagePrincipals:         true,
+		identity.ActionNamespaceManageProxyRules:         true,
+		identity.ActionNamespaceManageRunners:            true,
+		identity.ActionNamespaceManageSettings:           true,
+		identity.ActionNamespaceManageTrustRules:         true,
+		identity.ActionNamespaceRead:                     false,
+		identity.ActionNamespaceReadAccess:               false,
+		identity.ActionNamespaceReadAudit:                false,
+		identity.ActionNamespaceReadGates:                false,
+		identity.ActionNamespaceReadGitHostConnections:   true,
+		identity.ActionNamespaceReadPlacementRules:       true,
+		identity.ActionNamespaceReadRunners:              false,
+		identity.ActionNamespaceReadSettings:             true,
+		identity.ActionNamespaceSetContext:               true,
+		identity.ActionNamespaceSetOverrides:             true,
+		identity.ActionNamespaceUseGitHostConnection:     true,
+		identity.ActionProfileManage:                     true,
+		identity.ActionProfileOpen:                       true,
+		identity.ActionProfilePurge:                      true,
+		identity.ActionProfileRead:                       false,
+		identity.ActionProfileWrite:                      true,
+		identity.ActionRegistryManage:                    true,
+		identity.ActionRegistryManageKeys:                true,
+		identity.ActionRegistryPublish:                   true,
+		identity.ActionRegistryRead:                      true,
+		identity.ActionUnitClaimRegister:                 true,
+		identity.ActionUnitDecrypt:                       true,
+		identity.ActionUnitDefineSteps:                   true,
+		identity.ActionUnitDeleteForced:                  true,
+		identity.ActionUnitEncrypt:                       true,
+		identity.ActionUnitLock:                          true,
+		identity.ActionUnitManage:                        true,
+		identity.ActionUnitManageAccess:                  true,
+		identity.ActionUnitManageProxyRules:              true,
+		identity.ActionUnitManageSharing:                 true,
+		identity.ActionUnitMove:                          true,
+		identity.ActionUnitPurge:                         true,
+		identity.ActionUnitRead:                          false,
+		identity.ActionUnitReadAccess:                    false,
+		identity.ActionUnitReadOutputs:                   false,
+		identity.ActionUnitReadSecrets:                   true,
+		identity.ActionUnitRedact:                        true,
+		identity.ActionUnitRestore:                       true,
+		identity.ActionUnitRunApply:                      true,
+		identity.ActionUnitRunDestroy:                    true,
+		identity.ActionUnitRunPlan:                       true,
+		identity.ActionUnitSetContext:                    true,
+		identity.ActionUnitSetOverrides:                  true,
+		identity.ActionUnitWrite:                         true,
+		identity.ActionUnitWriteBack:                     true,
+		identity.ActionUnitWriteForced:                   true,
+		identity.ActionUnitWriteUnlocked:                 true,
+		identity.ActionViewCreate:                        false,
+		identity.ActionViewDelete:                        false,
+		identity.ActionViewRead:                          false,
+	}
+}
+
+// checkDataActionsDecided proves that dataActionProtects has one row for each
+// data action, and no row for another action.
+func checkDataActionsDecided(t *testing.T) {
+	t.Helper()
+
+	decided := dataActionProtects()
+	actions := access.Actions(access.FamilyData)
+
+	for _, action := range actions {
+		if _, ok := decided[action]; !ok {
+			t.Errorf("data action %q has no row in dataActionProtects: decide whether a group "+
+				"that holds it on the installation is protected", action)
+		}
+	}
+
+	if len(decided) != len(actions) {
+		t.Errorf("dataActionProtects has %d rows for %d data actions", len(decided), len(actions))
+	}
+}
+
+// dataGroupCases stores one group per data action, with a custom role that
+// holds only that action on the installation, and returns the rows of the
+// protected check.
+func dataGroupCases(t *testing.T, s reachStore, server identity.Object) []protectedCase {
+	t.Helper()
+
+	checkDataActionsDecided(t)
+
+	decided := dataActionProtects()
+	actions := access.Actions(access.FamilyData)
+	out := make([]protectedCase, 0, len(actions))
+
+	for i, action := range actions {
+		id := fmt.Sprintf("grp-data-action-%d", i)
+		role := newRole("rol-"+id, "rol-"+id, action)
+
+		mustCreateRole(t, s, role)
+		mustCreateMemberGroup(t, s, id, id, "prn-outsider")
+		mustCreateGrant(
+			t,
+			s,
+			newGrant("grt-"+id, access.Subject{Kind: access.SubjectGroup, ID: id}, role.ID, server),
+		)
+
+		out = append(out, protectedCase{
+			name: "the group holds " + string(action) + " on the installation", group: id, want: decided[action],
+		})
+	}
+
+	return out
+}
+
+// dataRoleGroupCases stores one group per built-in data role on the
+// installation, and the same role on one namespace, and returns the rows of
+// the protected check. A role that only reads does not protect. No role on
+// one namespace protects.
+func dataRoleGroupCases(
+	t *testing.T, s reachStore, server, ns identity.Object,
+) ([]protectedCase, []causeCase) {
+	t.Helper()
+
+	roles := []struct {
+		id   string
+		want bool
+	}{
+		{id: access.RoleViewer, want: false},
+		{id: access.RoleAuditor, want: false},
+		{id: access.RoleSecretViewer, want: true},
+		{id: access.RolePlanner, want: true},
+		{id: access.RoleWriter, want: true},
+		{id: access.RoleMaintainer, want: true},
+		{id: access.RoleAdmin, want: true},
+	}
+
+	rows := make([]protectedCase, 0, 2*len(roles))
+	causes := make([]causeCase, 0, len(roles))
+
+	for _, role := range roles {
+		wide := mustCreateMemberGroup(t, s, "grp-wide-"+role.id, "grp-wide-"+role.id, "prn-outsider")
+		one := mustCreateMemberGroup(t, s, "grp-one-"+role.id, "grp-one-"+role.id, "prn-outsider")
+
+		mustCreateGrant(t, s, newGrant("grt-wide-"+role.id, wide, role.id, server))
+		mustCreateGrant(t, s, newGrant("grt-one-"+role.id, one, role.id, ns))
+
+		rows = append(rows,
+			protectedCase{name: role.id + " on the installation", group: wide.ID, want: role.want},
+			protectedCase{name: role.id + " on one namespace", group: one.ID, want: false},
+		)
+
+		if role.want {
+			causes = append(causes, causeCase{
+				group: wide.ID, grant: "grt-wide-" + role.id, object: server.String(), action: "",
+			})
+		}
+	}
+
+	return rows, causes
+}
+
 // readOnlyServerGroupCases stores one group per read-only server action,
 // with a custom role that holds only that action on the installation, and
 // returns the rows of the protected check. A read-only action cannot raise
@@ -1312,12 +1529,12 @@ func checkGroupProtectedObjects(t *testing.T, s reachStore, groups []protectedOb
 		tc := &groups[i]
 		r := groupReachOf(t, s, tc.group)
 
-		if got := reachHas(t, r, identity.ActionNamespaceRead, tc.obj); !got {
+		if got := targetGives(t, r, identity.ActionNamespaceRead, tc.obj); !got {
 			t.Errorf("reach of group %q holds %s on %q = %t, want true: the grant is live",
 				tc.group, identity.ActionNamespaceRead, tc.obj.String(), got)
 		}
 
-		if got := reachHas(t, r, identity.ActionServerBackup, tc.obj); got {
+		if got := targetGives(t, r, identity.ActionServerBackup, tc.obj); got {
 			t.Errorf("reach of group %q holds %s on %q = %t, want false: the walker records no sensitive action there",
 				tc.group, identity.ActionServerBackup, tc.obj.String(), got)
 		}
@@ -1342,12 +1559,12 @@ func checkGroupProtectedEdges(t *testing.T, s reachStore, server identity.Object
 	ctx := t.Context()
 	actAs, ofServer := "grp-act-as", "grp-principal"
 
-	if got := reachHas(t, groupReachOf(t, s, actAs), identity.ActionServerBackup, server); !got {
+	if got := targetGives(t, groupReachOf(t, s, actAs), identity.ActionServerBackup, server); !got {
 		t.Errorf("reach of group %q holds %s on %q = %t, want true through the act-as edge",
 			actAs, identity.ActionServerBackup, server.String(), got)
 	}
 
-	if got := reachHas(t, groupReachOf(t, s, ofServer), identity.ActionServerBackup, server); got {
+	if got := targetGives(t, groupReachOf(t, s, ofServer), identity.ActionServerBackup, server); got {
 		t.Errorf("reach of group %q holds %s on %q = %t, want false with no act-as edge",
 			ofServer, identity.ActionServerBackup, server.String(), got)
 	}
@@ -1381,8 +1598,8 @@ type causeCase struct {
 	group  string
 	grant  string
 	object string
-	// action is the action that the cause must name, or "" for any
-	// sensitive action. checkProtectionCauses compares it.
+	// action is the action that the cause must name, or "" for any action
+	// that protects a group. checkProtectionCauses compares it.
 	action identity.Action
 }
 
@@ -1414,7 +1631,7 @@ func causeOfReach(t *testing.T, reach access.Reach) causeAnswer {
 	return out
 }
 
-// checkProtectionCauses proves that ProtectedBy, on the reach of GroupReachOf
+// checkProtectionCauses proves that ProtectedBy, on the reach of GroupTargetReachOf
 // and on the reach of GroupReaches, names the grant and the object that make
 // each group protected, with a sensitive action and no act-as path for a
 // grant of the group itself, and names no cause for a group that is not
@@ -1448,7 +1665,7 @@ func checkProtectionCauses(t *testing.T, cfg access.ReachConfig, cases []causeCa
 	for i := range all {
 		tc := &all[i]
 
-		one, err := access.GroupReachOf(t.Context(), cfg, tc.group)
+		one, err := access.GroupTargetReachOf(t.Context(), cfg, tc.group)
 		if err != nil {
 			t.Fatalf("group reach of %q: %v", tc.group, err)
 		}
@@ -1483,8 +1700,8 @@ func checkCause(t *testing.T, tc *causeCase, got causeAnswer) {
 	case got.grantID != tc.grant || got.held.Object.String() != tc.object || len(got.actAs) != 0:
 		t.Errorf("cause of group %q = %+v, want grant %q on %q with no act-as path",
 			tc.group, got, tc.grant, tc.object)
-	case tc.action == "" && !access.IsSensitive(got.held.Action):
-		t.Errorf("cause action of group %q = %q, want a sensitive action", tc.group, got.held.Action)
+	case !access.IsSensitive(got.held.Action) && !dataActionProtects()[got.held.Action]:
+		t.Errorf("cause action of group %q = %q, want an action that protects", tc.group, got.held.Action)
 	default:
 		// The cause is the one that tc names.
 	}
@@ -1597,7 +1814,7 @@ func checkGroupProtectedErrors(t *testing.T, s reachStore) {
 			t.Errorf("protected of group ID %q = true with an error, want false", id)
 		}
 
-		if _, err := access.GroupReachOf(ctx, cfg, id); !errors.Is(err, access.ErrInvalid) {
+		if _, err := access.GroupTargetReachOf(ctx, cfg, id); !errors.Is(err, access.ErrInvalid) {
 			t.Errorf("reach of group ID %q = %v, want access.ErrInvalid", id, err)
 		}
 	}
@@ -1645,8 +1862,9 @@ func checkGroupProtectedErrors(t *testing.T, s reachStore) {
 }
 
 // testGroupProtected checks the protected check of a group: the group is
-// protected when the reach of the group alone holds a sensitive action on the
-// installation or on a principal of the installation. A grant inside one
+// protected when the reach of the group alone holds, on the installation or on
+// a principal of the installation, a sensitive action or a data action that is
+// not on the read-only list. A grant inside one
 // namespace, a grant on a principal of one namespace, and the grants of a
 // member as a person leave the group unprotected.
 func testGroupProtected(t *testing.T, s access.Store) {
@@ -1691,6 +1909,25 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	mustCreateGrant(t, rs, newGrant(
 		"grt-other", principalSubject("prn-other"), access.RoleInstallationOperator, server,
 	))
+
+	// The group holds no data role itself. It can act as a service principal
+	// of the installation that holds one.
+	mustCreateService(t, rs, "prn-writer", "ci-writer")
+	mustCreateGrant(t, rs, newGrant(
+		"grt-writer", principalSubject("prn-writer"), access.RoleWriter, server,
+	))
+	actAsData := mustCreateMemberGroup(t, rs, "grp-act-as-data", "grp-act-as-data", "prn-outsider")
+	mustCreateGrant(t, rs, newGrant(
+		"grt-act-as-data", actAsData, access.RoleTokenManager, identity.PrincipalObject("prn-writer"),
+	))
+
+	// One grant gives a data action and a sensitive action. The cause names the
+	// sensitive one, also when the data action comes first by name.
+	mixed := mustCreateMemberGroup(t, rs, "grp-mixed", "grp-mixed", "prn-outsider")
+	mixedRole := newRole("rol-mixed", "rol-mixed", identity.ActionCollectionCreate, identity.ActionServerBackup)
+	mustCreateRole(t, rs, mixedRole)
+	mustCreateGrant(t, rs, newGrant("grt-mixed", mixed, mixedRole.ID, server))
+
 	mustCreateSensitiveGrantOn(t, rs, inNamespace, acme)
 	mustCreateSensitiveGrantOn(t, rs, collection, payments)
 
@@ -1715,7 +1952,12 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	named := []protectedCase{
 		{name: "a group with no grant is not protected", group: none.ID, want: false},
 		{name: "an operator grant of a member as a person does not protect its group", group: member.ID, want: false},
-		{name: "a data action on the installation is not sensitive", group: data.ID, want: false},
+		{name: "a read-only data role on the installation does not protect", group: data.ID, want: false},
+		{
+			name:  "a group that can act as a service principal with a data role is protected",
+			group: actAsData.ID,
+			want:  true,
+		},
 		{name: "an operator action on a namespace is not sensitive", group: inNamespace.ID, want: false},
 		{name: "an operator action on a collection is not sensitive", group: collection.ID, want: false},
 		{name: "a delegation action on a principal of the installation is sensitive", group: ofServer.ID, want: true},
@@ -1738,11 +1980,17 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	readOnly := readOnlyServerGroupCases(t, rs, server)
 	delegating := delegatingGroupCases(t, rs, server, acme)
 
-	cases := make([]protectedCase, 0, len(named)+len(actions)+len(readOnly)+len(delegating))
+	dataActions := dataGroupCases(t, rs, server)
+	dataRoles, dataCauses := dataRoleGroupCases(t, rs, server, acme)
+
+	cases := make([]protectedCase, 0,
+		len(named)+len(actions)+len(readOnly)+len(delegating)+len(dataActions)+len(dataRoles))
 	cases = append(cases, named...)
 	cases = append(cases, delegating...)
 	cases = append(cases, actions...)
 	cases = append(cases, readOnly...)
+	cases = append(cases, dataActions...)
+	cases = append(cases, dataRoles...)
 
 	cfg := reachConfig(rs)
 
@@ -1755,9 +2003,11 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	}
 
 	checkProtectedGroups(t, cfg, cases)
-	checkProtectionCauses(t, cfg, []causeCase{
+	checkProtectionCauses(t, cfg, append(dataCauses, []causeCase{
 		{group: none.ID, grant: "", object: "", action: ""},
 		{group: data.ID, grant: "", object: "", action: ""},
+		{group: mixed.ID, grant: "grt-mixed", object: server.String(), action: identity.ActionServerBackup},
+		{group: actAsData.ID, grant: "grt-act-as-data", object: "principal:prn-writer", action: ""},
 		{group: ofServer.ID, grant: "grt-principal", object: "principal:prn-deploy", action: ""},
 		// The edge grant is itself sensitive on a principal of the
 		// installation, and it is the shortest cause.
@@ -1766,7 +2016,7 @@ func testGroupProtected(t *testing.T, s access.Store) {
 			group: "grp-delegating-0-server", grant: "grt-grp-delegating-0-server", object: server.String(),
 			action: identity.ActionNamespaceManageAccess,
 		},
-	}, actions)
+	}...), actions)
 
 	checkGroupProtectedObjects(t, rs, []protectedObjectCase{
 		{group: inNamespace.ID, obj: acme}, {group: collection.ID, obj: payments},
@@ -1778,7 +2028,7 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	// The delegation grant on a principal of a namespace is live: the object
 	// of the grant keeps the group unprotected, not the grant itself.
 	bot := groupReachOf(t, rs, ofNamespace.ID)
-	holds := reachHas(t, bot, identity.ActionPrincipalManageTokens, identity.PrincipalObject("prn-bot-beta"))
+	holds := targetGives(t, bot, identity.ActionPrincipalManageTokens, identity.PrincipalObject("prn-bot-beta"))
 
 	if !holds {
 		t.Errorf("reach of group %q holds %s on %q = %t, want true: the grant is live",
@@ -2021,7 +2271,7 @@ func installationCallers(t *testing.T, rs reachStore) {
 	mustCreateBot(t, rs, "bot-acme", "bot-acme", "acme")
 }
 
-// testReachConfigPorts checks that ReachOf, GroupReachOf and Protected
+// testReachConfigPorts checks that ReachOf, GroupTargetReachOf and Protected
 // refuse a config that lacks a required port, one port at a time.
 func testReachConfigPorts(t *testing.T, s access.Store) {
 	t.Helper()
@@ -2082,7 +2332,7 @@ func testReachConfigPorts(t *testing.T, s access.Store) {
 			t.Errorf("reach of a config without %s = %v, want access.ErrMissingDependency", tc.name, err)
 		}
 
-		_, err := access.GroupReachOf(t.Context(), tc.cfg, "grp-none")
+		_, err := access.GroupTargetReachOf(t.Context(), tc.cfg, "grp-none")
 		if !errors.Is(err, access.ErrMissingDependency) {
 			t.Errorf("group reach of a config without %s = %v, want access.ErrMissingDependency", tc.name, err)
 		}

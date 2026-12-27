@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -18,10 +19,11 @@ import (
 // callback the queries only, and the close runs no hand-written query, so
 // this type carries the five calls that the close makes.
 type stateCloseTx struct {
-	q *db.Queries
+	q      *db.Queries
+	locked auditlock.Tx
 }
 
-var _ jobstore.CloseTx = stateCloseTx{q: nil}
+var _ jobstore.CloseTx = stateCloseTx{q: nil, locked: auditlock.Tx{}}
 
 // Now implements jobstore.CloseTx.
 func (t stateCloseTx) Now(ctx context.Context) (time.Time, error) {
@@ -35,7 +37,7 @@ func (t stateCloseTx) Awaiting(ctx context.Context, ns namespace.Name, unitID st
 
 // UpdateJob implements jobstore.CloseTx.
 func (t stateCloseTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
-	return updateJobRow(ctx, t.q, r, prev)
+	return updateJobRow(ctx, t.locked, r, prev)
 }
 
 // StartOperation implements jobstore.CloseTx.
@@ -102,10 +104,10 @@ func awaitingRows(ctx context.Context, q *db.Queries, ns namespace.Name, unitID 
 	return out, nil
 }
 
-// updateJobRow replaces the row of version prev with r, in the transaction of
-// q, and reports false when the stored version is not prev.
-func updateJobRow(ctx context.Context, q *db.Queries, r jobstore.Row, prev int64) (bool, error) {
-	n, err := q.UpdateJob(ctx, db.UpdateJobParams{
+// updateJobRow replaces the row of version prev with r, in the transaction
+// locked, and reports false when the stored version is not prev.
+func updateJobRow(ctx context.Context, locked auditlock.Tx, r jobstore.Row, prev int64) (bool, error) {
+	n, err := locked.Queries().UpdateJob(ctx, db.UpdateJobParams{
 		State: string(r.State), Wait: string(r.Wait), CurrentPhase: int64(r.Phase), CurrentChanges: r.Changes,
 		CurrentOperation: r.Operation, ClearKey: r.ClearsKey(), Version: r.Version, Body: r.Body,
 		UpdatedAtMs: r.UpdatedMs, StateChangedAtMs: r.StateChangedMs, ID: string(r.ID), PrevVersion: prev,
@@ -123,7 +125,7 @@ func updateJobRow(ctx context.Context, q *db.Queries, r jobstore.Row, prev int64
 	// job, whichever path ended the job.
 	if r.State.Terminal() {
 		why := claimEnd{at: time.UnixMilli(r.UpdatedMs), cause: workspace.ClaimEndedByJob}
-		if _, err = endJobClaims(ctx, q, r.Namespace, string(r.ID), why); err != nil {
+		if _, err = endJobClaims(ctx, locked, r.Namespace, string(r.ID), why); err != nil {
 			return false, err
 		}
 	}

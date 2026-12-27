@@ -36,7 +36,8 @@ func (r signInPathReader) PasswordSignInStored(ctx context.Context) (string, boo
 	return "", false, nil
 }
 
-// CountEnabledSignInProviders implements signinpath.Reader.
+// CountEnabledSignInProviders implements signinpath.Reader. A damaged row, for
+// example of a restored backup, does not count.
 func (r signInPathReader) CountEnabledSignInProviders(ctx context.Context) (int64, error) {
 	rows, err := r.q.ListSignInProviders(ctx)
 	if err != nil {
@@ -46,7 +47,7 @@ func (r signInPathReader) CountEnabledSignInProviders(ctx context.Context) (int6
 	var n int64
 
 	for i := range rows {
-		if rows[i].Enabled != 0 {
+		if providerOf(&rows[i]).CanSignIn() {
 			n++
 		}
 	}

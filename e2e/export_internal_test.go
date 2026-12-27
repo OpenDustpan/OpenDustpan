@@ -3,9 +3,40 @@
 package e2e
 
 import (
+	"context"
+	"io"
 	"maps"
 	"path/filepath"
+	"time"
 )
+
+// SetPause replaces the wait of f between two tries of a download.
+func SetPause(f *Fetcher, pause func(context.Context, time.Duration) error) {
+	f.pause = pause
+}
+
+// SetMirrorFetcher makes m download with f.
+func SetMirrorFetcher(m *ProviderMirror, f *Fetcher) {
+	m.fetcher = f
+}
+
+// InstallFetcher returns the Fetcher that installed the CLI of i.
+func InstallFetcher(i Install) *Fetcher {
+	return i.fetcher
+}
+
+// FetchMayRetry downloads url to dst, and reports the error and whether the
+// Fetcher tries again after it.
+func FetchMayRetry(ctx context.Context, f *Fetcher, url string, dst io.Writer) (bool, error) {
+	_, again, err := f.fetchTo(ctx, url, dst)
+
+	return again.allowed, err
+}
+
+// RetryAfter returns the wait that value of a Retry-After header asks for.
+func RetryAfter(value string, now time.Time) time.Duration {
+	return askedWait(value, now)
+}
 
 // SetBeforeLock sets the function that Install runs after it finds no record
 // of a check and before it takes the lock of the entry.

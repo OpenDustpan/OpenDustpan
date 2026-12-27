@@ -214,7 +214,7 @@ func TestPasskeySignInOverTheBudgetIsRecorded(t *testing.T) {
 			mark := lastSequence(serverEntries(t, e.f.store))
 			e.remote = "198.51.100.7:4000"
 			foreign := http.Header{"Origin": {"https://attacker.example.net"}, "Sec-Fetch-Site": {"cross-site"}}
-			want(t, "another site", e.post(t, tc.target, tc.body, foreign), http.StatusUnauthorized, "")
+			want(t, "another site", e.post(t, tc.target, tc.body, foreign), http.StatusForbidden, "")
 
 			e.sendMany(t, tc.target, tc.body, http.StatusTooManyRequests, "")
 

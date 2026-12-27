@@ -154,10 +154,11 @@ another site cannot sign your browser in. When the browser sends an `Origin`
 header, it must be one of the allowed origins of the console. When the browser
 sends `Sec-Fetch-Site`, it must not be `cross-site`. `POST /sign-in/passkey/finish`
 also needs the media type `application/json`. `POST /sign-in/passkey/begin`
-takes no body, so it reads no media type. A request that fails this check gets
-`401` with the code `mfa.sign-in-failed` before the server reads the store. It
-spends no unit of a budget, sets no challenge cookie, and the server writes a
-denied audit entry. A client that is not a browser, for example curl, sends
+takes no body, so it reads no media type. A request from another site gets
+`403` with the code `sign-in.other-site`, and a finish with another media type
+gets `415`. The server gives these answers before it reads the store. The
+request spends no unit of a budget and sets no challenge cookie, and the server
+writes a denied audit entry that names the public URL. A client that is not a browser, for example curl, sends
 neither header.
 
 A good sign-in answers 204 and sets the session cookie. The server records it as
@@ -231,6 +232,11 @@ value of that setting, the answer is 503 with the error code
 
 ### Which answer a refusal gets
 
+A request from another site gets 403 with the error code `sign-in.other-site`.
+A finish with another media type gets 415 with the error code
+`request.content-type-unsupported`. The server gives both answers before it
+reads the response of the passkey, and each one writes an audit entry.
+
 Each of these refusals of the finish writes an audit entry and answers 401 with the
 error code `mfa.sign-in-failed`, with one text for every cause. These causes
 are: a missing, changed or expired challenge cookie, the challenge of another
@@ -258,12 +264,14 @@ client selects its text from `errorCode`.
 | 403 | `mfa.fresh-step-required` | The request has an access token and no console session |
 | 403 | `mfa.session-required` | The route needs the console session of a person |
 | 403 | `mfa.ceremony-wrong-person` | The ceremony belongs to another person or to another console session |
+| 403 | `sign-in.other-site` | The sign-in request comes from another site. Open the server at its public URL |
 | 404 | `mfa.passkey-not-found` | The person has no passkey with this ID |
 | 409 | `mfa.passkey-exists` | A person already holds the credential |
 | 409 | `mfa.passkey-limit` | The person holds 20 passkeys. `errorArgs.limit` holds the limit |
 | 409 | `local-user.last-credential` | The removal leaves a local user with no password and no passkey, or a break-glass account with no passkey |
 | 409 | `local-user.demo-fixed` | The person is the demo user of a dev installation. A default `dev` has no passkey routes, so it does not give this answer |
 | 413 | `request.body-too-large` | The body is longer than `errorArgs.maxBytes` bytes |
+| 415 | `request.content-type-unsupported` | The media type of the finish of a sign-in is not `application/json` |
 | 429 | `mfa.rate-limited` | The person started too many ceremonies. The header `Retry-After` holds the wait in seconds |
 | 429 | `auth.rate-limited` | The source address used the budget of the starts or of the failed responses of the sign-in with a passkey |
 | 503 | `break-glass.limit-unavailable` | The server cannot read a valid value of `session.breakGlassMaxLength` |

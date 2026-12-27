@@ -27,6 +27,12 @@ token of another workspace answers 404, as a workspace that does not exist.
 The server checks the credential before it reads the workspace, so a request
 with no valid credential answers 401 whether the workspace exists or not.
 
+Only a job with an apply phase registers a claim: a job of the operation
+`apply` or `destroy`, or a `refresh` that is not a drift check. A job that only
+plans, which includes a drift check, gets 403 with the text `the job has no apply phase`, and the audit log
+gets a denied entry. Such a claim would block the applies of other jobs and
+protect no apply.
+
 | Route | Action | Object |
 | --- | --- | --- |
 | `POST /runner/v1/workspaces/{id}/claims` | `unit:claim-register` | The unit |
@@ -34,7 +40,7 @@ with no valid credential answers 401 whether the workspace exists or not.
 | `POST /runner/v1/workspaces/{id}/claims/{claimID}/renew` | `unit:claim-register` | The unit |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims \
   -d '{"base":"'"$BASE"'","addresses":["aws_instance.a"],"jobID":"'"$JOB"'"}'
@@ -55,6 +61,10 @@ The answer holds the claim with state accepted, start time and principal:
 }
 ```
 
+The example shows the answer to a person. An answer to a job token never names a
+person: `principal` is the ID of the job of the claim, or `another-principal` for a
+claim with no job.
+
 A claim of the local wrapper has no `jobID`. It has `leaseEndsAt` instead,
 the time at which the claim ends if nobody renews it (see "Renew a claim").
 
@@ -65,6 +75,40 @@ the person who signed in. It sends the access token in the header
 server reads a bearer secret as a job token. The same job with the same base and the same
 set gets the same claim ID with no second record.
 
+A claim of a job is for the newest stored plan of the job. When the job plans
+again, its old claim does not pass the apply: the server answers 409 with the
+code `claim-required`. The job then registers a claim for its new plan. The
+server ends the old claim in the same transaction and writes an audit entry with
+the reason `claim ended: the job planned again`.
+
+If the job plans again while the server registers the claim, the server answers
+503 and changes nothing. Send the same request again after the new plan is
+stored.
+
+## Strict claims
+
+The server reads the stored plan of the job when it registers the claim. A
+claim whose plan reads a data source is a strict claim: another apply can change
+the thing that the data source reads, and the addresses do not show it. A strict
+claim takes turns with every other claim of the workspace. The server accepts it
+only when these conditions are true:
+
+- No other claim of the workspace is accepted. While the strict claim is
+  accepted, the server refuses every other claim.
+- Its base is the current state version. The server refuses an older base with
+  422 and the code `claim-stale-base`.
+
+A claim whose plan the server cannot read is also a strict claim, with the case
+`data-source-unproven`. The server writes the reason to its log. When the
+database of the jobs does not answer, the server answers 503 and stores no claim.
+Send the same request again. The local wrapper has no stored plan on the server, so
+its claim has no case of its own, but it waits for a strict claim. A blocked job
+does not start again by itself.
+
+The job of a strict claim uploads its whole state. While the claim is live, the
+server refuses every other state write. See
+[Strict claims take turns](strict-case-takes-turns.md).
+
 ## Renew a claim
 
 A claim of the local wrapper lives for a lease of 90 seconds from its start.
@@ -72,7 +116,7 @@ The wrapper renews the claim every 30 seconds, with its access token and the
 claim ID from the register answer:
 
 ```sh
-curl -s -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims/$CLAIM/renew
 ```
@@ -91,7 +135,7 @@ exist. After a 409, register a new claim.
 ## List claims
 
 ```sh
-curl -s -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -H @- \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims
 ```
@@ -100,7 +144,10 @@ The answer holds each claim with its state, base, address set, principal,
 job ID, start time, end time, lease end and renewal time, oldest first. The
 state is `accepted`, `ended` or `refused`. A refused claim also holds the
 fields `blockerID`, the ID of the accepted claim that blocks it, and
-`overlapAddress`, the first address that both claims name. A caller who lacks
+`overlapAddress`, the first address that both claims name. When the two claims
+take turns, it holds `refusalCase` in place of the address. A claim of a job
+holds `planID`, the stored plan that the claim is for. A strict claim holds
+`strictCase`, the reason why it takes turns. A caller who lacks
 `job:read` on the workspace gets 404 from this list while the workspace has a
 refused claim. See [Refused claims](refused-claims.md).
 
@@ -114,6 +161,7 @@ refused claim. See [Refused claims](refused-claims.md).
       "addresses": ["aws_instance.a"],
       "principal": "ada",
       "jobID": "job-a1b2c3d4e5f6g7h8i9j0",
+      "planID": "pln-a1b2c3d4e5f6g7h8i9j0",
       "state": "accepted",
       "startedAt": "2026-11-14T12:00:00Z"
     }
@@ -127,9 +175,11 @@ refused claim. See [Refused claims](refused-claims.md).
 | --- | --- | --- |
 | Claim base is touched by a later version on an address of the claim. | Server answers 422 with the code `claim-stale-base` and the touching version. A version touches an address when its claim-bound upload changed the address. Only a version after the base counts. That is a version other than the base that was not finalized before the base. The server orders the versions of a workspace by their finalize time, not by their serial. A forced upload and the restore of an older version commit a lower serial. A restore counts the current state version of each workspace as a touch of every address. So a claim on a base before the restore gets this answer. Plan again from the current state version, then register a new claim. | `tofu plan` |
 | Claim overlaps an accepted claim. | Server answers 409 with the code `claim-overlap` and the blocking claim ID in the message. For a runner job, the server stores a refused claim with the fields `blockerID` and `overlapAddress`, and moves the job to `blocked`. A blocked job does not register again: start a new job after the blocking claim ends. For a claim of the local wrapper, the server stores no claim. Wait for the blocking claim to end, plan again, then register a new claim. See [Refused claims](refused-claims.md). | `GET /runner/v1/workspaces/{id}/claims` |
+| Claim takes turns with an accepted claim. | One of the two claims is a strict claim. Server answers 409 with the code `claim-overlap`, the blocking claim ID and the case in the message. The refused claim of a job has the field `refusalCase`. Wait for the blocking claim to end, then start a new job. See [Refused claims](refused-claims.md). | `GET /runner/v1/workspaces/{id}/claims` |
 | Registration repeats a field or changes its capitalization. | Server answers 400, stores no claim and writes a denied audit entry with the reason `invalid-body`. Send each field one time, with these exact names: `base`, `addresses`, `jobID`, `trigger` and `replace` (a boolean, `true` for a plan with a replace action). The server also refuses a field that it does not know. | `GET /runner/v1/workspaces/{id}/claims` |
 | Claim holds a replace action. | Server answers 409 with the code `claim.closure-unproven` and stores no claim. Registration cannot yet read the stored plans to prove that the replacement is independent. Waiting for other claims to end does not clear this refusal. Do not clear the replacement flag or proceed without an accepted claim. | `GET /runner/v1/workspaces/{id}/claims` |
 | Principal lacks unit:claim-register on the workspace, or unit:read for the list. | Server answers 404, as for a workspace that does not exist: a 403 would tell a caller that the workspace exists. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |
+| The job of the token has no apply phase. | Server answers 403 with the text `the job has no apply phase`, stores no claim and writes a denied audit entry. Start a job of the operation `apply`, then register the claim with the token of that job. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | Claim holds an empty resource set. | Server answers 422 and changes nothing. Plan with at least one non-replace resource change, then register again. | `tofu plan` |
 | Claim holds more than 10,000 addresses, an address longer than 256 characters, or an address with a control, format or bidirectional character. | Server answers 422, stores no claim and writes a denied audit entry with the reason `invalid-claim`. Send a smaller address set of plain addresses, then register again. | `tofu plan` |
 | Claim names a missing, deleted or locked workspace or an unknown base. | Server answers 404 for a missing workspace, 410 for a deleted workspace and 422 for a locked workspace or an unknown base version. A caller without the right on the workspace gets 404 for a deleted workspace too. Use the current workspace and base, then register again. | `GET /runner/v1/workspaces/{id}/claims` |

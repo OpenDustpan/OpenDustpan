@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -88,6 +90,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	a := &req.Assertion
 	ref := &Request{
 		verifiedPerson: req.PrincipalID,
+		Peer:           netip.Addr{},
 		MethodErr:      nil,
 		Entry:          req.Entry,
 		Assertion:      req.Assertion,
@@ -119,8 +122,15 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	e.Changes = startChanges(a)
 
 	start := &session.Start{
-		AuthTime: a.AuthTime, PrincipalID: req.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: state.Generation, Stored: false, Alert: nil,
+		AuthTime:    a.AuthTime,
+		PrincipalID: req.PrincipalID,
+		Provider:    session.LocalProviderID,
+		SourceIP:    e.SourceIP,
+		UserAgent:   e.UserAgent,
+		Generation:  state.Generation,
+		Stored:      false,
+		Reason:      "",
+		Alert:       nil,
 	}
 
 	if state.Owner.BreakGlass {
@@ -146,9 +156,28 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		})
 	}
 
-	res.BreakGlass = err == nil && state.Owner.BreakGlass
+	if err != nil {
+		return none, err
+	}
 
-	return res, err
+	res.BreakGlass = state.Owner.BreakGlass
+
+	s.logBreakGlass(ctx, &res, start.Reason)
+
+	return res, nil
+}
+
+// logBreakGlass writes one WARN line for res, the sign-in of a break-glass
+// account with reason, and nothing for another sign-in. The line comes after the
+// commit. The audit entry is the record of the use, so a lost line changes
+// nothing.
+func (s *Service) logBreakGlass(ctx context.Context, res *Result, reason string) {
+	if !res.BreakGlass {
+		return
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "break-glass sign-in", slog.String("principal", res.Session.PrincipalID),
+		slog.String("session", res.Session.ID), slog.String("reason", reason))
 }
 
 // passkeyState reads the state of the person id of a passkey and checks that
@@ -208,6 +237,7 @@ func (s *Service) breakGlassStart(
 
 	at := s.cfg.Sessions.Now()
 	e.Reason = reason
+	start.Reason = reason
 	e.Changes = append(e.Changes, change("breakGlass", "true"))
 
 	start.Alert = &notify.Notification{

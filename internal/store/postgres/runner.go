@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -47,9 +48,9 @@ func (s *Store) Runners() *Runners {
 }
 
 // appendRunnerAudit appends the entries e in order.
-func appendRunnerAudit(ctx context.Context, q *db.Queries, e []audit.Entry) error {
+func appendRunnerAudit(ctx context.Context, locked auditlock.Tx, e []audit.Entry) error {
 	for i := range e {
-		if _, err := appendAuditEntry(ctx, q, e[i]); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, e[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -131,7 +132,7 @@ func (r *Runners) CreatePool(
 
 	var stored runner.Pool
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		named, err := q.CountRunnerPoolNamed(ctx, db.CountRunnerPoolNamedParams{NamespaceID: nsID, Name: p.Name})
 		if err != nil {
 			return fmt.Errorf("count pools named: %w", err)
@@ -187,7 +188,7 @@ func (r *Runners) UpdatePool(
 ) (runner.Pool, error) {
 	var stored runner.Pool
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		old, oldNS, err := loadPool(ctx, q, p.ID)
 		if err != nil {
 			return err
@@ -251,7 +252,7 @@ func checkRename(ctx context.Context, q *db.Queries, nsID string, old, next *run
 
 // DeletePool implements runner.PoolStore.
 func (r *Runners) DeletePool(ctx context.Context, id string, fence namespace.Fence, e []audit.Entry) error {
-	return r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	return r.inRunnerWrite(ctx, fence, e, finishRunnerControl, func(q *db.Queries, nsID string) error {
 		_, poolNS, err := loadPool(ctx, q, id)
 		if err != nil {
 			return err
@@ -322,7 +323,11 @@ func (r *Runners) Pool(ctx context.Context, id string) (runner.Pool, error) {
 
 // Pools implements runner.PoolStore.
 func (r *Runners) Pools(ctx context.Context, ns namespace.Name) ([]runner.Pool, error) {
-	rows, err := r.store.queries.ListRunnerPools(ctx, ns.String())
+	return listRunnerPools(ctx, r.store.queries, ns)
+}
+
+func listRunnerPools(ctx context.Context, q *db.Queries, ns namespace.Name) ([]runner.Pool, error) {
+	rows, err := q.ListRunnerPools(ctx, ns.String())
 	if err != nil {
 		return nil, fmt.Errorf("select runner pools: %w", err)
 	}
@@ -347,7 +352,7 @@ func (r *Runners) CreateJoinToken(
 ) (runner.JoinToken, error) {
 	var stored runner.JoinToken
 
-	err := r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	err := r.inRunnerWrite(ctx, fence, e, finishRunnerResult(&stored), func(q *db.Queries, nsID string) error {
 		_, poolNS, err := loadPool(ctx, q, t.Pool)
 		if err != nil {
 			return err
@@ -439,7 +444,7 @@ func (r *Runners) RevokeJoinToken(ctx context.Context, id string, fence namespac
 		return nil
 	})
 	if errors.Is(err, errNoChange) {
-		return nil
+		return r.finishRevokedToken(ctx, fence, id)
 	}
 
 	return err
@@ -504,7 +509,9 @@ func (r *Runners) Join(
 
 	// The entries come from the result, so the transaction appends them
 	// after fn, and the fence check and the audit validation run in it.
-	err := r.store.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := r.store.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		joined, err := join(ctx, q, j, fence)
 		if err != nil {
 			return err
@@ -522,7 +529,7 @@ func (r *Runners) Join(
 			}
 		}
 
-		if stepErr := appendRunnerAudit(ctx, q, e); stepErr != nil {
+		if stepErr := appendRunnerAudit(ctx, locked, e); stepErr != nil {
 			return stepErr
 		}
 
@@ -1577,6 +1584,85 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		return runner.Session{}, err
 	}
 
+	return jobSessionOf(&row)
+}
+
+// endedClaim returns the claim of the proxy session row, when the claim ended its
+// operation and no later claim replaced it.
+func endedClaim(ctx context.Context, q *db.Queries, row *db.GetRunnerSessionRow) (db.GetRunnerClaimRow, error) {
+	var none db.GetRunnerClaimRow
+
+	if row.Kind != string(runner.SessionKindProxy) {
+		return none, runner.ErrClaimLost
+	}
+
+	if row.RunnerRetiredAtMs != 0 {
+		return none, runner.ErrRetired
+	}
+
+	op, err := q.GetDurableOperation(ctx, row.OperationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, runner.ErrClaimLost
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select durable operation: %w", err)
+	}
+
+	if !durable.State(op.State).Terminal() || op.ClaimToken != row.Token {
+		return none, runner.ErrClaimLost
+	}
+
+	claim, err := q.GetRunnerClaim(ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, runner.ErrClaimLost
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select claim: %w", err)
+	}
+
+	return claim, nil
+}
+
+// LateProxySession implements runner.SessionStore.
+func (r *Runners) LateProxySession(ctx context.Context, id string) (runner.LateSession, error) {
+	var (
+		row   db.GetRunnerSessionRow
+		claim db.GetRunnerClaimRow
+	)
+
+	// One snapshot, so the session and its operation come from one state.
+	err := r.store.inSnapshotTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		row, err = q.GetRunnerSession(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select job session: %w", err)
+		}
+
+		claim, err = endedClaim(ctx, q, &row)
+
+		return err
+	})
+	if err != nil {
+		return runner.LateSession{}, err
+	}
+
+	sess, err := jobSessionOf(&row)
+	if err != nil {
+		return runner.LateSession{}, err
+	}
+
+	return runner.LateSession{Session: sess, Job: claim.JobID, Phase: int(claim.Phase)}, nil
+}
+
+// jobSessionOf maps the row of a job session.
+func jobSessionOf(row *db.GetRunnerSessionRow) (runner.Session, error) {
 	stepUser, hasStep, err := codec.StepUserFromColumns(codec.StepUserColumns{
 		UID: row.StepUid.Int64, GID: row.StepGid.Int64, HasUID: row.StepUid.Valid, HasGID: row.StepGid.Valid,
 	})
@@ -1671,7 +1757,9 @@ func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id s
 	if _, ok := idempotency.CompletionFrom(ctx); !ok {
 		return nil
 	}
-	return r.store.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.store.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
 		if err != nil {
 			return fmt.Errorf("select namespace ID: %w", err)
@@ -1687,9 +1775,60 @@ func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id s
 	})
 }
 
+// finishRevokedToken runs after a revoke of a revoked token rolled back.
+// Defense in depth: it checks the fence, the namespace of the token and the
+// revocation again in the transaction that stores the answer. It does not rely
+// on the checks of the handler and of the first transaction, because a restore
+// or a failover between the transactions can change all three.
+func (r *Runners) finishRevokedToken(ctx context.Context, fence namespace.Fence, id string) error {
+	if _, ok := idempotency.CompletionFrom(ctx); !ok {
+		return nil
+	}
+
+	return r.store.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+		if err != nil {
+			return fmt.Errorf("select namespace ID: %w", err)
+		}
+
+		row, err := q.GetRunnerJoinToken(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.NamespaceID != nsID) {
+			return runner.ErrNotFound
+		}
+
+		if err != nil {
+			return fmt.Errorf("select join token: %w", err)
+		}
+
+		t := codec.JoinTokenFromRow(codec.RunnerJoinTokenRow(row))
+		if t.RevokedAt.IsZero() {
+			return idempotency.ErrLost
+		}
+
+		return finishCompletion(ctx, q, nil)
+	})
+}
+
+// finishRunnerResult returns the last step of a write that makes *stored: it
+// appends the audit entries and then stores the answer that the Completion of
+// the request builds from *stored. The write sets *stored before this step.
+func finishRunnerResult[T any](stored *T) func(context.Context, auditlock.Tx, []audit.Entry) error {
+	return func(ctx context.Context, locked auditlock.Tx, e []audit.Entry) error {
+		if err := appendRunnerAudit(ctx, locked, e); err != nil {
+			return err
+		}
+
+		return finishCompletion(ctx, locked.Queries(), *stored)
+	}
+}
+
 // finishRunnerControl stores the empty answer after the audit append.
-func finishRunnerControl(ctx context.Context, q *db.Queries, e []audit.Entry) error {
-	if err := appendRunnerAudit(ctx, q, e); err != nil {
+func finishRunnerControl(ctx context.Context, locked auditlock.Tx, e []audit.Entry) error {
+	q := locked.Queries()
+
+	if err := appendRunnerAudit(ctx, locked, e); err != nil {
 		return err
 	}
 	return finishCompletion(ctx, q, nil)
@@ -1711,7 +1850,8 @@ func (r *Runners) inRevokingRunnerTx(
 			return err
 		}
 
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+		locked, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
@@ -1724,10 +1864,7 @@ func (r *Runners) inRevokingRunnerTx(
 			return fnErr
 		}
 
-		if rev.kind == maintenance.RevokedRunner {
-			return finishRunnerControl(ctx, q, e)
-		}
-		return appendRunnerAudit(ctx, q, e)
+		return finishRunnerControl(ctx, locked, e)
 	})
 }
 
@@ -1742,13 +1879,15 @@ func (r *Runners) inRunnerTx(
 // inRunnerWrite is inRunnerTx with the last step of the transaction as finish,
 // which appends the entries e.
 func (r *Runners) inRunnerWrite(ctx context.Context, fence namespace.Fence, e []audit.Entry,
-	finish func(context.Context, *db.Queries, []audit.Entry) error, fn func(q *db.Queries, nsID string) error,
+	finish func(context.Context, auditlock.Tx, []audit.Entry) error, fn func(q *db.Queries, nsID string) error,
 ) error {
 	if err := validRunnerEntries(fence, e); err != nil {
 		return err
 	}
 
-	return r.store.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.store.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
 		if err != nil {
 			return fmt.Errorf("select namespace ID: %w", err)
@@ -1758,6 +1897,6 @@ func (r *Runners) inRunnerWrite(ctx context.Context, fence namespace.Fence, e []
 			return fnErr
 		}
 
-		return finish(ctx, q, e)
+		return finish(ctx, locked, e)
 	})
 }

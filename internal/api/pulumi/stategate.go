@@ -2,6 +2,7 @@ package pulumi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -78,27 +79,18 @@ func claimsJobToken(p identity.Principal) bool {
 	return p.JobID != "" || p.Credential == identity.CredentialJobToken
 }
 
-// guardJobCreate asks the state guard about the update of plan before its
-// create with a job token. It returns true when the create may go on. When it
-// returns false, the answer is written.
-//
-// A job that did not pass its apply decision may only plan, so it creates a
-// preview or a dry run and no update that writes state. The create of any other
-// credential goes on with no check here.
-func (h *Handler) guardJobCreate(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, plan stack.Plan,
-) bool {
-	return !claimsJobToken(p) || h.guardUpdate(w, r, p, obj, plan)
-}
-
 // guardJobStart asks the state guard before the update of the path starts with
 // a job token. It returns true when the start may go on. When it returns false,
 // the answer is written.
 //
-// Another principal can have created the update, and the start gives the lease
-// that saves state. So this check does not rely on the check of the create:
-// without it, a job that may only plan could save state through the update of a
-// person.
+// The phase of the job or the gates can change after the create, and the start
+// gives the lease that saves state.
+//
+// Defense in depth: this check does not rely on the check of the create, or on
+// ownUpdate, which refuses the update of another principal. Without the three, a
+// job that may only plan could save state through the update of a person.
+//
+// Any other credential starts an update that met the gates at its create.
 func (h *Handler) guardJobStart(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) bool {
@@ -106,21 +98,45 @@ func (h *Handler) guardJobStart(
 		return true
 	}
 
-	ref, id, ok := h.updateTarget(w, r)
+	u, ok := h.ownUpdate(w, r, p, obj)
 	if !ok {
-		return false
-	}
-
-	u, err := h.updates.Get(r.Context(), ref, id)
-	if err != nil {
-		h.writeStateError(w, r, p, obj, err)
-
 		return false
 	}
 
 	return h.guardUpdate(w, r, p, obj, stack.Plan{
 		Kind: u.Kind, DryRun: u.DryRun, CreatedBy: u.CreatedBy, RestoredFrom: u.RestoredFrom, GitHead: u.GitHead,
 	})
+}
+
+// ownUpdate reads the update of the path for a job. It returns true when this job
+// made the update. When it returns false, the answer and the denied entry are
+// written. The person who started the job, and another job of this person, have the
+// subject of p too, so the check compares the job and never the subject.
+//
+// Defense in depth: the stack service compares the job too. This check does not
+// rely on it, on the state guard or on the rule of job tokens.
+func (h *Handler) ownUpdate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (stack.Update, bool) {
+	var none stack.Update
+
+	ref, id, ok := h.updateTarget(w, r)
+	if !ok {
+		return none, false
+	}
+
+	u, err := h.updates.Get(r.Context(), ref, id)
+	if err == nil && (p.JobTokenID() == "" || u.JobID != p.JobTokenID()) {
+		err = fmt.Errorf("%w: update %s", stack.ErrJobNotOwn, id)
+	}
+
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return none, false
+	}
+
+	return u, true
 }
 
 // guardUpdate asks the state guard about the update of plan, before its
@@ -140,7 +156,7 @@ func (h *Handler) guardUpdate(
 	// together, and the authorization rule of the job token refuses a principal
 	// with only one of them. This check does not rely on either. It stays so that
 	// the guard never reads a job token as the credential of a person.
-	if p.JobTokenID() == "" {
+	if claimsJobToken(p) && p.JobTokenID() == "" {
 		h.refuseUpdate(w, r, p, obj, updateRefusal{
 			action: check.action, code: errcode.GateDenied, why: "inconsistent job token", text: mixedJobTokenText,
 		})
@@ -222,10 +238,11 @@ func (h *Handler) admitStateWrite(
 	out := h.admit.Admit(ctx, stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
-	}, func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, r, p, refusal.Denial{
+		BreakGlass: stategate.PassOf(r.Header.Values(stategate.BreakGlassHeader)),
+	}, func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: check.action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	})
 
 	switch {

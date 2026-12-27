@@ -3,13 +3,13 @@ package dustpan
 import (
 	"bytes"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/signinchallenge"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -19,7 +19,7 @@ import (
 func TestPruneSignInRequestsOnce(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestPruneSignInRequestsOnce(t *testing.T) {
 		}
 
 		begin := session.Begin{
-			State: state, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
+			State: state, Method: session.MethodOIDC, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
 			Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/", MaxAge: 0, HasMaxAge: false,
 		}
 		if beginErr := sessions.BeginRequest(t.Context(), begin); beginErr != nil {
@@ -81,7 +81,7 @@ func TestPruneSignInRequestsOnce(t *testing.T) {
 func TestPruneUsedSignInResponses(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -112,11 +112,12 @@ func TestPruneUsedSignInResponses(t *testing.T) {
 
 	log := &bytes.Buffer{}
 	srv := sweepChainServer(t, log, nil, nil, nil)
-	srv.signInRequests, srv.usedTickets = sessions, &usedTicketPruner{store: st}
+	srv.signInRequests, srv.usedTickets = sessions, &usedTicketStore{TicketStore: st}
+	srv.now = sessions.Now
 	srv.pruneSignInRequestsOnce(t.Context())
 
 	if !strings.Contains(log.String(), "pruned the used sign-in responses") ||
-		!strings.Contains(log.String(), "records=1") {
+		!strings.Contains(log.String(), "tickets=1") {
 		t.Fatalf("log = %q, want a prune of 1 record", log.String())
 	}
 

@@ -12,7 +12,7 @@ The user path this change must make work:
 
 1. **Docs page.** Site administrator opens the docs page for break-glass sign-in and starts a sign-in with a typed reason.
 2. **API.** The passkey sign-in route receives the reason. The server checks the passkey assertion first. Only a valid assertion leads to the reason check, the alert audit entry in the sign-in transaction, a session with a time limit from the setting, and then a WARN log line.
-3. **API.** Each request of the session writes an audit entry that names the session ID and the reason. Sign-out and the session end routes are exempt from the 503 rule.
+3. **API.** Each request of the session writes an audit entry that names the session ID and the reason. The sign-out is exempt from the 503 rule.
 4. **API.** The administrator reads `GET /api/dustpan/v1/break-glass/accounts`. Each account shows its last test, the time at which the next test is due, and a flag when it is due. The list shows the effective test period.
 5. **Console.** A follow-up in the repository OpenDustpan/console shows a banner for the flag with a link to the docs page. This change does not build it.
 6. **E2e.** The step `TestBreakGlassPasskey` signs in a break-glass account through `POST /api/dustpan/v1/sign-in/passkey/finish` with a passkey credential and a typed reason, and reads the test state from the list.
@@ -22,9 +22,9 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Break-glass sign-in with no typed reason, or a reason that is too long or holds a control character. | 400: A break-glass sign-in needs a reason of 1 to 500 characters with no control character. | `POST /api/dustpan/v1/sign-in/passkey/finish` |
-| Request with an expired break-glass session. | 401: The break-glass session reached its time limit. Sign in again with a reason. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
+| Request with an expired break-glass session. | 401 with the code `session.ended-by-time`, as for each session that ended only by time. The guide of the break-glass accounts names the limit. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
 | Break-glass sign-in started at the identity provider. | 403: A break-glass sign-in uses a passkey or a hardware key, not the identity provider. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
-| The audit write of a request of the session fails. | 503: The server could not record this request. Try again. | `POST /api/dustpan/v1/sign-in/passkey/begin` |
+| The audit write of a request of the session fails. | 503 with the code `break-glass.request-unrecorded`: The server could not write the audit entry of this request of the break-glass session, so it did no work. Send the request again. | The same request, after the `Retry-After` time |
 
 Evidence for the claims above:
 
@@ -40,7 +40,7 @@ Evidence for the claims above:
 - The server checks the passkey assertion before it reads the reason. A failed assertion writes no alert entry and gives no session.
 - A sign-in writes the alert audit entry and the break-glass.used notification in the sign-in transaction. If the audit write fails, the sign-in fails and no session exists. The server writes the WARN line after the commit, with CR and LF removed.
 - The session limit is the setting `session.breakGlassMaxLength` (on main). Main keeps stored sessions, so the stored session holds the reason of the sign-in.
-- Each request of the session writes an audit entry with the session ID and the reason. If that write fails, the request fails with 503 and does no work. Sign-out and the session end routes are exempt, so a person can always end a session.
+- Each request of the session writes an audit entry with the session ID and the reason. If that write fails, the request fails with 503 and does no work. The sign-out `POST /api/server/sign-out` is exempt, so a person can always end a session. Main has no other route that ends one session.
 - The last test is the last sign-in of the account, which the session create writes in its own transaction. A refused sign-in is not a test. An account that never signed in is due one test period after its creation.
 - The test period is the setting `principal.breakGlassTestPeriod`: 30 days by default, 24 hours to 45 days.
 - The list of the break-glass accounts shows the last test, the due time and a due flag for each account, and the effective period. These are new fields, so no client breaks.
@@ -67,7 +67,7 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - A refused reason says what to type and the limits.
-- An expired session says the limit ended and that the person signs in again with a reason.
+- An expired session answers 401 with the code `session.ended-by-time`. A session with another cause to end answers `auth.unauthenticated`. The guide says why it ended and that the person signs in again with a reason.
 - The stale banner links to the docs page of the test sign-in, so the check costs one sign-in.
 
 ## What main already does
@@ -146,7 +146,7 @@ Questions considered and answered:
 - Does this change keep the floor of two working paths? Yes. Owner decision, 13 Nov 2026 (queue P19): every change other than disable, delete and sweep keeps the floor. This change adds no way to disable or delete an account.
 - Where does the session limit value come from? A setting in the generic settings API, with the range, the default and the shorter-of rule of the temporary administrator session limit. The effective value shows in the API.
 - How does the session end at the limit? Main ends a break-glass session at `session.breakGlassMaxLength` from the sign-in. Early end uses the session generation.
-- Can the 503 rule trap a session? No. Sign-out and the early end of a session are exempt, so a person can always end a session.
+- Can the 503 rule trap a session? No. The sign-out is exempt. The end by an administrator is a request of the administrator, not of the session. The end of a session writes its own entry in its transaction, so a database that refuses every write also refuses the end, and it refuses all other work too.
 - What if the alert audit write fails? The sign-in fails closed with no session, because the audit entry is the alert record.
 - What if the process stops between the commit and the WARN line? The audit entry exists and is the alert of record. The WARN line can be lost.
 - Can a wrong passkey assertion with a valid reason cause an alert? No. The assertion is checked first.
