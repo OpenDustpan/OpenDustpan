@@ -2,7 +2,9 @@ package profile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -31,14 +33,14 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	doc, err := s.openableDocument(ctx, p, to)
+	old, err := s.openable(ctx, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
 	// The stored text can be older than a rule for new texts. The caller may not have
 	// profile:read, so the answer names no part of the document.
-	if doc.checkNewText(p.Namespace) != nil {
+	if old.doc.checkNewText(p.Namespace) != nil {
 		return Profile{}, Revision{}, fmt.Errorf(
 			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
 			ErrInvalid,
@@ -49,17 +51,41 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 	reads, err := s.resolveReads(
 		ctx,
 		a,
-		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads},
 	)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.hideReads(ctx, a, p, to, err)
 	}
 
 	return s.commit(ctx, a, p, pending{
-		prev: prev.doc, doc: doc, reason: a.By.Reason, reads: reads,
+		prev: prev.doc, doc: old.doc, reason: a.By.Reason, reads: reads,
+		// The stored IDs, and not the names in the text: a new stack or workspace
+		// with an old name is not the source that this revision had.
+		units:    old.units,
 		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 		rollback: true,
 	})
+}
+
+// hideReads returns the error for a rollback to revision number of p that the
+// checks of its reads refused with err. A caller with profile:read gets err. Any
+// other caller gets one error for each refusal: it names no part of the document,
+// and it does not tell a profile that is gone from one that the caller cannot
+// open. The audit entry keeps the outcome of err. A fault, which is no refusal,
+// stays as it is, because the API answers it with no text.
+func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int, err error) error {
+	refusals := []error{ErrInvalid, ErrImportCycle, ErrLimit, identity.ErrDenied}
+	if !slices.ContainsFunc(refusals, func(refusal error) bool { return errors.Is(err, refusal) }) {
+		return err
+	}
+
+	readErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileRead)
+	if readErr == nil {
+		return err
+	}
+
+	// A denial and a check that cannot answer both hide err.
+	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,
@@ -111,7 +137,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	if len(moving) > 0 {
 		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openableDocument(ctx, p, replacement)
+		_, err = s.openable(ctx, p, replacement)
 	}
 
 	if err != nil {

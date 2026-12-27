@@ -40,7 +40,7 @@ func TestJobReleasesItsOwnLock(t *testing.T) {
 		{"a plan phase", func(*testing.T, gateEnv) {}},
 		{"a cancel of the plan phase", func(t *testing.T, e gateEnv) {
 			t.Helper()
-			e.jobs.update(t, "job-1", func(j *job.Job) { j.State = job.StateCanceling })
+			e.cancelJob(t, 0)
 		}},
 		{"the next phase", func(t *testing.T, e gateEnv) {
 			t.Helper()
@@ -49,7 +49,7 @@ func TestJobReleasesItsOwnLock(t *testing.T) {
 		{"a cancel of the apply phase", func(t *testing.T, e gateEnv) {
 			t.Helper()
 			e.setApplyPhase(t, "job-1")
-			e.jobs.update(t, "job-1", func(j *job.Job) { j.State = job.StateCanceling })
+			e.cancelJob(t, 0)
 		}},
 	} {
 		for _, style := range lockedWrites() {
