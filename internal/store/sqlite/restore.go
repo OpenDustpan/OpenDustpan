@@ -275,8 +275,9 @@ func (s *Store) keepOnWorkCopy(ctx context.Context, plan swapPlan) (string, erro
 }
 
 // workCopy returns the path of the file that one swap attempt changes. A plan
-// that keeps no live row changes no data of the staged file before the fence,
-// so it uses the staged file itself. A plan that keeps rows gets a new copy of
+// that names no live row to keep uses the staged file itself: before the fence
+// it changes only the rows of backup.AlwaysKeptSettingKeys, and each attempt
+// writes the live rows of these keys again. A plan that keeps rows gets a new copy of
 // the staged file, made with VACUUM INTO, that the caller removes.
 func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 	if !plan.keepAccess && len(plan.keepSettings) == 0 {
@@ -701,15 +702,34 @@ func execCount(ctx context.Context, tx *sql.Tx, text string, args ...any) (int64
 	return count, nil
 }
 
-// releaseStagedLeases releases the locks of the workspaces and expires the
-// leases of the running updates that the staged file holds from before the
-// restore, in tx. It returns the count of the expired update leases.
+// releaseStagedLeases releases the locks of the workspaces, ends the upload
+// capabilities of the configuration versions and expires the leases of the
+// running updates that the staged file holds from before the restore, in tx. It
+// returns the count of the expired update leases.
 func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if err := releaseStagedWorkspaceLocks(ctx, tx); err != nil {
 		return 0, err
 	}
 
+	if err := endStagedConfigUploads(ctx, tx); err != nil {
+		return 0, err
+	}
+
 	return expireStagedUpdateLeases(ctx, tx)
+}
+
+// endStagedConfigUploads ends the upload capability of every configuration
+// version of the staged file, in tx. A version that waits in the backup can
+// have taken a content after the backup. With its old end, the capability would
+// take a second content.
+func endStagedConfigUploads(ctx context.Context, tx *sql.Tx) error {
+	const end = `UPDATE main.configuration_versions SET upload_expires_at_ms = 0 WHERE upload_expires_at_ms <> 0`
+
+	if _, err := statementOf(end).exec(ctx, tx); err != nil {
+		return fmt.Errorf("end staged configuration uploads: %w", err)
+	}
+
+	return nil
 }
 
 // releaseStagedWorkspaceLocks releases every workspace lock of the staged

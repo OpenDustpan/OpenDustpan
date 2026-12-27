@@ -335,6 +335,21 @@ type CollectionMember struct {
 	AssignedAtMs  int64
 }
 
+type ConfigurationVersion struct {
+	ID                string
+	WorkspaceID       string
+	CreatedBy         string
+	CreatedAtMs       int64
+	Speculative       bool
+	State             string
+	UploadDigest      []byte
+	UploadExpiresAtMs int64
+	UploadedAtMs      int64
+	BodyMac           []byte
+	FileSet           string
+	Reason            string
+}
+
 type DriftResult struct {
 	UnitID        string
 	NamespaceID   string
@@ -1431,6 +1446,18 @@ type RegistryRelease struct {
 	ReleaseState    string
 }
 
+type RemoteRun struct {
+	ID                     string
+	WorkspaceID            string
+	ConfigurationVersionID string
+	CreatedBy              string
+	CreatedAtMs            int64
+	Message                string
+	EndState               string
+	Reason                 string
+	EndedAtMs              int64
+}
+
 type Restore struct {
 	ID                 string
 	State              string
@@ -1610,6 +1637,7 @@ type SelfServiceRequest struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -1694,24 +1722,26 @@ type SignInFailure struct {
 }
 
 type SignInProvider struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       int64
-	Enabled          int64
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
+	ProviderID          string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          int64
+	Enabled             int64
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	Mode                string
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
 }
 
 type SignInRequest struct {

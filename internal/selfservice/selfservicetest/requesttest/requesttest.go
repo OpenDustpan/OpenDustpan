@@ -195,7 +195,7 @@ func submit(
 func move(req *selfservice.Request, to selfservice.RevisionState) selfservice.RevisionChange {
 	c := selfservice.RevisionChange{
 		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil, Unit: identity.Object{},
-		Number: req.Last, Version: req.Version,
+		Provision: nil, Number: req.Last, Version: req.Version,
 	}
 
 	if to == selfservice.StateApplied {

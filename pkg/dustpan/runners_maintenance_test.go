@@ -106,12 +106,13 @@ func TestRunnerControlMaintenanceReplay(t *testing.T) {
 		return dustpan.WithIdempotencyStore(s.Idempotency(testWrapper(t)))
 	})
 	rows := seedRunnerRows(t, st)
-	send := func(action, key string, status int, replay string) {
+	pool := "/api/dustpan/v1/namespaces/acme/runner-pools/" + rows.pool
+	sendTo := func(path, key string, status int, replay string) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(
 			t.Context(),
 			http.MethodPost,
-			"/api/dustpan/v1/namespaces/acme/runners/"+rows.runner+"/"+action,
+			path,
 			nil,
 		)
 		req.Header.Set("Authorization", "token "+runnerAdminToken)
@@ -119,8 +120,12 @@ func TestRunnerControlMaintenanceReplay(t *testing.T) {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != status || rec.Header().Get("Idempotent-Replayed") != replay {
-			t.Fatalf("%s status %d, want %d with replay %q", action, rec.Code, status, replay)
+			t.Fatalf("%s status %d, want %d with replay %q", path, rec.Code, status, replay)
 		}
+	}
+	send := func(action, key string, status int, replay string) {
+		t.Helper()
+		sendTo("/api/dustpan/v1/namespaces/acme/runners/"+rows.runner+"/"+action, key, status, replay)
 	}
 	const key = "maintenance-test"
 	send("drain", key, http.StatusNoContent, "")
@@ -135,6 +140,14 @@ func TestRunnerControlMaintenanceReplay(t *testing.T) {
 	// A new key on a retired runner changes nothing and still stores its answer.
 	send("retire", "maintenance-test-2", http.StatusNoContent, "")
 	send("retire", "maintenance-test-2", http.StatusNoContent, "true")
+
+	revoke := pool + "/join-tokens/" + rows.token + "/revoke"
+	for _, newKey := range []string{key, "maintenance-test-2"} {
+		sendTo(revoke, newKey, http.StatusNoContent, "")
+		sendTo(revoke, newKey, http.StatusNoContent, "true")
+	}
+
+	sendTo(pool+"/join-tokens", key, http.StatusServiceUnavailable, "")
 }
 
 // TestRunnerManagementInMaintenanceMode proves which routes pass the

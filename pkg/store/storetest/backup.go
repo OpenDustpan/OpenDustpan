@@ -780,7 +780,12 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
 
-	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}); err != nil {
+	routed, err := notifications.Subscriptions(ctx, d.Scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery %s: %v", d.ID, err)
 	}
 
@@ -1290,7 +1295,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			Scopes: []string{"profile"}, OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
-			}, Version: 1, AutoCreate: true, Enabled: false,
+			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: true, Enabled: false,
 		}
 		if err := pc.CreateProviderConfig(ctx, p, ServerChange(now(), "sign-in-provider:corp")); err != nil {
 			t.Fatalf("create sign-in provider: %v", err)
@@ -1304,7 +1309,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 				TokenURL:         "https://hub.example/login/oauth/access_token",
 				UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 				UsernameClaim: "login", EmailClaim: "email",
-			}, Version: 1, AutoCreate: false, Enabled: true,
+			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: true,
 		}
 		if err := pc.CreateProviderConfig(ctx, plain, ServerChange(now(), "sign-in-provider:hub")); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)

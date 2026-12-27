@@ -30,33 +30,58 @@ func (downAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.En
 // flagDoc is a document that sets a flag.
 const flagDoc = "schemaVersion: 1\nvalues:\n  a: { $secret: x, $access: read, $allowUntrustedPreviews: true }\n"
 
-// TestRefusedFlagHidesTheAuditFault creates a flag as a caller without
-// profile:manage. The answer is the same with a working audit store and with
-// one that is down.
-func TestRefusedFlagHidesTheAuditFault(t *testing.T) {
+// TestRefusedCreateHidesTheAuditFault refuses a create: a flag with no
+// profile:manage, an import of a profile that does not exist and an import that asks
+// for no merge. The answer is the same with a working audit store and with one that
+// is down.
+func TestRefusedCreateHidesTheAuditFault(t *testing.T) {
 	t.Parallel()
 
-	answer := func(down bool) string {
-		parts := newFixtureParts(t)
-		parts.denied = map[identity.Action]bool{}
-		parts.authz = testAuthz{deny: parts.denied}
+	for name, tc := range map[string]struct {
+		document, names string
+		code            int
+	}{
+		"flag":   {document: flagDoc, names: "values.a", code: http.StatusForbidden},
+		"import": {document: "schemaVersion: 1\nimports: [gone]\n", names: "gone", code: http.StatusBadRequest},
+		"no merge": {
+			document: "schemaVersion: 1\nimports: [{ profile: gone, merge: false }]\n", names: "merge",
+			code: http.StatusBadRequest,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if down {
-			parts.audit = downAudit{Store: parts.store}
-		}
+			want := createWithAudit(t, tc.document, tc.code, func(s audit.Store) audit.Store { return s })
+			got := createWithAudit(
+				t,
+				tc.document,
+				tc.code,
+				func(s audit.Store) audit.Store { return downAudit{Store: s} },
+			)
 
-		f := buildFixtureOn(t, parts, noMiddleware, nil)
-		got := f.do(t, send("writer", http.MethodPost, base,
-			jsonString(t, map[string]string{"name": "flag", "document": flagDoc})))
-		wantCode(t, "create", got, http.StatusForbidden)
-
-		return got.body
+			if got != want || !strings.Contains(got, tc.names) {
+				t.Errorf("body = %s, want %s", got, want)
+			}
+		})
 	}
+}
 
-	want, got := answer(false), answer(true)
-	if got != want || !strings.Contains(got, "values.a") {
-		t.Errorf("body = %s, want %s", got, want)
-	}
+// createWithAudit creates a profile from document as a caller without profile:manage,
+// checks the status code and returns the body. The function wrap gives the audit store.
+func createWithAudit(t *testing.T, document string, code int, wrap func(audit.Store) audit.Store) string {
+	t.Helper()
+
+	parts := newFixtureParts(t)
+	parts.denied = map[identity.Action]bool{}
+	parts.authz = testAuthz{deny: parts.denied}
+
+	parts.audit = wrap(parts.store)
+
+	got := buildFixtureOn(t, parts, noMiddleware, nil).do(t, send("writer", http.MethodPost, base,
+		jsonString(t, map[string]string{"name": "flag", "document": document})))
+	wantCode(t, "create", got, code)
+
+	return got.body
 }
 
 // TestKeptDenialShowsItsOwnTextOnly gives the handler a refusal that a caller of

@@ -191,7 +191,7 @@ func testAppliedNoWrite(t *testing.T, h Harness, f fixture) {
 
 	inGit := submission(f, none(), selfservice.OperationCreate, "small")
 	inGit.Request.Ref.Name, inGit.Revision.Document.Name = "in-git", "in-git"
-	inGit.Request.UnitName = "databases/in-git"
+	inGit.Request.UnitName = "databases-in-git"
 	inGit.Request.Unit = none().Unit
 	inGit.Request.Home.Kind = selfservice.HomeGit
 

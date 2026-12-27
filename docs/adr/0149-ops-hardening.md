@@ -5,6 +5,7 @@ Status: accepted · 2026-10-18. Supersedes part of ADRs 140 to 147 (see "What th
 Changed by:
 
 - ADR 210 changes: the route paths and the server: action names.
+- ADR 444 changes decision 12: a change of only the signing keys of a webhook sink suspends and skips nothing.
 
 ## Context
 

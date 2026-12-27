@@ -137,6 +137,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyGateTables()...)
 	tables = append(tables, pgInventoryChangeTables()...)
 	tables = append(tables, pgCopyWorkspaceTables()...)
+	tables = append(tables, pgCopyRemoteRunTables()...)
 	tables = append(tables, pgCopyIdentityTables()...)
 	tables = append(tables, pgCopySessionTables()...)
 	tables = append(tables, pgCopyImportTables()...)
@@ -918,7 +919,8 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
+				"cas_subject_attribute",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -2725,6 +2727,29 @@ func checkStagedBreakGlassAndUnmanaged(ctx context.Context, pool pgQuerier, stag
 	}
 
 	return checkStagedUnmanaged(ctx, pool, staging)
+}
+
+// pgCopyRemoteRunTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func pgCopyRemoteRunTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", pgColWorkspaceID, pgColCreatedBy, pgColCreatedAtMs, "speculative", pgColState, "upload_digest",
+				"upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set", pgColReason,
+			},
+			orderBy: []string{"id"},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", pgColWorkspaceID, "configuration_version_id", pgColCreatedBy, pgColCreatedAtMs, "message",
+				"end_state", pgColReason, pgColEndedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 func pgProbeUsage() pgCopyTable {

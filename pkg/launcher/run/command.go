@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,11 +119,17 @@ func (r *phaseRun) stepEnv(step *protocol.Step, tool *toolEnv) ([]string, error)
 		launcher.EnvNamespace: a.Namespace, launcher.EnvServer: a.ServerURL,
 	}
 
-	var files map[string]string
+	files := map[string]string{}
 
 	if tool != nil {
 		dustpan[launcher.EnvHelperSocket] = tool.socket
-		files = tool.files
+		maps.Copy(files, tool.files)
+	}
+
+	if launcher.Tool(a.Tool) == launcher.ToolOpenTofu {
+		if err := addToolVar(files, launcher.EnvOpenTofuLocal, "1"); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrStepRefused, err)
+		}
 	}
 
 	env, err := launcher.BuildEnv(launcher.EnvInput{

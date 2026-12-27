@@ -14,7 +14,9 @@ type StagedRequest struct {
 	Last *int64
 	// Applied is the state of the applied revision.
 	Applied *string
-	Row     RequestRow
+	// Unit is the number of the revision that has the unit.
+	Unit *int64
+	Row  RequestRow
 }
 
 // Check reports whether the store can serve the request after the restore.
@@ -27,6 +29,11 @@ func (s *StagedRequest) Check() error {
 	if s.Row.AppliedRevision != 0 && (s.Applied == nil || *s.Applied != string(selfservice.StateApplied)) {
 		return fmt.Errorf("%w: revision %d of request %q is not applied",
 			ErrCorruptRequest, s.Row.AppliedRevision, s.Row.ID)
+	}
+
+	if s.Row.UnitRevision != 0 && s.Unit == nil {
+		return fmt.Errorf("%w: revision %d of request %q has the unit and is not there",
+			ErrCorruptRequest, s.Row.UnitRevision, s.Row.ID)
 	}
 
 	s.Row.Namespace = *s.Namespace
