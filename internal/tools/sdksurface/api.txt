@@ -44,6 +44,7 @@ const pkg/access.RoleHousekeepingCheckpointSweep untyped string = "housekeeping-
 const pkg/access.RoleHousekeepingGrantExpiry untyped string = "housekeeping-grant-expiry"
 const pkg/access.RoleHousekeepingHistoryRetention untyped string = "housekeeping-history-retention"
 const pkg/access.RoleHousekeepingIssuerRotation untyped string = "housekeeping-issuer-rotation"
+const pkg/access.RoleHousekeepingItemKeyCleanup untyped string = "housekeeping-item-key-cleanup"
 const pkg/access.RoleHousekeepingJobReconcile untyped string = "housekeeping-job-reconcile"
 const pkg/access.RoleHousekeepingNameLockPrune untyped string = "housekeeping-name-lock-prune"
 const pkg/access.RoleHousekeepingProfilePurge untyped string = "housekeeping-profile-purge"
@@ -903,6 +904,7 @@ const pkg/identity.ActionJobReadPlans pkg/identity.Action = "job:read-plans"
 const pkg/identity.ActionJobReconcile pkg/identity.Action = "job:reconcile"
 const pkg/identity.ActionNamespaceAdmin pkg/identity.Action = "namespace:admin"
 const pkg/identity.ActionNamespaceBreakFreeze pkg/identity.Action = "namespace:break-freeze"
+const pkg/identity.ActionNamespaceCleanUpItemKeys pkg/identity.Action = "namespace:clean-up-item-keys"
 const pkg/identity.ActionNamespaceManageAccess pkg/identity.Action = "namespace:manage-access"
 const pkg/identity.ActionNamespaceManageAgent pkg/identity.Action = "namespace:manage-agent"
 const pkg/identity.ActionNamespaceManageAgentRuns pkg/identity.Action = "namespace:manage-agent-runs"
@@ -2359,11 +2361,12 @@ const pkg/savedview.MaxReferenceFilters untyped int = 20
 const pkg/secret.DefaultMaxBatchBytes untyped int = 33554432
 const pkg/secret.ItemKeyAttemptDeadline time.Duration = 1800000000000
 const pkg/secret.ItemKeyBlobClockSkew time.Duration = 900000000000
-const pkg/secret.ItemKeyBlobGracePeriod time.Duration = 3600000000000
+const pkg/secret.ItemKeyBlobGracePeriod time.Duration = 86400000000000
 const pkg/secret.ItemKindJobLog pkg/secret.ItemKind = "job-log"
 const pkg/secret.ItemKindPlan pkg/secret.ItemKind = "plan"
 const pkg/secret.ItemKindState pkg/secret.ItemKind = "state"
 const pkg/secret.MaxBatchValues untyped int = 100000
+const pkg/secret.MaxItemKeyBlobPage untyped int = 1000
 const pkg/secret.MaxItemKeyVersion untyped int = 1048576
 const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
@@ -3415,7 +3418,8 @@ func (*pkg/secret.InstallationSecrets).OpenBound(ctx context.Context, id string,
 func (*pkg/secret.InstallationSecrets).Seal(ctx context.Context, id string, plaintext []byte) ([]byte, error)
 func (*pkg/secret.InstallationSecrets).SealBound(ctx context.Context, id string, binding []byte, plaintext []byte) ([]byte, error)
 func (*pkg/secret.ItemKeyBlobs).Delete(ctx context.Context, ns pkg/namespace.ID, key pkg/blob.Key) error
-func (*pkg/secret.ItemKeyBlobs).Garbage(ctx context.Context, ns pkg/namespace.ID, named pkg/secret.ItemKeyBlobNamer, now time.Time) ([]pkg/blob.Key, error)
+func (*pkg/secret.ItemKeyBlobs).DeleteGarbage(ctx context.Context, ns pkg/namespace.ID, records pkg/secret.ItemKeyBlobRecords, keys []pkg/blob.Key) (int, error)
+func (*pkg/secret.ItemKeyBlobs).Garbage(ctx context.Context, ns pkg/namespace.ID, records pkg/secret.ItemKeyBlobRecords, now time.Time) ([]pkg/blob.Key, error)
 func (*pkg/secret.ItemKeyBlobs).Get(ctx context.Context, ns pkg/namespace.ID, key pkg/blob.Key, want pkg/secret.ItemKeyBlobInfo) ([]byte, error)
 func (*pkg/secret.ItemKeyBlobs).Key(ns pkg/namespace.ID, id pkg/secret.ItemKeyID, version int, attempt string) (pkg/blob.Key, error)
 func (*pkg/secret.ItemKeyBlobs).KeyOfRecord(ctx context.Context, ns pkg/namespace.ID, id pkg/secret.ItemKeyID, info pkg/secret.ItemKeyBlobInfo) (pkg/blob.Key, error)
@@ -5742,6 +5746,7 @@ func pkg/secret/secrettest.NewMemorySealer() *pkg/secret/secrettest.MemorySealer
 func pkg/secret/secrettest.NewSealerRig(t *testing.T, index pkg/secret/secrettest.ItemKeyStore, blobs pkg/blob.Store) *pkg/secret/secrettest.SealerRig
 func pkg/secret/secrettest.Run(t *testing.T, newStore pkg/secret/secrettest.Factory)
 func pkg/secret/secrettest.RunInstallation(t *testing.T, newStore pkg/secret/secrettest.InstallationFactory)
+func pkg/secret/secrettest.RunItemKeyBlobRecords(t *testing.T, newStore pkg/secret/secrettest.ItemKeyFactory)
 func pkg/secret/secrettest.RunItemKeys(t *testing.T, newStore pkg/secret/secrettest.ItemKeyFactory)
 func pkg/secret/secrettest.RunItemSealer(t *testing.T, newRig pkg/secret/secrettest.SealerFactory)
 func pkg/secret/secrettest.RunWrapper(t *testing.T, newWrapper pkg/secret/secrettest.WrapperFactory)
@@ -6552,7 +6557,7 @@ type pkg/dustpan.RunnerStores interface{pkg/runner.PoolStore; pkg/runner.MemberS
 type pkg/dustpan.Server struct{}
 type pkg/dustpan.StoreOption func(*pkg/dustpan.storeConfig)
 type pkg/dustpan.StorePorts interface{pkg/dustpan.UnitStorePorts; pkg/dustpan.AccessStorePorts; pkg/dustpan.LocalUserStorePorts; pkg/dustpan.InstallationStorePorts}
-type pkg/dustpan.UnitStorePorts interface{pkg/graph.EdgeReader; pkg/changeorder.Store; pkg/namespace.Store; pkg/dustpan.stackStorePorts; pkg/secret.KeyStore; pkg/dustpan.workspaceStorePorts; pkg/collection.Store; pkg/collection.PlacementStore}
+type pkg/dustpan.UnitStorePorts interface{pkg/graph.EdgeReader; pkg/changeorder.Store; pkg/namespace.Store; pkg/dustpan.stackStorePorts; pkg/dustpan.secretStorePorts; pkg/dustpan.workspaceStorePorts; pkg/collection.Store; pkg/collection.PlacementStore}
 type pkg/egress.Allowlist struct{Hosts []string; CIDRs []pkg/egress.CIDRRule}
 type pkg/egress.CIDRRule struct{CIDR net/netip.Prefix; Port int; HTTP bool}
 type pkg/egress.Ports struct{}
@@ -7940,7 +7945,7 @@ type pkg/secret.InstallationSecrets struct{}
 type pkg/secret.ItemKey struct{CreatedAt time.Time; ShreddedAt time.Time; Ref pkg/secret.ItemRef; ID pkg/secret.ItemKeyID; WrapperID string; Blob pkg/secret.ItemKeyBlobInfo}
 type pkg/secret.ItemKeyBlob struct{Namespace pkg/namespace.ID; ID pkg/secret.ItemKeyID; Attempt string; Version int}
 type pkg/secret.ItemKeyBlobInfo struct{Attempt string; MD5 [16]byte; Size int64; Version int}
-type pkg/secret.ItemKeyBlobNamer func(ctx context.Context, b pkg/secret.ItemKeyBlob) (bool, error)
+type pkg/secret.ItemKeyBlobRecords interface{UnnamedItemKeyBlobs(ctx context.Context, ns pkg/namespace.ID, blobs []pkg/secret.ItemKeyBlob) ([]pkg/secret.ItemKeyBlob, error)}
 type pkg/secret.ItemKeyBlobs struct{}
 type pkg/secret.ItemKeyID string
 type pkg/secret.ItemKeyIndex interface{CreateItemKey(ctx context.Context, k pkg/secret.ItemKey, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error); GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); ListItemKeyWrapperIDs(ctx context.Context) ([]string, error); ListItemKeys(ctx context.Context, scope pkg/secret.Scope, after pkg/secret.ItemKeyID, limit int) ([]pkg/secret.ItemKey, error); ShredItemKey(ctx context.Context, ref pkg/secret.ItemRef, at time.Time, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)}
@@ -7962,7 +7967,7 @@ type pkg/secret/secrettest.Factory func(t *testing.T) pkg/secret/secrettest.Stor
 type pkg/secret/secrettest.InstallationFactory func(t *testing.T) pkg/secret/secrettest.InstallationStore
 type pkg/secret/secrettest.InstallationStore interface{pkg/secret/secrettest.Store; pkg/secret.InstallationKeyStore}
 type pkg/secret/secrettest.ItemKeyFactory func(t *testing.T) pkg/secret/secrettest.ItemKeyStore
-type pkg/secret/secrettest.ItemKeyStore interface{pkg/namespace.Store; pkg/secret.ItemKeyStore}
+type pkg/secret/secrettest.ItemKeyStore interface{pkg/namespace.Store; pkg/secret.ItemKeyStore; pkg/secret.ItemKeyBlobRecords}
 type pkg/secret/secrettest.MemorySealer struct{}
 type pkg/secret/secrettest.MismatchCounts struct{}
 type pkg/secret/secrettest.SealerFactory func(t *testing.T) *pkg/secret/secrettest.SealerRig

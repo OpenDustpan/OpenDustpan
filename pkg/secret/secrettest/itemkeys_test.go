@@ -260,6 +260,63 @@ func (m *memItemKeys) ListItemKeyWrapperIDs(context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// UnnamedItemKeyBlobs implements secret.ItemKeyBlobRecords.
+func (m *memItemKeys) UnnamedItemKeyBlobs(
+	_ context.Context, ns namespace.ID, blobs []secret.ItemKeyBlob,
+) ([]secret.ItemKeyBlob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(blobs) > secret.MaxItemKeyBlobPage {
+		return nil, secret.ErrInvalidItemRef
+	}
+
+	var name namespace.Name
+
+	for i := range m.namespaces {
+		if m.namespaces[i].ID == ns {
+			name = m.namespaces[i].Name
+		}
+	}
+
+	if name == "" {
+		return nil, namespace.ErrNotFound
+	}
+
+	named := map[secret.ItemKeyBlob]bool{}
+
+	for ref := range m.keys {
+		k := m.keys[ref]
+		if ref.Scope.Namespace == name {
+			part := secret.ItemKeyBlob{Namespace: ns, ID: k.ID, Attempt: k.Blob.Attempt, Version: k.Blob.Version}
+			named[part] = true
+		}
+	}
+
+	var unnamed []secret.ItemKeyBlob
+
+	for _, b := range blobs {
+		if b.Namespace != ns {
+			return nil, secret.ErrInvalidItemRef
+		}
+
+		if !named[b] {
+			unnamed = append(unnamed, b)
+		}
+	}
+
+	return unnamed, nil
+}
+
+// TestItemKeyBlobRecordsSuite runs the suite of the records over the in-memory
+// records.
+func TestItemKeyBlobRecordsSuite(t *testing.T) {
+	t.Parallel()
+	secrettest.RunItemKeyBlobRecords(t, func(*testing.T) secrettest.ItemKeyStore {
+		return newMemItemKeys(fixedNow)
+	})
+}
+
 // checkFence answers namespace.ErrFenced for a fence older than the
 // namespace. The caller holds the lock.
 func (m *memItemKeys) checkFence(fence namespace.Fence) error {

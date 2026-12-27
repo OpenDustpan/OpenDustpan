@@ -1,0 +1,57 @@
+## ADDED Requirements
+
+### Requirement: The server deletes the key blobs that no record names
+
+The schedule `secret.item-key-cleanup` SHALL run each 6 hours. In each namespace it SHALL delete the item key blobs that no committed record names and that the blob store wrote at least 24 hours before the run. It SHALL NOT delete a blob that a record names, also when that record is shredded.
+
+#### Scenario: A create that rolled back
+- **WHEN** the transaction that creates an item key rolls back and 24 hours pass
+- **THEN** the next run deletes the key blob of that write
+
+#### Scenario: A young blob
+- **WHEN** a key blob with no record is 23 hours old
+- **THEN** the run keeps it
+
+#### Scenario: A blob with a record
+- **WHEN** a committed record names a key blob
+- **THEN** no run deletes it
+
+#### Scenario: Clocks that differ
+- **WHEN** the clock of the blob store and the clock of the server differ by more than 15 minutes
+- **THEN** the run deletes no key blob in that namespace
+
+### Requirement: The cleanup waits for a backup and a restore
+
+The cleanup SHALL hold the lease of the blob deletes around each batch of deletes, and SHALL read again under the lease which blobs have no record. It SHALL delete nothing while a backup runs or a restore checks or applies.
+
+#### Scenario: A backup runs
+- **WHEN** a backup runs and a key blob is an orphan
+- **THEN** the run deletes nothing, and a run after the backup deletes the blob
+
+#### Scenario: A restore names the blob
+- **WHEN** a restore ends after the run listed the orphans, and a restored record names one of them
+- **THEN** the run keeps that blob
+
+### Requirement: Each run that deletes has an audit entry
+
+The cleanup SHALL append an audit entry in the namespace before the first delete there. The entry SHALL name the principal, the action, the count and the reason. When the server cannot store the entry, the run SHALL delete nothing in that namespace. A run that finds no orphan SHALL write no entry.
+
+#### Scenario: Two orphans
+- **WHEN** a run deletes two key blobs of a namespace
+- **THEN** the audit log of the namespace has one entry with the count 2 and the subject `housekeeping:item-key-cleanup`
+
+#### Scenario: The entry fails
+- **WHEN** the server cannot store the audit entry
+- **THEN** the key blobs stay
+
+### Requirement: The API shows the grace period
+
+`GET /api/dustpan/v1/settings` SHALL show the grace period of the cleanup as the read-only setting `itemKeys.orphanGrace`.
+
+#### Scenario: Read the value
+- **WHEN** an operator reads the settings of the installation
+- **THEN** `itemKeys.orphanGrace` has the value `24h0m0s` and the source `default`
+
+#### Scenario: A change is refused
+- **WHEN** a caller sends a `PATCH` with `itemKeys.orphanGrace`
+- **THEN** the server answers 409 and changes nothing

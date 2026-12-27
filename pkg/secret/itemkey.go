@@ -29,11 +29,11 @@ var (
 	ErrItemKeyBlobMismatch = errors.New("item key blob does not match its record")
 	// ErrItemKeyAttemptExpired reports an item key transaction that did not
 	// commit before its attempt deadline. The transaction rolls back, and its
-	// blob stays for the reaper.
+	// blob stays for the cleanup.
 	ErrItemKeyAttemptExpired = errors.New("item key write passed its attempt deadline")
 	// ErrItemKeyBlobClockSkew reports that the clock of the blob store and
 	// the clock of the server differ by more than ItemKeyBlobClockSkew, ahead
-	// or behind. The reaper deletes nothing in that run.
+	// or behind. The cleanup deletes nothing in that run.
 	ErrItemKeyBlobClockSkew = errors.New(
 		"the blob store clock differs from the server clock by more than the allowed skew",
 	)
@@ -44,13 +44,13 @@ var (
 // wrapped key blob inside the transaction, so the time from the put to the
 // commit is shorter. A blob that no committed record names becomes garbage
 // only after ItemKeyBlobGracePeriod, which is longer than this deadline plus
-// ItemKeyBlobClockSkew, so the reaper never deletes the blob of a write that
+// ItemKeyBlobClockSkew, so the cleanup never deletes the blob of a write that
 // can still commit.
 const ItemKeyAttemptDeadline = 30 * time.Minute
 
 // ItemKeyBlobClockSkew is the largest difference between the clock of the
-// server and the clock of the blob store that the reaper rule allows. The
-// reaper reads the age of a blob from the time of the store, so each run
+// server and the clock of the blob store that the cleanup rule allows. The
+// cleanup reads the age of a blob from the time of the store, so each run
 // measures the difference with a probe blob first, and a larger difference
 // in either direction fails the run.
 const ItemKeyBlobClockSkew = 15 * time.Minute

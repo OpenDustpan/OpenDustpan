@@ -6911,6 +6911,14 @@ WHERE n.name = sqlc.arg(namespace) AND k.scope_id = sqlc.arg(scope_id) AND k.id 
 ORDER BY k.id
 LIMIT sqlc.arg(max_rows);
 
+-- name: ListItemKeyBlobNames :many
+-- One statement reads the namespace and its records. No row means that the
+-- namespace is missing. A row with an empty ID means that no record matches.
+-- The namespace comes before the list of IDs, so that its number stays right.
+SELECT COALESCE(k.id, '') AS id, COALESCE(k.blob_version, 0) AS blob_version, COALESCE(k.blob_attempt, '') AS blob_attempt
+FROM (SELECT id FROM namespaces WHERE namespaces.id = sqlc.arg(namespace_id)) AS n
+LEFT JOIN item_keys AS k ON k.namespace_id = n.id AND k.id IN (sqlc.slice('ids'));
+
 -- name: ListItemKeyWrapperIDs :many
 SELECT DISTINCT wrapper_id
 FROM item_keys

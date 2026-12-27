@@ -13,10 +13,11 @@ import (
 )
 
 // ItemKeyStore is every persistence port that RunItemKeys exercises:
-// namespaces for the fence, and secret.ItemKeyStore under test.
+// namespaces for the fence, and the ports of item keys under test.
 type ItemKeyStore interface {
 	namespace.Store
 	secret.ItemKeyStore
+	secret.ItemKeyBlobRecords
 }
 
 // ItemKeyFactory returns a fresh, empty store for one subtest.
@@ -579,7 +580,7 @@ const attemptDeadlineForTest = 300 * time.Millisecond
 // testItemKeyTxDeadline holds a transaction open past its attempt deadline,
 // as a slow caller or a lock wait does. The commit fails with
 // ErrItemKeyAttemptExpired, and no record stays, so no record can name a blob
-// that the reaper deleted after the grace period. A transaction inside the
+// that the cleanup deleted after the grace period. A transaction inside the
 // deadline commits.
 // Real time: it proves that a real context deadline ends a late commit.
 func testItemKeyTxDeadline(t *testing.T, s ItemKeyStore) {

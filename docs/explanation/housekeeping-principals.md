@@ -22,7 +22,7 @@ and when it runs, and what happens when you revoke a grant.
 
 ## The housekeeping principals
 
-The server makes 14 housekeeping principals at install time. The ID of each one
+The server makes 15 housekeeping principals at install time. The ID of each one
 is `prn-housekeeping-<name>` and its subject is `housekeeping:<name>`. A role on
 the installation is a grant on `@server` that the install writes. A role on
 each namespace is a grant that the server writes when it creates the namespace.
@@ -36,6 +36,7 @@ each namespace is a grant that the server writes when it creates the namespace.
 | `housekeeping:grant-expiry` | Ends the grants whose expiry passed. | `housekeeping-grant-expiry` | none | Each minute. |
 | `housekeeping:history-retention` | Redacts history items after their retention period. | none | `housekeeping-history-retention` | Not scheduled in this version. |
 | `housekeeping:issuer-rotation` | Rotates the signing keys of the issuer of each namespace, and checks the copy of the keys. | none | `housekeeping-issuer-rotation` | Each 24 hours. |
+| `housekeeping:item-key-cleanup` | Deletes the item key blobs that no record names. | none | `housekeeping-item-key-cleanup` | Each 6 hours. |
 | `housekeeping:job-reconcile` | Ends the jobs that stopped with no result. | none | `housekeeping-job-reconcile` | Each minute. |
 | `housekeeping:name-lock-prune` | Deletes old counts of failed sign-ins by name. | `housekeeping-name-lock-prune` | none | Each hour. |
 | `housekeeping:profile-purge` | Purges the deleted profiles whose recovery window ended. | none | `housekeeping-profile-purge` | Each hour. |

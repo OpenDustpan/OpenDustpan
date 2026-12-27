@@ -889,6 +889,16 @@ func TestItemKeysConformance(t *testing.T) {
 	})
 }
 
+func TestItemKeyBlobRecordsConformance(t *testing.T) {
+	t.Parallel()
+
+	secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) secrettest.ItemKeyStore {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
 func TestItemSealerConformance(t *testing.T) {
 	t.Parallel()
 

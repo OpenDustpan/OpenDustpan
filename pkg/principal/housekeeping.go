@@ -83,6 +83,10 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			installationRole: "", namespaceRole: "housekeeping-issuer-rotation",
 		},
 		{
+			name: "item-key-cleanup", subject: "housekeeping:item-key-cleanup",
+			installationRole: "", namespaceRole: "housekeeping-item-key-cleanup",
+		},
+		{
 			name: "job-reconcile", subject: "housekeeping:job-reconcile",
 			installationRole: "", namespaceRole: "housekeeping-job-reconcile",
 		},

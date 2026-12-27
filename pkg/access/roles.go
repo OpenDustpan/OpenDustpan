@@ -78,6 +78,9 @@ const (
 	RoleHousekeepingHistoryRetention = "housekeeping-history-retention"
 	// RoleHousekeepingIssuerRotation rotates the issuer of a namespace.
 	RoleHousekeepingIssuerRotation = "housekeeping-issuer-rotation"
+	// RoleHousekeepingItemKeyCleanup deletes the item key blobs of a namespace
+	// that no record names.
+	RoleHousekeepingItemKeyCleanup = "housekeeping-item-key-cleanup"
 	// RoleHousekeepingJobReconcile reconciles jobs that a person started.
 	RoleHousekeepingJobReconcile = "housekeeping-job-reconcile"
 	// RoleHousekeepingNameLockPrune prunes expired name locks.
@@ -178,6 +181,10 @@ var builtInDescriptions = []struct {
 	{
 		RoleHousekeepingIssuerRotation,
 		"Rotates the issuer of a namespace.",
+	},
+	{
+		RoleHousekeepingItemKeyCleanup,
+		"Deletes the item key blobs of a namespace that no record names.",
 	},
 	{
 		RoleHousekeepingJobReconcile,
@@ -304,6 +311,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionJobReconcile,
 		identity.ActionJobCleanUp,
 		identity.ActionNamespaceManageAgentRuns,
+		identity.ActionNamespaceCleanUpItemKeys,
 		identity.ActionProfilePurge,
 	}
 }
@@ -441,6 +449,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingGrantExpiry, actions: []identity.Action{identity.ActionServerExpireGrants}},
 		{id: RoleHousekeepingHistoryRetention, actions: []identity.Action{identity.ActionUnitRedact}},
 		{id: RoleHousekeepingIssuerRotation, actions: []identity.Action{identity.ActionNamespaceManageIssuer}},
+		{id: RoleHousekeepingItemKeyCleanup, actions: []identity.Action{identity.ActionNamespaceCleanUpItemKeys}},
 		{id: RoleHousekeepingJobReconcile, actions: []identity.Action{identity.ActionJobReconcile}},
 		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
 		{id: RoleHousekeepingProfilePurge, actions: []identity.Action{identity.ActionProfilePurge}},

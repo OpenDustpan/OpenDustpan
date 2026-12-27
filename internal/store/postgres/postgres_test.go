@@ -554,6 +554,21 @@ func TestItemKeysConformance(t *testing.T) {
 	})
 }
 
+func TestItemKeyBlobRecordsConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) secrettest.ItemKeyStore {
+		t.Helper()
+
+		return open(t, base)
+	})
+}
+
 func TestItemSealerConformance(t *testing.T) {
 	t.Parallel()
 

@@ -47,10 +47,18 @@ type UnitStorePorts interface {
 	changeorder.Store
 	namespace.Store
 	stackStorePorts
-	secret.KeyStore
+	secretStorePorts
 	workspaceStorePorts
 	collection.Store
 	collection.PlacementStore
+}
+
+// secretStorePorts holds the ports of the secrets. The records of the item keys
+// are in the set so that a server over a built-in store always has the orphan
+// cleanup of item keys.
+type secretStorePorts interface {
+	secret.KeyStore
+	secret.ItemKeyBlobRecords
 }
 
 // stackStorePorts holds the ports of the stacks.

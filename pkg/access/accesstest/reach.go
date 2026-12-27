@@ -1223,6 +1223,7 @@ func dataActionProtects() map[identity.Action]bool {
 		identity.ActionJobReadPlans:                      true,
 		identity.ActionJobReconcile:                      true,
 		identity.ActionNamespaceAdmin:                    true,
+		identity.ActionNamespaceCleanUpItemKeys:          true,
 		identity.ActionNamespaceManageAccess:             true,
 		identity.ActionNamespaceManageAgentRuns:          true,
 		identity.ActionNamespaceManageFreezes:            true,

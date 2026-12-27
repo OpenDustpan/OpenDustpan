@@ -131,7 +131,7 @@ the sweep of expired tokens. Each one has the kind `service` and the source
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
 them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
-time. A created namespace gives a grant to each of the seven housekeeping
+time. A created namespace gives a grant to each of the eight housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
@@ -148,7 +148,7 @@ grant to a housekeeping principal of a role that its purpose does not hold gets
 Only the roles in this guide are roles of a purpose. To see them, send
 `GET /api/dustpan/v1/access-review?subject=principal:<id>`.
 
-The server creates 14 housekeeping principals at install time. It gives each
+The server creates 15 housekeeping principals at install time. It gives each
 of the following eight principals one grant on `@server`:
 
 - `housekeeping:agent-reaper`
@@ -165,6 +165,12 @@ each namespace. It purges each deleted profile whose recovery window ended,
 with the action `profile:purge`. A revoke of its grant on a namespace stops
 the purge of the profiles of that namespace, and each run then writes an
 audit entry with the outcome `denied`.
+
+`housekeeping:item-key-cleanup` holds the role `housekeeping-item-key-cleanup`
+in each namespace, with the action `namespace:clean-up-item-keys`. It deletes the
+[item key blobs that no record names](s3-blobs.md#item-key-blobs-and-clocks).
+When you revoke its grant on a namespace, these blobs stay, and each run writes
+an audit entry with the outcome `denied`.
 
 `housekeeping:write-back-cleanup` holds the role
 `housekeeping-write-back-cleanup` in each namespace, with the action

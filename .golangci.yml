@@ -301,6 +301,7 @@ linters:
             - "**/pkg/forge/*.go"
             - "**/pkg/forgelink/**"
             - "**/internal/scopeaudit/**"
+            - "**/internal/itemkeycleanup/**"
             - "**/internal/calendar/**"
             - "**/internal/freeze/**"
             - "**/pkg/breakglass/**"

@@ -50,6 +50,7 @@ own, then commits the row that names the blob.
 | Checkpoints and journal batches of an update | the sweep of the update and the sweep of the stack | after a checkpoint save, and at the start of an update |
 | Checkpoint blobs that a later save replaced | the schedule `stack.superseded-checkpoint-sweep` | one time each 15 minutes, on one instance |
 | Plans and log chunks of a job | the schedule `job.artifact-sweep` | one time each hour, on one instance |
+| Item keys | the schedule `secret.item-key-cleanup`, see [item key blobs and clocks](../guides/s3-blobs.md#item-key-blobs-and-clocks) | one time each 6 hours, on one instance |
 
 The schedule `stack.superseded-checkpoint-sweep` deletes the checkpoint blob
 that a later save of the same update replaced. It deletes a marked blob only
