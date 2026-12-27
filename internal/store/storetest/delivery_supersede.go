@@ -63,7 +63,7 @@ func retainedDeliveries() [][]any {
 			deliveryPending, "", "", 0, "", "", "", 100, 0, 0, 100, "", 0, 0,
 		},
 		{
-			"ns-remote", "a", supersedeSource, priorVersion, priorTarget, priorActor,
+			remoteNamespace, "a", supersedeSource, priorVersion, priorTarget, priorActor,
 			deliveryPending, "", "", 0, "", "", "", 100, 0, 0, 100, "", 0, 0,
 		},
 		{

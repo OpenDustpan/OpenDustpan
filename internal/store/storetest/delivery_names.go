@@ -6,6 +6,7 @@ const (
 	jobLimit        = "job.limit"
 	namespaceName   = "namespace"
 	publicationName = "publication"
+	remoteNamespace = "ns-remote"
 	runAsService    = "svc"
 	serviceName     = "service"
 	sourceName      = "source"

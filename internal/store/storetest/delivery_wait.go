@@ -31,7 +31,6 @@ const (
 	waitNext         = waitNow + 60000
 	unitLimit        = "unit"
 	namespaceLimit   = "namespace"
-	jobLimit         = "job.limit"
 	waitInternal     = "internal"
 	invalidWaitField = "canary"
 	waitUnavailable  = "unavailable"
@@ -187,7 +186,7 @@ func (f DeliveryWait) checkWaitGuards(t *testing.T, r DueRow, p WaitInput, tx Wa
 	released.VersionID, released.ClaimID = "released", ""
 	f.insert(released)
 	foreign := r
-	foreign.NamespaceID = "ns-remote"
+	foreign.NamespaceID = remoteNamespace
 	f.insert(foreign)
 	err := tx(func(write WaitWrite) error {
 		staleDeliveryRows(r, func(name string, old DueRow) {
