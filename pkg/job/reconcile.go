@@ -483,16 +483,10 @@ func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
 // more text than the limit of an audit reason. A failed write is logged and
 // counted for the job: the dispatch stays refused.
 //
-// The job shows the wait and the freeze. A freeze that the job does not show yet
-// is written with the denial entry, in one transaction. A job that shows the freeze
-// already has that entry, so the next passes write none. A job that cannot show the
-// freeze gets an entry at each pass. So does a freeze with an ID that is not valid,
-// after another freeze, and a refusal that is not ErrFrozen.
+// A changed wait and its denial commit together. If the job already shows
+// the wait or cannot show it, write only the denial for this pass.
 func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
 	frozen := errors.Is(refusal, ErrFrozen)
-	if frozen && j.Hold() == holdOf(refusal) {
-		return
-	}
 
 	action, err := reconcileAction(j)
 	if err != nil {

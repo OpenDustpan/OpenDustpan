@@ -41,6 +41,8 @@ func reconcileCases() []suiteCase {
 		{"the reconcile leaves a locked job queued and dispatches it after the unlock", testReconcileLocked},
 		{"the reconcile dispatches a queued job when the unit is free again", testReconcileUnitBusy},
 		{"the reconcile shows the freeze that a queued job waits for", testReconcileFrozen},
+		{"a freeze denial survives a failed wait write", testFreezeWaitConflict},
+		{"a freeze denial survives a missing wait grant", testFreezeWaitDenied},
 		{"a job that plans again records the freeze again", testReconcileFrozenAfterReplan},
 		{"the reconcile shows a new holder of a queued job one time", testReconcileNewHolder},
 		{"a hold refuses a wait that is not valid", testHoldHostile},
@@ -96,7 +98,21 @@ func reconcilerWithGuard(
 ) *job.Reconciler {
 	t.Helper()
 
-	r, err := job.NewReconciler(job.ReconcilerConfig{
+	cfg := reconcileConfig(t, h, jobs, ahead)
+	cfg.FreshGuard = g
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	return r
+}
+
+func reconcileConfig(t *testing.T, h Harness, jobs job.Store, ahead time.Duration) job.ReconcilerConfig {
+	t.Helper()
+
+	return job.ReconcilerConfig{
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -109,16 +125,11 @@ func reconcilerWithGuard(
 		StateTimeout:    0,
 		MaxPlanAge:      0,
 		Approvers:       gate.ApproverPolicy{Production: false, IsDev: nil},
-		FreshGuard:      g,
+		FreshGuard:      freshstep.Guard{},
 		Batch:           0,
 		Now:             func() time.Time { return time.Now().Add(ahead) },
 		Log:             nil,
-	})
-	if err != nil {
-		t.Fatalf("NewReconciler = %v", err)
 	}
-
-	return r
 }
 
 // runReconcile runs one reconcile of h and fails t on an error.
@@ -287,9 +298,8 @@ func testReconcileLocked(t *testing.T, h Harness) {
 	}
 }
 
-// testReconcileFrozen checks that a job in a freeze shows the freeze. The first pass
-// changes the job and writes one denied entry, and the next passes write nothing.
-// Another freeze gets its own entry.
+// testReconcileFrozen checks that a job in a freeze shows the freeze. Each pass
+// writes one denial. Only a new holder changes the job.
 func testReconcileFrozen(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -309,7 +319,7 @@ func testReconcileFrozen(t *testing.T, h Harness) {
 }
 
 // testReconcileFrozenAfterReplan checks that a job that waits in the same freeze after
-// a new plan phase has one more entry: the new plan phase ended the first wait.
+// a new plan phase gets a denial in each pass.
 func testReconcileFrozenAfterReplan(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -354,17 +364,18 @@ func testReconcileNewHolder(t *testing.T, h Harness) {
 
 // waitsAt runs the reconcile two times, and fails t unless the queued job id waits
 // and shows the wait want. The first run writes the wait with one entry, and the
-// second run writes nothing.
+// second run writes only a freeze denial if a freeze holds the job.
 func waitsAt(t *testing.T, h Harness, f fixture, id job.ID, want job.WaitHold) {
 	t.Helper()
 
 	before := reconcileEntries(t, h, f, id)
-	version := int64(0)
+	version := jobOf(t, h, id).Version + 1
+	reason := freezeDenial + want.For
+	audits := freezeCounts(t, h, f, id, reason)
 
-	for run := range 2 {
-		if res := runReconcile(t, h, 0); res.Waiting != 1 || res.Dispatched != 0 || res.Failed != 0 {
-			t.Fatalf("reconcile %d of a job that waits = %+v; want one waiting job", run, res)
-		}
+	r := waitReconciler(t, h, h.Jobs, AllowAll{}, time.Now())
+	for run := range freezePasses {
+		checkWaiting(t, r)
 
 		got, err := h.Jobs.Get(t.Context(), id)
 		if err != nil || got.State != job.StateQueued || got.Wait != want.Reason || got.WaitsFor != want.For {
@@ -372,14 +383,18 @@ func waitsAt(t *testing.T, h Harness, f fixture, id job.ID, want job.WaitHold) {
 				got.Wait, got.WaitsFor, err, want.Reason, want.For)
 		}
 
-		if run > 0 && got.Version != version {
-			t.Fatalf("version after a second run = %d, want %d: the wait did not change", got.Version, version)
+		if got.Version != version {
+			t.Fatalf("version after a wait = %d, want %d", got.Version, version)
 		}
 
-		version = got.Version
+		entries := 1
+		if want.Reason == job.WaitFrozen {
+			entries += run
+			audits.checkNext(t, freezeCounts(t, h, f, id, reason))
+		}
 
-		if n := reconcileEntries(t, h, f, id) - before; n != 1 {
-			t.Fatalf("reconcile %d: the wait wrote %d audit entries in all, want 1", run, n)
+		if n := reconcileEntries(t, h, f, id) - before; n != entries {
+			t.Fatalf("reconcile %d: the wait wrote %d audit entries in all, want %d", run, n, entries)
 		}
 	}
 }
