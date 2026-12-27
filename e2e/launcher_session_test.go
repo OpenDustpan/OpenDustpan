@@ -116,21 +116,39 @@ func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
 	t.Helper()
 
+	c, ok := pollAPhaseOf(t, env, change)
+	if !ok {
+		t.Fatalf("the runner got no work, want the phase of the job %s", c.job)
+	}
+
+	return c
+}
+
+// pollAPhaseOf is claimAPhaseOf for a job that the server may refuse to give to the
+// runner. It returns false when the runner got no work. Then only the ID of the job, the
+// pool and the runner are set.
+func pollAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) (claimed, bool) {
+	t.Helper()
+
 	ctx := t.Context()
 	plan := startAPlanInAPool(t, env)
 	change(plan.job)
 
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, plan.pool, "builder-1")
+	c := claimed{job: plan.job, handoff: "", pool: plan.pool, runner: fake, operation: ""}
 
 	work := fake.Poll(ctx, t, pollWait)
-	if work == nil || work.Job != plan.job {
+	if work == nil {
+		return c, false
+	}
+
+	if work.Job != plan.job {
 		t.Fatalf("poll = %+v, want the phase of the job %s", work, plan.job)
 	}
 
-	return claimed{
-		job: plan.job, handoff: fake.Handoff(ctx, t, work.Operation), pool: plan.pool, runner: fake,
-		operation: work.Operation,
-	}
+	c.handoff, c.operation = fake.Handoff(ctx, t, work.Operation), work.Operation
+
+	return c, true
 }
 
 // pooledPlan holds the ID of a plan job and the ID of its pool.

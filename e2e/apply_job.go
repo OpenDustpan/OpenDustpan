@@ -40,6 +40,31 @@ func (e *Env) AddDestroyPhase(ctx context.Context, tb testing.TB, id string) {
 	})
 }
 
+// KeepApplyClaim makes the claim of the job id accepted again, with direct SQL
+// in the database of the server. The claim sweep can end the claim of a job
+// between the plan phase and the apply phase, and no route registers a claim for
+// the apply phase yet. A runner must hold the apply phase already.
+func (e *Env) KeepApplyClaim(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	var err error
+
+	switch e.store {
+	case StoreSQLite:
+		_, err = e.openSQLite(tb).ExecContext(ctx,
+			`UPDATE workspace_claims SET state = 'accepted', ended_at_ms = 0 WHERE job_id = ?`, id)
+	case StorePostgres:
+		_, err = e.openPostgres(ctx, tb).Exec(ctx,
+			`UPDATE workspace_claims SET state = 'accepted', ended_at_ms = 0 WHERE job_id = $1`, id)
+	default:
+		tb.Fatalf("unknown store: %s", e.store)
+	}
+
+	if err != nil {
+		tb.Fatalf("keep the claim of job %s: %v", id, err)
+	}
+}
+
 // applyJobBody returns the stored body of a plan job with an apply phase, as a job of
 // operation.
 func applyJobBody(tb testing.TB, stored, operation string) string {

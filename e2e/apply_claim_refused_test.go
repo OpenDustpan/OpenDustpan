@@ -5,10 +5,11 @@ package e2e_test
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // TestClaimRefusesAStoredApply proves that a runner gets no phase of an apply job or
@@ -38,30 +39,54 @@ func TestClaimRefusesAStoredApply(t *testing.T) {
 func claimRefusesAStoredChange(t *testing.T, store e2e.Store, change func(env *e2e.Env, id string)) {
 	t.Helper()
 
-	ctx := t.Context()
-	env := e2e.NewEnvWithRealTimeSignIn(ctx, t, e2e.NoCLI(), store)
+	env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
 
-	plan := startAPlanInAPool(t, env)
-	change(env, plan.job)
-
-	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, plan.pool, "builder-1")
-	if work := fake.Poll(ctx, t, pollWait); work != nil {
-		t.Fatalf("poll = %+v, want no work", work)
+	c, claims := pollAPhaseOf(t, env, func(id string) { change(env, id) })
+	if claims {
+		t.Fatalf("the runner got the job %s, want a refusal of the claim", c.job)
 	}
+
+	wantMissingPart(t, env, c.job)
+}
+
+// claimAChange is claimAPhaseOf for a job that changes resources. The server refuses the
+// claim of such a job while one of its parts is missing. Then claimAChange checks that
+// refusal and returns false, and the test ends. Any other refusal fails the test. When
+// the server has each part, it returns the claim and the test runs the job.
+func claimAChange(t *testing.T, env *e2e.Env, change func(id string)) (claimed, bool) {
+	t.Helper()
+
+	c, ok := pollAPhaseOf(t, env, change)
+	if !ok {
+		wantMissingPart(t, env, c.job)
+		t.Log("the server refuses a job that changes resources, because a part is missing: the job does not run")
+	}
+
+	return c, ok
+}
+
+// wantMissingPart checks that the claim failed the job id because the server cannot give
+// its code to the runner, cannot check the claim on the resources, or both, and for no
+// other reason.
+func wantMissingPart(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
 
 	var doc struct {
 		State  string `json:"state"`
 		Reason string `json:"reason"`
 	}
 
-	status, body, err := env.APIStatus(ctx, http.MethodGet, jobPath(e2e.Namespace, plan.job), "")
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, jobPath(e2e.Namespace, id), "")
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil {
 		t.Fatalf("read the job = %d, %v: %s", status, err, body)
 	}
 
-	for _, part := range []string{"the code of the job", "the claim on the resources"} {
-		if doc.State != "failed" || !strings.Contains(doc.Reason, part) {
-			t.Fatalf("job = %+v, want failed with a reason that names %q", doc, part)
-		}
+	const refused = "the claim is refused: "
+
+	source, claim := job.ErrNoSource.Error(), job.ErrNoResourceClaim.Error()
+	reasons := []string{refused + source + "; " + claim, refused + source, refused + claim}
+
+	if doc.State != "failed" || !slices.Contains(reasons, doc.Reason) {
+		t.Fatalf("job = %+v, want failed with one of the reasons %q", doc, reasons)
 	}
 }
