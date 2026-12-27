@@ -419,20 +419,63 @@ type principalSubjects struct {
 	principals principalReads
 }
 
+// eligibleSubject is a principal that the policies can name and that may act. The
+// record is empty for a principal with no record.
+type eligibleSubject struct {
+	record     principal.Principal
+	kind       gate.PrincipalKind
+	credential gate.CredentialKind
+}
+
 // Subject implements gate.SubjectSource.
 func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (gate.Subject, error) {
+	e, err := s.eligible(ctx, p)
+	if err != nil {
+		return gate.Subject{}, err
+	}
+
+	// A principal with no record has no group and is no break-glass account.
+	if e.record.ID == "" {
+		return gate.Subject{
+			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: e.kind, Credential: e.credential,
+			AuthAt: authAt(ctx, e.credential), BreakGlassAccount: false, Job: nil,
+		}, nil
+	}
+
+	groups, err := groupsOf(ctx, s.principals, e.record.ID)
+	if err != nil {
+		return gate.Subject{}, err
+	}
+
+	// Only a session of a break-glass account is outside the access limits. An
+	// access token or another credential of that account is not: it meets the
+	// limits as each other credential does.
+	breakGlass := e.record.BreakGlass && e.credential == gate.CredentialSession
+
+	return gate.Subject{
+		ID: p.Subject, PrincipalID: e.record.ID, GroupIDs: groups, Kind: e.kind, Credential: e.credential,
+		AuthAt: authAt(ctx, e.credential), BreakGlassAccount: breakGlass, Job: nil,
+	}, nil
+}
+
+// eligible returns the kind, the credential and the record of p. It returns an error
+// that wraps identity.ErrDenied for a principal that the policies cannot name or that
+// may not act. It reads no groups.
+func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (eligibleSubject, error) {
+	var none eligibleSubject
+
 	if strings.TrimSpace(p.Subject) == "" {
-		return gate.Subject{}, fmt.Errorf("%w: the principal has no subject", identity.ErrDenied)
+		return none, fmt.Errorf("%w: the principal has no subject", identity.ErrDenied)
 	}
 
 	kind, err := subjectKind(p.Kind)
 	if err != nil {
-		return gate.Subject{}, err
+		return none, err
 	}
 
 	credential, err := credentialKind(p.Credential)
 	if err != nil {
-		return gate.Subject{}, err
+		return none, err
 	}
 
 	record, err := s.principals.GetPrincipalBySubject(ctx, p.Subject)
@@ -441,7 +484,7 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		// has no group and is no break-glass account. Its kind is empty. A
 		// principal with a kind must have a record, so it fails closed.
 		if p.Kind != "" {
-			return gate.Subject{}, fmt.Errorf(
+			return none, fmt.Errorf(
 				"%w: the principal %q has a kind but no record", identity.ErrDenied, p.Subject,
 			)
 		}
@@ -453,42 +496,26 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		// principal with no record; this check stays so that a new source of
 		// such principals cannot take the ID of another principal.
 		if strings.HasPrefix(p.Subject, principal.IDPrefix) {
-			return gate.Subject{}, fmt.Errorf(
+			return none, fmt.Errorf(
 				"%w: the principal %q has no record and a subject with the form of a principal ID",
 				identity.ErrDenied, p.Subject,
 			)
 		}
 
-		return gate.Subject{
-			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: kind, Credential: credential,
-			AuthAt: authAt(ctx, credential), BreakGlassAccount: false, Job: nil,
-		}, nil
+		return eligibleSubject{record: record, kind: kind, credential: credential}, nil
 	}
 
 	if err != nil {
-		return gate.Subject{}, fmt.Errorf("principal %q: %w", p.Subject, err)
+		return none, fmt.Errorf("principal %q: %w", p.Subject, err)
 	}
 
 	// A request label cannot make a disabled or unsupported stored principal
 	// eligible. Only the bootstrap path without a record may omit the stored kind.
 	if refused := eligibleRecord(p.Subject, record); refused != nil {
-		return gate.Subject{}, refused
+		return none, refused
 	}
 
-	groups, err := groupsOf(ctx, s.principals, record.ID)
-	if err != nil {
-		return gate.Subject{}, err
-	}
-
-	// Only a session of a break-glass account is outside the access limits. An
-	// access token or another credential of that account is not: it meets the
-	// limits as each other credential does.
-	breakGlass := record.BreakGlass && credential == gate.CredentialSession
-
-	return gate.Subject{
-		ID: p.Subject, PrincipalID: record.ID, GroupIDs: groups, Kind: kind, Credential: credential,
-		AuthAt: authAt(ctx, credential), BreakGlassAccount: breakGlass, Job: nil,
-	}, nil
+	return eligibleSubject{record: record, kind: kind, credential: credential}, nil
 }
 
 // eligibleRecord refuses a stored principal that the gates must not treat
