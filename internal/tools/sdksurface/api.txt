@@ -5906,6 +5906,7 @@ func pkg/runner/runneronly/sandboxroute.Probe(ctx context.Context, addr string, 
 func pkg/runner/runneronly/sandboxroute.ProxyEnv(spec pkg/runner.SandboxSpec) ([]string, error)
 func pkg/runner/runneronly/sandboxroute.Refuse(iso pkg/runner.Isolation, unit string) error
 func pkg/runner/runnertest.FinishRetired(t *testing.T, h pkg/runner/runnertest.Harness, finish func(ctx context.Context, fence pkg/namespace.Fence, id string) error, maintain func(on bool) error)
+func pkg/runner/runnertest.FinishRevokedToken(t *testing.T, h pkg/runner/runnertest.Harness, finish func(ctx context.Context, fence pkg/namespace.Fence, id string) error, maintain func(on bool) error)
 func pkg/runner/runnertest.Run(t *testing.T, newHarness pkg/runner/runnertest.Factory)
 func pkg/runner/runnertest.RunPoolProxyStore(t *testing.T, newHarness pkg/runner/runnertest.ProxyFactory)
 func pkg/savedview.NewID() pkg/savedview.ID
