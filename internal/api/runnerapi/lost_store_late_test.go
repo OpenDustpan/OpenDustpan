@@ -59,8 +59,8 @@ func (l lostEndedSessions) CheckHandoffToken(
 // the report again. The second send gets the refusal of the restore, and the audit
 // log keeps the result.
 //
-// Guards under test: the checks of namespace.ErrUnavailable in provenSession and in
-// lateReport.
+// Guards under test: the checks of namespace.ErrUnavailable in provenSession, in
+// lateReport and in refuseLookup.
 func TestLateReportWhileTheStoreIsLost(t *testing.T) {
 	t.Parallel()
 
@@ -112,6 +112,11 @@ func sendLateReportToALostStore(t *testing.T, tc lateCase, read string) {
 
 	if entries := log.entriesOf("runner.finish.refused"); len(entries) != 0 {
 		t.Fatalf("entries during the outage = %+v, want none", entries)
+	}
+
+	refused := log.entriesOf("runner.session.refused")
+	if len(refused) != 1 || refused[0].Reason != "session check refused: reason session-store" {
+		t.Fatalf("entries of the session during the outage = %+v, want one with the reason session-store", refused)
 	}
 
 	sessionsDown.Store(false)

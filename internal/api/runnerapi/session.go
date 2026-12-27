@@ -254,7 +254,12 @@ func (h *Handler) refuseLookup(r *http.Request, rt Route, in lateProof, err erro
 		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
 	}
 
-	if late := h.lateReport(r, rt, in, err); late != nil {
+	late := h.lateReport(r, rt, in, err)
+	if errors.Is(late, namespace.ErrUnavailable) {
+		// The store was lost after the lookup, so the refusal has the entries of a
+		// lookup that failed.
+		err = late
+	} else if late != nil {
 		return late
 	}
 
