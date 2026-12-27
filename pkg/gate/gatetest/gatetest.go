@@ -23,6 +23,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -34,7 +35,9 @@ const (
 	PortObjects  Port = "Objects"
 	PortSettings Port = "Settings"
 	PortStore    Port = "Store"
-	PortRecords  Port = "Records"
+	// PortOwnershipRules is gate.ReplaceObjects, the port with the replace.
+	PortOwnershipRules Port = "OwnershipRules"
+	PortRecords        Port = "Records"
 )
 
 // Kind names one kind of gate.Objects. A case of PortObjects with no kind
@@ -133,7 +136,14 @@ func pid(scope gate.Scope, id gate.ID) gate.PolicyID {
 func StoreCases() []StoreCase {
 	fx := newFixtures()
 
-	return slices.Concat(objectCases(&fx), objectRuleCases(&fx), unitCases(&fx), settingsCases(&fx), recordCases(&fx))
+	return slices.Concat(
+		objectCases(&fx),
+		objectRuleCases(&fx),
+		ownershipAndPathCases(&fx),
+		unitCases(&fx),
+		settingsCases(&fx),
+		recordCases(&fx),
+	)
 }
 
 // unitCases returns the cases of the configuration of a unit: it keys on the
@@ -552,6 +562,63 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Want:     gate.ErrFinal,
 			Checks:   "Put of an approval rule that a final gate names, with no reason in the audit entry, returns ErrFinal. With a reason it commits.",
 		},
+	}
+}
+
+// ownershipAndPathCases returns the cases of the ownership rules and of the path
+// sets.
+func ownershipAndPathCases(fx *fixtures) []StoreCase {
+	return []StoreCase{
+		{
+			Name:     "ownership-rule-fields-must-be-valid",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.OwnershipRule].Put,
+			Kinds:    []Kind{KindOwnershipRule},
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "Put of an ownership rule that gate.OwnershipRule.Validate refuses returns the same sentinel, ErrInvalid or ErrLimit, stores nothing and appends no entry. A rule with entries reads back with the same entries in the same order.",
+		},
+		{
+			Name:     "ownership-rule-replace",
+			Port:     PortOwnershipRules,
+			Method:   gate.ReplaceObjects[gate.OwnershipRule].Replace,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     gate.ErrConflict,
+			Checks:   "Replace over a rule that was deleted and made again with the same version returns ErrConflict, stores nothing and appends no entry. Over the stored rule it returns the next version.",
+		},
+		{
+			Name:     "ownership-rule-of-wider-scope-shadow",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.OwnershipRule].Put,
+			Kinds:    []Kind{KindOwnershipRule},
+			Scopes:   []gate.Scope{fx.acme, fx.prod},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "An ownership rule with the ID of an ownership rule of a wider scope returns ErrInvalid, and the error names that scope.",
+		},
+		{
+			Name:     "ownership-rule-over-narrower-rule",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.OwnershipRule].Put,
+			Kinds:    []Kind{KindOwnershipRule},
+			Scopes:   []gate.Scope{fx.acme, fx.prod},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "An ownership rule at acme with the ID of an ownership rule of a narrower scope returns ErrInvalid, and the error names that scope.",
+		},
+		{
+			Name:     "path-set-fields-must-be-valid",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.PathSet].Put,
+			Kinds:    []Kind{KindPathSet},
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "Put of a path set that gate.PathSet.Validate refuses returns the same sentinel, ErrInvalid or ErrLimit, stores nothing and appends no entry.",
+		},
 		{
 			Name:     "path-set-of-wider-scope-shadow",
 			Port:     PortObjects,
@@ -616,6 +683,26 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Policies: []gate.PolicyID{pid(fx.acme, "no-destroy"), pid(fx.webProd, "no-destroy")},
 			Want:     gate.ErrFinal,
 			Checks:   "A final gate of acme and a gate of web/prod with the same ID, saved at the same time, never both commit.",
+		},
+		{
+			Name:     "concurrent-path-set-shadow",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.PathSet].Put,
+			Kinds:    []Kind{KindPathSet},
+			Scopes:   []gate.Scope{fx.acme, fx.webProd},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "A path set of acme and a path set of web/prod with the same ID, saved at the same time, never both commit.",
+		},
+		{
+			Name:     "concurrent-path-set-read-delete",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.PathSet].Delete,
+			Kinds:    []Kind{KindPathSet},
+			Scopes:   []gate.Scope{fx.acme, fx.webProd},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "The save of a gate that reads a path set and the delete of that path set, at the same time, never both commit.",
 		},
 	}
 }
@@ -718,6 +805,26 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Want:     nil,
 			Checks: "ListApprovalDefaultsEveryScope returns the approval default of each scope that sets one, " +
 				"with its scope, version and approvers, once each, and no setting of another kind.",
+		},
+		{
+			Name:     "settings-completion",
+			Port:     PortSettings,
+			Method:   gate.Settings.PutApprovalDefault,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     nil,
+			Checks:   "A put and a delete of the approval default and a put of the carry-over setting with a Completion store the answer of the request.",
+		},
+		{
+			Name:     "settings-completion-lost",
+			Port:     PortSettings,
+			Method:   gate.Settings.DeleteApprovalDefault,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     idempotency.ErrLost,
+			Checks:   "A put and a delete of the approval default with a lost record return ErrLost and change nothing.",
 		},
 		{
 			Name: "carry-over-default-off", Port: PortSettings, Method: gate.Settings.CarryOver, Kinds: nil,
@@ -1132,6 +1239,14 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Policies: []gate.PolicyID{pid(fx.acme, "has-cost")},
 			Want:     nil,
 			Checks:   "A condition with context has cost gives a diagnostic.",
+		},
+		{
+			Name:     "check-refuses-whole-context",
+			Method:   gate.Engine.Check,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "whole")},
+			Want:     nil,
+			Checks:   "A condition or an unless that uses context with no name of a fact after it gives a diagnostic.",
 		},
 		{
 			Name:     "check-refuses-unread-available",

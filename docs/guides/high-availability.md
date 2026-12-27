@@ -139,7 +139,7 @@ While an instance cannot reach the database:
 The Pulumi CLI retries one write for about 13 to 14 seconds before the command fails.
 OpenTofu retried for more than 30 seconds in the e2e suite.
 The [several instances guide](several-instances.md#how-long-a-cli-command-retries) gives the table of versions and the date of the measurement.
-A command that fails in a longer outage leaves no half-written state version. Two cases can leave a lock or a running update. A lost answer to an OpenTofu lock request through the TFE-compatible API can leave the workspace locked. A Pulumi update stays running until its lease ends. The [several instances guide](several-instances.md#a-lost-answer-to-an-opentofu-lock-request) gives the remedies: `tofu force-unlock <lock id>` and `pulumi cancel`.
+A command that fails in a longer outage leaves no half-written state version. Two cases can leave a lock or a running update. A lost answer to an OpenTofu lock request through the TFE-compatible API can leave the workspace locked. A Pulumi update stays running until its lease ends. The [several instances guide](several-instances.md#a-lost-answer-to-an-opentofu-request) gives the remedies: `tofu force-unlock <lock id>` and `pulumi cancel`.
 
 Use `target_session_attrs=read-write` and a short `pool_max_conn_lifetime` in the database URL.
 See [Database settings for a failover](several-instances.md#database-settings-for-a-failover).

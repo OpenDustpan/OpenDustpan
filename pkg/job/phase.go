@@ -281,3 +281,20 @@ func CheckCancel(j *Job) error {
 		return nil
 	}
 }
+
+// PassedApply reports whether the current phase of j passed the apply decision:
+// it is the apply phase or a phase after it. A job with no apply phase never
+// passes. A job whose current phase is out of range does not pass either.
+func (j *Job) PassedApply() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool { return p.Kind == PhaseApply })
+}
+
+// HasApplyPhase reports whether j has an apply phase, in the past, now or later. A
+// job that only plans, for example a drift check, has none.
+func (j *Job) HasApplyPhase() bool {
+	return slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind == PhaseApply })
+}

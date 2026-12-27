@@ -25,22 +25,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
 )
 
-// coveragePulumiRoutes returns the Pulumi CLI adapter's route table.
-func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef {
+// coverageUpdates returns the updates service of the route table.
+func coverageUpdates(tb testing.TB, namespaces *namespace.Service) *stack.Updates {
 	tb.Helper()
-
-	stacks, err := stack.NewService(stack.Config{
-		Store: coverageStackStore{}, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
-	})
-	if err != nil {
-		tb.Fatalf("stack service: %v", err)
-	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
 		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(tb),
 		Sealer:          secrettest.NewMemorySealer(),
 		ManualLocks:     nil,
+		JobWrites:       nil,
 		// The updates service never deletes a blob here, so it has no guard.
 		BlobGuard: nil,
 		// The store never serves a request: only ActiveUpdate runs, and it
@@ -64,6 +58,22 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 	if err != nil {
 		tb.Fatalf("updates service: %v", err)
 	}
+
+	return updates
+}
+
+// coveragePulumiRoutes returns the Pulumi CLI adapter's route table.
+func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef {
+	tb.Helper()
+
+	stacks, err := stack.NewService(stack.Config{
+		Store: coverageStackStore{}, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
+	})
+	if err != nil {
+		tb.Fatalf("stack service: %v", err)
+	}
+
+	updates := coverageUpdates(tb, namespaces)
 
 	secrets, err := secret.NewService(secret.Config{
 		Keys: coverageKeyStore{}, Wrapper: nil, Namespaces: namespaces, Now: nil, MaxBatchBytes: 0,

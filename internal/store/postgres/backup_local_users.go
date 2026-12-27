@@ -44,7 +44,7 @@ func pgPasskeyChallengeColumns() []string {
 // a backup leaves out.
 func pgLocalUserResetColumns() []string {
 	return []string{
-		"id", "user_id", pgColPrincipalID, "digest", "purpose", pgColCreatedBy, "reason", "revoke_access_tokens",
+		"id", "user_id", pgColPrincipalID, "digest", pgColPurpose, pgColCreatedBy, "reason", "revoke_access_tokens",
 		pgColCreatedAtMs, "expires_at_ms",
 	}
 }

@@ -677,7 +677,8 @@ func TestHandoffRefusalKeysOfARunnerAndANetwork(t *testing.T) {
 	f.clock.Advance(2 * denylimit.DefaultWindow)
 	f.refuseFrom(t, "192.0.2.1", runner.ErrTokenUsed)
 
-	const want = "3 further refusals of clients of network 10.0.0.0/24 were not recorded one by one; first client 10.0.0.2"
+	const want = "3 further refusals of clients of network 10.0.0.0/24 were not recorded one by one; " +
+		"first client 10.0.0.2; they can come from any channel"
 
 	for _, e := range f.entries(t) {
 		if e.Reason == want {

@@ -277,7 +277,7 @@ func countFixture(t *testing.T, maxCheckpointBytes int) (updatesFixture, *counti
 		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
-		Sealer:          sealer, BlobGuard: blobguardtest.None{}, OnDeleteWait: nil, ManualLocks: nil,
+		Sealer:          sealer, BlobGuard: blobguardtest.None{}, OnDeleteWait: nil, ManualLocks: nil, JobWrites: nil,
 		Updates: store, Tokens: nil, Checkpoints: store, Events: store, Namespaces: namespaces,
 		Stacks: store, Blobs: blobs, Now: clk.Now, Logger: nil,
 		MaxCheckpointBytes: maxCheckpointBytes, Journal: nil, Replayer: nil, Refusals: refusals,

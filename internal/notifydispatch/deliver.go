@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
@@ -29,22 +30,16 @@ func (f *failures) add(sub, class string) {
 func (d *Dispatcher) deliverRound(ctx context.Context) error {
 	scopes, err := d.cfg.Deliveries.DueScopes(ctx, d.cfg.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("list due scopes: %w", err)
+		return unlessStopped(ctx, fmt.Errorf("list due scopes: %w", err))
 	}
 
-	for _, scope := range scopes {
-		if err := d.deliverScope(ctx, scope); err != nil && !skipScope(err) {
-			return err
-		}
-	}
-
-	return nil
+	return eachScope(ctx, scopes, d.deliverScope)
 }
 
 func (d *Dispatcher) deliverScope(ctx context.Context, scope notify.Scope) error {
 	fence, err := d.cfg.Fencer.Fence(ctx, scope)
 	if err != nil {
-		return fmt.Errorf("fence %s: %w", scope, err)
+		return fmt.Errorf("read the fence: %w", err)
 	}
 
 	owner := ident.NewID("owner-")
@@ -243,6 +238,14 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 		// Defense in depth: the sender guards the dial too; this check stays
 		// so that a refused address never reaches the sender.
 		return r.abandoned(ctx, notify.ClassRefused)
+	}
+
+	// The reader needs both unit IDs. No sender, including a custom one,
+	// needs the private source ID.
+	// Defense in depth: the webhook and chat encoders remove it too. This
+	// filter does not rely on them, so that a custom sender never gets it.
+	if n.Type == post.DeliveryDelayed {
+		n.Attributes = post.Attributes(n.Type, n.Attributes)
 	}
 
 	return r.deliver(ctx, sender, notify.Message{

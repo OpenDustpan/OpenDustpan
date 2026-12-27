@@ -185,6 +185,26 @@ func asAdmin() localAuth { return localAuth{csrf: "", token: true} }
 // may be empty.
 func asBrowser(csrf string) localAuth { return localAuth{csrf: csrf, token: false} }
 
+// checkOtherSite proves that a sign-in with the right password from an address
+// that is not the public URL gets the answer of that cause, and not the one of
+// a wrong password.
+func checkOtherSite(t *testing.T, c localClient) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		c.env.URL+"/api/dustpan/v1/sign-in/password",
+		strings.NewReader(`{"userName":"alice","password":"`+e2ePassword+`"}`))
+	if err != nil {
+		t.Fatalf("request of another site: %v", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://other.example")
+
+	c.do(t, req).
+		want(t, "sign in from another address", http.StatusForbidden, "sign-in.other-site")
+}
+
 // send sends one request with the credential a.
 func (c localClient) send(t *testing.T, method, path, body string, a localAuth) localAnswer {
 	t.Helper()
@@ -204,6 +224,15 @@ func (c localClient) send(t *testing.T, method, path, body string, a localAuth) 
 	if a.csrf != "" {
 		req.Header.Set("X-Dustpan-Csrf", a.csrf)
 	}
+
+	return c.do(t, req)
+}
+
+// do sends req and reads its answer.
+func (c localClient) do(t *testing.T, req *http.Request) localAnswer {
+	t.Helper()
+
+	method, path := req.Method, req.URL.Path
 
 	resp, err := c.browser.Do(req)
 	if err != nil {
@@ -290,6 +319,7 @@ func runLocalPasswordOnStore(t *testing.T, env *e2e.Env) {
 		want(t, "sign in with a wrong password", http.StatusUnauthorized, "local-user.sign-in-failed")
 
 	checkNameLockMetrics(t, env)
+	checkOtherSite(t, c)
 
 	c.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
 		`{"userName":"ALICE","password":"`+e2ePassword+`"}`, asBrowser("")).
