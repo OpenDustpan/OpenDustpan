@@ -30,6 +30,9 @@ func (m movedUnitTx) UnitNamespace(context.Context, string) (namespace.Name, boo
 	return *m.ns, true, nil
 }
 
+// FinishCompletion implements jobstore.Tx: the write has no Completion.
+func (movedUnitTx) FinishCompletion(context.Context, any) error { return nil }
+
 // TestQueuedWriteRefusesUnitOutsideFence sends the hold of a queued job whose
 // unit is a unit of another namespace now. The write changes nothing.
 func TestQueuedWriteRefusesUnitOutsideFence(t *testing.T) {
