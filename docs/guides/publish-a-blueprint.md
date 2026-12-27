@@ -40,7 +40,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 ```
 
 The list needs `collection:read` on the namespace. If you can read only one
-collection, read it by its name. The answer has the `id` too:
+collection, put its name in `$COLLECTION` and read it. The answer has the `id`
+too:
 
 ```sh
 curl -sS -H "Authorization: Bearer $TOKEN" \
