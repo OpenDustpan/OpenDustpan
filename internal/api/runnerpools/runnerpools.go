@@ -43,7 +43,8 @@ const (
 // session cookie of a request with no Authorization header; nil accepts
 // access tokens only.
 type Config struct {
-	// Idempotency handles drain and retire. Nil refuses a key.
+	// Idempotency serves the Idempotency-Key header of the routes that take
+	// it (keySpecs). Nil refuses a key.
 	Idempotency *idempotent.Middleware
 	Namespaces  *namespace.Service
 	Pools       runner.PoolStore

@@ -133,7 +133,14 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here. A `startup` entry of a changed schedule holds the interval (see
-  "Schedule interval entries").
+  "Schedule interval entries"). When the `object` of a
+  successful change names a service principal of a namespace, a token of it, or a
+  grant that it holds, the entry has its name in `principalName` and its
+  namespace in `principalNamespace`. The `object` holds only the ID, and the name
+  stays in the entry after a delete. The entry of a refused request has no such
+  name, and the log of a namespace never shows the name of a principal of another
+  namespace there. When a trust rule gives a token, the principal is the
+  `subject` of the entry, so its name is in `subjectName`.
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
@@ -142,6 +149,13 @@ An entry holds these fields:
 - `principalKind`: the kind of the principal record that acted: `person`,
   `service` or `workload`. It is omitted when the server cannot name the
   kind, for example for the bootstrap admin token.
+- `subjectName` and `subjectNamespace`: the short name and the namespace of a
+  service principal of a namespace, at the time of the action. The `subject` of
+  such a principal holds its ID, for example
+  `namespace-principal:prn-4sc2fzaafdx7rwmffhyg`. The server reads them from the
+  principal when it writes the entry, and a later delete does not change them.
+  They are omitted for every other subject. Two principals can have the same
+  name at different times, so use `subject` to tell them apart.
 - `jobID`: the job whose token acted, else omitted.
 - `agent`: the agent block of an entry with agent data, else omitted. It
   holds `agentRun` (the run ID of a call of the built-in agent),
@@ -171,11 +185,12 @@ An entry holds these fields:
   The encoding writes each field as its length in bytes (decimal), a
   colon and the bytes of the field, with nothing between the fields. For
   example, the subject `admin` is `5:admin` and an empty field is `0:`.
-  After `prevHash`, the encoding always writes seven more fields, in this
+  After `prevHash`, the encoding always writes nine more fields, in this
   fixed order: the decimal value count, the stable ID of the unit, the
   canonical JSON of the changes (sorted by key) as the store holds it, the
   decimal failover version of the namespace (0 in `@server`), the principal
-   kind, the job ID and the reason. The reason stays last. No release shipped
+   kind, the subject name, the subject namespace, the job ID and the reason.
+   The reason stays last. No release shipped
    an audit entry, so the order can change, and an entry from an earlier build
    does not keep its hash. No field is optional. An entry with no value count
    writes one `-` in place of the count, so an entry with no count (`-`) and an entry with the count 0

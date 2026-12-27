@@ -16,9 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -98,7 +96,7 @@ func TestOutputReadPaths(t *testing.T) {
 		})
 	}
 
-	plugins := sharePlugins(t.Context(), fetcher.CacheDir)
+	plugins := sharePlugins(t.Context(), fetcher)
 
 	for _, label := range e2e.OpenTofu().Versions() {
 		t.Run("opentofu/"+label, func(t *testing.T) {
@@ -130,35 +128,21 @@ type crossToolPlugins struct {
 	yaml      string
 }
 
-// sharePlugins fetches the plugins once, only on the shard with a cross-tool
-// case. Each CLI runs in its own project, so --file needs an absolute path.
-func sharePlugins(parent context.Context, cache string) func(*testing.T, e2e.Install) crossToolPlugins {
-	fetcher := sync.OnceValues(func() (*e2e.Fetcher, error) {
-		dir, err := filepath.Abs(filepath.Join(cache, "pulumi-plugins"))
-		if err != nil {
-			return nil, fmt.Errorf("resolve plugin cache: %w", err)
-		}
-
-		return &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}, nil
-	})
-
+// sharePlugins returns a function that fetches the plugins, only on the shard
+// with a cross-tool case.
+func sharePlugins(parent context.Context, fetcher *e2e.Fetcher) func(*testing.T, e2e.Install) crossToolPlugins {
 	return func(t *testing.T, cli e2e.Install) crossToolPlugins {
 		t.Helper()
 
-		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, installLimit)
 		defer cancel()
 
-		f, err := fetcher()
-		if err != nil {
-			t.Fatalf("prepare the plugins before cross-tool read: %v", err)
-		}
-
-		terraform, err := f.TerraformPlugin(ctx)
+		terraform, err := fetcher.TerraformPlugin(ctx)
 		if err != nil {
 			t.Fatalf("prepare Pulumi terraform plugin %s before cross-tool read: %v", e2e.TerraformPluginVersion, err)
 		}
 
-		yaml, err := f.YAMLPlugin(ctx, cli)
+		yaml, err := fetcher.YAMLPlugin(ctx, cli)
 		if err != nil {
 			t.Fatalf("prepare Pulumi YAML plugin %s before cross-tool read: %v", e2e.YAMLPluginVersion, err)
 		}

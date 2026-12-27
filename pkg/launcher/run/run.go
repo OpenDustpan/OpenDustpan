@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -158,11 +159,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	r := &phaseRun{
-		cfg:             cfg,
-		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
-		mask:            mask,
-		sess:            nil,
-		profile:         "",
+		cfg:     cfg,
+		log:     slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:    mask,
+		sess:    nil,
+		profile: "", variables: nil,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           &maskAudit{next: cfg.Audit, mask: mask},
@@ -181,7 +182,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		tmp:             "",
 		codeDir:         "",
 		codeNotes:       nil,
-		sourceFailure:   "",
+		inputFailure:    "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -371,6 +372,8 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
+	// variables are the run variables of the job, or nil when it has none.
+	variables *launcher.RunVariables
 	// claim is the key of the claim that the session runs.
 	claim string
 	// store keeps the durable local state of the steps.
@@ -449,9 +452,9 @@ type phaseRun struct {
 	// codeNotes are lines about missing code of the job. The log of the first step that
 	// starts gets them.
 	codeNotes []string
-	// sourceFailure is the message of a phase whose source failed while the claim was
-	// live, or empty. Only the goroutine of the phase uses it.
-	sourceFailure string
+	// inputFailure is the message of a phase whose source or run variables failed while
+	// the claim was live, or empty. Only the goroutine of the phase uses it.
+	inputFailure string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity
@@ -769,19 +772,19 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 
 // unsupportedInput is unsupported for the code, the files and the variables of a.
 func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
+	variables := unsupportedVariables(a)
+
 	switch {
 	case a.Source != nil && a.FileSet != nil:
 		return "the assignment has a source snapshot and a file set", launcher.ExitSource
-	case a.Variables && a.Phase != string(job.PhasePlan):
-		return "the assignment has run variables outside a plan phase", launcher.ExitOK
+	case variables != "":
+		return variables, launcher.ExitOK
 	// Defense in depth: the claim does not give this release an assignment of
-	// the version that has these fields, and unsupported refuses that
-	// version. These checks stay so that no step runs without its files or its
-	// variables when the server sends the wrong version.
+	// the version that has this field, and unsupported refuses that version.
+	// This check stays so that no step runs without its files when the server
+	// sends the wrong version.
 	case a.FileSet != nil:
 		return "this launcher release cannot download a file set", launcher.ExitSource
-	case a.Variables:
-		return "this launcher release cannot use run variables", launcher.ExitOK
 	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
 		// Defense in depth: the server refuses such a job before a runner claims it; this
 		// check stays so that a server with a fault cannot start a change with no code.
@@ -790,6 +793,21 @@ func unsupportedInput(a *protocol.Assignment) (string, launcher.ExitCode) {
 		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
 	default:
 		return "", launcher.ExitOK
+	}
+}
+
+// unsupportedVariables is unsupported for the run variables of a.
+func unsupportedVariables(a *protocol.Assignment) string {
+	switch {
+	case !a.Variables:
+		return ""
+	case a.Phase != string(job.PhasePlan):
+		return "the assignment has run variables outside a plan phase"
+	case !slices.ContainsFunc(a.Steps, func(s protocol.Step) bool { return takesVariables(a, &s) }):
+		// The values would have no effect, and nothing would say so.
+		return "the assignment has run variables and no step that runs tofu plan"
+	default:
+		return ""
 	}
 }
 

@@ -729,7 +729,7 @@ func TestTheStepEnvironment(t *testing.T) {
 	wantExit(t, config(t, f), launcher.ExitOK)
 
 	want := "DUSTPAN_JOB_ID DUSTPAN_NAMESPACE DUSTPAN_PHASE DUSTPAN_SERVER_URL DUSTPAN_STEP DUSTPAN_UNIT HOME LANG " +
-		helperVar + " PATH TMPDIR\n"
+		helperVar + " PATH TF_FORCE_LOCAL_BACKEND TMPDIR\n"
 	// A test binary that was built with -cover prints this line to stderr when
 	// it starts as the step program and GOCOVERDIR is not set. The launcher
 	// contract hides GOCOVERDIR from the step, so the line is not a variable.

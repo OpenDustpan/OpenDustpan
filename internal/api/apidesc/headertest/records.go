@@ -74,6 +74,7 @@ func emptyAnswers() []string {
 		"deletePathSet",
 		"deleteProfile",
 		"deleteProfileTag",
+		"deleteRunnerPool",
 		"deleteUnitAccessLimit",
 		"deleteUnitApprovalDefault",
 		"deleteUnitApprovalRule",
@@ -82,10 +83,10 @@ func emptyAnswers() []string {
 		"deleteUnitPathSet",
 		"deleteView",
 		"drainRunner",
-		"redeliverNotification",
 		"removeRegistryKey",
 		"resetUnitSettings",
 		"retireRunner",
+		"revokeRunnerJoinToken",
 	}
 }
 
@@ -111,6 +112,7 @@ func fullAnswers() []string {
 		"createNotificationSubscription",
 		"createProfile",
 		"createProfileRevision",
+		"createRunnerPool",
 		"fireTrigger",
 		"installGatePack",
 		"makeGitHostConnectionDefault",
@@ -120,6 +122,7 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"redeliverNotification",
 		"replaceCollectionSharingRule",
 		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
@@ -159,6 +162,7 @@ func fullAnswers() []string {
 		"updateNamespaceSettings",
 		"updateProfileLabels",
 		"updateProfileSettings",
+		"updateRunnerPool",
 		"updateSettings",
 	}
 }
@@ -172,6 +176,7 @@ func objectIDAnswers() []string {
 		"addNotificationSinkSigningKey",
 		"createNotificationSink",
 		"createOwnToken",
+		"createRunnerJoinToken",
 		"createView",
 		"issueBreakGlassPass",
 		"openProfile",

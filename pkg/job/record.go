@@ -36,30 +36,20 @@ type LogClose struct {
 	Size    int64
 }
 
-// NewItemKeyFunc creates the item key of a new plan or log version in the
-// transaction tx of the store, under fence. secret.ItemSealer.NewItemKey has
-// this form. The store calls it in the write transaction that stores the item,
-// so the record of the key commits with the item row.
-type NewItemKeyFunc func(
-	ctx context.Context, tx secret.ItemKeyTx, ref secret.ItemRef, fence namespace.Fence,
-) (secret.ItemKey, error)
-
 // NewLog is the log version that chunk 0 of a step with no log creates. Log
-// holds its ID and times, and the store sets Log.ItemKey from the key that
-// NewKey creates for Ref in the write transaction.
+// holds its ID and times. Key is the prepared item key of the version, and the
+// store sets Log.ItemKey from the record that it stores.
 type NewLog struct {
-	Log    LogRef
-	Ref    secret.ItemRef
-	NewKey NewItemKeyFunc
+	Log LogRef
+	Key secret.PreparedItemKey
 }
 
 // NewPlan is the plan that ReservePlan records before its parts exist. Plan
-// holds its ID and times, and the store sets Plan.ItemKey from the key that
-// NewKey creates for Ref in the write transaction.
+// holds its ID and times. Key is the prepared item key of the plan, and the
+// store sets Plan.ItemKey from the record that it stores.
 type NewPlan struct {
-	Plan   PlanRef
-	Ref    secret.ItemRef
-	NewKey NewItemKeyFunc
+	Plan PlanRef
+	Key  secret.PreparedItemKey
 }
 
 // ChunkReserve is one chunk of a log, as the store records it before the
@@ -179,8 +169,12 @@ type RecordStore interface {
 	// ReserveLogChunk records the chunk c of the log of the step called step
 	// before its blob exists, and creates the log version newLog, with its item
 	// key, when this is chunk 0 of a step with no log (newLog is otherwise
-	// ignored). The key record commits in the same transaction. The
-	// rules are in PlanChunk. It returns the plan, which names the version.
+	// ignored). The key record commits in the same transaction, which reaches
+	// the database only. The rules are in PlanChunk. It returns the plan, which
+	// names the version. It returns ErrInvalid with secret.ErrInvalidItemRef
+	// when newLog.Key is not the key of the new version of the unit of the job,
+	// and secret.ErrItemKeyAttemptExpired when the deadline of the key passed
+	// before the commit.
 	ReserveLogChunk(ctx context.Context, pc PhaseClaim, step string, c ChunkReserve, newLog *NewLog) (ChunkPlan, error)
 	// ConfirmLogChunk marks the chunk c as stored, and counts it in
 	// LogRef.Chunks and LogRef.Size. The store keeps c.BlobKey and c.Stored,
@@ -220,8 +214,12 @@ type RecordStore interface {
 	// returns ErrInvalid for a phase that is not a plan phase, and ErrConflict
 	// for a phase that has a plan. A second reserve of the same plan ID by the
 	// same job, before the parts exist, checks the claim again and returns the
-	// reserved plan with no second item key. A reserve of the ID of a plan of
-	// another job, or of a plan that has parts, returns ErrConflict.
+	// reserved plan with no second item key: Plan.ItemKey is then not the ID of
+	// np.Key. A reserve of the ID of a plan of another job, or of a plan that
+	// has parts, returns ErrConflict. It returns ErrInvalid with
+	// secret.ErrInvalidItemRef when np.Key is not the key of the plan of the
+	// unit of the job, and secret.ErrItemKeyAttemptExpired when the deadline of
+	// np.Key passed before the commit.
 	ReservePlan(ctx context.Context, pc PhaseClaim, np *NewPlan) (PlanRef, error)
 	// PutPlan stores p, with its parts, as the plan of the plan phase of pc
 	// that ReservePlan recorded, with the state version of the phase, and
