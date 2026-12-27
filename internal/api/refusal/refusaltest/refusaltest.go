@@ -53,6 +53,10 @@ func startCases(unit identity.Object) []startCase {
 			"a denial that wraps a gate", fmt.Errorf("%w: %w", gates, identity.ErrDenied),
 			refusal.ReasonPolicy, plan, unit,
 		},
+		{
+			"a denial that wraps a missing part", fmt.Errorf("%w: %w", job.ErrNoSource, identity.ErrDenied),
+			refusal.ReasonPolicy, plan, unit,
+		},
 		{"a policy", job.ErrPolicyDenied, "policy denied the job", plan, unit},
 		{"an agent mode", job.ErrAgentDenied, "an agent cannot do this", plan, unit},
 		{"a freeze", job.ErrFrozen, "a change freeze is active", plan, unit},

@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -11,6 +12,9 @@ import (
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/job"
 )
+
+// changeJob makes the stored plan job id a job that changes resources.
+type changeJob func(env *e2e.Env, ctx context.Context, tb testing.TB, id string)
 
 // TestClaimRefusesAStoredApply proves that a runner gets no phase of an apply job or
 // of a destroy job that the start did not check, on a server of each store. The test writes the
@@ -21,9 +25,9 @@ func TestClaimRefusesAStoredApply(t *testing.T) {
 	t.Parallel()
 
 	for _, store := range databasesUnderTest(t) {
-		for name, change := range map[string]func(*e2e.Env, string){
-			"apply":   func(env *e2e.Env, id string) { env.AddApplyPhase(t.Context(), t, id) },
-			"destroy": func(env *e2e.Env, id string) { env.AddDestroyPhase(t.Context(), t, id) },
+		for name, change := range map[string]changeJob{
+			"apply":   (*e2e.Env).AddApplyPhase,
+			"destroy": (*e2e.Env).AddDestroyPhase,
 		} {
 			t.Run(string(store)+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -36,12 +40,12 @@ func TestClaimRefusesAStoredApply(t *testing.T) {
 
 // claimRefusesAStoredChange is TestClaimRefusesAStoredApply on one store, for a stored
 // plan job that change makes a job that changes resources.
-func claimRefusesAStoredChange(t *testing.T, store e2e.Store, change func(env *e2e.Env, id string)) {
+func claimRefusesAStoredChange(t *testing.T, store e2e.Store, change changeJob) {
 	t.Helper()
 
 	env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
 
-	c, claims := pollAPhaseOf(t, env, func(id string) { change(env, id) })
+	c, claims := pollAPhaseOf(t, env, func(id string) { change(env, t.Context(), t, id) })
 	if claims {
 		t.Fatalf("the runner got the job %s, want a refusal of the claim", c.job)
 	}
