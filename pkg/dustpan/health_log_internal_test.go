@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -98,7 +99,7 @@ func TestReadinessLogsAChangeOnce(t *testing.T) {
 				t.Fatalf("step %d: %d lines, want %d with %q; log:\n%s", i, got, lines, step.want, text)
 			}
 
-			<-time.After(pingLogInterval)
+			<-time.NewTimer(pingLogInterval).C
 		}
 	})
 }
@@ -124,7 +125,7 @@ func TestReadinessLogLimitsTheRate(t *testing.T) {
 			t.Fatalf("%d lines in one interval, want 1; log:\n%s", got, logs.String())
 		}
 
-		<-time.After(pingLogInterval)
+		<-time.NewTimer(pingLogInterval).C
 		probeOnce(t.Context(), probe)
 
 		if text := logs.String(); strings.Count(text, "\n") != 2 || !strings.Contains(text, "readiness check passed") {
@@ -152,38 +153,32 @@ func (l *blockedLog) Write(p []byte) (int, error) {
 func TestReadinessAnswersWhileTheLogHangs(t *testing.T) {
 	t.Parallel()
 
-	logs := &blockedLog{entered: make(chan struct{}), release: make(chan struct{})}
-	failures := metrics.NewRegistry().NewCounter(readinessFailuresName, "Failed readiness probes.", nil, 0)
-	probe := newReadinessHandler(stubPinger{err: errPingCause, block: false}, stubPinger{err: nil, block: false},
-		time.Minute, failures, slog.New(slog.NewTextHandler(logs, nil)))
+	synctest.Test(t, func(t *testing.T) {
+		logs := &blockedLog{entered: make(chan struct{}), release: make(chan struct{})}
+		failures := metrics.NewRegistry().NewCounter(readinessFailuresName, "Failed readiness probes.", nil, 0)
+		probe := newReadinessHandler(stubPinger{err: errPingCause, block: false}, stubPinger{err: nil, block: false},
+			time.Minute, failures, slog.New(slog.NewTextHandler(logs, nil)))
 
-	first := make(chan struct{})
+		go probeOnce(t.Context(), probe)
 
-	go func() {
-		defer close(first)
+		<-logs.entered
 
-		probeOnce(t.Context(), probe)
-	}()
+		var answered atomic.Bool
 
-	<-logs.entered
+		go func() {
+			probeOnce(t.Context(), probe)
+			answered.Store(true)
+		}()
 
-	second := make(chan struct{})
+		// Each goroutine of the test has ended or is blocked after Wait.
+		synctest.Wait()
 
-	go func() {
-		defer close(second)
+		if !answered.Load() {
+			t.Error("the second probe waits for the log")
+		}
 
-		probeOnce(t.Context(), probe)
-	}()
-
-	select {
-	case <-second:
-	case <-time.After(10 * time.Second):
-		t.Error("the second probe waits for the log")
-	}
-
-	close(logs.release)
-	<-first
-	<-second
+		close(logs.release)
+	})
 }
 
 // unknownMinimum is a check of the minimum that cannot read the store.
