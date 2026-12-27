@@ -29,9 +29,16 @@ type memStore struct {
 
 func newMemStore() *memStore {
 	return &memStore{
-		mu:            sync.Mutex{},
-		records:       map[string]unitsettings.Settings{},
-		defaults:      unitsettings.NamespaceDefaults{Namespace: "", Pool: "", Version: 0, UpdatedAt: time.Time{}},
+		mu:      sync.Mutex{},
+		records: map[string]unitsettings.Settings{},
+		defaults: unitsettings.NamespaceDefaults{
+			Namespace:            "",
+			Pool:                 "",
+			ApplyTiming:          "",
+			ForbidTimingOverride: false,
+			Version:              0,
+			UpdatedAt:            time.Time{},
+		},
 		entries:       nil,
 		fences:        nil,
 		defaultsAtPut: nil,
@@ -209,9 +216,17 @@ func pool(id string, ns namespace.Name, purpose runner.Purpose) runner.Pool {
 // settingsFor is the empty record of unit: no field is set.
 func settingsFor(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
-		Unit: unit, Executor: "", Pool: "",
-		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
-		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, Steps: nil, Version: 0, UpdatedAt: time.Time{},
+		Unit:         unit,
+		Executor:     "",
+		Pool:         "",
+		CodeLocation: unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
+		WriteBack:    unitsettings.WriteBack{Delivery: "", Files: nil},
+		ReviewRequests: unitsettings.ReviewRequests{
+			Enabled: false,
+		},
+		ApplyTiming: "",
+		Steps:       nil,
+		Version:     0,
+		UpdatedAt:   time.Time{},
 	}
 }

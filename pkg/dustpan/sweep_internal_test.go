@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // sweepClock is a clock that a test moves forward.
@@ -185,8 +186,14 @@ func (f sweepFixture) deleteUnits(t *testing.T) []sweptUnit {
 		t.Fatalf("delete stack: %v", err)
 	}
 
-	if err := f.svc.workspaces.Delete(ctx, wsRef, sweepDeleteEntry("opentofu:acme/prod")); err != nil {
-		t.Fatalf("delete workspace: %v", err)
+	deleteErr := workspacetest.CheckedDelete(
+		ctx,
+		f.svc.workspaces,
+		wsRef,
+		sweepDeleteEntry("opentofu:acme/prod"),
+	)
+	if deleteErr != nil {
+		t.Fatalf("delete workspace: %v", deleteErr)
 	}
 
 	return units
