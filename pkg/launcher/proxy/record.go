@@ -152,8 +152,13 @@ type queued struct {
 // End comes once, after the last Write. missing is the number of the records and of
 // the refused requests that no batch has, so 0 says that the records are complete.
 // After an error the job proxy can call End again with the same number.
+//
+// Stopped comes once after a final error of Write, with that error. The job proxy already
+// refuses each new request then, so a sink that tells a person about the stop does it here
+// and not in Write. It must not wait for the job proxy to close.
 type Records interface {
 	Write(recs []Record) error
+	Stopped(err error) error
 	End(missing int64) error
 }
 
@@ -391,6 +396,19 @@ func (q *recordQueue) write() (bool, error) {
 
 	err := q.sink.Write(batch)
 
+	final, result := q.settle(err)
+	if !final {
+		return true, result
+	}
+
+	// The stop is set, so no request passes while the sink tells about it. The lock is
+	// free, so a request gets its refusal at once.
+	return true, errors.Join(result, q.sink.Stopped(err))
+}
+
+// settle keeps the answer err of the sink to the batch. It reports whether the answer
+// stopped the queue for good, and returns the error for drain.
+func (q *recordQueue) settle(err error) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -413,10 +431,10 @@ func (q *recordQueue) write() (bool, error) {
 	case errors.Is(err, ErrRecordsRefused), errors.Is(err, ErrRecordsEnded):
 		q.end(err)
 	default:
-		return true, fmt.Errorf("write the records: %w", err)
+		return false, fmt.Errorf("write the records: %w", err)
 	}
 
-	return true, q.final
+	return q.final != nil, q.final
 }
 
 // end keeps the final error of the sink and drops the records that wait. The

@@ -152,6 +152,9 @@ func (s *logSink) Write(recs []proxy.Record) error {
 	return nil
 }
 
+// Stopped implements proxy.Records. No error of this sink is final.
+func (*logSink) Stopped(error) error { return nil }
+
 // End implements proxy.Records. The job log shows no completeness.
 func (*logSink) End(int64) error { return nil }
 
@@ -176,18 +179,23 @@ func (s *serverSink) Write(recs []proxy.Record) error {
 	defer cancel()
 
 	if err := s.sender.SendRecords(ctx, s.seq, out); err != nil {
-		if errors.Is(err, proxy.ErrRecordsRefused) {
-			// The next requests of the job get 503. This line tells the reader of
-			// the job log why.
-			return errors.Join(err, s.blocked.recordsRefused(refusalCode(err)))
-		}
-
 		return fmt.Errorf("send the records: %w", err)
 	}
 
 	s.seq++
 
 	return nil
+}
+
+// Stopped implements proxy.Records. The next requests of the job get 503, and the line tells
+// the reader of the job log why. Write must not write the line: a request could still pass
+// after it.
+func (s *serverSink) Stopped(err error) error {
+	if !errors.Is(err, proxy.ErrRecordsRefused) {
+		return nil
+	}
+
+	return s.blocked.recordsRefused(refusalCode(err))
 }
 
 // End implements proxy.Records. A batch whose answer was lost can be on the server and

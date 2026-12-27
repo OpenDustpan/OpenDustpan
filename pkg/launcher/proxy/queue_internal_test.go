@@ -33,6 +33,16 @@ type queueSink struct {
 	// ends are the numbers that End got, and endErrs its next answers.
 	ends    []int64
 	endErrs []error
+	// onStop runs in Stopped, or is nil.
+	onStop func(err error)
+}
+
+func (s *queueSink) Stopped(err error) error {
+	if s.onStop != nil {
+		s.onStop(err)
+	}
+
+	return nil
 }
 
 func (s *queueSink) End(missing int64) error {
@@ -94,7 +104,7 @@ type queueEnv struct {
 func newQueueEnv(t *testing.T, size int, err error) *queueEnv {
 	t.Helper()
 
-	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, lateID: 0, ends: nil, endErrs: nil}
+	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, lateID: 0, ends: nil, endErrs: nil, onStop: nil}
 
 	return &queueEnv{
 		t: t, sink: sink, last: 0,
@@ -286,6 +296,64 @@ func TestQueueRefused(t *testing.T) {
 		}
 
 		e.want("after the close", []int64{1})
+	})
+}
+
+// stop is one call of Stopped: its error, and the answer of the queue to a new request in it.
+type stop struct{ told, answer error }
+
+// stopsOf runs a queue whose sink answers first and, from the close on, last. It returns the
+// calls of Stopped.
+func stopsOf(t *testing.T, first, last error) []stop {
+	t.Helper()
+
+	var stops []stop
+
+	e := newQueueEnv(t, 10, first)
+	e.sink.onStop = func(err error) {
+		stops = append(stops, stop{told: err, answer: e.q.reserve(1)})
+	}
+
+	e.put(1, "/a")
+	e.sink.answer(last)
+
+	if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+		t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+	}
+
+	return stops
+}
+
+// TestQueueStopsBeforeItTells checks that the queue refuses each new request when it tells the
+// sink about the stop, that it tells it once with the error of the sink, also in close, and
+// that it does not tell it about an error that is not final.
+//
+// Guard under test: the order of settle and Stopped in write.
+func TestQueueStopsBeforeItTells(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct{ first, last, want error }{
+		"refused":              {ErrRecordsRefused, ErrRecordsRefused, ErrRecordsRefused},
+		"the phase ended":      {ErrRecordsEnded, ErrRecordsEnded, ErrRecordsEnded},
+		"a late record":        {ErrRecordsLate, ErrRecordsLate, ErrRecordsRefused},
+		"refused in the close": {errQueueSink, ErrRecordsRefused, ErrClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				got := stopsOf(t, tt.first, tt.last)
+				if len(got) != 1 || !errors.Is(got[0].told, tt.last) || !errors.Is(got[0].answer, tt.want) {
+					t.Errorf("calls of Stopped = %v, want one with %v that gives a new request %v", got, tt.last, tt.want)
+				}
+			})
+		})
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		if got := stopsOf(t, errQueueSink, errQueueSink); len(got) != 0 {
+			t.Errorf("calls of Stopped = %v after an error that is not final, want none", got)
+		}
 	})
 }
 
@@ -583,6 +651,8 @@ type slowSink struct{ wait func() }
 
 func (slowSink) End(int64) error { return nil }
 
+func (slowSink) Stopped(error) error { return nil }
+
 func (s slowSink) Write([]Record) error {
 	s.wait()
 
@@ -804,6 +874,8 @@ func TestQueueCloseAfterALateRefusal(t *testing.T) {
 type refusingSink struct{ wait func() }
 
 func (refusingSink) End(int64) error { return nil }
+
+func (refusingSink) Stopped(error) error { return nil }
 
 func (s refusingSink) Write([]Record) error {
 	s.wait()

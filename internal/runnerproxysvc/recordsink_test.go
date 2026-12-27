@@ -130,8 +130,8 @@ func TestRecordSenderNumbers(t *testing.T) {
 	}
 }
 
-// TestRecordSenderRefused checks that a final error reaches the core, and that
-// the job log names it.
+// TestRecordSenderRefused checks that a final error reaches the core, that the job log names
+// it only after the core stopped, and that the end of the phase has no line.
 func TestRecordSenderRefused(t *testing.T) {
 	t.Parallel()
 
@@ -140,6 +140,18 @@ func TestRecordSenderRefused(t *testing.T) {
 
 	if err := sink([]proxy.Record{sinkRecord(1, "a.example.com")}); !errors.Is(err, proxy.ErrRecordsRefused) {
 		t.Errorf("Write = %v, want %v", err, proxy.ErrRecordsRefused)
+	}
+
+	if log.Len() != 0 {
+		t.Errorf("the job log before the stop = %q, want nothing", log)
+	}
+
+	if err := runnerproxysvc.StoppedForTest(log, proxy.ErrRecordsEnded); err != nil || log.Len() != 0 {
+		t.Errorf("Stopped at the end of the phase = %v with the job log %q, want nothing", err, log)
+	}
+
+	if err := runnerproxysvc.StoppedForTest(log, proxy.ErrRecordsRefused); err != nil {
+		t.Errorf("Stopped = %v", err)
 	}
 
 	if want := "blocked by the job proxy: - -: records-unavailable: unknown\n"; log.String() != want {
@@ -502,6 +514,51 @@ func TestRefusedRecordsStopTheJob(t *testing.T) {
 		if status := connectTo(t, r, address); status != http.StatusServiceUnavailable {
 			t.Errorf("CONNECT %s after the refusal = %d, want 503", address, status)
 		}
+	}
+
+	if err := r.srv.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
+	}
+}
+
+// TestNoRequestPassesWhenTheLogSaysStopped checks the order of the stop and its line: the
+// test holds the write of the line, and no request passes then.
+//
+// Guard under test: write calls Stopped after it set the final error.
+func TestNoRequestPassesWhenTheLogSaysStopped(t *testing.T) {
+	t.Parallel()
+
+	sender := newSender(proxy.ErrRecordsRefused)
+	r, server := serverProxy(t, sender)
+	answers := make(chan string, 1)
+
+	r.log.runBefore(func(text string) {
+		if !strings.Contains(text, string(proxy.ReasonRecordsUnavailable)) {
+			return
+		}
+
+		got := make([]string, 0, 2)
+
+		for _, address := range []string{server, "two.example:443"} {
+			at := proxyAt{addr: r.addr, socket: "", auth: basicOf(testCredential)}
+			status, err := connectVia(t.Context(), at, address)
+			got = append(got, fmt.Sprintf("%d %v", status, err))
+		}
+
+		answers <- strings.Join(got, ", ")
+	})
+
+	if status := connectTo(t, r, "one.example:443"); status != http.StatusForbidden {
+		t.Errorf("CONNECT = %d, want 403", status)
+	}
+
+	select {
+	case got := <-answers:
+		if want := "503 <nil>, 503 <nil>"; got != want {
+			t.Errorf("CONNECT to the server and to a host before the line = %s, want %s", got, want)
+		}
+	case <-time.After(ioWait):
+		t.Error("the job log got no line for the refused records")
 	}
 
 	if err := r.srv.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
