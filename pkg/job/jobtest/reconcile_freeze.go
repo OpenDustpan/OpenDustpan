@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -146,7 +147,7 @@ func checkFreezeWithoutWait(t *testing.T, h Harness, jobs job.Store, auth identi
 func waitReconciler(t *testing.T, h Harness, jobs job.Store, auth identity.Authorizer, now time.Time) *job.Reconciler {
 	t.Helper()
 
-	cfg := reconcileConfig(t, h, jobs, 0)
+	cfg := reconcilerConfigOf(t, h, jobs, 0, freshstep.Guard{})
 	cfg.Authorizer = auth
 	cfg.Now = func() time.Time { return now }
 

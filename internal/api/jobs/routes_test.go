@@ -570,6 +570,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
+				Waits: 0,
 				Refusals: []job.Refusal{
 					{
 						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
@@ -602,6 +603,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
 				Refusals: nil,
+				Waits:    0,
 			},
 		},
 		StateChangedAt: time.Time{},

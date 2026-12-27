@@ -663,7 +663,7 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 	case job.EndFail:
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
-		rule = releaseEnd
+		rule = delayedReleaseEnd(end.Delay)
 
 		if end.Avoid != nil {
 			avoiding, err := avoidingReleaseEnd(*end.Avoid)

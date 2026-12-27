@@ -191,6 +191,10 @@ func (r *phaseRun) freshStepWith(
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
 	}
 
+	if err := r.maskVariables(masker); err != nil {
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables"}
+	}
+
 	// The mark comes before the call: the server can record the begin, and its
 	// answer can get lost.
 	if step.ChangesResources {
