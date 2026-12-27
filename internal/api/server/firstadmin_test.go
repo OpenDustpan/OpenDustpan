@@ -328,6 +328,7 @@ func newFAFixture(t *testing.T) faFixture {
 			),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			Switch:              nil,
 			DevCode:             nil,
 			DevAdmin:            noBootstrapAdmin,
 			Sessions:            sessions,

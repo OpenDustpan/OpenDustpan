@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-
-	"opendustpan.org/opendustpan/pkg/egress"
 )
 
 // casBindingPrefix starts the binding of a CAS provider, so that the binding
@@ -40,37 +38,6 @@ func (p ProviderConfig) validateCASMode() error {
 	}
 
 	return validateCAS(p.CASServerURL, p.CASSubjectAttribute)
-}
-
-// validate returns ErrInvalidProvider when p is not valid, or when it is a CAS
-// provider whose server URL the egress rules of a refuse, for example a private
-// or a loopback address, or when the server has no public URL with https. No
-// sign-in through such a provider can work.
-//
-// Defense in depth: the CAS method checks both URLs again when the server makes the
-// method, and the address when a connection opens. This check does not see the
-// address of a host name and does not replace them. It stays so that the API
-// never stores a URL that the server must not call.
-func (a *ProviderAdmin) validate(p ProviderConfig) error {
-	if err := p.Validate(); err != nil {
-		return err
-	}
-
-	if p.Mode != ModeCAS {
-		return nil
-	}
-
-	if !strings.HasPrefix(a.publicURL, schemeHTTPS+"://") {
-		return fmt.Errorf("%w: a CAS provider needs a public URL with https: set --public-url "+
-			"(DUSTPAN_PUBLIC_URL) and start the server again", ErrInvalidProvider)
-	}
-
-	if err := a.casEgress.CheckURL(p.CASServerURL, egress.HTTPSOnly); err != nil {
-		return fmt.Errorf("%w: the CAS server URL: %w (--cas-allowed-ranges can open a private-network range)",
-			ErrInvalidProvider, err)
-	}
-
-	return nil
 }
 
 // validateCAS returns ErrInvalidProvider when the server URL is not an absolute

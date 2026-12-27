@@ -70,9 +70,12 @@ const (
 	namePulumiHome = "pulumi-home"
 )
 
-// fileOpenTofuConfig is the only file that a write makes in the directory of
-// the step itself: the OpenTofu CLI configuration.
+// fileOpenTofuConfig is the OpenTofu CLI configuration. A write makes only this
+// file and fileRunVariables in the directory of the step itself.
 const fileOpenTofuConfig = "tofu.tfrc"
+
+// fileRunVariables is the file of the run variables of a plan step.
+const fileRunVariables = "run.tfvars"
 
 // filePulumiCredentials is the only file that a write makes in the Pulumi home
 // directory of a step.
@@ -291,8 +294,14 @@ func parseWrite(args []string) (op, error) {
 
 	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
 		!writeTarget(args[2], args[3]) {
-		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, . and %s, or %s and %s",
-			ErrArgs, fileOpenTofuConfig, namePulumiHome, filePulumiCredentials)
+		return op{}, fmt.Errorf(
+			"%w: write takes a step directory, profile and a file name, . and %s or %s, or %s and %s",
+			ErrArgs,
+			fileOpenTofuConfig,
+			fileRunVariables,
+			namePulumiHome,
+			filePulumiCredentials,
+		)
 	}
 
 	o := newOp(opWrite, args[1], args[2])
@@ -302,15 +311,15 @@ func parseWrite(args []string) (op, error) {
 }
 
 // writeTarget reports whether a write accepts the file name in the directory
-// dir of a step: a file name of the allowlist in profile, and only the
-// OpenTofu configuration in the directory of the step itself, and only the
-// credentials file in the Pulumi home directory.
+// dir of a step: a file name of the allowlist in profile, only the OpenTofu
+// configuration and the run variables in the directory of the step itself, and
+// only the credentials file in the Pulumi home directory.
 func writeTarget(dir, name string) bool {
 	switch dir {
 	case nameProfile:
 		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
 	case nameStepDir:
-		return name == fileOpenTofuConfig
+		return name == fileOpenTofuConfig || name == fileRunVariables
 	case namePulumiHome:
 		return name == filePulumiCredentials
 	default:

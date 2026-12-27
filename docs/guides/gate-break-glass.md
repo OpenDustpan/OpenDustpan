@@ -36,7 +36,7 @@ of the bootstrap administrator. After that, a person who holds the action and
 manages roles can give it.
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- -H "Content-Type: application/json" \
   -d '{"name":"gate-breaker","actions":["namespace:break-gate-error"]}' \
   "$SERVER/api/server/roles"
 ```
@@ -44,7 +44,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application
 Then grant the role with its ID from the answer:
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- -H "Content-Type: application/json" \
   -d '{"subject":"principal:'"$PRINCIPAL"'","role":"'"$ROLE"'"}' \
   "$SERVER/api/server/namespaces/acme/grants"
 ```

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // DeliveryIntent is what a deliver phase is about to write. The transaction
@@ -115,13 +116,37 @@ func (j *Job) pushUnknown() bool {
 	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil
 }
 
+// withPush returns the reason of the end of j, and adds pushUnknownText when
+// pushUnknown is true. Each end of a claimed job that its executor does not make
+// uses it, because no executor then says what the push did. A reason that names the
+// trailer already stays the same.
+func (j *Job) withPush(reason string) string {
+	if !j.pushUnknown() || strings.Contains(reason, trailerText(j.ID)) {
+		return reason
+	}
+
+	return reason + "; " + pushUnknownText(j.ID)
+}
+
+// pushUnknownText tells what a person must do when nobody knows the result of
+// the direct push of the job id.
+func pushUnknownText(id ID) string {
+	return fmt.Sprintf("the direct push began: its commit can be on the branch. "+
+		"Search the branch for the trailer %s.", trailerText(id))
+}
+
+// trailerText returns the trailer of the commit of the job id in quotation marks.
+func trailerText(id ID) string {
+	return strconv.Quote(TrailerJob + ": " + string(id))
+}
+
 // deliveryUnknown returns the reason of a job that failed after a cancel, when the server
 // does not know if its direct push or its review request is on the Git host. It is empty
 // for each other job.
 func (j *Job) deliveryUnknown() string {
 	if j.pushUnknown() {
 		return fmt.Sprintf("canceled after the direct push began. It is not known if the commit is on the branch. "+
-			"Search the branch for the trailer %q.", TrailerJob+": "+string(j.ID))
+			"Search the branch for the trailer %s.", trailerText(j.ID))
 	}
 
 	if j.Spec.Delivery != DeliveryReviewRequest || j.Intent == nil || j.Delivery != nil || !j.reviewBegan() {
@@ -167,14 +192,26 @@ func (j *Job) deliveredNow() bool {
 // restore can bring back a job that did not end and keep the operation of its
 // earlier end. The next end of that job then starts an operation of its own.
 func AbandonKey(id ID, ended time.Time) string {
-	return FollowUpKey(id, KindAbandon) + "/" + strconv.FormatInt(ended.UnixMilli(), 10)
+	return timedKey(id, KindAbandon, ended)
 }
 
 // AbandonedJob returns the job of the operation of KindAbandon with the start
 // key key, and false for a key of another operation.
 func AbandonedJob(key string) (ID, bool) {
-	id, ended, ok := strings.Cut(key, "/"+string(KindAbandon)+"/")
-	if _, err := strconv.ParseInt(ended, 10, 64); err != nil {
+	return jobOfTimedKey(key, KindAbandon)
+}
+
+// timedKey returns the start key of the operation of kind k of the job id that the event
+// at the time at started.
+func timedKey(id ID, k durable.Kind, at time.Time) string {
+	return FollowUpKey(id, k) + "/" + strconv.FormatInt(at.UnixMilli(), 10)
+}
+
+// jobOfTimedKey returns the job of a key that timedKey made for the kind k, and false for
+// a different key.
+func jobOfTimedKey(key string, k durable.Kind) (ID, bool) {
+	id, at, ok := strings.Cut(key, "/"+string(k)+"/")
+	if _, err := strconv.ParseInt(at, 10, 64); err != nil {
 		return "", false
 	}
 

@@ -133,7 +133,14 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here. A `startup` entry of a changed schedule holds the interval (see
-  "Schedule interval entries").
+  "Schedule interval entries"). When the `object` of a
+  successful change names a service principal of a namespace, a token of it, or a
+  grant that it holds, the entry has its name in `principalName` and its
+  namespace in `principalNamespace`. The `object` holds only the ID, and the name
+  stays in the entry after a delete. The entry of a refused request has no such
+  name, and the log of a namespace never shows the name of a principal of another
+  namespace there. When a trust rule gives a token, the principal is the
+  `subject` of the entry, so its name is in `subjectName`.
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
@@ -142,6 +149,13 @@ An entry holds these fields:
 - `principalKind`: the kind of the principal record that acted: `person`,
   `service` or `workload`. It is omitted when the server cannot name the
   kind, for example for the bootstrap admin token.
+- `subjectName` and `subjectNamespace`: the short name and the namespace of a
+  service principal of a namespace, at the time of the action. The `subject` of
+  such a principal holds its ID, for example
+  `namespace-principal:prn-4sc2fzaafdx7rwmffhyg`. The server reads them from the
+  principal when it writes the entry, and a later delete does not change them.
+  They are omitted for every other subject. Two principals can have the same
+  name at different times, so use `subject` to tell them apart.
 - `jobID`: the job whose token acted, else omitted.
 - `agent`: the agent block of an entry with agent data, else omitted. It
   holds `agentRun` (the run ID of a call of the built-in agent),
@@ -171,11 +185,12 @@ An entry holds these fields:
   The encoding writes each field as its length in bytes (decimal), a
   colon and the bytes of the field, with nothing between the fields. For
   example, the subject `admin` is `5:admin` and an empty field is `0:`.
-  After `prevHash`, the encoding always writes seven more fields, in this
+  After `prevHash`, the encoding always writes nine more fields, in this
   fixed order: the decimal value count, the stable ID of the unit, the
   canonical JSON of the changes (sorted by key) as the store holds it, the
   decimal failover version of the namespace (0 in `@server`), the principal
-   kind, the job ID and the reason. The reason stays last. No release shipped
+   kind, the subject name, the subject namespace, the job ID and the reason.
+   The reason stays last. No release shipped
    an audit entry, so the order can change, and an entry from an earlier build
    does not keep its hash. No field is optional. An entry with no value count
    writes one `-` in place of the count, so an entry with no count (`-`) and an entry with the count 0
@@ -558,7 +573,7 @@ When the server stops with a signal, it writes the counts that it still holds, f
 To find the refusals of one token, read the entries of `@server` and look for the `tokenID`. This needs the action `server:read-audit` on the installation. The newest entries come first, in pages: see [Read the entries](#read-the-entries).
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
@@ -666,7 +681,7 @@ The list pages with a token:
   to the next.
 
 ```sh
-curl -g -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -g -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&pageSize=50"
 ```
 
@@ -676,7 +691,7 @@ empty. This loop writes one entry for each line:
 ```sh
 token=""
 while :; do
-  page=$(curl -sS --fail-with-body -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" --get \
+  page=$(printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -sS --fail-with-body -H @- --get \
     --data-urlencode "organization=acme" --data-urlencode "pageSize=200" \
     --data-urlencode "pageToken=$token" \
     "https://dustpan.example/api/audit/entries") || { echo "$page" >&2; break; }
@@ -692,7 +707,7 @@ stack, a workspace or a change order. A rename does not change it. An entry
 with no `objectID` never matches.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
 ```
 
@@ -736,7 +751,7 @@ list. It needs the same action. A sequence that the namespace does not hold
 answers 404.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries/7?organization=acme"
 ```
 
@@ -750,7 +765,7 @@ A broken chain answers `{"valid":false,"badSequence":S,"entriesChecked":N,"entri
 where `S` is the first entry that does not match.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/check?organization=acme"
 ```
 
@@ -765,7 +780,7 @@ can compute each hash again. See
 fields and the steps of the offline check.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/export?organization=acme&fromSequence=100" \
   > acme-audit.jsonl
 ```
@@ -780,7 +795,7 @@ installation instead, and the same paging. The read of one entry and the
 check work the same way:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=@server"
 ```
 
@@ -1074,7 +1089,7 @@ When you know the cause, start a new epoch.
 The server then checks only the checkpoints that it signs after this time.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/server/audit/checkpoint-epochs
 ```
 

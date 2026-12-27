@@ -71,6 +71,57 @@ only gets 403 on `GET /profiles`: it reads the profile by its name or its ID.
 A caller with no access gets 403 for a profile that does not exist too. A
 caller that holds `profile:read` on the namespace gets 404 for it.
 
+## Create, save and read a profile
+
+The body of a create and of a save is one JSON object. The YAML document is a text in
+the field `document`. A create needs `name` too. The field `reason` is optional.
+
+These commands keep the document in a file and use `jq` to put it into the body:
+
+```sh
+cat > web.yaml <<'YAML'
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    readPassword: { $secret: "<password that reads>", $access: read }
+    writePassword: { $secret: "<password that writes>", $access: write }
+YAML
+
+jq -n --rawfile document web.yaml '{name: "web", document: $document}' |
+  curl -s -X POST -H @/dev/fd/3 -H "Content-Type: application/json" \
+    -d @- "$SERVER/api/dustpan/v1/namespaces/acme/profiles" 3<<HEADERS
+Authorization: token $TOKEN
+HEADERS
+```
+
+The answer is 201 with the profile. Read its newest revision to get the document back
+with the IDs that the server made. The header `ETag` of the answer is the tag of this
+revision:
+
+```sh
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -D headers.txt -H @- \
+  "$SERVER/api/dustpan/v1/namespaces/acme/profiles/web/revisions/latest" > revision.json
+jq '.entries, .warnings' revision.json
+jq -r .document revision.json > web.yaml
+ETAG=$(sed -n 's/^[Ee][Tt][Aa][Gg]: //p' headers.txt | tr -d '\r')
+```
+
+A secret is now a `$sealed` text with an `$id`. Keep both lines when you edit the file.
+A save needs the tag, with its quotes, in `If-Match`. Take the tag from the same read as
+the document, and not from a later read. Then the save answers 412 when another person
+changed the profile after your read, and their change stays. See
+[Concurrency](#concurrency):
+
+```sh
+jq -n --rawfile document web.yaml '{document: $document, reason: "Change the region"}' |
+  curl -s -X POST -H @/dev/fd/3 -H "Content-Type: application/json" \
+    -H "If-Match: $ETAG" -d @- \
+    "$SERVER/api/dustpan/v1/namespaces/acme/profiles/web/revisions" 3<<HEADERS
+Authorization: token $TOKEN
+HEADERS
+```
+
 ## Names and IDs
 
 `{profile}` is the name of the profile or its ID. An ID starts with `prf-`
@@ -196,7 +247,10 @@ The rule applies to a create, a save, a rollback and a tag move. Without the
 action, the answer is 403 with the error code
 `profile.flag-change-needs-manage`. The audit log has one entry for each flag
 that a change sets or clears, and an entry with the outcome `denied` for each
-refusal.
+refusal. Both have the action `profile:manage`. Read them with
+`GET /api/audit/entries?organization=<namespace>`, see
+[Audit log](../guides/audit-log.md). The entry of a refusal names the profile, but not
+the flag.
 
 A block with a flag reads only values of its own document. The save answers 400
 when an input reads an import, another block, `$env`, a value that the document
@@ -216,12 +270,37 @@ entry with no `$id` is a new entry, also when it has the name of an earlier
 entry. A rollback brings back the IDs of the earlier revision.
 
 An ID that the newest revision does not hold, or that a document holds two
-times, answers 400. Save the entry with no ID, and the server makes one. So a document
-that you copy to another profile must have no IDs.
+times, answers 400. For a new entry, write no `$id`, and the server makes one. For an
+entry with a `$sealed` text, put its own `$id` back: read the profile again to get it. A
+save of a `$sealed` text with no `$id` needs `profile:open`, see
+[Routing changes](#routing-changes).
 
-The read of a revision gives `id`, `access` and the two flags for each entry. It
-gives `loginBlocks` with the `name`, the `id` and the flag of each block of
+To copy a document to another profile, delete each `$id`, each `id` of a block of
+`providers`, and write each secret as a new `$secret`. A copy with a flag needs
+`profile:manage`.
+
+The read of a revision gives the two flags for each entry, `id` for each entry map, and
+`access` for each secret and each expression that reads one. It gives `loginBlocks` with the `name`, the `id` and the flag of each block of
 `providers`, and `warnings` with a `kind` and a `message`.
+
+### Expressions
+
+A text in `values` can compute a value: the server computes the part between `${` and
+`}`. The part is an expression of the [Expr language](https://expr-lang.org/). It reads
+the values above it in the document and the values of the imports:
+
+```yaml
+schemaVersion: 1
+values:
+  db:
+    host: db.example.com
+    password: { $secret: "<password>" }
+  url: "postgres://${ values.db.host }:5432/app"
+  login: '${ "app:" + values.db.password }'
+```
+
+`login` reads a secret, so an open session marks it as a secret too. The read of a
+revision computes no value: it shows the `access` of `login`, and `secret` is `false`.
 
 ## Exports
 
@@ -348,9 +427,9 @@ the public URL of the server, and `TOKEN` is a personal token of a person:
 
 ```sh
 SERVER=https://dustpan.example
-TOKEN=<personal-token>
+TOKEN='<personal-token>'
 
-curl -s -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- -H "Content-Type: application/json" \
   -d '{"consumer":"api"}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/web/open"
 ```
@@ -420,7 +499,7 @@ path to its value and its secret mark. A read writes no audit entry. `SESSION`
 is the session ID of the open:
 
 ```sh
-curl -s -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profile-sessions/$SESSION"
 ```
 
@@ -714,7 +793,9 @@ imported profile can make a cycle.
 ## Concurrency
 
 Each answer that returns one profile has an `ETag` header and an `etag`
-field. The tag names the newest revision: `"prf-k3v9q2m7x4t8p1w6z5r0.3"`. A write on
+field. The read of a revision has the header too, with
+the tag of the newest revision. So to save an edit, start from the document of
+`latest`, not from an earlier revision. The tag names the newest revision: `"prf-k3v9q2m7x4t8p1w6z5r0.3"`. A write on
 `/revisions` needs `If-Match` with the tag that the caller read. A missing
 header answers 428. A tag that is not the newest revision answers 412. A
 weak tag (`W/"..."`) answers 412, because the server compares tags in the
@@ -789,7 +870,7 @@ errors, `errorCode`.
 | --- | --- |
 | 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
-| 403 | The caller lacks the action (`access.denied`). A save or a rollback of a block with `use: outputs/opendustpan` needs `unit:read-outputs` on each stack and workspace that the block reads. The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
+| 403 | The caller lacks the action (`access.denied`). A save or a rollback of a block with `use: outputs/opendustpan` needs `unit:read-outputs` on each stack and workspace that the block reads. The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A change of a flag lacks `profile:manage` (`profile.flag-change-needs-manage`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision, tag or session |
 | 404 | A save of a block with `use: outputs/opendustpan` that names a stack or a workspace that does not exist, or that the caller cannot see (`profile.object-not-found`) |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
@@ -823,7 +904,7 @@ delete plus the soft-delete retention of the server (`--soft-delete-retention`,
 as `purgeAfter`.
 
 ```sh
-curl -s -X DELETE -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod"
 ```
 
@@ -869,7 +950,7 @@ The path names the profile by its ID, because a live profile can hold the
 name. The query value `reason` goes to the audit entry.
 
 ```sh
-curl -s -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
 ```
 
@@ -907,7 +988,7 @@ profile. `PATCH` changes them with a JSON Merge Patch. It takes `If-Match`
 (412 on a stale tag) and the query value `reason`.
 
 ```sh
-curl -s -X PATCH -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -d '{"deletionProtection": true}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/payments%2Faws-prod/settings"

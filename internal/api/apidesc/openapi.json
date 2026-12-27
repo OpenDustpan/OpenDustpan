@@ -4078,10 +4078,13 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.fresh-unsupported",
           "sign-in.other-site",
+          "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
           "sign-in.unavailable",
+          "sign-in.untrusted-proxy",
           "sink.access-token",
           "sink.conflict",
           "sink.delivery-not-found",
@@ -5258,6 +5261,12 @@
             "type": "string"
           },
           "verification": {
+            "type": "string"
+          },
+          "verificationReason": {
+            "type": "string"
+          },
+          "verifiedBy": {
             "type": "string"
           },
           "version": {
@@ -7904,6 +7913,9 @@
             "type": "integer"
           },
           "sink": {
+            "type": "string"
+          },
+          "sinkHost": {
             "type": "string"
           },
           "state": {
@@ -14621,6 +14633,9 @@
           },
           "parent": {
             "type": "string"
+          },
+          "strictCase": {
+            "type": "string"
           }
         },
         "required": [
@@ -14629,7 +14644,8 @@
           "finalizedAtMs",
           "id",
           "job",
-          "parent"
+          "parent",
+          "strictCase"
         ],
         "type": "object"
       },
@@ -22267,7 +22283,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDelivery"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {
@@ -28524,6 +28547,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28588,6 +28614,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -28685,6 +28714,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28801,6 +28833,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28873,6 +28908,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {

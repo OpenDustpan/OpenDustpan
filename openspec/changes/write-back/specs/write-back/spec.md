@@ -80,6 +80,30 @@ When the forge reports the merge of the review request of a job, the server SHAL
 - **WHEN** the review request merged, the event did not arrive, and the wait of the job expires
 - **THEN** the job records the merge and does not end `expired`, also at the next reconcile
 
+### Requirement: The verification names its rule
+
+After a final state version closed a write-back job, the server SHALL ask the Git host whether the commit of the state version has the change of the job. It SHALL use these rules in order: the commit contains the delivered commit, the commit contains the commit of the merge that the Git host names, and the files at the commit have the values of the edits.
+
+#### Scenario: Squash merge
+- **WHEN** a person merges the review request as a squash, and the state version comes from a commit that contains the merge commit
+- **THEN** the job is `verified` and the API names the rule `merge-commit`
+
+#### Scenario: Same values in a different commit
+- **WHEN** the commit of the state version contains neither commit, and its files have the values of the edits
+- **THEN** the job is `verified` and the API names the rule `content`
+
+#### Scenario: State version with no commit
+- **WHEN** the tool reports no commit with the state version
+- **THEN** the job is `unverified` with the reason that the state version names no commit
+
+### Requirement: The verification record
+
+The server SHALL record the rule that verified the job, or the reason of each other result. It SHALL never record `unverified` when the Git host gave no answer.
+
+#### Scenario: Git host does not answer
+- **WHEN** the Git host gives no answer until the last try
+- **THEN** the job is `unknown` with the reason, and not `unverified`
+
 ### Requirement: Untrusted commit
 
 When a commit has the trailer of the job and the connection did not make it, the server SHALL fail the job with no retry, SHALL record no delivery, and SHALL write one audit entry of the kind `security` with the job, the repository, the commit ID and the failed check, and with no text from the forge.
@@ -283,6 +307,22 @@ When the forge answers with a transport error, a timeout, a rate limit, or 5xx, 
 #### Scenario: Retryable error retries with bound
 - **WHEN** the forge answers with a transport error, a timeout, a rate limit, or 5xx
 - **THEN** the server retries the commit with backoff and fails the job after 5 attempts
+
+### Requirement: Delivery waits for its share
+
+When one Git host connection had 5 deliveries in the last minute on an instance, or the GitHub App used its limit of signed calls, the server SHALL let the delivery wait in the queue, SHALL count no attempt for the wait, and SHALL show the wait reason `git-host-budget` in the job.
+
+#### Scenario: Delivery above the share
+- **WHEN** a connection had 5 deliveries in the last minute and a sixth job can deliver
+- **THEN** the sixth job stays `dispatched` with the wait reason `git-host-budget`, the server makes no call to the forge for it, and a delivery of another connection does not wait
+
+#### Scenario: App limit during a delivery
+- **WHEN** the GitHub App has no signed call left during a delivery
+- **THEN** the job waits, a later claim looks for the commit when the commit step began, and the job has at most 1 commit
+
+#### Scenario: Cancel during the wait
+- **WHEN** a person cancels a direct push that waits after its commit step began
+- **THEN** the job ends `canceled` with a reason that says that the commit can be on the branch
 
 ### Requirement: Single commit on retry
 
