@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/outputsharestore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -248,7 +249,9 @@ func causeOfEntry(fence namespace.Fence, e audit.Entry) unitCause {
 // and its audit entry. With the setting nobody it writes nothing. A stored
 // setting that fails Validate refuses the create with ErrInvalid. The create
 // has no caller, so the server is the actor of the rule.
-func writeNewUnitRule(ctx context.Context, q *db.Queries, u newUnit) error {
+func writeNewUnitRule(ctx context.Context, locked auditlock.Tx, u newUnit) error {
+	q := locked.Queries()
+
 	raw, err := q.GetNamespaceOutputSharingDefault(ctx, u.Namespace.String())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return namespace.ErrNotFound
@@ -307,7 +310,7 @@ func writeNewUnitRule(ctx context.Context, q *db.Queries, u newUnit) error {
 		return putErr
 	}
 
-	if _, appendErr := appendAuditEntry(ctx, q, e); appendErr != nil {
+	if _, appendErr := appendAuditEntry(ctx, locked, e); appendErr != nil {
 		return fmt.Errorf("append audit entry: %w", appendErr)
 	}
 

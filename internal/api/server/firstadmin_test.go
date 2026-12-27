@@ -346,6 +346,7 @@ func newFAFixture(t *testing.T) faFixture {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
