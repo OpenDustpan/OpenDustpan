@@ -3935,12 +3935,10 @@ func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
 func (pkg/gate.BreakGlassPass).Reason() string
 func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
 func (pkg/gate.BreakGlassPass).UnansweredGates() bool
-func (pkg/gate.BreakGlassPass).UnitName() string
 func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
 func (pkg/gate.BreakGlassPass).WithFinalGates() pkg/gate.BreakGlassPass
 func (pkg/gate.BreakGlassPass).WithUnansweredGates() pkg/gate.BreakGlassPass
-func (pkg/gate.BreakGlassPass).WithUnitName(unit string) pkg/gate.BreakGlassPass
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
