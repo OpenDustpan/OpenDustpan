@@ -185,7 +185,8 @@ type Claimer interface {
 	// ReleaseGiveBack, and no claim takes it before d passed on the clock of
 	// the store. The job stays dispatched with the wait reason why, and
 	// Phase.Waits grows by 1. The next event of the job clears the reason.
-	// During a cancel, the job ends canceled, as with Release. It returns
+	// During a cancel, the phase ends as with Release: the job is then canceled, failed
+	// or awaiting-state, and nothing waits. It returns
 	// ErrInvalid, and releases nothing, for a phase that is not a deliver
 	// phase, for a d that is not positive or is above MaxPostpone, and for a
 	// reason other than WaitGitHostBudget.
