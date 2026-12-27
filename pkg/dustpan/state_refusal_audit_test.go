@@ -43,11 +43,8 @@ func TestStateBlobRefusalReachesTheServerAuditChain(t *testing.T) {
 
 	foreign := blob.Key(strings.Replace(sv.Content.String(), acme.ID.String(), other.ID.String(), 1))
 
-	if _, openErr := w.backupStates(t, svc).
-		OpenStateBlob(t.Context(), foreign); !errors.Is(
-		openErr,
-		blob.ErrOutOfScope,
-	) {
+	_, openErr := w.backupStates(t, svc).OpenStateBlob(t.Context(), foreign)
+	if !errors.Is(openErr, blob.ErrOutOfScope) {
 		t.Fatalf("open a key of another namespace: err = %v, want blob.ErrOutOfScope", openErr)
 	}
 
