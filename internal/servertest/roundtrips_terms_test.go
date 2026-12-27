@@ -202,6 +202,9 @@ func restoreTerms() []tripTerm {
 		// The restore makes two fewer trips for the empty ledger than for a table that the dev
 		// strip counts. The difference is the same at both sizes.
 		{"probeUsage", -2},
+		// This test attaches no profile. The empty profile_attachments table adds
+		// 9 round trips, 2 fewer than perTable gives at either size.
+		{"profileAttachment", -2},
 		// The change in the fixed part for profile_labels, the table of the labels of each
 		// profile. No profile of this test has a label, so the table holds no row. It adds 9
 		// round trips, 2 fewer than perTable gives, as for profile_tags. The count does not grow
@@ -394,6 +397,9 @@ func swapRetryTerms() []tripTerm {
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},
+		// Each failed swap counts the preview exemptions of development
+		// principals once before the rollback. It copies no rows.
+		{"previewExemptionStripRetry", 1},
 		{"serverAuditLock", serverAuditLockTrips},
 		// The number of round trips of the reads of the restore access setting in the swap
 		// decision of one attempt: readAccessSetting and the static reader

@@ -33,6 +33,9 @@ const maxRecordedBody = 1 << 20
 // graphqlPath is the route of the mutations.
 const graphqlPath = "/graphql"
 
+// commitMutation is the name of the mutation that makes a commit.
+const commitMutation = "createCommitOnBranch"
+
 // redacted replaces the header Authorization in the record.
 const redacted = "<redacted>"
 
@@ -116,7 +119,7 @@ func (f *Fake) record(next http.Handler) http.Handler {
 			return
 		}
 
-		if f.faults.lostAnswers > 0 && r.URL.Path == graphqlPath {
+		if f.faults.lostAnswers > 0 && r.URL.Path == graphqlPath && IsCommitCall(body) {
 			f.faults.lostAnswers--
 
 			next.ServeHTTP(&noAnswer{header: http.Header{}}, r)
@@ -134,6 +137,12 @@ func (f *Fake) record(next http.Handler) http.Handler {
 
 		f.add(r, bearer, body, rec.status)
 	})
+}
+
+// IsCommitCall reports whether the body of a GraphQL call has the mutation that makes a
+// commit. The delete of a branch is another mutation.
+func IsCommitCall(body []byte) bool {
+	return bytes.Contains(body, []byte(commitMutation))
 }
 
 // noAnswer drops the answer of a handler.
@@ -168,8 +177,10 @@ type faults struct {
 	expiry      time.Time
 	// oversize is the number of bytes that a pull request answer adds.
 	oversize int
-	// lostAnswers is the number of GraphQL calls that do their work and answer 503.
+	// lostAnswers is the number of the next commit calls that do their work and answer 503.
 	lostAnswers int
+	// busyCommits is the number of the next commit calls that answer 503.
+	busyCommits int
 }
 
 // faultResponse answers a request with the fault that a test turned on, and
@@ -219,14 +230,23 @@ func (f *Fake) Unavailable(retryAfter time.Duration) func() {
 	)
 }
 
-// LoseAnswers makes the fake do the work of the next n GraphQL calls, which make a commit
-// or delete a branch, and answer 503 to them. The caller does not learn the result. The
-// reads go on.
+// LoseAnswers makes the fake do the work of the next n calls of the mutation
+// createCommitOnBranch and answer 503 to them. The caller does not learn the result.
+// Each other call works, also the delete of a branch.
 func (f *Fake) LoseAnswers(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.faults.lostAnswers = n
+}
+
+// BusyCommits makes the fake answer 503 to the next n calls of the mutation
+// createCommitOnBranch, which then make no commit. Each other call works.
+func (f *Fake) BusyCommits(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.faults.busyCommits = n
 }
 
 // Respond makes the fake answer each call with status and headers, with no

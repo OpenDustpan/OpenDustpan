@@ -401,12 +401,16 @@ func (s Schedule) firstTimeOfDay(floor int) (int, bool) {
 // matchesDay reports whether the day, a time at 00:00 UTC, is in the month,
 // day of month and day of week sets.
 func (s Schedule) matchesDay(day time.Time) bool {
-	if s.months&(1<<uint(day.Month())) == 0 {
+	return s.matchesDate(day.Month(), day.Day(), day.Weekday())
+}
+
+func (s Schedule) matchesDate(month time.Month, day int, weekday time.Weekday) bool {
+	if s.months&(1<<uint(month)) == 0 {
 		return false
 	}
 
-	dom := s.days&(1<<uint(day.Day())) != 0
-	dow := s.weekdays&(1<<uint(day.Weekday())) != 0
+	dom := s.days&(1<<uint(day)) != 0
+	dow := s.weekdays&(1<<uint(weekday)) != 0
 
 	if s.domStar || s.dowStar {
 		return dom && dow

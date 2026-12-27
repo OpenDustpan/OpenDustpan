@@ -43,6 +43,20 @@ own, then commits the row that names the blob.
   database. So a sweep never deletes the blob of an attempt that can still
   commit.
 
+## The wrapped key of an update, a plan or a log
+
+Each update, plan and log has a key of its own. The server stores the wrapped
+key in the blob store before the transaction that makes the update, the plan or
+the log. This write has the same deadline of 30 minutes, with these differences:
+
+- The start time comes from the clock of the database, before the blob write. So
+  no skew is allowed, and a start time in the future is refused.
+- The server instance also measures the 30 minutes itself, and the blob write
+  must end in this time.
+- When the answer of the database proves that the write did not happen, the
+  server tries to delete the blob of the key. In all other cases, and when the
+  delete fails, the blob stays. No sweep deletes it.
+
 ## The sweeps
 
 | Blobs | Sweep | When it runs |
@@ -123,6 +137,10 @@ code `update.attempt-expired`. The Pulumi CLI sends the request again, and
 the new attempt has a new start time. The server records a journal batch that it
 refuses this way against its update, with the status 503.
 
+The create of an update whose key passed its deadline gives the same answer. The
+Pulumi CLI does not send this request again: the command fails, and you run it
+again. If the first create did commit, its update never starts and holds no lock.
+
 ## When you see the code
 
 The code tells you that one request took more than 30 minutes from its start
@@ -132,4 +150,6 @@ in the server log and in the metrics of the database.
 
 Keep the clocks of the server instances and of the database in sync, for
 example with NTP. An instance with a clock more than 2 minutes ahead of the
-database gets the same refusal for each write.
+database gets the same refusal for each write in the table of the writes with
+an attempt deadline. The key of an update, a plan or a log does not use the
+clock of the instance for its start time.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,18 +35,20 @@ type writeBackTool struct {
 	unit, file string
 	// key is the config key that the edits change.
 	key string
-	// content is the config file with the value small.
+	// content is the config file with the value small, and a second key that no edit names.
 	content string
 	// project writes the program and makes the stack or workspace.
 	project func(t *testing.T, env *e2e.Env)
 	// plan and apply are the arguments of the CLI.
 	plan, apply []string
+	// reportsCommit is true when the CLI reports the commit of its checkout.
+	reportsCommit bool
 }
 
 func writeBackTofu() writeBackTool {
 	return writeBackTool{
 		tool: e2e.OpenTofu(), apiName: "opentofu", unit: e2e.Workspace, file: e2e.Workspace + ".auto.tfvars.json",
-		key: "size", content: "{\n  \"size\": \"small\"\n}\n",
+		key: "size", content: "{\n  \"region\": \"north\",\n  \"size\": \"small\"\n}\n",
 		project: func(t *testing.T, env *e2e.Env) {
 			t.Helper()
 
@@ -59,6 +62,10 @@ func writeBackTofu() writeBackTool {
   }
 }
 
+variable "region" {
+  type = string
+}
+
 variable "size" {
   type = string
 }
@@ -69,8 +76,9 @@ output "size" {
 `, env.Host(), e2e.Namespace, e2e.Workspace))
 			env.Step(t.Context(), t, step("write-back: init", nil, "init", "-input=false", "-no-color"))
 		},
-		plan:  []string{"plan", "-input=false", "-no-color"},
-		apply: []string{"apply", "-input=false", "-auto-approve", "-no-color"},
+		plan:          []string{"plan", "-input=false", "-no-color"},
+		apply:         []string{"apply", "-input=false", "-auto-approve", "-no-color"},
+		reportsCommit: false,
 	}
 }
 
@@ -81,24 +89,27 @@ func writeBackPulumi() writeBackTool {
 
 	return writeBackTool{
 		tool: e2e.Pulumi(), apiName: "pulumi", unit: e2e.Project + "/" + stack, file: "Pulumi." + stack + ".yaml",
-		key: e2e.Project + ":size", content: "config:\n  " + e2e.Project + ":size: small\n",
+		key: e2e.Project + ":size", content: "config:\n  " + e2e.Project + ":region: north # near the users\n  " +
+			e2e.Project + ":size: \"small\"\n",
 		project: func(t *testing.T, env *e2e.Env) {
 			t.Helper()
 
 			env.WritePulumiProject(t, "name: "+e2e.Project+"\nruntime: yaml\n"+
-				"config:\n  size:\n    type: string\noutputs:\n  size: ${size}\n")
+				"config:\n  region:\n    type: string\n  size:\n    type: string\noutputs:\n  size: ${size}\n")
 			env.Step(t.Context(), t, step("write-back: stack init", nil, "stack", "init", qualified, "--no-select"))
 		},
-		plan:  []string{"preview", "--non-interactive", "--diff", "--stack", qualified},
-		apply: []string{"up", "--yes", "--non-interactive", "--skip-preview", "--stack", qualified},
+		plan:          []string{"preview", "--non-interactive", "--diff", "--stack", qualified},
+		apply:         []string{"up", "--yes", "--non-interactive", "--skip-preview", "--stack", qualified},
+		reportsCommit: true,
 	}
 }
 
 // TestWriteBack changes a config value of a stack and of a workspace through the API,
 // with the real server on each store and a fake GitHub. An edit opens a pull request. The
 // plan of the real CLI after the merge shows the new value, and its apply ends the job.
-// With the option, an edit goes to the branch directly. A push whose answer gets lost makes
-// one commit. A refusal of GitHub fails the job.
+// With the option, an edit goes to the branch directly, also when GitHub answers 503 to the
+// first push. A push whose answer gets lost makes one commit. A refusal of GitHub fails the
+// job.
 func TestWriteBack(t *testing.T) {
 	t.Parallel()
 
@@ -168,7 +179,10 @@ func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.S
 	checkReady(ctx, t, env)
 	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
 
-	files := map[string][]byte{writeBackDir + tool.file: []byte(tool.content)}
+	files := map[string][]byte{
+		writeBackDir + tool.file:  []byte(tool.content),
+		writeBackDir + "notes.md": []byte("The size is small.\n"),
+	}
 	if _, err := fake.Events().AddRepo(writeBackRepo, files); err != nil {
 		t.Fatalf("add the repository: %v", err)
 	}
@@ -199,7 +213,8 @@ func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.S
 }
 
 // checkout copies the config file at ref from the repository into the project, as a
-// checkout does.
+// checkout does. The Git directory has only the ID of the commit, which the Pulumi CLI
+// reports to the server.
 func (s *writeBackScenario) checkout(t *testing.T, ref string) {
 	t.Helper()
 
@@ -208,7 +223,22 @@ func (s *writeBackScenario) checkout(t *testing.T, ref string) {
 		t.Fatalf("read the config file at %s: %v", ref, err)
 	}
 
-	s.host.env.WriteFile(t, filepath.Join(s.host.env.ProjectDir(), s.file), string(content))
+	head, err := s.host.fake.Events().Head(writeBackRepo, ref)
+	if err != nil {
+		t.Fatalf("read the head of %s: %v", ref, err)
+	}
+
+	dir := s.host.env.ProjectDir()
+	s.host.env.WriteFile(t, filepath.Join(dir, s.file), string(content))
+
+	for _, name := range []string{"objects", "refs"} {
+		if err = os.MkdirAll(filepath.Join(dir, ".git", name), 0o700); err != nil {
+			t.Fatalf("make the Git directory: %v", err)
+		}
+	}
+
+	s.host.env.WriteFile(t, filepath.Join(dir, ".git", "HEAD"), head.ID+"\n")
+	s.host.env.WriteFile(t, filepath.Join(dir, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n")
 }
 
 func (s *writeBackScenario) deploys(t *testing.T) {

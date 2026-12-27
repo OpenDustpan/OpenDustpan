@@ -2,6 +2,7 @@ package triggertest
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -44,6 +45,8 @@ func dispatcherCases() []suiteCase {
 		},
 		{"dispatcher: scheduled starts the plan of one slot once", caseScheduled},
 		{"dispatcher: scheduled refuses an invalid trigger or foreign slot", caseScheduledRefusals},
+		{"dispatcher: manual fire after eleven edges", caseManualDeepChain},
+		{"dispatcher: manual fire in a restored cycle", caseManualRestoredCycle},
 		{"dispatcher: manual starts the plan of any kind for the caller", caseManual},
 		{"dispatcher: manual refuses a trigger that is off or unknown", caseManualRefusals},
 		{"dispatcher: a stored row that no longer validates starts no plan", caseInvalidRow},
@@ -853,4 +856,88 @@ func caseRecheckReadFails(t *testing.T, h Harness, rec *Recorder) {
 			t.Errorf("outcome %d = %+v, want no job and %v", i, out[i], errVersionsDown)
 		}
 	}
+}
+
+const lastFollower = "last"
+
+func caseManualDeepChain(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	const limit = 10
+	source := unit(acme, "root-canary")
+	for i := range limit {
+		next := unit(acme, fmt.Sprintf("ancestor-%d", i))
+		follower(t, h, trigger.ID("follow-"+next.ID), next, source)
+		source = next
+	}
+
+	follower(t, h, lastFollower, unit(acme, "target"), source)
+	checkFireModes(t, h, rec, source)
+}
+
+func caseManualRestoredCycle(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	if h.StoreRaw == nil {
+		t.Skip("no raw trigger insert")
+	}
+
+	source := unit(acme, "source")
+	follower(t, h, lastFollower, unit(acme, "target"), source)
+	h.StoreRaw(t, followsTrigger("back-canary", source, unit(acme, "target")))
+	checkFireModes(t, h, rec, source)
+}
+
+// The current run-as refusal must precede any depth decision. Only the
+// caller's manual fire can reach the starter, even for the same trigger.
+func checkFireModes(t *testing.T, h Harness, rec *Recorder, source graph.Unit) {
+	t.Helper()
+
+	checkAutomaticDenial(t, h, rec, source)
+
+	caller := ActorOf(grace)
+	now := at(manualMinute)
+	id, err := h.Dispatcher.Manual(t.Context(), caller, manual(lastFollower, now))
+	must(t, "manual", err)
+	starts := rec.Starts()
+	if id == "" || rec.startCalls() != 1 || len(starts) != 1 ||
+		starts[0].Job != id || starts[0].Unit != unit(acme, "target") {
+		t.Fatal("want one manual plan on the target")
+	}
+
+	checkManualOrigin(t, &starts[0])
+	if len(h.Doubles.Refusals(acme)) != 1 {
+		t.Fatal("manual fire added a refusal")
+	}
+}
+
+func checkManualOrigin(t *testing.T, s *Start) {
+	t.Helper()
+
+	if s.Actor.Principal.Subject != grace || s.Req.Source != "" || s.Req.Saver != ada ||
+		s.Req.Kind != trigger.KindFollows || s.Req.Trigger != lastFollower ||
+		s.Req.IdempotencyKey != trigger.ManualKey(lastFollower, grace, at(manualMinute)) {
+		t.Fatal("manual plan lost the caller, trigger, saver or manual key")
+	}
+}
+
+func checkAutomaticDenial(t *testing.T, h Harness, rec *Recorder, source graph.Unit) {
+	t.Helper()
+
+	event := trigger.Applied{Unit: source, Version: h.Doubles.Final(t, source)}
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	must(t, "upstream", err)
+	if len(out) != 1 || out[0].Trigger != lastFollower || out[0].Job != "" || rec.startCalls() != 0 {
+		t.Fatal("want only the last follower and no automatic start")
+	}
+	wantErr(t, "automatic", out[0].Err, trigger.ErrRunAs)
+	if out[0].Err == nil || out[0].Err.Error() != trigger.ErrRunAs.Error() {
+		t.Fatal("automatic refusal disclosed extra detail")
+	}
+
+	entries := h.Doubles.Refusals(acme)
+	if len(entries) != 1 {
+		t.Fatal("want exactly one automatic refusal")
+	}
+	checkAuditEntries(t, entries, []string{"target"}, event.Version, []trigger.ID{lastFollower})
 }

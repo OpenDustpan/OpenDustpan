@@ -271,7 +271,9 @@ The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
 exists stays valid until a restore swaps in the backup, but its last-use time
 does not change. A new sign-in is not possible until the server leaves
-maintenance mode.
+maintenance mode. A server that starts in maintenance mode after a restore has
+no session key until the mode ends: see
+[Session keys](session-keys.md#after-a-restore).
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
@@ -423,7 +425,7 @@ server leaves maintenance mode:
   the action `server:maintenance`, for example a bootstrap admin token:
 
   ```sh
-  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
     https://dustpan.example/api/dustpan/v1/maintenance/leave
   ```
 
@@ -534,7 +536,7 @@ command cancels a restore. Send the request to the installation API with a
 token that has the action `server:restore`:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/dustpan/v1/restores/rst-aaa/cancel
 ```
 

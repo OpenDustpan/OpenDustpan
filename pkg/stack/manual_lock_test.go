@@ -709,7 +709,8 @@ func runStartOnUnreadableStack(t *testing.T, locks *fakeManualLocks) (bool, erro
 	stacks := unreadableCheckpointStacks{CheckpointStacks: f.store, err: errStackRead}
 	svc := withManualLocksAndStacks(t, f, locks, nil, stacks)
 
-	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	// The create reads the stack too, so it uses the service that can read it.
+	u, err := f.svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}

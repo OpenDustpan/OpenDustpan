@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -242,10 +243,10 @@ func newFixture(t *testing.T) fixture {
 // principalOf returns a principal record with the given ID, kind and
 // namespace.
 func principalOf(id string, kind principal.Kind, ns namespace.Name) principal.Principal {
-	return principal.Principal{
+	return principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: id, Subject: id,
 		DisplayName: id, Kind: kind, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 }
 
 // person is a caller that signed in to the console.

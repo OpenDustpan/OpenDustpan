@@ -32,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/savedview"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -277,7 +278,7 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 	})
 
 	scopes := []secret.Scope{
-		seedBackupKey(t, s, acme, prod, "kek-1"),
+		seedBackupKey(t, s, acme, prod, updateKeyWrapper),
 		seedBackupKey(t, s, acme, dev, "kek-2"),
 	}
 
@@ -548,9 +549,13 @@ func checkBreakGlassRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 func seedBackupItemKeys(t *testing.T, s BackupStore, acme namespace.Namespace) {
 	t.Helper()
 
-	keys, ok := s.(secret.ItemKeyIndex)
-	if !ok {
+	if _, ok := s.(secret.ItemKeyIndex); !ok {
 		return
+	}
+
+	keys, ok := s.(secrettest.ItemKeyStore)
+	if !ok {
+		t.Fatal("the store keeps item keys, and its fixture has no SeedItemKey")
 	}
 
 	scope, err := secret.NewScope(acme.Name, "unit-seed")
@@ -564,21 +569,10 @@ func seedBackupItemKeys(t *testing.T, s BackupStore, acme namespace.Namespace) {
 			t.Fatalf("item ref: %v", refErr)
 		}
 
-		k := secret.ItemKey{
-			CreatedAt:  now(),
-			ShreddedAt: time.Time{},
-			Ref:        ref,
-			ID:         secret.NewItemKeyID(),
-			WrapperID:  "kek-1",
-			Blob: secret.ItemKeyBlobInfo{
-				Version: 1,
-				Size:    60,
-				MD5:     [16]byte{1, 2, 3},
-				Attempt: "abcdefghij0123456789",
-			},
-		}
-		if _, err = keys.CreateItemKey(t.Context(), k, acme.Fence()); err != nil {
-			t.Fatalf("create item key %d: %v", i, err)
+		// The wrapper is the one of a data key of the seed.
+		p := secrettest.PreparedKeyWrapped(t, ref, updateKeyWrapper)
+		if _, err = keys.SeedItemKey(t.Context(), p, acme.Fence()); err != nil {
+			t.Fatalf("seed item key %d: %v", i, err)
 		}
 
 		if i == 1 {
@@ -821,7 +815,8 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		stop(at)
 
 		at = at.Add(notify.RetryWait(n))
-		if err := deliveries.Redeliver(ctx, d.ID, at, acme.Fence(), entry("notification:redeliver", at)); err != nil {
+		_, _, err := deliveries.Redeliver(ctx, d.ID, at, acme.Fence(), entry("notification:redeliver", at))
+		if err != nil {
 			t.Fatalf("redeliver delivery %s: %v", d.ID, err)
 		}
 	}
@@ -1290,26 +1285,66 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 
 	if pc, ok := s.(session.ProviderConfigStore); ok {
 		p := session.ProviderConfig{
-			CreatedAt: now(), UpdatedAt: now(), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example",
-			DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"),
-			Scopes: []string{"profile"}, OAuth: session.OAuthSettings{
+			CreatedAt:    now(),
+			UpdatedAt:    now(),
+			ID:           "corp",
+			Mode:         session.ModeOIDC,
+			Issuer:       "https://idp.example",
+			DisplayName:  "Corp",
+			ClientID:     "dustpan",
+			SealedSecret: []byte("sealed secret"),
+			Scopes:       []string{"profile"},
+			OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
-			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: true, Enabled: false,
+			},
+			CASServerURL:         "",
+			CASSubjectAttribute:  "",
+			HeaderPreset:         "",
+			HeaderName:           "",
+			HeaderIssuer:         "",
+			HeaderAudience:       "",
+			HeaderKeyURL:         "",
+			HeaderSignerARN:      "",
+			HeaderClientID:       "",
+			HeaderTrustedProxies: nil, Unreadable: nil,
+			Version:    1,
+			AutoCreate: true,
+			Enabled:    false,
 		}
 		if err := pc.CreateProviderConfig(ctx, p, ServerChange(now(), "sign-in-provider:corp")); err != nil {
 			t.Fatalf("create sign-in provider: %v", err)
 		}
 
 		plain := session.ProviderConfig{
-			CreatedAt: now(), UpdatedAt: now(), ID: "hub", Mode: session.ModeOAuth, Issuer: "", DisplayName: "Hub",
-			ClientID: "dustpan", SealedSecret: []byte("sealed secret of hub"), Scopes: []string{"read:user"},
+			CreatedAt:    now(),
+			UpdatedAt:    now(),
+			ID:           "hub",
+			Mode:         session.ModeOAuth,
+			Issuer:       "",
+			DisplayName:  "Hub",
+			ClientID:     "dustpan",
+			SealedSecret: []byte("sealed secret of hub"),
+			Scopes:       []string{"read:user"},
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
 				UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 				UsernameClaim: "login", EmailClaim: "email",
-			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: true,
+			},
+			CASServerURL:         "",
+			CASSubjectAttribute:  "",
+			HeaderPreset:         "",
+			HeaderName:           "",
+			HeaderIssuer:         "",
+			HeaderAudience:       "",
+			HeaderKeyURL:         "",
+			HeaderSignerARN:      "",
+			HeaderClientID:       "",
+			HeaderTrustedProxies: nil, Unreadable: nil,
+			Version:    1,
+			AutoCreate: false,
+			Enabled:    true,
 		}
 		if err := pc.CreateProviderConfig(ctx, plain, ServerChange(now(), "sign-in-provider:hub")); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)

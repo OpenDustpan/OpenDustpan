@@ -103,7 +103,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.readRoute(historyPath, read, h.history),
 		keyedRoute(keyedSpec{
 			method: http.MethodPost, path: redeliverPath, actions: manage, serve: h.redeliver,
-			answer: deletedAnswer, secret: nil,
+			answer: h.redeliveredAnswer, secret: nil,
 		}),
 	}
 }
@@ -220,7 +220,7 @@ func (h *Handler) kit() route.Guard {
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	steps := route.StepsOf(h.kit(), rt.Route, route.Self)
 	steps.Serve = func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-		if route.Mutating(r.Method) && idempotent.Present(r) {
+		if route.Mutating(r) && idempotent.Present(r) {
 			h.serveKeyed(w, r, rt, p, obj)
 
 			return

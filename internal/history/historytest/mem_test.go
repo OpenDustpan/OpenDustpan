@@ -96,7 +96,9 @@ type mem struct {
 	tool       string
 	kind       secret.ItemKind
 	entries    []audit.Entry
-	mu         sync.Mutex
+	// now is the clock of the database, which is the clock of the process here.
+	now func() time.Time
+	mu  sync.Mutex
 }
 
 func newMem(tool string, kind secret.ItemKind) *mem {
@@ -106,6 +108,7 @@ func newMem(tool string, kind secret.ItemKind) *mem {
 		redactions: map[history.RedactionID]history.Redaction{},
 		tombstones: map[history.TombstoneID]history.Tombstone{},
 		items:      map[history.ItemRef]*memItem{},
+		now:        time.Now,
 		tool:       tool,
 		kind:       kind,
 		entries:    nil,
@@ -142,27 +145,6 @@ func (m *mem) ListNamespaces(context.Context) ([]namespace.Namespace, error) { r
 
 func (m *mem) Ping(context.Context) error { return nil }
 
-func (m *mem) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.fenced(f); err != nil {
-		return secret.ItemKey{}, err
-	}
-
-	if stored, ok := m.keys[k.Ref]; ok {
-		if stored.Shredded() {
-			return stored, secret.ErrShredded
-		}
-
-		return stored, nil
-	}
-
-	m.keys[k.Ref] = k
-
-	return k, nil
-}
-
 func (m *mem) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -176,6 +158,13 @@ func (m *mem) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey,
 	default:
 		return k, nil
 	}
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex.
+func (m *mem) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, m.now(), err
 }
 
 func (m *mem) ShredItemKey(
@@ -547,7 +536,7 @@ func (m *mem) Seed(
 		t.Fatalf("key ref: %v", err)
 	}
 
-	_, err = m.CreateItemKey(t.Context(), secret.ItemKey{
+	_, err = m.storeKey(secret.ItemKey{
 		CreatedAt: time.Time{}, ShreddedAt: time.Time{}, Ref: ref, ID: secret.NewItemKeyID(), WrapperID: "builtin-1",
 		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
 	}, f)
@@ -584,6 +573,27 @@ func (m *mem) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entry,
 	}
 
 	return out, nil
+}
+
+func (m *mem) storeKey(k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.fenced(f); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if stored, ok := m.keys[k.Ref]; ok {
+		if stored.Shredded() {
+			return stored, secret.ErrShredded
+		}
+
+		return stored, nil
+	}
+
+	m.keys[k.Ref] = k
+
+	return k, nil
 }
 
 // refusal returns the error of a redaction with the cause c of an item in

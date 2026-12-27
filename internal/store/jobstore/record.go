@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -283,35 +284,31 @@ func (s *Store) ReserveLogChunk(
 	return plan, nil
 }
 
-// newItem names a new plan or log version and the function that makes its item
-// key.
-type newItem struct {
-	ref  secret.ItemRef
-	mk   job.NewItemKeyFunc
-	kind secret.ItemKind
-	id   string
-}
-
-// newItemKey creates the item key of the new item of kind and ID item, in the
-// transaction tx, and returns the ID of its record.
+// newItemKey stores the record of the prepared item key of the new item
+// of the job j, in the transaction tx, and returns the ID of the stored record.
 //
-// Defense in depth: the recorder builds the reference from the same item, and
-// the sealer checks the namespace against the fence. This check stays so that
-// a record never lands for another item than the row that commits with it.
-func newItemKey(ctx context.Context, tx Tx, fence namespace.Fence, n *newItem) (secret.ItemKeyID, error) {
-	switch {
-	case n.mk == nil:
-		return "", fmt.Errorf("%w: no item key function", job.ErrInvalid)
-	case n.ref.Kind != n.kind || n.ref.Item != n.id || n.ref.Scope.Namespace != fence.Namespace:
-		return "", fmt.Errorf("%w: the item key reference does not name the new %s %s", job.ErrInvalid, n.kind, n.id)
-	}
-
-	key, err := n.mk(ctx, tx.ItemKeys(fence), n.ref, fence)
+// Defense in depth: the service prepares the key for the same item, and the
+// item key part of the transaction checks the namespace against the fence. This
+// check stays so that a record never lands for another item, or for an item of
+// another unit, than the row that commits with it.
+func newItemKey(
+	ctx context.Context, tx Tx, fence namespace.Fence, item history.ItemRef, key secret.PreparedItemKey,
+) (secret.ItemKeyID, error) {
+	want, err := item.KeyRef()
 	if err != nil {
-		return "", fmt.Errorf("create item key of %s %s: %w", n.kind, n.id, err)
+		return "", fmt.Errorf("%w: item key of %s %s: %w", job.ErrInvalid, item.Kind, item.Item, err)
 	}
 
-	return key.ID, nil
+	if err = key.CheckItem(want); err != nil {
+		return "", fmt.Errorf("%w: item key of %s %s: %w", job.ErrInvalid, item.Kind, item.Item, err)
+	}
+
+	stored, err := tx.ItemKeys(fence).CreateItemKey(ctx, key)
+	if err != nil {
+		return "", fmt.Errorf("create item key of %s %s: %w", item.Kind, item.Item, err)
+	}
+
+	return stored.ID, nil
 }
 
 // logCreate is the creation of a log version: the claim that runs the step,
@@ -327,9 +324,7 @@ type logCreate struct {
 func createLog(ctx context.Context, tx Tx, j *job.Job, lc *logCreate) error {
 	log := lc.log.Log
 
-	key, err := newItemKey(ctx, tx, lc.pc.Fence, &newItem{
-		ref: lc.log.Ref, mk: lc.log.NewKey, kind: secret.ItemKindJobLog, id: log.ID,
-	})
+	key, err := newItemKey(ctx, tx, lc.pc.Fence, job.LogItem(jobHistoryUnit(j), log.ID), lc.log.Key)
 	if err != nil {
 		return err
 	}
@@ -550,9 +545,7 @@ func (s *Store) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 
 		p := np.Plan
 
-		key, err := newItemKey(ctx, tx, pc.Fence, &newItem{
-			ref: np.Ref, mk: np.NewKey, kind: secret.ItemKindPlan, id: p.ID,
-		})
+		key, err := newItemKey(ctx, tx, pc.Fence, job.PlanItem(jobHistoryUnit(&j), p.ID), np.Key)
 		if err != nil {
 			return err
 		}

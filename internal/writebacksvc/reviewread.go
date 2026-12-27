@@ -23,9 +23,12 @@ const WatchVersion = 1
 // reasonMergeSeen is the reason of the audit entry of a merge.
 const reasonMergeSeen = "a person merged the review request"
 
-// ReviewHost is the part of a forge connection that reads a review request.
+// ReviewHost is the part of a forge connection that reads a review request and verifies
+// the commit of a state version.
 type ReviewHost interface {
 	Reader
+	Head(ctx context.Context, repo, ref string) (forge.Commit, error)
+	Compare(ctx context.Context, repo, base, head string, limit int64) (forge.Comparison, error)
 	FindReview(ctx context.Context, repo, branch, target string) (got forge.Review, own bool, err error)
 }
 
@@ -38,6 +41,9 @@ type WatchedJobs interface {
 	Get(ctx context.Context, id job.ID) (job.Job, error)
 	List(ctx context.Context, f job.Filter) (job.Page, error)
 	Apply(ctx context.Context, c job.Change, fence namespace.Fence, e []audit.Entry) (job.Job, error)
+	SetVerification(
+		ctx context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence, e []audit.Entry,
+	) error
 }
 
 // ReviewsConfig holds the dependencies of Reviews. Each field without a default is
@@ -64,7 +70,7 @@ type ReviewsConfig struct {
 
 // Reviews reads the review requests of write-back jobs. Read is the field Reviews of
 // the job service and of the reconcile. Reviews also runs the operation
-// job.KindReviewWatch.
+// job.KindReviewWatch, and the operation job.KindVerify.
 type Reviews struct {
 	cfg ReviewsConfig
 	// renamed is the budget of each namespace for the events of repositories with a
@@ -122,10 +128,8 @@ func (e *edits) outcome(ctx context.Context, get reader, j *job.Job, got *forge.
 		return job.ReviewRejected(j, job.ReasonReviewMismatched), true, nil
 	}
 
-	// Defense in depth: the port gives a commit for each merge. This check stays so that
-	// an answer without one never counts as a merge.
-	if forge.ValidateCommitID(got.MergeCommit) != nil {
-		return none, false, forge.Unavailable(0, "the Git host gave a merge with no commit")
+	if err := checkMergeCommit(got); err != nil {
+		return none, false, err
 	}
 
 	held, err := e.heldAt(ctx, get, got.MergeCommit)
@@ -138,6 +142,18 @@ func (e *edits) outcome(ctx context.Context, get reader, j *job.Job, got *forge.
 	}
 
 	return job.ReviewMerged(j, got.MergedAt), true, nil
+}
+
+// checkMergeCommit checks the commit of a merged review request.
+//
+// Defense in depth: the port gives a commit for each merge. This check stays so that an
+// answer without one never counts as a merge.
+func checkMergeCommit(got *forge.Review) error {
+	if forge.ValidateCommitID(got.MergeCommit) != nil {
+		return forge.Unavailable(0, "the Git host gave a merge with no commit")
+	}
+
+	return nil
 }
 
 // heldAt reports whether the files at commit have the values of the edits.
@@ -261,27 +277,39 @@ func (s *Reviews) reviewChange(ctx context.Context, j *job.Job) (job.Change, boo
 		return none, false, fmt.Errorf("open the Git host connection: %w", err)
 	}
 
+	got, err := s.findReview(ctx, host, e, j)
+	if err != nil {
+		return none, false, err
+	}
+
+	return e.outcome(ctx, readerOf(host), j, &got)
+}
+
+// findReview asks host for the review request of j, and checks the answer.
+func (s *Reviews) findReview(ctx context.Context, host ReviewHost, e *edits, j *job.Job) (forge.Review, error) {
+	var none forge.Review
+
 	got, _, err := host.FindReview(ctx, e.repo, j.Intent.Branch, e.ref)
 	if err != nil {
-		return none, false, fmt.Errorf("find the review request: %w", err)
+		return none, fmt.Errorf("find the review request: %w", err)
 	}
 
 	// Defense in depth: the port returns only a review request of this branch in this
 	// repository. This check stays so that an adapter with a wrong filter cannot end
 	// the job with the review request of a different change.
 	if got.Branch != j.Intent.Branch || got.FromFork() {
-		return none, false, forge.Unavailable(0, "the Git host gave a different review request")
+		return none, forge.Unavailable(0, "the Git host gave a different review request")
 	}
 
 	if got.State == forge.ReviewMerged {
 		// The time comes from the Git host. A time that never happened means that the
 		// answer is wrong.
 		if err = j.Delivery.CheckMergeTime(got.MergedAt, s.cfg.Now()); err != nil {
-			return none, false, forge.Unavailable(0, "the Git host gave a merge with a wrong time")
+			return none, forge.Unavailable(0, "the Git host gave a merge with a wrong time")
 		}
 	}
 
-	return e.outcome(ctx, readerOf(host), j, &got)
+	return got, nil
 }
 
 // authorize reports whether the watch may change j. A denial writes an audit entry and
