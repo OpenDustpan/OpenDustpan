@@ -171,7 +171,9 @@ Some rules apply to a create:
   delegation roles.
 - A grant of a delegation role, such as `token-manager`, on a service principal
   needs a caller that holds the reach of that principal. Otherwise the answer is
-  `403`. The reach of a disabled service principal counts as if it were enabled.
+  `403`. Each disabled service principal counts as if it were enabled, also one that
+  the principal acts as through others. The refusal names the disabled
+  principals that you can read. A disabled principal gives the caller nothing.
   See [Access tokens](access-tokens.md) for the reach.
 - The caller must hold every action of the role on that object. Otherwise the
   answer is `403`.
@@ -244,7 +246,9 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 
 The revoke of the last site administrator is refused with `409` and the code
 `access.last-site-administrator`. The refusal writes an audit entry with the
-outcome `failure` and the reason `access.last-site-administrator`.
+outcome `failure` and the reason `access.last-site-administrator`. The rule
+counts only an administrator that can sign in and whose role has no end. See
+[Site administrators](../reference/code-rules.md#site-administrators).
 
 A revoked housekeeping grant (`housekeeping:<purpose>`) stays revoked. The
 server writes these grants only at the install and when it creates a

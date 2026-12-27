@@ -1078,6 +1078,7 @@ WITH c AS MATERIALIZED (
       AND (NOT o.cancel_requested OR $5::boolean))
   )
     AND o.required_labels::jsonb <@ $6::jsonb
+    AND NOT (o.avoid_until_ms > c.now_ms AND o.avoid_owners::jsonb @> to_jsonb($1::text))
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
@@ -1091,7 +1092,7 @@ FROM c, pick
 WHERE o.id = pick.id
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
-  o.required_labels
+  o.required_labels, o.avoid_owners, o.avoid_until_ms
 `
 
 type ClaimDurableOperationParams struct {
@@ -1111,7 +1112,8 @@ type ClaimDurableOperationParams struct {
 // database clock plus the lease. A claim that takes over an expired claim
 // counts one more expiry. The labels of the claim, one JSON object, must
 // hold each required label of the operation with the same value: jsonb
-// containment of two objects of strings is that subset match.
+// containment of two objects of strings is that subset match. An owner in
+// avoid_owners does not get the operation before avoid_until_ms.
 func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOperationParams) (DurableOperation, error) {
 	row := q.db.QueryRow(ctx, claimDurableOperation,
 		arg.Owner,
@@ -1143,6 +1145,8 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -1334,7 +1338,7 @@ FROM c
 WHERE o.id = $3::text AND o.state = 'pending'
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
-  o.required_labels
+  o.required_labels, o.avoid_owners, o.avoid_until_ms
 `
 
 type ClaimStartedDurableOperationParams struct {
@@ -1370,8 +1374,21 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
+}
+
+const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
+UPDATE audit_chain_state SET entered_maintenance = false WHERE id = 1 AND entered_maintenance
+`
+
+// Clears the note that the chain entered maintenance mode, at the start and at
+// the end of a stay in maintenance mode.
+func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearAuditChainMaintenanceNote)
+	return err
 }
 
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows
@@ -1781,7 +1798,8 @@ SELECT COUNT(*) FROM (
       AND (NOT o.cancel_requested OR $3::boolean))
   )
     AND o.required_labels::jsonb <@ $4::jsonb
-  LIMIT $5::bigint
+    AND NOT (o.avoid_until_ms > c.now_ms AND o.avoid_owners::jsonb @> to_jsonb($5::text))
+  LIMIT $6::bigint
 ) AS m
 `
 
@@ -1790,6 +1808,7 @@ type CountClaimableDurableOperationsParams struct {
 	MaxVersions  []int64
 	TakeCanceled bool
 	Labels       []byte
+	Owner        string
 	MaxCount     int64
 }
 
@@ -1802,6 +1821,7 @@ func (q *Queries) CountClaimableDurableOperations(ctx context.Context, arg Count
 		arg.MaxVersions,
 		arg.TakeCanceled,
 		arg.Labels,
+		arg.Owner,
 		arg.MaxCount,
 	)
 	var count int64
@@ -2997,6 +3017,35 @@ func (q *Queries) CountSelfServiceBlueprints(ctx context.Context, namespace stri
 	return count, err
 }
 
+const countSelfServiceRequests = `-- name: CountSelfServiceRequests :one
+SELECT COUNT(*) FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1
+`
+
+func (q *Queries) CountSelfServiceRequests(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRow(ctx, countSelfServiceRequests, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSelfServiceRevisionsInFlight = `-- name: CountSelfServiceRevisionsInFlight :one
+SELECT COUNT(*) FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1
+  AND v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+`
+
+// The list of states is the predicate of the index self_service_revisions_in_flight.
+func (q *Queries) CountSelfServiceRevisionsInFlight(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRow(ctx, countSelfServiceRevisionsInFlight, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSession = `-- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = $1
 `
@@ -3020,11 +3069,42 @@ func (q *Queries) CountSignInProvider(ctx context.Context, providerID string) (i
 }
 
 const countSiteAdministrators = `-- name: CountSiteAdministrators :one
-SELECT COUNT(*) FROM principals p
+SELECT
+  COUNT(*) AS holders,
+  COUNT(*) FILTER (WHERE
+    NOT EXISTS (SELECT 1 FROM temp_admins ta WHERE ta.principal_id = p.id)
+    AND EXISTS (
+      SELECT 1 FROM grants g
+      WHERE g.role = $1::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NULL AND g.condition IS NULL
+        AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+          OR (g.subject_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members m
+            JOIN principal_groups pg ON pg.id = m.group_id
+            WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+              AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+    )
+    AND (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND NOT lu.demo)))
+      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND NOT lu.demo)
+        AND $2::text = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
+        AND CASE WHEN $3::text <> '' THEN $3::text <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = $4::text AND st.key = $5::text AND st.value = 'false') END)
+      OR (NOT (p.break_glass) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND strpos(p.subject, ':') > 1
+        AND (strpos($2::text, chr(10) || split_part(p.subject, ':', 1) || chr(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    )
+  ) AS lasting
+FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.role = $1 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    WHERE g.role = $1::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
       AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
           SELECT 1 FROM group_members m
@@ -3033,17 +3113,50 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
             AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL))))
 `
 
-// The principals that can act now with the role $1: a current grant of the
-// role on the installation to the principal, or to a group with an active
-// membership of the principal. A principal that was ended, was disabled or
-// belongs to a namespace does not count. Only a person counts: a service
-// principal can hold the role, but every route that makes a site administrator
-// needs a fresh console session, which only a person has.
-func (q *Queries) CountSiteAdministrators(ctx context.Context, role string) (int64, error) {
-	row := q.db.QueryRow(ctx, countSiteAdministrators, role)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CountSiteAdministratorsParams struct {
+	Role                string
+	ConfiguredProviders string
+	StaticPassword      string
+	ServerScope         string
+	PasswordSetting     string
+}
+
+type CountSiteAdministratorsRow struct {
+	Holders int64
+	Lasting int64
+}
+
+// holders counts the principals that can act now with the role @role: a
+// current grant of the role on the installation to the principal, or to a
+// group with an active membership of the principal. A principal that was
+// ended, was disabled or belongs to a namespace does not count. Only a person
+// counts: a service principal can hold the role, but every route that makes a
+// site administrator needs a fresh console session, which only a person has.
+//
+// lasting counts the holders that can sign in and whose role has no end:
+//   - no temporary administrator, and a grant with no end and no condition;
+//   - a break-glass account needs a passkey that is not suspended;
+//   - another local user needs such a passkey, or a password while the
+//     password sign-in is on and no identity provider exists: beside a
+//     provider, the server refuses each password sign-in. The demo user never
+//     counts;
+//   - each other person needs an identity provider with the ID in front of the
+//     colon of the subject: an enabled stored one, or one of the configuration.
+//
+// @configured_providers holds the IDs of the providers of the configuration,
+// each between two line feeds. @static_password is the static value of the
+// password sign-in, or empty: it wins over the stored value.
+func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
+	row := q.db.QueryRow(ctx, countSiteAdministrators,
+		arg.Role,
+		arg.ConfiguredProviders,
+		arg.StaticPassword,
+		arg.ServerScope,
+		arg.PasswordSetting,
+	)
+	var i CountSiteAdministratorsRow
+	err := row.Scan(&i.Holders, &i.Lasting)
+	return i, err
 }
 
 const countStateVersions = `-- name: CountStateVersions :one
@@ -6834,8 +6947,9 @@ SET state = $1::text, last_error = $2::text,
   failures = failures + $3::bigint,
   deadline_releases = $4::bigint,
   not_before_ms = $5::bigint, claim_owner = NULL, claim_expires_at_ms = NULL,
-  updated_at_ms = $6::bigint
-WHERE id = $7::text
+  avoid_owners = $6::text, avoid_until_ms = $7::bigint,
+  updated_at_ms = $8::bigint
+WHERE id = $9::text
 `
 
 type EndDurableClaimParams struct {
@@ -6844,12 +6958,15 @@ type EndDurableClaimParams struct {
 	AddFailures      int64
 	DeadlineReleases int64
 	NotBeforeMs      int64
+	AvoidOwners      string
+	AvoidUntilMs     int64
 	NowMs            int64
 	ID               string
 }
 
 // Ends the claim of an operation with its next state, adds add_failures to
-// its failures, and sets its deadline releases in a row to deadline_releases.
+// its failures, and sets its deadline releases in a row to deadline_releases
+// and the owners that must leave the next claim to another owner.
 // The claim token stays, so the next claim gets a larger one.
 func (q *Queries) EndDurableClaim(ctx context.Context, arg EndDurableClaimParams) error {
 	_, err := q.db.Exec(ctx, endDurableClaim,
@@ -6858,6 +6975,8 @@ func (q *Queries) EndDurableClaim(ctx context.Context, arg EndDurableClaimParams
 		arg.AddFailures,
 		arg.DeadlineReleases,
 		arg.NotBeforeMs,
+		arg.AvoidOwners,
+		arg.AvoidUntilMs,
 		arg.NowMs,
 		arg.ID,
 	)
@@ -9060,7 +9179,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = $1
 `
 
@@ -9088,13 +9207,15 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE start_key = $1
 `
 
@@ -9122,6 +9243,8 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -13270,6 +13393,201 @@ func (q *Queries) GetSelfServiceBlueprintVersionOfDraft(ctx context.Context, arg
 	return number, err
 }
 
+const getSelfServiceRequest = `-- name: GetSelfServiceRequest :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.blueprint = $2 AND r.name = $3
+`
+
+type GetSelfServiceRequestParams struct {
+	Namespace string
+	Blueprint string
+	Name      string
+}
+
+type GetSelfServiceRequestRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+// unit_current_name is the name of the unit in the inventory now, or empty when
+// the inventory has no such unit. The unit ID is the reference.
+func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceRequestParams) (GetSelfServiceRequestRow, error) {
+	row := q.db.QueryRow(ctx, getSelfServiceRequest, arg.Namespace, arg.Blueprint, arg.Name)
+	var i GetSelfServiceRequestRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.ID,
+		&i.Blueprint,
+		&i.Name,
+		&i.HomeJson,
+		&i.Ensure,
+		&i.UnitName,
+		&i.UnitTool,
+		&i.UnitID,
+		&i.QuotaScopesJson,
+		&i.LastRevision,
+		&i.AppliedRevision,
+		&i.Version,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.UnitCurrentName,
+	)
+	return i, err
+}
+
+const getSelfServiceRequestOfUnit = `-- name: GetSelfServiceRequestOfUnit :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.unit_tool = $2 AND r.unit_id = $3
+  AND r.unit_id <> ''
+`
+
+type GetSelfServiceRequestOfUnitParams struct {
+	Namespace string
+	UnitTool  string
+	UnitID    string
+}
+
+type GetSelfServiceRequestOfUnitRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+func (q *Queries) GetSelfServiceRequestOfUnit(ctx context.Context, arg GetSelfServiceRequestOfUnitParams) (GetSelfServiceRequestOfUnitRow, error) {
+	row := q.db.QueryRow(ctx, getSelfServiceRequestOfUnit, arg.Namespace, arg.UnitTool, arg.UnitID)
+	var i GetSelfServiceRequestOfUnitRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.ID,
+		&i.Blueprint,
+		&i.Name,
+		&i.HomeJson,
+		&i.Ensure,
+		&i.UnitName,
+		&i.UnitTool,
+		&i.UnitID,
+		&i.QuotaScopesJson,
+		&i.LastRevision,
+		&i.AppliedRevision,
+		&i.Version,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.UnitCurrentName,
+	)
+	return i, err
+}
+
+const getSelfServiceRevision = `-- name: GetSelfServiceRevision :one
+SELECT n.name AS namespace, r.blueprint, r.name, v.request_id, v.number, v.origin, v.state, v.operation,
+       v.blueprint_version, v.git_commit, v.job_id, v.job_version, v.submitted_by, v.agent, v.reason,
+       v.reservation_id, v.key_id, v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms
+FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.request_id = $1 AND v.number = $2
+`
+
+type GetSelfServiceRevisionParams struct {
+	RequestID string
+	Number    int64
+}
+
+type GetSelfServiceRevisionRow struct {
+	Namespace        string
+	Blueprint        string
+	Name             string
+	RequestID        string
+	Number           int64
+	Origin           string
+	State            string
+	Operation        string
+	BlueprintVersion int64
+	GitCommit        string
+	JobID            string
+	JobVersion       int64
+	SubmittedBy      string
+	Agent            string
+	Reason           string
+	ReservationID    string
+	KeyID            string
+	DeadlineAtMs     int64
+	DocumentJson     string
+	RecordJson       string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+}
+
+func (q *Queries) GetSelfServiceRevision(ctx context.Context, arg GetSelfServiceRevisionParams) (GetSelfServiceRevisionRow, error) {
+	row := q.db.QueryRow(ctx, getSelfServiceRevision, arg.RequestID, arg.Number)
+	var i GetSelfServiceRevisionRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Blueprint,
+		&i.Name,
+		&i.RequestID,
+		&i.Number,
+		&i.Origin,
+		&i.State,
+		&i.Operation,
+		&i.BlueprintVersion,
+		&i.GitCommit,
+		&i.JobID,
+		&i.JobVersion,
+		&i.SubmittedBy,
+		&i.Agent,
+		&i.Reason,
+		&i.ReservationID,
+		&i.KeyID,
+		&i.DeadlineAtMs,
+		&i.DocumentJson,
+		&i.RecordJson,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
 const getSession = `-- name: GetSession :one
 SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
   generation
@@ -14289,17 +14607,19 @@ func (q *Queries) GetUnitCollectionByName(ctx context.Context, arg GetUnitCollec
 }
 
 const getUnitDefaults = `-- name: GetUnitDefaults :one
-SELECT n.name AS namespace, d.pool, d.version, d.updated_at_ms
+SELECT n.name AS namespace, d.pool, d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
 FROM unit_defaults AS d
 JOIN namespaces AS n ON n.id = d.namespace_id
 WHERE n.name = $1
 `
 
 type GetUnitDefaultsRow struct {
-	Namespace   string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	Namespace            string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUnitDefaultsRow, error) {
@@ -14308,6 +14628,8 @@ func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUni
 	err := row.Scan(
 		&i.Namespace,
 		&i.Pool,
+		&i.ApplyTiming,
+		&i.ForbidTimingOverride,
 		&i.Version,
 		&i.UpdatedAtMs,
 	)
@@ -14502,7 +14824,8 @@ const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
        u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
-       COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
+       COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes,
+       FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS read_at_ms
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -14540,10 +14863,13 @@ type GetUpdateRow struct {
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
+	ReadAtMs         int64
 }
 
 // One statement finds the stack by its reference and reads the update, so the
 // read needs no transaction. No stack and no update both return no row.
+// read_at_ms is the clock of the database, so the lease of the update has one
+// clock on every instance.
 func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getUpdate,
 		arg.Namespace,
@@ -14576,6 +14902,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
+		&i.ReadAtMs,
 	)
 	return i, err
 }
@@ -15679,15 +16006,15 @@ const insertDurableOperation = `-- name: InsertDurableOperation :one
 
 INSERT INTO durable_operations (
   id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 )
 SELECT $1::text, $2::text, $3::text, $4::bytea,
   $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
-  $6::text
+  $6::text, '[]', 0
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
 RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 `
 
 type InsertDurableOperationParams struct {
@@ -15735,6 +16062,8 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -18152,6 +18481,119 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 	return err
 }
 
+const insertSelfServiceRequest = `-- name: InsertSelfServiceRequest :exec
+INSERT INTO self_service_requests (
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    last_revision, applied_revision, version, created_at_ms, updated_at_ms
+)
+VALUES (
+    $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
+    $4, $5, $6, $7, $8,
+    $9, $10, $11, $12,
+    $13, $14, $15
+)
+`
+
+type InsertSelfServiceRequestParams struct {
+	ID              string
+	Namespace       string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+// The caller checks the fence in the same transaction.
+func (q *Queries) InsertSelfServiceRequest(ctx context.Context, arg InsertSelfServiceRequestParams) error {
+	_, err := q.db.Exec(ctx, insertSelfServiceRequest,
+		arg.ID,
+		arg.Namespace,
+		arg.Blueprint,
+		arg.Name,
+		arg.HomeJson,
+		arg.Ensure,
+		arg.UnitName,
+		arg.UnitTool,
+		arg.UnitID,
+		arg.QuotaScopesJson,
+		arg.LastRevision,
+		arg.AppliedRevision,
+		arg.Version,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertSelfServiceRevision = `-- name: InsertSelfServiceRevision :exec
+INSERT INTO self_service_revisions (
+    request_id, number, origin, state, operation, blueprint_version, git_commit, job_id, job_version, submitted_by,
+    agent, reason, reservation_id, key_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
+)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9,
+    $10, $11, $12, $13, $14,
+    $15, $16, $17, $18, $19
+)
+`
+
+type InsertSelfServiceRevisionParams struct {
+	RequestID        string
+	Number           int64
+	Origin           string
+	State            string
+	Operation        string
+	BlueprintVersion int64
+	GitCommit        string
+	JobID            string
+	JobVersion       int64
+	SubmittedBy      string
+	Agent            string
+	Reason           string
+	ReservationID    string
+	KeyID            string
+	DeadlineAtMs     int64
+	DocumentJson     string
+	RecordJson       string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+}
+
+func (q *Queries) InsertSelfServiceRevision(ctx context.Context, arg InsertSelfServiceRevisionParams) error {
+	_, err := q.db.Exec(ctx, insertSelfServiceRevision,
+		arg.RequestID,
+		arg.Number,
+		arg.Origin,
+		arg.State,
+		arg.Operation,
+		arg.BlueprintVersion,
+		arg.GitCommit,
+		arg.JobID,
+		arg.JobVersion,
+		arg.SubmittedBy,
+		arg.Agent,
+		arg.Reason,
+		arg.ReservationID,
+		arg.KeyID,
+		arg.DeadlineAtMs,
+		arg.DocumentJson,
+		arg.RecordJson,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
 const insertSessionKey = `-- name: InsertSessionKey :execrows
 INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
 VALUES ($1, $2, $3, $4, $5)
@@ -18341,24 +18783,32 @@ func (q *Queries) InsertTrustRule(ctx context.Context, arg InsertTrustRuleParams
 }
 
 const insertUnitDefaults = `-- name: InsertUnitDefaults :execrows
-INSERT INTO unit_defaults (namespace_id, pool, version, updated_at_ms)
+INSERT INTO unit_defaults (namespace_id, pool, apply_timing, forbid_timing_override, version, updated_at_ms)
 VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = $1), $2, 1,
-    $3
+    (SELECT n.id FROM namespaces AS n WHERE n.name = $1), $2, $3,
+    $4, 1, $5
 )
 ON CONFLICT (namespace_id) DO NOTHING
 `
 
 type InsertUnitDefaultsParams struct {
-	Namespace   string
-	Pool        string
-	UpdatedAtMs int64
+	Namespace            string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	UpdatedAtMs          int64
 }
 
 // The caller checks the fence in the same transaction. A row that exists is
 // not written: the count is 0.
 func (q *Queries) InsertUnitDefaults(ctx context.Context, arg InsertUnitDefaultsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertUnitDefaults, arg.Namespace, arg.Pool, arg.UpdatedAtMs)
+	result, err := q.db.Exec(ctx, insertUnitDefaults,
+		arg.Namespace,
+		arg.Pool,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.UpdatedAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -20527,7 +20977,7 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 
 const listDurableOperations = `-- name: ListDurableOperations :many
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations
 WHERE ($1::text = '' OR kind = $1::text)
   AND (cardinality($2::text[]) = 0 OR state = ANY($2::text[]))
@@ -20573,6 +21023,8 @@ func (q *Queries) ListDurableOperations(ctx context.Context, arg ListDurableOper
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.RequiredLabels,
+			&i.AvoidOwners,
+			&i.AvoidUntilMs,
 		); err != nil {
 			return nil, err
 		}
@@ -23043,8 +23495,9 @@ type ListLastSiteAdministratorExpiriesParams struct {
 
 // The records of temporary administrators that end after now and at or before
 // until, whose person is a site administrator now, and after whose expiry no
-// other person is one. CountSiteAdministrators has the same rule for who is a
-// site administrator. A person does not count after the expiry of the record
+// other person is one. The holders of CountSiteAdministrators have the same
+// rule for who is a site administrator. It does not ask whether the person can
+// sign in. A person does not count after the expiry of the record
 // when the own temporary record of the person ended or ends by then, or when
 // the grant of the person ends by then.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
@@ -25877,6 +26330,145 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 	return items, nil
 }
 
+const listSelfServiceRequests = `-- name: ListSelfServiceRequests :many
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE ($1::text = '' OR n.name = $1::text)
+  AND ($2::text = '' OR r.blueprint = $2::text)
+  AND ($3::text = '' OR r.unit_id = $3::text)
+  AND r.id COLLATE "C" > $4::text
+  AND (cardinality($5::text[]) = 0 OR EXISTS (
+      SELECT 1 FROM self_service_revisions AS v
+      WHERE v.request_id = r.id AND v.number = r.last_revision AND v.state = ANY($5::text[])
+  ))
+ORDER BY r.id COLLATE "C"
+LIMIT $6::bigint
+`
+
+type ListSelfServiceRequestsParams struct {
+	Namespace string
+	Blueprint string
+	UnitID    string
+	AfterID   string
+	States    []string
+	MaxRows   int64
+}
+
+type ListSelfServiceRequestsRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+// An empty argument selects every request. The states are the states of the
+// last revision.
+func (q *Queries) ListSelfServiceRequests(ctx context.Context, arg ListSelfServiceRequestsParams) ([]ListSelfServiceRequestsRow, error) {
+	rows, err := q.db.Query(ctx, listSelfServiceRequests,
+		arg.Namespace,
+		arg.Blueprint,
+		arg.UnitID,
+		arg.AfterID,
+		arg.States,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSelfServiceRequestsRow
+	for rows.Next() {
+		var i ListSelfServiceRequestsRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.Blueprint,
+			&i.Name,
+			&i.HomeJson,
+			&i.Ensure,
+			&i.UnitName,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.QuotaScopesJson,
+			&i.LastRevision,
+			&i.AppliedRevision,
+			&i.Version,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.UnitCurrentName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSelfServiceRevisionsInFlight = `-- name: ListSelfServiceRevisionsInFlight :many
+SELECT n.name AS namespace, r.blueprint, r.name, v.number, r.version FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+ORDER BY v.request_id, v.number
+`
+
+type ListSelfServiceRevisionsInFlightRow struct {
+	Namespace string
+	Blueprint string
+	Name      string
+	Number    int64
+	Version   int64
+}
+
+// The revisions in flight of every namespace. The swap of a restore ends them.
+// The list of states is the predicate of the index self_service_revisions_in_flight.
+func (q *Queries) ListSelfServiceRevisionsInFlight(ctx context.Context) ([]ListSelfServiceRevisionsInFlightRow, error) {
+	rows, err := q.db.Query(ctx, listSelfServiceRevisionsInFlight)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSelfServiceRevisionsInFlightRow
+	for rows.Next() {
+		var i ListSelfServiceRevisionsInFlightRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Blueprint,
+			&i.Name,
+			&i.Number,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionKeys = `-- name: ListSessionKeys :many
 SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
 FROM session_keys
@@ -27752,6 +28344,20 @@ func (q *Queries) LockAuditChainState(ctx context.Context) (int16, error) {
 	return id, err
 }
 
+const lockAuditChainWait = `-- name: LockAuditChainWait :one
+SELECT pending FROM audit_chain_state WHERE id = 1 FOR UPDATE
+`
+
+// Whether a change of the audit chain waits, with the row locked until the end
+// of the transaction, so that a wait which starts at the same time commits
+// before this read or after the transaction.
+func (q *Queries) LockAuditChainWait(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainWait)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const lockBlobDeleteLeaseExclusive = `-- name: LockBlobDeleteLeaseExclusive :exec
 SELECT pg_advisory_xact_lock($1::int, hashtext(current_schema()))
 `
@@ -27794,7 +28400,7 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = $1
 FOR UPDATE
 `
@@ -27825,6 +28431,8 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -30921,7 +31529,7 @@ func (q *Queries) ReserveTOTPAttempt(ctx context.Context, arg ReserveTOTPAttempt
 
 const restartDurableOperation = `-- name: RestartDurableOperation :exec
 UPDATE durable_operations
-SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+SET state = 'pending', avoid_owners = '[]', avoid_until_ms = 0, expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
   claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
   not_before_ms = $1::bigint, updated_at_ms = $1::bigint
 WHERE id = $2::text AND state = 'succeeded'
@@ -30933,7 +31541,8 @@ type RestartDurableOperationParams struct {
 }
 
 // Makes a succeeded operation pending again. The attempt and the claim token
-// stay, so the next claim gets a larger token.
+// stay, so the next claim gets a larger token. The refusals of the run before do
+// not count for the next run, so each owner can claim it.
 func (q *Queries) RestartDurableOperation(ctx context.Context, arg RestartDurableOperationParams) error {
 	_, err := q.db.Exec(ctx, restartDurableOperation, arg.NowMs, arg.ID)
 	return err
@@ -31826,6 +32435,69 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const selfServiceReservationUsed = `-- name: SelfServiceReservationUsed :one
+SELECT EXISTS (
+    SELECT 1 FROM self_service_revisions AS v
+    JOIN self_service_requests AS r ON r.id = v.request_id
+    JOIN namespaces AS n ON n.id = r.namespace_id
+    WHERE n.name = $1 AND v.reservation_id = $2 AND v.reservation_id <> ''
+)
+`
+
+type SelfServiceReservationUsedParams struct {
+	Namespace     string
+	ReservationID string
+}
+
+// A reservation ID is unique in its namespace.
+func (q *Queries) SelfServiceReservationUsed(ctx context.Context, arg SelfServiceReservationUsedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selfServiceReservationUsed, arg.Namespace, arg.ReservationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selfServiceUnitExists = `-- name: SelfServiceUnitExists :one
+SELECT EXISTS (
+    SELECT 1 FROM inventory
+    WHERE namespace = $1 AND tool = $2 AND unit_id = $3
+)
+`
+
+type SelfServiceUnitExistsParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+func (q *Queries) SelfServiceUnitExists(ctx context.Context, arg SelfServiceUnitExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selfServiceUnitExists, arg.Namespace, arg.Tool, arg.UnitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selfServiceVersionExists = `-- name: SelfServiceVersionExists :one
+SELECT EXISTS (
+    SELECT 1 FROM self_service_blueprint_versions AS v
+    JOIN namespaces AS n ON n.id = v.namespace_id
+    WHERE n.name = $1 AND v.name = $2 AND v.number = $3
+)
+`
+
+type SelfServiceVersionExistsParams struct {
+	Namespace string
+	Name      string
+	Number    int64
+}
+
+func (q *Queries) SelfServiceVersionExists(ctx context.Context, arg SelfServiceVersionExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, selfServiceVersionExists, arg.Namespace, arg.Name, arg.Number)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const setAccessTokenIPAllowlist = `-- name: SetAccessTokenIPAllowlist :execrows
@@ -34404,6 +35076,89 @@ func (q *Queries) UpdateSelfServiceBlueprintDraft(ctx context.Context, arg Updat
 	return result.RowsAffected(), nil
 }
 
+const updateSelfServiceRequest = `-- name: UpdateSelfServiceRequest :execrows
+UPDATE self_service_requests
+SET ensure = $1, unit_tool = $2, unit_id = $3,
+    quota_scopes_json = $4, last_revision = $5,
+    applied_revision = $6, version = version + 1, updated_at_ms = $7
+WHERE self_service_requests.id = $8 AND version = $9
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $10)
+`
+
+type UpdateSelfServiceRequestParams struct {
+	Ensure          string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	UpdatedAtMs     int64
+	ID              string
+	ReadVersion     int64
+	Namespace       string
+}
+
+// The request changes only in its namespace and at the version that the caller
+// read. The names and the home never change.
+func (q *Queries) UpdateSelfServiceRequest(ctx context.Context, arg UpdateSelfServiceRequestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateSelfServiceRequest,
+		arg.Ensure,
+		arg.UnitTool,
+		arg.UnitID,
+		arg.QuotaScopesJson,
+		arg.LastRevision,
+		arg.AppliedRevision,
+		arg.UpdatedAtMs,
+		arg.ID,
+		arg.ReadVersion,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateSelfServiceRevision = `-- name: UpdateSelfServiceRevision :execrows
+UPDATE self_service_revisions
+SET state = $1, job_id = $2, job_version = $3, reason = $4,
+    deadline_at_ms = $5, record_json = $6,
+    updated_at_ms = $7
+WHERE request_id = $8 AND number = $9
+  AND self_service_revisions.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+`
+
+type UpdateSelfServiceRevisionParams struct {
+	State        string
+	JobID        string
+	JobVersion   int64
+	Reason       string
+	DeadlineAtMs int64
+	RecordJson   string
+	UpdatedAtMs  int64
+	RequestID    string
+	Number       int64
+}
+
+// Only a revision in flight changes. A terminal revision is a record.
+func (q *Queries) UpdateSelfServiceRevision(ctx context.Context, arg UpdateSelfServiceRevisionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateSelfServiceRevision,
+		arg.State,
+		arg.JobID,
+		arg.JobVersion,
+		arg.Reason,
+		arg.DeadlineAtMs,
+		arg.RecordJson,
+		arg.UpdatedAtMs,
+		arg.RequestID,
+		arg.Number,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateSignInProvider = `-- name: UpdateSignInProvider :execrows
 UPDATE sign_in_providers
 SET issuer = $1, display_name = $2, client_id = $3,
@@ -34543,16 +35298,20 @@ func (q *Queries) UpdateTrustRule(ctx context.Context, arg UpdateTrustRuleParams
 
 const updateUnitDefaults = `-- name: UpdateUnitDefaults :execrows
 UPDATE unit_defaults
-SET pool = $1, version = $2::bigint + 1, updated_at_ms = $3
-WHERE version = $2::bigint
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $4)
+SET pool = $1, apply_timing = $2,
+    forbid_timing_override = $3,
+    version = $4::bigint + 1, updated_at_ms = $5
+WHERE version = $4::bigint
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $6)
 `
 
 type UpdateUnitDefaultsParams struct {
-	Pool        string
-	Expected    int64
-	UpdatedAtMs int64
-	Namespace   string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Expected             int64
+	UpdatedAtMs          int64
+	Namespace            string
 }
 
 // Replaces the row that the caller read: the version must be the one that the
@@ -34560,6 +35319,8 @@ type UpdateUnitDefaultsParams struct {
 func (q *Queries) UpdateUnitDefaults(ctx context.Context, arg UpdateUnitDefaultsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateUnitDefaults,
 		arg.Pool,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
 		arg.Expected,
 		arg.UpdatedAtMs,
 		arg.Namespace,

@@ -267,6 +267,11 @@ func classifyBody(err error) (problem.Problem, bool) {
 			errcode.Quantity("maxBytes", tooLarge.Limit)), true
 	}
 
+	if override, ok := errors.AsType[*unitsettings.OverrideError](err); ok {
+		return problem.New(http.StatusConflict, errcode.UnitSettingsApplyTimingForbidden, override.Error(),
+			errcode.Identifier("level", string(override.Level))), true
+	}
+
 	switch {
 	case errors.Is(err, textbody.ErrRepeatedKey):
 		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid,
@@ -277,6 +282,9 @@ func classifyBody(err error) (problem.Problem, bool) {
 			"send one JSON object with a known field set"), true
 	case errors.Is(err, unitsettings.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.UnitSettingsInvalid), true
+	case errors.Is(err, unitsettingssvc.ErrPreMergeUnavailable):
+		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable,
+			"this server cannot apply before the merge yet: set the apply timing to post-merge"), true
 	case errors.Is(err, unitsettingssvc.ErrConnectionUnknown):
 		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsConnectionUnknown,
 			"the namespace has no Git host connection with this ID"), true
