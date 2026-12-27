@@ -4646,6 +4646,7 @@ func pkg/access.TargetReachOf(ctx context.Context, cfg pkg/access.ReachConfig, i
 func pkg/access.TokenIssuerReach(ctx context.Context, cfg pkg/access.ReachConfig, issuer string, recipient string) (pkg/access.Reach, error)
 func pkg/access.TokenWriteAccess(r pkg/access.ReachReads, settings pkg/access.Settings, now func() time.Time) (*pkg/access.Authorizer, pkg/access.ReachConfig)
 func pkg/access.ValidGrantID(id string) bool
+func pkg/access.WithCurrentCallers(ctx context.Context, starter pkg/access.Maker) context.Context
 func pkg/access.WithRequestCache(ctx context.Context) context.Context
 func pkg/access.WithoutRequestCache(ctx context.Context) context.Context
 func pkg/access/accesstest.Bench(b *testing.B, s pkg/access/accesstest.BenchStore)

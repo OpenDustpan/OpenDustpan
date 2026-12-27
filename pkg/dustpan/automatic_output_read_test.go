@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -71,9 +72,79 @@ func TestAutomaticJobReadsNoSharedOutput(t *testing.T) {
 	}
 }
 
+// TestDisabledStarterReadsNoSharedOutput disables the starter of a job after
+// the authentication of its token: the token port of the fixture still answers
+// an enabled starter. The routes of a complete server must refuse the read.
+func TestDisabledStarterReadsNoSharedOutput(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range []string{"inventory", "tfe"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+
+			e, sourceID := setupAutomaticReadWith(t, job.SourceAPI, nil, storedGrants(t))
+			e.grantPlanner(t)
+			e.readShared(t, route, sourceID, http.StatusOK)
+
+			entry := storetest.ServerChange(e.now, principal.Ref(followsServiceID))
+			if err := e.f.store.DisablePrincipal(t.Context(), followsServiceID, entry); err != nil {
+				t.Fatalf("disable the starter: %v", err)
+			}
+
+			e.readShared(t, route, sourceID, http.StatusForbidden)
+		})
+	}
+}
+
+// storedGrants returns the option that decides with the stored grants of st. The
+// fixture allows every action without it.
+func storedGrants(t *testing.T) func(st *sqlite.Store) []dustpan.Option {
+	t.Helper()
+
+	return func(st *sqlite.Store) []dustpan.Option {
+		authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+			Store: st, Callers: st, Principals: st, Collections: nil, Units: st, Now: nil,
+		})
+		if err != nil {
+			t.Fatalf("authorizer: %v", err)
+		}
+
+		return []dustpan.Option{dustpan.WithAuthorizer(authz)}
+	}
+}
+
+// grantPlanner lets the starter of the job read outputs in the namespace.
+func (e gateEnv) grantPlanner(t *testing.T) {
+	t.Helper()
+
+	fence := e.fence(t)
+	entry := storetest.ServerChange(e.now, principal.Ref(followsServiceID))
+	entry.Namespace, entry.FenceVersion = "acme", fence.FailoverVersion
+	grant := access.Grant{
+		CreatedAt: e.now, Condition: nil, ExpiresAt: nil, Object: identity.NamespaceObject("acme"),
+		ID: "grt-plan", Role: access.RolePlanner, CreatedBy: "prn-alice",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: followsServiceID},
+	}
+	if err := e.f.store.CreateGrant(t.Context(), grant, fence, entry, nil); err != nil {
+		t.Fatalf("grant the planner role: %v", err)
+	}
+}
+
 // checkSharedRead reads the shared outputs through one route with the job
 // token. A refusal must show no value and write one denied entry.
 func (e gateEnv) checkSharedRead(t *testing.T, route, sourceID string, want int) {
+	t.Helper()
+
+	e.readShared(t, route, sourceID, want)
+
+	if want != http.StatusOK {
+		e.wantAutomaticDenial(t, route)
+	}
+}
+
+// readShared reads the shared outputs through one route. Only an allowed read
+// shows the value.
+func (e gateEnv) readShared(t *testing.T, route, sourceID string, want int) {
 	t.Helper()
 
 	req := authRequest{
@@ -88,10 +159,6 @@ func (e gateEnv) checkSharedRead(t *testing.T, route, sourceID string, want int)
 	status, body := doWithAuth(t, e.f, req)
 	if status != want || strings.Contains(body, sharedValue) != (want == http.StatusOK) {
 		t.Errorf("%s: GET %s = %d %s, want %d", route, req.path, status, body, want)
-	}
-
-	if want != http.StatusOK {
-		e.wantAutomaticDenial(t, route)
 	}
 }
 
@@ -119,6 +186,15 @@ func (e gateEnv) wantAutomaticDenial(t *testing.T, route string) {
 func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef) (gateEnv, string) {
 	t.Helper()
 
+	return setupAutomaticReadWith(t, source, ref, func(*sqlite.Store) []dustpan.Option { return nil })
+}
+
+// setupAutomaticReadWith is setupAutomaticRead with more options of the server.
+func setupAutomaticReadWith(
+	t *testing.T, source job.SourceKind, ref *job.TriggerRef, more func(*sqlite.Store) []dustpan.Option,
+) (gateEnv, string) {
+	t.Helper()
+
 	triggers := new(boundTriggers)
 	e := setupJobGate(t, func(st *sqlite.Store) (time.Time, []dustpan.Option) {
 		now, err := st.DatabaseNow(t.Context())
@@ -127,9 +203,9 @@ func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef
 		}
 		triggers.Store = st.Triggers()
 
-		return now.UTC().Truncate(time.Second), []dustpan.Option{
-			dustpan.WithTriggerStore(triggers, st.TriggerLimits()),
-		}
+		return now.UTC().Truncate(time.Second), append(
+			more(st), dustpan.WithTriggerStore(triggers, st.TriggerLimits()),
+		)
 	})
 
 	sourceID := e.shareSource(t)

@@ -14,11 +14,28 @@ import (
 
 // Callers answers the subjects of a caller: what the authorizer reads of
 // the principals. Both SQL stores implement it.
+//
+// A callers port must also have the method
+//
+//	EnabledSubjectsOf(ctx context.Context, subject string) ([]Subject, error)
+//
+// It is SubjectsOf for an enabled principal: a disabled principal has no
+// subject, with no error. A decision in a context from WithCurrentCallers fails
+// with ErrMissingDependency when the port does not have it.
 type Callers interface {
 	// SubjectsOf returns the subjects of the principal that exists with the
 	// subject subject: the principal and each group it is a current member
 	// of, in one query. An unknown subject has none, with no error.
 	SubjectsOf(ctx context.Context, subject string) ([]Subject, error)
+}
+
+// enabledCallers answers the subjects of a caller that is enabled now. Both SQL
+// stores implement it next to Callers. A decision about current callers fails
+// when the callers port does not.
+type enabledCallers interface {
+	// EnabledSubjectsOf is SubjectsOf of Callers for a principal that is
+	// enabled. A disabled principal has no subject, with no error.
+	EnabledSubjectsOf(ctx context.Context, subject string) ([]Subject, error)
 }
 
 // UnitCollections answers the collection of a unit (ADR 51). The collection
@@ -1028,7 +1045,7 @@ func (a *Authorizer) subjectsOf(ctx context.Context, p identity.Principal) ([]Su
 		return a.confineSubjects(ctx, subjects)
 	}
 
-	subjects, err := a.callers.SubjectsOf(ctx, p.Subject)
+	subjects, err := a.readSubjects(ctx, p.Subject)
 	if err != nil {
 		return nil, fmt.Errorf("read subjects of caller: %w", err)
 	}
@@ -1036,6 +1053,33 @@ func (a *Authorizer) subjectsOf(ctx context.Context, p identity.Principal) ([]Su
 	cache.keepSubjects(p.Subject, subjects)
 
 	return a.confineSubjects(ctx, subjects)
+}
+
+// readSubjects reads the subjects of a caller from the store. In a context
+// from WithCurrentCallers a disabled principal has none, and neither has
+// another principal that now has the subject of the starter.
+func (a *Authorizer) readSubjects(ctx context.Context, subject string) ([]Subject, error) {
+	starter, current := currentCallersOf(ctx)
+	if !current {
+		return a.callers.SubjectsOf(ctx, subject)
+	}
+
+	callers, ok := a.callers.(enabledCallers)
+	if !ok {
+		return nil, fmt.Errorf("%w: enabled callers", ErrMissingDependency)
+	}
+
+	subjects, err := callers.EnabledSubjectsOf(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	if subject == starter.Subject &&
+		!slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: starter.ID}) {
+		return nil, nil
+	}
+
+	return subjects, nil
 }
 
 // confineSubjects drops every group subject of a principal of a namespace:

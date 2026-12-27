@@ -43,6 +43,28 @@ func WithoutRequestCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requestCacheKey{}, (*requestCache)(nil))
 }
 
+// currentCallersKey is the context key of WithCurrentCallers.
+type currentCallersKey struct{}
+
+// WithCurrentCallers returns a context for the last check before a value
+// leaves the server. The decisions made with it use nothing that the request
+// read before, and they give nothing to a principal that is disabled now. The
+// subject of starter counts only for the principal with the ID of starter, so
+// a new principal with the same subject gets nothing. An empty starter compares no
+// ID: use it when the caller does not know the ID. The decisions share
+// their own reads, so one check reads the subjects of each caller once.
+func WithCurrentCallers(ctx context.Context, starter Maker) context.Context {
+	return WithRequestCache(context.WithValue(ctx, currentCallersKey{}, starter))
+}
+
+// currentCallersOf returns the starter of WithCurrentCallers, and false for a
+// context without it.
+func currentCallersOf(ctx context.Context) (Maker, bool) {
+	starter, ok := ctx.Value(currentCallersKey{}).(Maker)
+
+	return starter, ok
+}
+
 // cacheOf returns the request cache of ctx, or nil when ctx has none. Each
 // method of a nil cache keeps nothing and finds nothing.
 func cacheOf(ctx context.Context) *requestCache {

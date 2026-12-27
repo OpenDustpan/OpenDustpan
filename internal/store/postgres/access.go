@@ -957,6 +957,12 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 	return callerSubjects(rows), nil
 }
 
+// EnabledSubjectsOf is SubjectsOf for a principal that is enabled. The check
+// before a value leaves the server reads it.
+func (s *Store) EnabledSubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	return grantReads{q: s.queries}.SubjectsOf(ctx, subject)
+}
+
 // GrantTargetSubjects reads active memberships even for a disabled grant
 // target. SubjectsOf still requires an enabled caller.
 func (r grantReads) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
