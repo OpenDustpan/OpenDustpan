@@ -58,7 +58,11 @@ func TestResolveReadsRefusesAComputedName(t *testing.T) {
 
 	doc.root = node.Content[0]
 
-	_, err := s.resolveReads(t.Context(), &a, readsJob{ns: "acme", id: "prf-1", name: "app", doc: &doc, before: nil})
+	_, err := s.resolveReads(
+		t.Context(),
+		&a,
+		readsJob{ns: "acme", id: "prf-1", name: "app", doc: &doc, before: nil, rev: 0},
+	)
 	if !errors.Is(err, ErrInvalid) {
 		t.Errorf("resolveReads = %v, want ErrInvalid", err)
 	}

@@ -48,7 +48,7 @@ and a URL with another port. See "Which addresses the server accepts".
 `POST /api/dustpan/v1/namespaces/<namespace>/sinks` makes a destination.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"kind":"webhook","name":"Operations","target":"https://hooks.example.com/dustpan"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks
@@ -137,7 +137,7 @@ Each subscription stays active during the rotation.
 2. Read the destination and note the `id` of the old key in `signingKeys`:
 
    ```sh
-   curl -H "Authorization: token $DUSTPAN_TOKEN" \
+   printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-...
    ```
 
@@ -147,7 +147,7 @@ Each subscription stays active during the rotation.
    uses it.
 
    ```sh
-   curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+   printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys
    ```
 
@@ -162,7 +162,7 @@ Each subscription stays active during the rotation.
 5. Delete the old key:
 
    ```sh
-   curl -X DELETE -H "Authorization: token $DUSTPAN_TOKEN" \
+   printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X DELETE -H @- \
      https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
    ```
 
@@ -195,7 +195,7 @@ accepts requests that this person signs until it stops using the old key.
 message to the destination.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../test
 ```
 
@@ -233,7 +233,7 @@ A subscription sends the notifications that match its filter to one
 destination. This one selects each notification of a job:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"sink":"snk-...","filter":{"types":["job.*"]}}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
 ```
@@ -251,7 +251,7 @@ of a failure, because that text can come from a tool and can hold a secret.
 To read the reason, read the job with the ID in `job.id`:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/job-...
 ```
 
@@ -271,7 +271,7 @@ warning for that level, so a token for one pipeline run gives none.
 Subscribe a destination to the warnings:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"sink":"snk-...","filter":{"types":["service-token.*"]}}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
 ```
@@ -292,7 +292,7 @@ the installation belongs to no namespace, so its tokens give no warning.
 A chat destination holds the incoming webhook URL of a chat platform.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"kind":"chat","platform":"slack","name":"Ops channel","url":"https://hooks.slack.com/services/T000/B000/XXXX"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks
 ```
@@ -304,7 +304,7 @@ refuses a Matrix destination without the token with 400 `sink.access-token`,
 and it refuses the field for a platform that takes no token.
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   -d '{"kind":"chat","platform":"matrix","name":"Ops room","url":"https://matrix.example.com/_matrix/client/v3/rooms/%21room%3Aexample.com","accessToken":"<access token>"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks
 ```

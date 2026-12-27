@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -26,12 +27,15 @@ type MemKeyStore struct {
 	lists      int
 	failList   bool
 	failRetire bool
+	// inMode is true while the installation is in maintenance mode, which
+	// refuses each write.
+	inMode bool
 }
 
 // NewMemKeyStore returns an empty store.
 func NewMemKeyStore() *MemKeyStore {
 	return &MemKeyStore{
-		mu: sync.Mutex{}, keys: nil, entries: nil, lists: 0, failList: false, failRetire: false,
+		mu: sync.Mutex{}, keys: nil, entries: nil, lists: 0, failList: false, failRetire: false, inMode: false,
 	}
 }
 
@@ -39,6 +43,10 @@ func NewMemKeyStore() *MemKeyStore {
 func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.writable(); err != nil {
+		return err
+	}
 
 	return s.addLocked(k, e)
 }
@@ -49,6 +57,10 @@ func (s *MemKeyStore) AddFirstKey(_ context.Context, k session.WrappedKey, e aud
 	defer s.mu.Unlock()
 
 	if err := validAdd(k, e); err != nil {
+		return false, err
+	}
+
+	if err := s.writable(); err != nil {
 		return false, err
 	}
 
@@ -112,8 +124,8 @@ func (s *MemKeyStore) RetireKeys(_ context.Context, ids []string, at time.Time, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.failRetire {
-		return ErrStoreDown
+	if err := s.retirable(); err != nil {
+		return err
 	}
 
 	open := s.openSorted()
@@ -147,6 +159,15 @@ func (s *MemKeyStore) RetireKeys(_ context.Context, ids []string, at time.Time, 
 	s.entries = append(s.entries, e)
 
 	return nil
+}
+
+// SetMaintenance makes each write fail with maintenance.ErrInMaintenance, as
+// maintenance mode does, or ends that.
+func (s *MemKeyStore) SetMaintenance(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.inMode = on
 }
 
 // Entries returns the entries that the store appended, in order.
@@ -206,24 +227,6 @@ func (s *MemKeyStore) Raw() []session.WrappedKey {
 	return slices.Clone(s.keys)
 }
 
-// addLocked adds k and e. The caller holds the mutex of s.
-func (s *MemKeyStore) addLocked(k session.WrappedKey, e audit.Entry) error {
-	if err := validAdd(k, e); err != nil {
-		return err
-	}
-
-	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
-		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
-	}
-
-	k.Ciphertext = slices.Clone(k.Ciphertext)
-	s.keys = append(s.keys, k)
-	s.setSealsUntil()
-	s.entries = append(s.entries, e)
-
-	return nil
-}
-
 // setSealsUntil sets SealsUntil of each version that is not retired to the
 // earliest SealsFrom of a newer one, and clears it for the newest. The
 // caller holds s.mu.
@@ -270,4 +273,42 @@ func (s *MemKeyStore) openSorted() []int {
 	})
 
 	return out
+}
+
+// retirable returns the refusal of a retire: ErrStoreDown after SetFailRetire,
+// or the one of maintenance mode. The caller holds s.mu.
+func (s *MemKeyStore) retirable() error {
+	if s.failRetire {
+		return ErrStoreDown
+	}
+
+	return s.writable()
+}
+
+// writable returns the refusal of a write in maintenance mode. The caller holds
+// s.mu.
+func (s *MemKeyStore) writable() error {
+	if s.inMode {
+		return fmt.Errorf("transaction: %w", maintenance.ErrInMaintenance)
+	}
+
+	return nil
+}
+
+// addLocked adds k and e. The caller holds the mutex of s.
+func (s *MemKeyStore) addLocked(k session.WrappedKey, e audit.Entry) error {
+	if err := validAdd(k, e); err != nil {
+		return err
+	}
+
+	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
+		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
+	}
+
+	k.Ciphertext = slices.Clone(k.Ciphertext)
+	s.keys = append(s.keys, k)
+	s.setSealsUntil()
+	s.entries = append(s.entries, e)
+
+	return nil
 }

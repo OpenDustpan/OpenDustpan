@@ -447,6 +447,38 @@ A manual lock that is already held answers 409. A manual lock that does not exis
 If the server cannot write the entry, the request still gets its refusal. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 The server writes the entry also when the client closes the connection. A write that takes longer than 5 seconds counts as a failure.
 
+### Refused writes of a profile
+
+A write of a profile that a check in the table refuses writes one entry on the profile. The `outcome` is `denied` when the caller lacks a permission on the change or on a source, else `failure`. The entry has a fixed `reason`, because a person who reads the audit log can lack `profile:read`. The reason names no login block, no value and no other profile. The change `source` of an entry is the one exception: it names the stack or workspace that a check refused.
+
+| `reason` | Cause |
+|---|---|
+| `refused: a change of the routing or a new read needs profile:open` | The write moves where secrets go, or adds an import or a read, and the caller lacks `profile:open` |
+| `refused: a change of a flag needs profile:manage` | The write sets, clears or widens a flag, and the caller lacks `profile:manage` |
+| `refused: a source of a login block needs unit:read-outputs` | The caller cannot read the outputs of a stack or workspace that a block names |
+| `refused: a source of a login block does not exist, or the caller cannot see it` | A block names a stack or workspace that the server does not find for this caller |
+| `refused: the imports make a cycle` | The profile would read itself through its imports |
+| `refused: the profile passes a limit` | The document is too large, or its imports are too many or too deep |
+| `refused: the document or one of its reads is not valid` | A stored text does not parse or breaks a rule for new documents. Or an import does not exist or has `merge: false`. Or a login block with a flag reads something outside its document. Or a `$sealed` value does not belong to the profile. Or the server has no stored source for a login block |
+| `refused: the document has a schema version that the server does not read` | A newer server wrote the stored text |
+| `refused: the server cannot use a login block of the document` | The server has no support for a login block of the document |
+| `refused: the profile has attachments or another profile reads it` | A delete of a profile in use |
+| `refused: the deletion protection of the profile is on` | A delete of a protected profile |
+| `refused: no deleted profile has the ID` | A restore of a profile that is live, unknown or purged |
+| `refused: the profile does not agree with the live profiles` | A restore when a live profile has the name, or when the profile reads one that is not live |
+| `refused: a check of the server did not answer` | A check failed with an error that is not a refusal |
+
+To find the block or the import, use `objectID` and `version`. `objectID` is the ID of the profile. `version` is the stored revision to look at. For a rollback, it is the revision to go back to. For a tag, it is the revision that the tag moves to. For a retract, it is the replacement. For a save, it is the revision that the save replaces. When the text of another stored revision does not parse, it is that revision. A create, a delete and a restore have no `version`. A person with `profile:read` can read that revision. The answer to the request names the cause for that person, except for a rollback to a text that breaks a rule for new documents.
+
+A refused delete or restore keeps the reason that the person gave as the change `given reason`.
+
+These refusals write no entry, and the answer names the cause:
+
+- An error in the text that the caller sent, for example an unknown key. An import, a source or a flagged login block that a check refuses does write an entry.
+- A create with a name that a live profile has.
+- A write with an `If-Match` that does not match the newest revision.
+- A rollback to a retracted revision or to a revision that does not exist, and a second retract of a revision.
+
 ### The limit on repeated denials
 
 A principal that sends many refused requests must not fill the log.
@@ -541,7 +573,7 @@ When the server stops with a signal, it writes the counts that it still holds, f
 To find the refusals of one token, read the entries of `@server` and look for the `tokenID`. This needs the action `server:read-audit` on the installation. The newest entries come first, in pages: see [Read the entries](#read-the-entries).
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
@@ -649,7 +681,7 @@ The list pages with a token:
   to the next.
 
 ```sh
-curl -g -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -g -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&pageSize=50"
 ```
 
@@ -659,7 +691,7 @@ empty. This loop writes one entry for each line:
 ```sh
 token=""
 while :; do
-  page=$(curl -sS --fail-with-body -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" --get \
+  page=$(printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -sS --fail-with-body -H @- --get \
     --data-urlencode "organization=acme" --data-urlencode "pageSize=200" \
     --data-urlencode "pageToken=$token" \
     "https://dustpan.example/api/audit/entries") || { echo "$page" >&2; break; }
@@ -675,7 +707,7 @@ stack, a workspace or a change order. A rename does not change it. An entry
 with no `objectID` never matches.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
 ```
 
@@ -719,7 +751,7 @@ list. It needs the same action. A sequence that the namespace does not hold
 answers 404.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries/7?organization=acme"
 ```
 
@@ -733,7 +765,7 @@ A broken chain answers `{"valid":false,"badSequence":S,"entriesChecked":N,"entri
 where `S` is the first entry that does not match.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/check?organization=acme"
 ```
 
@@ -748,7 +780,7 @@ can compute each hash again. See
 fields and the steps of the offline check.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/export?organization=acme&fromSequence=100" \
   > acme-audit.jsonl
 ```
@@ -763,7 +795,7 @@ installation instead, and the same paging. The read of one entry and the
 check work the same way:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=@server"
 ```
 
@@ -1057,7 +1089,7 @@ When you know the cause, start a new epoch.
 The server then checks only the checkpoints that it signs after this time.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/server/audit/checkpoint-epochs
 ```
 

@@ -57,16 +57,17 @@ func (s *Service) hideNames(ctx context.Context, a *Actor, ns namespace.Name, id
 	return hidden
 }
 
-// hideRace returns the error err of the store for a create or a save of p. The store
+// refuseRace returns the error err of the store for a create or a save of p. The store
 // checks the reads again and answers ErrInvalid for a profile that is gone since the
-// check of the service. That text has the ID of the profile, which a caller with no
-// profile:read does not get. The text of any other refusal names only p.
-func (s *Service) hideRace(ctx context.Context, a *Actor, p Profile, err error) error {
+// check of the service. That refusal writes an audit entry with the revision rev, as the
+// check of the service does. Its text has the ID of the profile that is gone, which a
+// caller with no profile:read does not get. The text of any other refusal names only p.
+func (s *Service) refuseRace(ctx context.Context, a *Actor, p Profile, rev int, err error) error {
 	if !errors.Is(err, ErrInvalid) {
 		return err
 	}
 
-	return s.hideNames(ctx, a, p.Namespace, p.ID, err)
+	return s.refuseStored(ctx, a, p, rev, err)
 }
 
 // withoutNames returns the refusal err with no name in its text, or nil when err is

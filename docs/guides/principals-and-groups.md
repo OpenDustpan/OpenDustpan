@@ -45,7 +45,7 @@ the new principal.
 | `displayName` | no | At most 255 bytes. Without a value, the subject is the name that people see. |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"subject":"alex@example.com","kind":"person","displayName":"Alex"}' \
   https://dustpan.example.com/api/server/principals
@@ -72,7 +72,7 @@ A namespace principal belongs to one namespace. It is always a `service`
 principal.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"subject":"deploy-bot","displayName":"Deploy bot"}' \
   https://dustpan.example.com/api/server/namespaces/acme/principals
@@ -233,7 +233,7 @@ To read the installation audit log, send `GET /api/audit/entries` with
 Look for entries with the reason `housekeeping grants of the install`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
@@ -244,7 +244,7 @@ hold a `displayName`. An empty body gets `400`. The caller needs
 `server:manage-principals`.
 
 ```sh
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/json" \
   -d '{"displayName":"Alex A."}' \
   https://dustpan.example.com/api/server/principals/prn-...
@@ -259,10 +259,10 @@ A disabled principal cannot sign in and cannot use its tokens. Its grants stay
 in place, but they do not work until the principal is enabled again.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/principals/prn-.../disable
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/principals/prn-.../enable
 ```
 
@@ -311,7 +311,7 @@ A group has a `name` and an optional `description`.
 | `description` | Optional. At most 1000 bytes. |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"name":"payments-operators","description":"Runs the payments stacks"}' \
   https://dustpan.example.com/api/server/groups
@@ -570,7 +570,7 @@ value `false` needs a fresh sign-in, so make it in the console. To close a group
 a JSON boolean:
 
 ```sh
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/json" \
   -d '{"closedToIdentityProvider":true}' \
   https://dustpan.example.com/api/server/groups/grp-...

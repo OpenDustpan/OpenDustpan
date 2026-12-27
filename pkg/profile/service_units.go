@@ -61,6 +61,8 @@ type unitsJob struct {
 	ns   namespace.Name
 	id   ID
 	name Name
+	// rev is the stored revision that the audit entry of a refusal names, or 0.
+	rev int
 }
 
 // resolveUnits returns named with the stable ID of each source, in the order
@@ -153,11 +155,11 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 	slices.SortFunc(named, func(a, b UnitRead) int { return compareUnits(&a, &b) })
 
 	if !slices.EqualFunc(named, stored, sameSource) {
-		return s.refuseUnits(ctx, a, job, nil, fmt.Errorf(
+		return s.hideNames(ctx, a, job.ns, job.id, s.refuseUnits(ctx, a, job, nil, fmt.Errorf(
 			"%w: the revision does not hold the source of each block of %s: save its text as a new revision",
 			ErrInvalid,
 			useUnitOutputs,
-		))
+		)))
 	}
 
 	if len(stored) == 0 {
@@ -165,7 +167,7 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 	}
 
 	if s.units == nil {
-		return s.refuseUnits(ctx, a, job, nil, errNoUnits())
+		return s.hideNames(ctx, a, job.ns, job.id, s.refuseUnits(ctx, a, job, nil, errNoUnits()))
 	}
 
 	checked := map[string]bool{}
@@ -219,8 +221,8 @@ func (s *Service) refuseUnit(ctx context.Context, a *Actor, job unitsJob, u *Uni
 // it, or no source for a nil u, and never an output.
 func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *UnitRead, err error) error {
 	e := s.entry(a, record{
-		ns: job.ns, action: identity.ActionUnitReadOutputs, id: job.id, name: job.name, rev: 0,
-		kind: audit.KindChange, reason: "",
+		ns: job.ns, action: identity.ActionUnitReadOutputs, id: job.id, name: job.name, rev: job.rev,
+		kind: audit.KindChange, reason: refusalReason(err),
 	})
 	if u != nil {
 		e.Changes = append(e.Changes, audit.Change{

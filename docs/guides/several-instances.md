@@ -57,7 +57,7 @@ The record is empty on a new database and after you delete its rows. The next st
 A change to the list needs a restart of each instance. The API shows the record:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/dustpan/v1/bootstrap-tokens
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- https://dustpan.example/api/dustpan/v1/bootstrap-tokens
 ```
 
 ### Replace a token

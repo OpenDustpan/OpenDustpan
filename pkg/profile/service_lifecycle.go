@@ -245,9 +245,25 @@ func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Sett
 }
 
 // refuseLifecycle writes the audit entry e with the outcome failure for the
-// refusal err, and returns err.
+// refusal err, and returns err. The reason of the entry says why the server refused.
+// The reason that the caller gave moves to a change of the entry.
 func (s *Service) refuseLifecycle(ctx context.Context, e audit.Entry, err error) error {
-	e.Outcome = audit.OutcomeFailure
+	if given := e.Reason; given != "" {
+		// Defense in depth: the delete and the restore check the reason first. The audit
+		// store lets a change hold a longer text with line breaks, and refuses the whole
+		// entry for another hidden character. This check stays so that a new caller cannot
+		// store such a text or lose the entry. It does not rely on the callers or on the
+		// audit store.
+		if audit.ValidateReason(given) != nil {
+			given = givenReasonLeftOut
+		}
+
+		e.Changes = append(e.Changes, audit.Change{
+			Key: keyGivenReason, Old: nil, New: given, Layer: "", TakesEffect: "",
+		})
+	}
+
+	e.Outcome, e.Reason = audit.OutcomeFailure, refusalReason(err)
 
 	s.recordRefusal(ctx, e)
 
