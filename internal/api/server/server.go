@@ -584,11 +584,12 @@ func (c *notFoundWriter) Write(p []byte) (int, error) {
 // authenticate resolves the caller of r: the "Authorization: Bearer
 // <token>" header, or, for a request with no Authorization header, the
 // console session cookie. A request with both uses the header and ignores
-// the cookie. The session is nil for a caller with a token.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// the cookie. The session is nil for a caller with a token. scope is the
+// scope of the route.
+func (h *Handler) authenticate(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		return h.authenticateSession(r)
+		return h.authenticateSession(r, scope)
 	}
 
 	raw, ok := strings.CutPrefix(header, bearerScheme)
@@ -747,8 +748,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
-		// when a grant of a move target gives more than the caller holds.
-		return keptForbidden(err, access.ErrEscalation.Error()), true
+		// when a grant of a move target gives more than the caller holds. The
+		// check of a member add wraps it too, and its text names the disabled
+		// principals that count.
+		return keptForbidden(err, access.RefusalText(err)), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
@@ -1011,8 +1014,8 @@ func activeWorkArgs(err error) []errcode.Value {
 }
 
 // registryFilesRefusal returns the text and the arguments of the answer to a
-// backup that the limits of the registry files refused: the size that passed
-// the limit, in bytes, and the limit. An error that carries no size gives zero
+// backup that the limit of a registry file refused: the size of the file, in
+// bytes, and the limit. An error that carries no size gives zero
 // for both.
 func registryFilesRefusal(err error) (string, []errcode.Value) {
 	refused, ok := errors.AsType[*backup.RegistryFilesTooLargeError](err)
@@ -1023,16 +1026,11 @@ func registryFilesRefusal(err error) (string, []errcode.Value) {
 		}
 	}
 
-	size := refused.Size
-	if refused.Limit == backup.RegistryFileLimitNamespace {
-		size = refused.Total
-	}
-
 	// Defense in depth: the refusal text holds names of a release and a
 	// version, which a publisher chose. Clean stays so that no control
 	// character reaches the answer, also when another layer lets one pass.
 	return denials.Clean(refused.Error(), maxCauseBytes), []errcode.Value{
-		errcode.Quantity("size", size),
+		errcode.Quantity("size", refused.Size),
 		errcode.Quantity("limit", refused.Max),
 	}
 }

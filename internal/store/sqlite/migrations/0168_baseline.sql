@@ -542,6 +542,7 @@ CREATE TABLE sessions (
     auth_time_ms    INTEGER NOT NULL,
     ended_at_ms     INTEGER,
     end_reason      TEXT    NOT NULL DEFAULT '',
+    sign_in_reason  TEXT    NOT NULL DEFAULT '' CHECK (length(sign_in_reason) <= 500),
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
@@ -1964,10 +1965,12 @@ CREATE TABLE unit_settings (
 ) STRICT;
 
 CREATE TABLE unit_defaults (
-    namespace_id  TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
-    pool          TEXT    NOT NULL,
-    version       INTEGER NOT NULL CHECK (version >= 1),
-    updated_at_ms INTEGER NOT NULL
+    namespace_id           TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
+    pool                   TEXT    NOT NULL,
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE placement_rules (
