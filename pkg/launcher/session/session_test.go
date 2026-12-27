@@ -172,8 +172,21 @@ func opened(t *testing.T, rest answerFunc) answerFunc {
 		return jsonAnswer(t, 200, &protocol.SessionResponse{
 			Session: "ses-1", ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute), AssignmentVersion: 1,
 			Assignment: protocol.Assignment{
-				Namespace: "acme", Unit: "", Tool: "", Job: "job-1", Phase: "plan", Sweep: "", ServerURL: server,
-				Source: nil, Steps: nil, Plan: nil, GitCredentials: "none", GitHelper: "", Profile: "",
+				Namespace:      "acme",
+				Unit:           "",
+				Tool:           "",
+				Job:            "job-1",
+				Phase:          "plan",
+				Sweep:          "",
+				ServerURL:      server,
+				Source:         nil,
+				FileSet:        nil,
+				Variables:      false,
+				Steps:          nil,
+				Plan:           nil,
+				GitCredentials: "none",
+				GitHelper:      "",
+				Profile:        "",
 			},
 		}), nil
 	}
@@ -210,7 +223,7 @@ func emptyEnd() protocol.StepEnd {
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 }
 
@@ -253,7 +266,9 @@ func TestOpenAndCalls(t *testing.T) {
 
 			return err
 		},
-		func() error { return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: ""}) },
+		func() error {
+			return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false})
+		},
 	}
 
 	for i, call := range calls {
@@ -302,8 +317,21 @@ func TestClaimKey(t *testing.T) {
 			sess := &session.Session{
 				ID: "", ExpiresAt: time.Time{}, Lease: 0, AssignmentVersion: 0,
 				Assignment: protocol.Assignment{
-					Namespace: "acme", Unit: "", Tool: "", Job: tt.job, Phase: tt.ph, Sweep: "", ServerURL: server,
-					Source: nil, Steps: nil, Plan: nil, GitCredentials: "", GitHelper: "", Profile: "",
+					Namespace:      "acme",
+					Unit:           "",
+					Tool:           "",
+					Job:            tt.job,
+					Phase:          tt.ph,
+					Sweep:          "",
+					ServerURL:      server,
+					Source:         nil,
+					FileSet:        nil,
+					Variables:      false,
+					Steps:          nil,
+					Plan:           nil,
+					GitCredentials: "",
+					GitHelper:      "",
+					Profile:        "",
 				},
 			}
 
@@ -386,7 +414,7 @@ func TestErrorsMapToSentinels(t *testing.T) {
 
 			sess := open(t, newFake(t, opened(t, answer)))
 
-			failed := protocol.Finish{Succeeded: false, Message: ""}
+			failed := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
 			if err := sess.Finish(t.Context(), failed); !errors.Is(err, tc.want) {
 				t.Fatalf("Finish = %v, want %v", err, tc.want)
 			}

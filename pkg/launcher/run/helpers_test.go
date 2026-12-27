@@ -47,10 +47,12 @@ const (
 //     their values.
 //   - helper-bad: send a line that is not a request to the helper socket, and
 //     print helper-closed when the launcher closes the connection.
+//   - helper-git: ask the git helper for the repository acme/infra, for
+//     another repository and with no path, and print each answer.
 func stepProgram(mode string) {
 	switch mode {
-	case "helper-bad":
-		badHelperRequest()
+	case "helper-bad", "helper-git":
+		helperProgram(mode)
 	case "pid-wait":
 		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
 			return
@@ -119,6 +121,36 @@ func badHelperRequest() {
 	}
 }
 
+// helperProgram runs the programs of the helper socket tests.
+func helperProgram(mode string) {
+	if mode == "helper-git" {
+		gitHelperRequests()
+
+		return
+	}
+
+	badHelperRequest()
+}
+
+// gitHelperRequests runs the git helper for three requests and prints whether
+// each one got a credential.
+func gitHelperRequests() {
+	for _, path := range []string{"path=acme/infra.git\n", "path=acme/other.git\n", ""} {
+		var out strings.Builder
+
+		err := helper.Run(context.Background(), &helper.Call{
+			Mode: launcher.ModeGitHelper, Args: []string{"get"},
+			Stdin:  strings.NewReader("protocol=https\nhost=git.example.test\n" + path),
+			Stdout: &out, Socket: os.Getenv(launcher.EnvHelperSocket), Dial: helper.UnixDialer,
+		})
+
+		line := fmt.Sprintf("credential=%v refused=%v\n", out.Len() > 0, errors.Is(err, helper.ErrRefused))
+		if _, err = os.Stdout.WriteString(line); err != nil {
+			return
+		}
+	}
+}
+
 // sweepProgram runs the programs of the sweep tests: the launcher harness,
 // the nested step, and the signals that end the program.
 func sweepProgram(mode string) {
@@ -181,6 +213,8 @@ type fakeServer struct {
 	finishes        int
 	// planParts holds the uploaded parts, and the parts that a launcher reads.
 	planParts map[string]string
+	// code is the pack that the launcher downloads.
+	code []byte
 	// commits holds each commit of a plan.
 	commits []protocol.PlanCommit
 	// commitAnswer replaces the answer to a commit when it is not nil.
@@ -195,14 +229,26 @@ func newFake(steps ...protocol.Step) *fakeServer {
 	return &fakeServer{
 		mu: sync.Mutex{}, version: 1,
 		assignment: protocol.Assignment{
-			Namespace: "acme", Unit: "opentofu/acme/net", Tool: "opentofu", Job: "job-1", Phase: "plan", Sweep: "",
-			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
-			Profile: "",
+			Namespace:      "acme",
+			Unit:           "opentofu/acme/net",
+			Tool:           "opentofu",
+			Job:            "job-1",
+			Phase:          "plan",
+			Sweep:          "",
+			ServerURL:      server,
+			Source:         nil,
+			FileSet:        nil,
+			Variables:      false,
+			Steps:          steps,
+			Plan:           nil,
+			GitCredentials: "none",
+			GitHelper:      "",
+			Profile:        "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
-		planParts: map[string]string{}, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
+		planParts: map[string]string{}, code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
 }
 
@@ -403,7 +449,18 @@ func (f *fakeServer) log(step string) string {
 
 	// The first line is the note of the cleanup mode. TestRunWritesTheCleanupMode
 	// checks it; the other tests compare the output of the step.
-	return strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+	log := strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+
+	// TestNoSource and TestCodeDirectory check the line on missing code.
+	return strings.TrimPrefix(strings.TrimPrefix(log, run.NoCodeLine), noSubmodule)
+}
+
+// stepLog returns the stored log of the step with the notes of the launcher.
+func (f *fakeServer) stepLog(step string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return string(bytes.Join(f.logs[step], nil))
 }
 
 // lockedBuffer is a buffer that the logger of a run writes to.
@@ -572,7 +629,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 func step(name string, args ...string) protocol.Step {
 	return protocol.Step{
 		Name: name, Role: "hook", Args: args, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, Outputs: nil,
+		ChangesResources: false, CountResources: false, Outputs: nil,
 	}
 }
 

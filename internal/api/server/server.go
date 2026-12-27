@@ -208,6 +208,10 @@ type Config struct {
 	// store keeps none: the instance routes are not mounted. Both SQL adapters
 	// keep them.
 	Instances installation.InstanceStore
+	// Agreement is the record that each start compares its signing key and its
+	// bootstrap admin tokens with. Nil means the store keeps none: the routes
+	// of the record are not mounted. Both SQL adapters keep it.
+	Agreement *Agreement
 	// StoreChecks runs the deep checks of the blob store. Nil means the server
 	// has none: the store check routes are not mounted.
 	StoreChecks *storecheck.Service
@@ -327,6 +331,7 @@ type Handler struct {
 	gitHost       *forge.Service
 	idem          *idempotent.Middleware
 	instances     installation.InstanceStore
+	agreement     *Agreement
 	storeChecks   *storecheck.Service
 	cursors       secret.Wrapper
 	proxyRules    *jobproxysvc.Service
@@ -434,7 +439,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		settings:  cfg.Settings,
 		gitHost:   cfg.GitHost,
 		idem:      cfg.Idempotency,
-		instances: cfg.Instances, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
+		instances: cfg.Instances, agreement: cfg.Agreement, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
 		proxyRules: cfg.ProxyRules,
 		agent:      cfg.Agent,
 		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
@@ -584,11 +589,12 @@ func (c *notFoundWriter) Write(p []byte) (int, error) {
 // authenticate resolves the caller of r: the "Authorization: Bearer
 // <token>" header, or, for a request with no Authorization header, the
 // console session cookie. A request with both uses the header and ignores
-// the cookie. The session is nil for a caller with a token.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// the cookie. The session is nil for a caller with a token. scope is the
+// scope of the route.
+func (h *Handler) authenticate(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		return h.authenticateSession(r)
+		return h.authenticateSession(r, scope)
 	}
 
 	raw, ok := strings.CutPrefix(header, bearerScheme)
@@ -751,6 +757,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// check of a member add wraps it too, and its text names the disabled
 		// principals that count.
 		return keptForbidden(err, access.RefusalText(err)), true
+	case errors.Is(err, access.ErrProtectionUnreadable):
+		// The refusal wraps the failed read, which may hold driver detail. The
+		// text is the text of the sentinel.
+		return keptForbidden(err, access.ErrProtectionUnreadable.Error()), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
@@ -794,7 +804,7 @@ func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
 		classifyDisable, classifyStoreCheck, classifyChainChanged, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
-		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
+		classifyGitHost, classifyInstance, classifyAgreement, classifyAgent, classifyRequest,
 	} {
 		if f, ok := try(err); ok {
 			return f

@@ -709,6 +709,7 @@ func portableSpec() []PortableTable {
 				{Name: "auth_time_ms", Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 				{Name: "end_reason", Kind: KindText},
+				{Name: "sign_in_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
 				{Name: "generation", Kind: KindInteger},
@@ -769,6 +770,8 @@ func portableSpec() []PortableTable {
 				{Name: "name_claim", Kind: KindText},
 				{Name: "username_claim", Kind: KindText},
 				{Name: "email_claim", Kind: KindText},
+				{Name: "cas_server_url", Kind: KindText},
+				{Name: "cas_subject_attribute", Kind: KindText},
 			},
 		},
 		{

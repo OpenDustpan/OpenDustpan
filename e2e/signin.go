@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/internal/ldaptest"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -51,6 +52,10 @@ const (
 // PlainSignInProvider is the ID of the plain OAuth 2.0 provider that a
 // test creates through the API.
 const PlainSignInProvider = "hub"
+
+// CASSignInProvider is the ID of the CAS provider that a test creates through the
+// API.
+const CASSignInProvider = "campus"
 
 // TestClock is a clock that a test moves. The server and the test provider
 // of an env from NewEnvWithSignIn share it.
@@ -88,7 +93,9 @@ type signInSetup struct {
 	idp       *oauthtest.Provider
 	beta      *oauthtest.Provider
 	hub       *oauthtest.Provider
-	clock     *TestClock
+	// cas is the test CAS server. A test creates its provider through the API.
+	cas   *castest.Server
+	clock *TestClock
 	// ldap is the test LDAP directory of the LDAP providers, or nil.
 	ldap *ldaptest.Server
 	// ldapGroups turns the group source memberOf on for the LDAP providers.
@@ -116,6 +123,7 @@ func (s *signInSetup) options() []dustpan.Option {
 			AutoCreate: true,
 		}),
 		dustpan.WithSignInHTTPClient(s.beta.Client()),
+		dustpan.WithSignInLoopbackForTests(s.cas.RootCAs()),
 	}
 
 	if s.shared {
@@ -175,6 +183,7 @@ func newSignInSetup(tb testing.TB, publicURL string, shared *TestClock) *signInS
 		idp:        idp,
 		beta:       beta,
 		hub:        hub,
+		cas:        castest.New(tb, castest.Config{Now: now, RedirectTo: "", SlowFor: 0}),
 		clock:      clock,
 		ldap:       nil,
 		ldapGroups: false,
@@ -417,6 +426,20 @@ func (e *Env) PlainIdentityProvider(tb testing.TB) *oauthtest.Provider {
 	}
 
 	return e.signIn.hub
+}
+
+// CASIdentityProvider returns the test CAS server of an env from
+// NewEnvWithSignIn, which a test creates through the API as the provider
+// CASSignInProvider. It fails the test for any other env. The server binary
+// refuses a CAS server on the loopback, so only the in-process server can use it.
+func (e *Env) CASIdentityProvider(tb testing.TB) *castest.Server {
+	tb.Helper()
+
+	if e.signIn == nil || e.signIn.cas == nil || UseBinaryServer() {
+		tb.Fatal("the env has no test CAS server: use NewEnvWithSignIn with the in-process server")
+	}
+
+	return e.signIn.cas
 }
 
 // StoredIdentityProvider returns the second test provider of an env from

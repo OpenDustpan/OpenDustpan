@@ -223,7 +223,7 @@ suffix" for each reason that gets this text.
     restore replays it with the same rule. It writes the audit entry in the
     same transaction.
   - The server warns before a temporary administrator expires as the last site
-    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    administrator who can sign in. A job on a schedule looks for such an expiry each 5 minutes,
     from 30 minutes before it. Each time, it writes one audit entry
     `temp-admin:expiry-warning`. The first time, it also records one
     notification `site-administrator.last-expiring`. The job runs as the
@@ -363,6 +363,14 @@ suffix" for each reason that gets this text.
   stops with the code `principal.break-glass-password` and changes nothing
   ([Other paths](../guides/break-glass-accounts.md#other-paths)). A response
   that carries this error answers 409 with the same code.
+<!-- code-rule: accesstoken.ErrBreakGlassToken -->
+- A break-glass account gets no access token, because a token lives longer than
+  the console session. The server refuses to make or rotate a token of the account with 403
+  and the code `break-glass.no-access-token`, and writes a failure entry
+  with this code as the reason. It
+  refuses each request with a token that the account already has with 401, and
+  the audit entry has the reason `break-glass account`
+  ([No access token](../guides/break-glass-accounts.md#no-access-token)).
 <!-- code-rule: breakglass.ErrSelfReview -->
 - A person who took part in a break-glass use cannot record the verdict of its
   review. The rule compares the reviewer, without case, with the subject of
@@ -455,12 +463,14 @@ records `unit:write` with outcome `denied` in the audit log.
   the outcome `denied`.
 <!-- code-rule: identity.ErrJobCanceling -->
 - After a user cancels a job, its job token can only write state under the lock
-  that the job took itself, and release this lock. A plan phase can only release
-  it. No grant of the person who started the job adds an action. The reads that a
+  that the job took itself, release this lock, and encrypt values for its own
+  stack while a step of its apply phase runs. A plan phase can only release the
+  lock. No grant of the person who started the job adds an action. The reads that a
   tool makes at its start are refused too. The token ends
   when the job ends, at the latest 12 minutes after the cancel. The reason: a
-  tool that stops must save what it already changed, and a canceled job must
-  start nothing new. The server answers 403 with the code `access.denied`, or
+  tool that stops must save what it already changed, the state of a stack holds
+  its secrets encrypted, and a canceled job must start nothing new. The server
+  answers 403 with the code `access.denied`, or
   `gate.denied` for a state write of a plan phase, and writes an audit entry with
   the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->

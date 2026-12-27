@@ -142,8 +142,17 @@ func finishJobTokenPhase(ctx context.Context, t *testing.T, run *launched) {
 	t.Helper()
 
 	wantNoContent(t, "finish the phase of job "+run.job, func() (int, []byte) {
-		return run.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: "the claim step ends the job"})
+		return run.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{
+				Succeeded:     false,
+				Message:       "the claim step ends the job",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			},
+		)
 	})
 }
 

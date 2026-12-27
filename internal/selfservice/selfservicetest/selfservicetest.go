@@ -76,6 +76,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a first submit creates the request and an accepted revision", testSubmitCreates},
 		{"a submit starts the start operation and appends its audit entries", testSubmitStarts},
 		{"an unknown request or revision is ErrNotFound", testNotFound},
+		{"a read by ID needs the namespace of the request", testGetByID},
 		{"a submit while a revision is in flight is ErrInFlight", testInFlight},
 		{"a create of a request that exists is ErrConflict", testCreateExists},
 		{"a submit on a stale version is ErrConflict", testSubmitStale},

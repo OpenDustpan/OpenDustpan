@@ -46,7 +46,16 @@ func signInOptions(t *testing.T, st consoleBackend) []dustpan.Option {
 	// servers of a store, because a provider ID keeps its first issuer.
 	idp := providerOf(t, st, publicURL)
 
-	bound := []session.Provider{{ID: "corp", Issuer: idp.Issuer(), UserinfoURL: "", DirectoryURL: ""}}
+	bound := []session.Provider{
+		{
+			ID:                  "corp",
+			Issuer:              idp.Issuer(),
+			UserinfoURL:         "",
+			DirectoryURL:        "",
+			CASServerURL:        "",
+			CASSubjectAttribute: "",
+		},
+	}
 
 	err := session.BindProviders(t.Context(), st, bound, time.Now())
 	if err != nil {
@@ -177,7 +186,7 @@ func loginFor(t *testing.T, st consoleBackend, person string, now func() time.Ti
 
 	_, secret, err := sessions.Start(t.Context(), entry, session.Start{
 		AuthTime: at, PrincipalID: person, Provider: "corp", SourceIP: "192.0.2.1",
-		UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
+		UserAgent: "test", Generation: 0, Stored: false, Reason: "", Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("start the console session: %v", err)
