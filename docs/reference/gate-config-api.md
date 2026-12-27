@@ -393,6 +393,27 @@ names an unknown fact, or that has a type error fails with 422. A gate at
 `change.propose`, `change.planned` or `change.apply` can read a path set (see
 [A gate that reads a path set](#a-gate-that-reads-a-path-set)).
 
+Write the name of a fact or a group directly after `context`, for example
+`context.plan.available`. The server refuses a clause that uses `context` alone,
+for example in an `if`, a record, a set or a comparison. Such a clause can hide
+which fact it reads. An unknown count then has the value 0 and looks like a known
+count. The server also refuses `context.paths` with no field directly after it. The
+same rules apply to the `if` of an ownership rule.
+
+A stored gate can fail a check that a later version of the server added. The server
+does not delete or change that gate. Each evaluation of the gate gives an error, and
+the decision record names the gate and the reason:
+
+- With `mode` `enforce` and `onError` `fail`, the server refuses the change.
+- With `onError` `skip`, the gate counts as no match, and the change can go on. At
+  `state.write`, the server refuses the write when the read of the state also
+  fails.
+- With `mode` `evaluate`, the error has no effect on the change.
+
+To fix the gate, save it again with a clause that the server accepts. A `final` gate
+needs a `reason` for that. A `GET` does not show that a stored gate fails the check:
+the field `checkedWith` names the check at the last save.
+
 This gate body denies an unlock:
 
 ```json

@@ -210,6 +210,7 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		Jobs:            nil,
 		Runners:         nil,
 		ErrorCode:       "",
 	}

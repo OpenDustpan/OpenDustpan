@@ -19,6 +19,8 @@ func TestHousekeepingReserved(t *testing.T) {
 	ctx := t.Context()
 	for _, subject := range []string{
 		"housekeeping:", "housekeeping:x", "housekeeping:token-sweep", "housekeeping:x:y", "HouseKEEPING:x",
+		// The subject that holds the lock of a restore.
+		"housekeeping:restore",
 	} {
 		if err := principal.ValidateSubject(subject); !errors.Is(err, principal.ErrReservedSubject) {
 			t.Errorf("validate %q: %v", subject, err)

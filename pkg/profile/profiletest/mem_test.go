@@ -77,22 +77,25 @@ type mem struct {
 	keys       map[secret.Scope]secret.WrappedKey
 	// units holds each stack and workspace by its ID, the deleted ones too.
 	units map[string]identity.Object
+	// deletedUnits has the stable IDs of the units that a restore can bring back.
+	deletedUnits map[string]bool
 	// lastUnit is the number of the newest unit.
 	lastUnit int
 }
 
 func newMem() *mem {
 	return &mem{
-		mu:         sync.Mutex{},
-		namespaces: map[namespace.Name]namespace.Namespace{},
-		profiles:   map[profile.ID]*memProfile{},
-		entries:    map[namespace.Name][]audit.Entry{},
-		failAppend: false,
-		records:    idempotencytest.NewMemory(),
-		sessions:   map[namespace.Name]map[string]*profile.Session{},
-		keys:       map[secret.Scope]secret.WrappedKey{},
-		units:      map[string]identity.Object{},
-		lastUnit:   0,
+		mu:           sync.Mutex{},
+		namespaces:   map[namespace.Name]namespace.Namespace{},
+		profiles:     map[profile.ID]*memProfile{},
+		entries:      map[namespace.Name][]audit.Entry{},
+		failAppend:   false,
+		records:      idempotencytest.NewMemory(),
+		sessions:     map[namespace.Name]map[string]*profile.Session{},
+		keys:         map[secret.Scope]secret.WrappedKey{},
+		units:        map[string]identity.Object{},
+		deletedUnits: map[string]bool{},
+		lastUnit:     0,
 	}
 }
 
@@ -685,7 +688,7 @@ func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
 }
 
 // deleteUnit keeps the unit in m.units, as a store keeps the row of a deleted
-// stack for a restore.
+// stack for a restore, and marks it in m.deletedUnits.
 func (m *mem) deleteUnit(t *testing.T, unit identity.Object) {
 	t.Helper()
 
@@ -695,6 +698,8 @@ func (m *mem) deleteUnit(t *testing.T, unit identity.Object) {
 	if _, ok := m.units[unit.UnitID()]; !ok {
 		t.Fatalf("delete of the unknown unit %s", unit)
 	}
+
+	m.deletedUnits[unit.UnitID()] = true
 }
 
 func (m *mem) purgeUnit(t *testing.T, unit identity.Object) {

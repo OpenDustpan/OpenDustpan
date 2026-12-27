@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -212,6 +211,7 @@ func (h *Handler) createStateVersion(
 
 	allow, ws, err := h.allowance(ctx, p, id, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -313,7 +313,7 @@ func heldLockOf(ws workspace.Workspace, p identity.Principal) string {
 // rely on the subject match of the lock, on the domain refusal of an unlocked
 // write, or on the access limit at the lock.
 func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
-	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject {
+	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject || ws.Lock.SetByRestore() {
 		return false
 	}
 
@@ -383,7 +383,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r, p, obj)
-	h.writeClassError(r.Context(), w, lockConflict(ws.ID, holdername.Name(r.Context(), ws.Lock.Holder, ws.Lock.JobID)))
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, lockHolderName(r.Context(), ws.Lock)))
 
 	return true
 }
@@ -415,6 +415,12 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
+	if l.SetByRestore() {
+		return true
 	}
 
 	// A lock that is not bound is the lock of a person. A job writes only under the

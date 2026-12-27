@@ -607,8 +607,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			},
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "prn-1",
-		StartedWith:    "",
+		StartedByID:    "prn-1", Restored: nil,
+		StartedWith: "",
 	}
 }
 

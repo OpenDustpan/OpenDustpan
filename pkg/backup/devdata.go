@@ -236,6 +236,10 @@ type DevStripReport struct {
 	// keys as they are. It is nil for a backup with no such blob. The restore
 	// service sets it.
 	NotHeld *BlobFindings `json:"notHeld,omitempty"`
+	// Jobs is what the swap did with the jobs of the backup. It is nil when the
+	// swap ended no job and no workspace stays locked. The restore service sets
+	// it.
+	Jobs *JobChanges `json:"jobs,omitempty"`
 	// Runners is what the restore changed in the runners and the join tokens
 	// of the backup, nil when it changed none and brought back none that an
 	// operator must check. The restore service sets it.

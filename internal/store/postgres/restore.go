@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -399,11 +400,13 @@ type swapNames struct {
 // server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
 // takes away the access that ended before the swap (see settleRestoredAccess),
-// drops the schema previous when names.drop says so and the control schema of
-// the staging area, and fences the restored schema live (see fenceRestored).
-// It sets kept.ExpiredUpdateLeases and kept.Runners. The installation,
-// backups, restores and revocation journal tables live in the control schema,
-// which the swap never renames, so they stay across the swap with no copy.
+// keeps the locks of earlier restores, drops the schema previous when
+// names.drop says so and the control schema of the staging area, fences the
+// restored schema live (see fenceRestored), and ends the open jobs of the
+// backup (see endRestoredJobs). It sets kept.ExpiredUpdateLeases, kept.Runners
+// and kept.Jobs. The installation, backups, restores and revocation journal
+// tables live in the control schema, which the swap never renames, so they stay
+// across the swap with no copy.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal
@@ -425,12 +428,16 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	changes, err := s.settleRestoredAccess(ctx, tx, srv, names)
-	if err != nil {
-		return err
+	changes, accessErr := s.settleRestoredAccess(ctx, tx, srv, names)
+	if accessErr != nil {
+		return accessErr
 	}
 
 	kept.Runners = changes
+
+	if err := keepRestoreLocks(ctx, tx, live, previous); err != nil {
+		return err
+	}
 
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
@@ -454,6 +461,27 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	if err := s.deriveRestored(ctx, tx, live); err != nil {
+		return err
+	}
+
+	if err := endRestoredSelfService(ctx, srv.q, names.restore); err != nil {
+		return err
+	}
+
+	ended, err := endRestoredJobs(ctx, tx, live, names.restore)
+	if err != nil {
+		return err
+	}
+
+	kept.Jobs = ended
+
+	return nil
+}
+
+// deriveRestored writes, in tx, the rows of the restored schema live that come
+// from its other rows: the unit states, and the touches of the claims.
+func (s *Store) deriveRestored(ctx context.Context, tx pgx.Tx, live string) error {
 	if err := deriveUnitState(ctx, tx, live, s.logger); err != nil {
 		return err
 	}
@@ -578,11 +606,13 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	// The client picks the lock ID of a workspace, so the ID alone cannot tell
 	// a lock from before the restore from a lock after it. The restore
 	// releases every workspace lock, and a client from before the restore
-	// takes a new lock.
+	// takes a new lock. A lock that an earlier restore set stays: no client
+	// holds it, and only a person who examined the workspace ends it.
 	releaseLocks := "UPDATE " + pgIdent(live) + ".workspaces " +
-		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 WHERE lock_id <> '' OR lock_holder <> ''"
+		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0 " +
+		"WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> $1"
 
-	if _, err := statementOf(releaseLocks).exec(ctx, tx); err != nil {
+	if _, err := statementOf(releaseLocks).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release workspace locks after restore: %w", err)
 	}
 
