@@ -110,6 +110,8 @@ func restoreTerms() []tripTerm {
 		// The check before the cleanup step deletes the temporary blob keys. No database
 		// transaction covers the blob store.
 		{"cleanupClaimCheck", restoreClaimCheckTrips},
+		// The dev strip skips two counts of collection_defaults. The staged check reads it once.
+		{"collectionDefaultsTable", -2 + 1},
 		// The number of round trips of the read of the runner credentials that the swap drops:
 		// one read of the handoff tokens and one of the job sessions whose runner the restored
 		// data does not hold, under the lock of the control tables. A restore that drops a

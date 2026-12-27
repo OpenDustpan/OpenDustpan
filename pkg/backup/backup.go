@@ -297,6 +297,7 @@ var Tables = []string{
 	"change_order_units",
 	"unit_settings",
 	"unit_defaults",
+	"collection_defaults",
 	TableGitHostAppRegistrations,
 	TableGitHostInstallations,
 	"git_host_connections",

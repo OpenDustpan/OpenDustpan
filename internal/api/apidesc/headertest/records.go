@@ -127,6 +127,7 @@ func fullAnswers() []string {
 		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
 		"replaceNotificationSubscription",
+		"replaceCollectionUnitDefaults",
 		"replaceUnitDefaults",
 		"replaceUnitSettings",
 		"replaceUnitSharingRule",

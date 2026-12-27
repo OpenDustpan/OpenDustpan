@@ -466,6 +466,10 @@ const (
 	// ActionCollectionUpdate allows putting a unit into a collection, or
 	// taking one out of it. Its object is the collection (ADR 51, decision 6).
 	ActionCollectionUpdate Action = "collection:update"
+	// ActionCollectionSetUnitDefaults allows setting the defaults that a
+	// collection gives its units, for example the apply timing. Its object is
+	// the collection. ActionCollectionUpdate does not include it.
+	ActionCollectionSetUnitDefaults Action = "collection:set-unit-defaults"
 	// ActionCollectionDelete allows deleting an empty collection. Its object is
 	// the collection.
 	ActionCollectionDelete Action = "collection:delete"
@@ -835,7 +839,7 @@ func Actions() []Action {
 		ActionCallerManageAgentOptIns, ActionUnitObserve, ActionNamespaceReadRunners,
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
-		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
+		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext, ActionCollectionSetUnitDefaults,
 		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
 		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,

@@ -4955,6 +4955,39 @@ func (q *Queries) DeleteCollection(ctx context.Context, arg DeleteCollectionPara
 	return result.RowsAffected(), nil
 }
 
+const deleteCollectionDefaults = `-- name: DeleteCollectionDefaults :many
+DELETE FROM collection_defaults
+WHERE collection_id = $1
+RETURNING apply_timing, forbid_timing_override
+`
+
+type DeleteCollectionDefaultsRow struct {
+	ApplyTiming          string
+	ForbidTimingOverride bool
+}
+
+// Removes the defaults of a collection. The delete of the collection calls it in
+// the same transaction, and writes the removed values into its audit entry.
+func (q *Queries) DeleteCollectionDefaults(ctx context.Context, collectionID string) ([]DeleteCollectionDefaultsRow, error) {
+	rows, err := q.db.Query(ctx, deleteCollectionDefaults, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeleteCollectionDefaultsRow
+	for rows.Next() {
+		var i DeleteCollectionDefaultsRow
+		if err := rows.Scan(&i.ApplyTiming, &i.ForbidTimingOverride); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteCollectionMembers = `-- name: DeleteCollectionMembers :exec
 DELETE FROM collection_members
 WHERE namespace = $1 AND collection_key = $2
@@ -9267,6 +9300,37 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (G
 	return i, err
 }
 
+const getCollectionDefaults = `-- name: GetCollectionDefaults :one
+SELECT d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
+FROM collection_defaults AS d
+JOIN collections AS c ON c.id = d.collection_id
+WHERE c.namespace = $1 AND c.id = $2
+`
+
+type GetCollectionDefaultsParams struct {
+	Namespace    string
+	CollectionID string
+}
+
+type GetCollectionDefaultsRow struct {
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Version              int64
+	UpdatedAtMs          int64
+}
+
+func (q *Queries) GetCollectionDefaults(ctx context.Context, arg GetCollectionDefaultsParams) (GetCollectionDefaultsRow, error) {
+	row := q.db.QueryRow(ctx, getCollectionDefaults, arg.Namespace, arg.CollectionID)
+	var i GetCollectionDefaultsRow
+	err := row.Scan(
+		&i.ApplyTiming,
+		&i.ForbidTimingOverride,
+		&i.Version,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
 const getCollectionNameByID = `-- name: GetCollectionNameByID :one
 SELECT name
 FROM collections
@@ -9283,6 +9347,32 @@ func (q *Queries) GetCollectionNameByID(ctx context.Context, arg GetCollectionNa
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const getCollectionOfUnit = `-- name: GetCollectionOfUnit :one
+SELECT c.id, c.name
+FROM collection_members AS m
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE m.unit_id = $1 AND m.namespace = $2
+`
+
+type GetCollectionOfUnitParams struct {
+	UnitID    string
+	Namespace string
+}
+
+type GetCollectionOfUnitRow struct {
+	ID   string
+	Name string
+}
+
+// The stable ID and the name of the collection that holds the unit now. The
+// namespace is in the filter too, so a membership of another namespace is never read.
+func (q *Queries) GetCollectionOfUnit(ctx context.Context, arg GetCollectionOfUnitParams) (GetCollectionOfUnitRow, error) {
+	row := q.db.QueryRow(ctx, getCollectionOfUnit, arg.UnitID, arg.Namespace)
+	var i GetCollectionOfUnitRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
 }
 
 const getConfigVersion = `-- name: GetConfigVersion :one
@@ -16954,6 +17044,39 @@ func (q *Queries) InsertChangeOrderUnit(ctx context.Context, arg InsertChangeOrd
 		arg.Position,
 	)
 	return err
+}
+
+const insertCollectionDefaults = `-- name: InsertCollectionDefaults :execrows
+INSERT INTO collection_defaults (collection_id, apply_timing, forbid_timing_override, version, updated_at_ms)
+VALUES (
+    (SELECT c.id FROM collections AS c WHERE c.namespace = $1 AND c.id = $2),
+    $3, $4, 1, $5
+)
+ON CONFLICT (collection_id) DO NOTHING
+`
+
+type InsertCollectionDefaultsParams struct {
+	Namespace            string
+	CollectionID         string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	UpdatedAtMs          int64
+}
+
+// The caller checks the fence in the same transaction. A row that exists is
+// not written: the count is 0.
+func (q *Queries) InsertCollectionDefaults(ctx context.Context, arg InsertCollectionDefaultsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertCollectionDefaults,
+		arg.Namespace,
+		arg.CollectionID,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.UpdatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertConfigVersion = `-- name: InsertConfigVersion :exec
@@ -36361,6 +36484,42 @@ func (q *Queries) UpdateChangeOrderEnd(ctx context.Context, arg UpdateChangeOrde
 		arg.UpdatedAtMs,
 		arg.ID,
 		arg.OldVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateCollectionDefaults = `-- name: UpdateCollectionDefaults :execrows
+UPDATE collection_defaults
+SET apply_timing = $1, forbid_timing_override = $2,
+    version = $3::bigint + 1, updated_at_ms = $4
+WHERE version = $3::bigint
+  AND collection_id = (
+    SELECT c.id FROM collections AS c WHERE c.namespace = $5 AND c.id = $6
+  )
+`
+
+type UpdateCollectionDefaultsParams struct {
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Expected             int64
+	UpdatedAtMs          int64
+	Namespace            string
+	CollectionID         string
+}
+
+// Replaces the row that the caller read: the version must be the one that the
+// caller read. It sets the version one above.
+func (q *Queries) UpdateCollectionDefaults(ctx context.Context, arg UpdateCollectionDefaultsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCollectionDefaults,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.Expected,
+		arg.UpdatedAtMs,
+		arg.Namespace,
+		arg.CollectionID,
 	)
 	if err != nil {
 		return 0, err

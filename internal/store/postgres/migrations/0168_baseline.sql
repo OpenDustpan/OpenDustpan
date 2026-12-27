@@ -242,6 +242,15 @@ CREATE TABLE checkpoint_supersedes (
     superseded_at_ms bigint NOT NULL
 );
 
+CREATE TABLE collection_defaults (
+    collection_id text NOT NULL,
+    apply_timing text NOT NULL,
+    forbid_timing_override boolean NOT NULL,
+    version bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT collection_defaults_version_check CHECK ((version >= 1))
+);
+
 CREATE TABLE collection_members (
     unit_id text NOT NULL,
     namespace text NOT NULL,
@@ -2497,6 +2506,9 @@ ALTER TABLE ONLY checkpoints
 ALTER TABLE ONLY checkpoint_supersedes
     ADD CONSTRAINT checkpoint_supersedes_pkey PRIMARY KEY (blob_key);
 
+ALTER TABLE ONLY collection_defaults
+    ADD CONSTRAINT collection_defaults_pkey PRIMARY KEY (collection_id);
+
 ALTER TABLE ONLY collection_members
     ADD CONSTRAINT collection_members_pkey PRIMARY KEY (unit_id);
 
@@ -3346,6 +3358,9 @@ ALTER TABLE ONLY checkpoint_supersedes
 
 ALTER TABLE ONLY checkpoint_supersedes
     ADD CONSTRAINT checkpoint_supersedes_update_fkey FOREIGN KEY (stack_id, update_id) REFERENCES updates(stack_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY collection_defaults
+    ADD CONSTRAINT collection_defaults_collection_id_fkey FOREIGN KEY (collection_id) REFERENCES collections(id);
 
 ALTER TABLE ONLY collection_members
     ADD CONSTRAINT collection_members_namespace_collection_key_fkey FOREIGN KEY (namespace, collection_key) REFERENCES collections(namespace, name_key);

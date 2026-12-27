@@ -1238,6 +1238,7 @@ func dataActionProtects() map[identity.Action]bool {
 		identity.ActionCollectionRead:                    false,
 		identity.ActionCollectionReadAccess:              false,
 		identity.ActionCollectionSetContext:              true,
+		identity.ActionCollectionSetUnitDefaults:         true,
 		identity.ActionCollectionUpdate:                  true,
 		identity.ActionJobApprove:                        true,
 		identity.ActionJobCancel:                         true,
