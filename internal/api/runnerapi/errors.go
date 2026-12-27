@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -39,11 +40,15 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 
 	h.logFenced(ctx, err)
 
+	wait := gitWait(err)
+
 	switch {
 	case body.Code == protocol.ErrorSourceNotReady:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	case errors.Is(err, errRequestRate):
 		w.Header().Set("Retry-After", "1")
+	case wait > 0:
+		w.Header().Set("Retry-After", strconv.FormatInt(wholeSeconds(wait), 10))
 	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	default:
@@ -58,6 +63,26 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 func (h *Handler) writeRefusal(ctx context.Context, w http.ResponseWriter, refused refusedRequest) {
 	h.logRefused(ctx, refused)
 	h.writeJSON(ctx, w, refused.status, refused.body)
+}
+
+// gitWaitMessage is the answer to a request for the credentials of a step
+// while the Git host takes no more calls.
+const gitWaitMessage = "the server must wait before it can ask the Git host for a token"
+
+// gitWait returns the wait of a failed git credential, or 0 when err is none or
+// the Git host gave no time.
+func gitWait(err error) time.Duration {
+	if failure, ok := errors.AsType[*gitFailureError](err); ok {
+		return failure.wait
+	}
+
+	return 0
+}
+
+// wholeSeconds returns d in seconds, rounded up, so that a caller that waits
+// for the answer never comes back early.
+func wholeSeconds(d time.Duration) int64 {
+	return int64((d + time.Second - 1) / time.Second)
 }
 
 // logFenced logs a fenced write with its wrap context, which the answer never
@@ -398,6 +423,14 @@ func classifyProtocolOther(
 
 	if status, body, ok := claimRefused(err); ok {
 		return status, body
+	}
+
+	// The Git host or the budget of its app named a time to wait. The answer
+	// holds a fixed text and the time only.
+	if gitWait(err) > 0 {
+		return http.StatusServiceUnavailable, protocol.Error{
+			Code: protocol.ErrorUnavailable, Message: gitWaitMessage, Supported: "",
+		}
 	}
 
 	return classifyProtocolRest(err, mk)
