@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
@@ -30,6 +31,9 @@ type Harness struct {
 	// adapter that serves the setting and no rule runs those cases. An
 	// adapter that serves Store gives Store here too.
 	Settings outputshare.Settings
+	// Records keeps the replay records of the Idempotency-Key header in the same
+	// database as Store. It is required with Store.
+	Records idempotency.Store
 	// Checker decides each read. It reads the attachments and the latest
 	// states through Attachments and States.
 	Checker outputshare.Checker
