@@ -40,7 +40,7 @@ Evidence for the claims above:
 - NEW adapter of `selfservice.UnitRemover` for each tool, in the internal wiring. The port replaces `UnitProvisioner`, whose method `Provision` the change of the store replaces
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
 - NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
-- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, `tool` for a version of another tool than the one of the unit, and `collection` for a create from a blueprint that names no collection
+- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, `tool` for a version of another tool than the one of the unit, and `collection` for a create from a blueprint that names no collection or, for a requester who can read each collection of the namespace, one that is gone
 - NEW field `collectionID` of the blueprint document: the stable ID of the collection that gets each new unit. A publish checks it, and refuses with the NEW error code `self-service.blueprint-collection-not-found`. The description of a version shows the collection, and warns when there is none
 - The quota counter counts two rules with one key one time each
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`

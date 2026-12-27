@@ -89,6 +89,7 @@ func TestRequestsSubmitCollectionDenied(t *testing.T) {
 			}
 
 			checkDeniedCollection(t, p)
+			checkCollectionWork(t, p)
 		})
 	}
 }
@@ -156,10 +157,12 @@ func TestRequestsSubmitHidesTheCollection(t *testing.T) {
 			t.Parallel()
 
 			p := newRequestPorts(t)
+			p.denied = []identity.Action{identity.ActionCollectionCreateUnit, identity.ActionCollectionRead}
 			tc.change(p)
 
 			_, err := p.runSubmit(t, person(), submitOf(document("3")))
 			checkHiddenCollection(t, err)
+			checkCollectionWork(t, p)
 
 			if len(p.collectAsked) != tc.reads || len(p.submitted) != 0 || len(p.entries) != 1 {
 				t.Fatalf("%d reads, %d writes and %d entries, want %d, none and 1",
@@ -171,6 +174,56 @@ func TestRequestsSubmitHidesTheCollection(t *testing.T) {
 				t.Errorf("entry = %s, %q", e.Outcome, e.Reason)
 			}
 		})
+	}
+}
+
+// checkCollectionWork checks that a refusal asks the authorizer for the same two
+// actions, whether the collection exists or not. So the time of the answer does
+// not depend on it more than on the lookup.
+func checkCollectionWork(t *testing.T, p *requestPorts) {
+	t.Helper()
+
+	var asked []identity.Action
+
+	for i := range p.asked {
+		if a := p.asked[i].action; a == identity.ActionCollectionCreateUnit || a == identity.ActionCollectionRead {
+			asked = append(asked, a)
+		}
+	}
+
+	want := []identity.Action{identity.ActionCollectionCreateUnit, identity.ActionCollectionRead}
+	if !slices.Equal(asked, want) {
+		t.Errorf("checks = %v, want %v", asked, want)
+	}
+}
+
+// TestRequestsSubmitTellsAReaderThatTheCollectionIsGone proves that a requester
+// who can read each collection of the namespace gets the exact reason, also with
+// no right to make a unit. The check is on the namespace.
+func TestRequestsSubmitTellsAReaderThatTheCollectionIsGone(t *testing.T) {
+	t.Parallel()
+
+	for _, denied := range [][]identity.Action{nil, {identity.ActionCollectionCreateUnit}} {
+		p := newRequestPorts(t)
+		p.version.Blueprint.CollectionID, p.denied = "col-gone", denied
+
+		_, err := p.runSubmit(t, person(), submitOf(document("3")))
+
+		failed, ok := errors.AsType[*selfservice.CheckError](err)
+		if !ok || failed.Failures[0].Code != selfservice.FailureCollection ||
+			!strings.HasPrefix(failed.Failures[0].Message, "The namespace does not have the collection") {
+			t.Fatalf("Submit() = %v, want that the collection is gone", err)
+		}
+
+		last := p.asked[len(p.asked)-1]
+		if last.action != identity.ActionCollectionRead || last.object.Kind != selfservice.ObjectNamespace ||
+			last.object.Namespace != "payments" || last.object.Unit != (identity.Object{}) {
+			t.Errorf("last check = %+v, want collection:read on the namespace", last)
+		}
+
+		if len(p.submitted) != 0 || len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied {
+			t.Errorf("%d writes and the entries %+v, want none and one denial", len(p.submitted), p.entries)
+		}
 	}
 }
 

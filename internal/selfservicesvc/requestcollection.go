@@ -77,71 +77,108 @@ func (w *submit) checkCollection(ctx context.Context) error {
 
 // collectionToFill returns the name of the collection id of ns, in which who can
 // make a unit. It returns the name also with a denial, for the audit entry. The
-// errors are a *selfservice.CheckError when the blueprint names no collection, and a
-// *CollectionDeniedError for a missing action and for a collection that ns does
-// not have.
+// errors are a *selfservice.CheckError when the blueprint names no collection, and
+// when ns does not have it and who can read each collection of ns. They are a
+// *CollectionDeniedError for a missing action, and for a collection that ns does
+// not have and that who could not read.
 func (s *Requests) collectionToFill(
 	ctx context.Context, who identity.Principal, ns namespace.Name, id string,
 ) (collection.Name, error) {
 	if id == "" {
-		return "", submitFailure([]selfservice.Failure{{
-			Input: "", Code: selfservice.FailureCollection,
-			Message: "The blueprint names no collection, so the server cannot make the unit." +
-				" Ask its author to publish a version with the field collectionID.",
-		}})
+		return "", collectionFailure("The blueprint names no collection, so the server cannot make the unit." +
+			" Ask its author to publish a version with the field collectionID.")
 	}
 
-	// Defense in depth: the document check refuses such an ID too. This check
-	// stays so that a stored row that a restore wrote never reaches the port.
-	if collection.ValidateCollectionID(id) != nil {
-		return "", errNoCollection()
-	}
-
-	name, err := s.cfg.Collections.CollectionName(ctx, ns, id)
-	if errors.Is(err, collection.ErrNotFound) {
-		return "", errNoCollection()
-	}
-
-	if err != nil {
-		return "", fmt.Errorf("read the collection of the new unit: %w", err)
+	name, err := s.collectionName(ctx, ns, id)
+	if err != nil && !errors.Is(err, collection.ErrNotFound) {
+		return "", err
 	}
 
 	return name, s.allowUnitIn(ctx, who, ns, name, id)
 }
 
+// collectionName returns the name of the collection id of ns. It returns
+// collection.ErrNotFound when ns does not have it.
+func (s *Requests) collectionName(ctx context.Context, ns namespace.Name, id string) (collection.Name, error) {
+	// Defense in depth: the document check refuses such an ID too. This check
+	// stays so that a stored row that a restore wrote never reaches the port.
+	if err := collection.ValidateCollectionID(id); err != nil {
+		return "", fmt.Errorf("collection of the new unit: %w: %w", collection.ErrNotFound, err)
+	}
+
+	name, err := s.cfg.Collections.CollectionName(ctx, ns, id)
+	if err != nil {
+		return "", fmt.Errorf("read the collection of the new unit: %w", err)
+	}
+
+	return name, nil
+}
+
 // allowUnitIn checks that who can make a unit in the collection name of ns. The
 // refusal names the collection only to a requester who can read it.
+//
+// An empty name is a collection that ns does not have. Then the object of the
+// checks is the namespace, and the same two checks run as for a denial. So a
+// requester who could not read the collection gets the same answer after the
+// same work, and cannot tell that a collection exists. One who can read each
+// collection of ns learns that it is gone.
 func (s *Requests) allowUnitIn(
 	ctx context.Context, who identity.Principal, ns namespace.Name, name collection.Name, id string,
 ) error {
+	missing := name == ""
+
 	object := selfservice.Object{
-		Unit: identity.CollectionObject(ns, name.String()).WithCollectionID(id),
-		Kind: selfservice.ObjectCollection, Namespace: ns, Blueprint: "",
+		Unit: identity.Object{}, Kind: selfservice.ObjectNamespace, Namespace: ns, Blueprint: "",
+	}
+	if !missing {
+		object.Kind = selfservice.ObjectCollection
+		object.Unit = identity.CollectionObject(ns, name.String()).WithCollectionID(id)
 	}
 
-	err := s.cfg.Authorizer.Authorize(ctx, who, identity.ActionCollectionCreateUnit, object)
-	if err == nil {
-		return nil
+	allowed, err := s.allows(ctx, who, identity.ActionCollectionCreateUnit, object)
+	if err != nil || (allowed && !missing) {
+		return err
 	}
 
-	if !errors.Is(err, identity.ErrDenied) {
-		return fmt.Errorf("authorize the new unit: %w", err)
+	readable, err := s.allows(ctx, who, identity.ActionCollectionRead, object)
+	if err != nil {
+		return err
 	}
 
-	denied := &CollectionDeniedError{Action: identity.ActionCollectionCreateUnit, Collection: "", missing: false}
+	if readable && missing {
+		return collectionFailure("The namespace does not have the collection that the blueprint names." +
+			" Ask the author of the blueprint to publish a version with another collectionID.")
+	}
 
-	err = s.cfg.Authorizer.Authorize(ctx, who, identity.ActionCollectionRead, object)
-	if err == nil {
+	denied := &CollectionDeniedError{
+		Action: identity.ActionCollectionCreateUnit, Collection: "", missing: missing,
+	}
+	if readable {
 		denied.Collection = name
-	} else if !errors.Is(err, identity.ErrDenied) {
-		return fmt.Errorf("authorize the read of the collection: %w", err)
 	}
 
 	return denied
 }
 
-// errNoCollection is one error for a deleted collection, for one of another
-// namespace and for an ID that is not valid.
-func errNoCollection() error {
-	return &CollectionDeniedError{Action: identity.ActionCollectionCreateUnit, Collection: "", missing: true}
+// allows reports whether who has action on object. A fault is an error and no
+// denial.
+func (s *Requests) allows(
+	ctx context.Context, who identity.Principal, action identity.Action, object selfservice.Object,
+) (bool, error) {
+	err := s.cfg.Authorizer.Authorize(ctx, who, action, object)
+
+	switch {
+	case errors.Is(err, identity.ErrDenied):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("authorize %s on the collection of the new unit: %w", action, err)
+	default:
+		return true, nil
+	}
+}
+
+func collectionFailure(message string) error {
+	return submitFailure([]selfservice.Failure{{
+		Input: "", Code: selfservice.FailureCollection, Message: message,
+	}})
 }

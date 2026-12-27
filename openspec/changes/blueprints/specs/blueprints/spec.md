@@ -41,8 +41,12 @@ When a requester submits a create, the server SHALL check that the requester has
 - **THEN** the refusal does not name the collection, and the audit entry has its ID and its name
 
 #### Scenario: Collection that the namespace does not have
-- **WHEN** a requester submits a create from a blueprint whose collection was deleted or is in another namespace
+- **WHEN** a requester who cannot read the collections of the namespace submits a create from a blueprint whose collection was deleted or is in another namespace
 - **THEN** the server refuses the submit with the answer that a requester who cannot read a collection gets, and only the audit entry tells that the namespace does not have the collection
+
+#### Scenario: Reader of the collections and a collection that is gone
+- **WHEN** a requester who can read each collection of the namespace submits a create from a blueprint whose collection was deleted
+- **THEN** the server refuses the submit with the failure code `collection`, and the message says that the namespace does not have the collection
 
 #### Scenario: Blueprint without a collection
 - **WHEN** a requester submits a create from a blueprint that names no collection
