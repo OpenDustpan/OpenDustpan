@@ -152,7 +152,7 @@ type FirstFactor struct {
 	Generation uint64
 	// Counts are the failure counts of the password. The gate clears them after
 	// the session is stored: only the end of the full sign-in clears a count.
-	Counts            []session.FailureCount
+	Counts            []authgate.PasswordCount
 	SSOProviderExists bool
 	LocalPasswordSet  bool
 }
@@ -198,7 +198,7 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	cookie, err := g.cfg.Sealer.SealPending(ctx, session.PendingClaims{
 		CreatedAt: at, ExpiresAt: expires, AuthTime: f.AuthTime, PrincipalID: f.PersonID, Provider: f.Provider,
 		Restriction: session.RestrictionNone, Generation: f.Generation, RefreshKey: session.Thumbprint{},
-		Counts: f.Counts,
+		Counts: wireCounts(f.Counts),
 	})
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the pending cookie cannot be sealed", err)
@@ -545,7 +545,7 @@ func (g *Gate) complete(
 		return none, g.unavailable(ctx, base, person, "the session cannot be stored", err)
 	}
 
-	g.clearCounts(ctx, person, o.claims.Counts)
+	g.clearCounts(ctx, person, countsOfWire(o.claims.Counts))
 
 	return SecondFactorSignIn{Session: sess, Secret: secret, Method: method, Factor: factor}, nil
 }
@@ -560,11 +560,39 @@ func methodOf(provider string) mfa.FirstMethod {
 	return mfa.FirstLDAP
 }
 
+// wireCounts returns the wire form of the counts of a pending sign-in.
+func wireCounts(counts []authgate.PasswordCount) [][2]string {
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make([][2]string, 0, len(counts))
+	for _, c := range counts {
+		out = append(out, [2]string{c.Name, c.Source})
+	}
+
+	return out
+}
+
+// countsOfWire is the inverse of wireCounts.
+func countsOfWire(counts [][2]string) []authgate.PasswordCount {
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make([]authgate.PasswordCount, 0, len(counts))
+	for _, c := range counts {
+		out = append(out, authgate.PasswordCount{Name: c[0], Source: c[1]})
+	}
+
+	return out
+}
+
 // clearCounts clears the count of the second factors of the person and the
 // failure counts of the password, after the session is stored. A failed clear
 // leaves the count, which is the safe direction, so the sign-in still
 // succeeds.
-func (g *Gate) clearCounts(ctx context.Context, person string, counts []session.FailureCount) {
+func (g *Gate) clearCounts(ctx context.Context, person string, counts []authgate.PasswordCount) {
 	type key struct{ scope, name, sub string }
 
 	keys := []key{{authgate.ScopeFactor, person, ""}}

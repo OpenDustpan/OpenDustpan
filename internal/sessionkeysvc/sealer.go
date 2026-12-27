@@ -305,34 +305,6 @@ type wirePending struct {
 	Counts [][2]string `json:"counts,omitzero"`
 }
 
-// wireCounts returns the wire form of the counts of a pending sign-in.
-func wireCounts(counts []session.FailureCount) [][2]string {
-	if len(counts) == 0 {
-		return nil
-	}
-
-	out := make([][2]string, 0, len(counts))
-	for _, c := range counts {
-		out = append(out, [2]string{c.Name, c.Source})
-	}
-
-	return out
-}
-
-// countsOfWire is the inverse of wireCounts.
-func countsOfWire(counts [][2]string) []session.FailureCount {
-	if len(counts) == 0 {
-		return nil
-	}
-
-	out := make([]session.FailureCount, 0, len(counts))
-	for _, c := range counts {
-		out = append(out, session.FailureCount{Name: c[0], Source: c[1]})
-	}
-
-	return out
-}
-
 // wireChallenge is a challenge cookie in a sealed value.
 type wireChallenge struct {
 	CreatedAt int64  `json:"createdAt,omitzero"`
@@ -542,7 +514,7 @@ func (s RingStateSealer) SealPending(ctx context.Context, c session.PendingClaim
 	return s.r.seal(ctx, session.PendingCookie, wirePending{
 		CreatedAt: wireTime(c.CreatedAt), ExpiresAt: wireTime(c.ExpiresAt), AuthTime: wireTime(c.AuthTime),
 		PrincipalID: c.PrincipalID, Provider: c.Provider, Restriction: string(c.Restriction),
-		Generation: c.Generation, RefreshKey: bytesOf32(c.RefreshKey), Counts: wireCounts(c.Counts),
+		Generation: c.Generation, RefreshKey: bytesOf32(c.RefreshKey), Counts: c.Counts,
 	})
 }
 
@@ -569,7 +541,7 @@ func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.T
 	return session.PendingClaims{
 		CreatedAt: timeOfWire(w.CreatedAt), ExpiresAt: expires, AuthTime: timeOfWire(w.AuthTime),
 		PrincipalID: w.PrincipalID, Provider: w.Provider, Restriction: session.Restriction(w.Restriction),
-		Generation: w.Generation, RefreshKey: refresh, Counts: countsOfWire(w.Counts),
+		Generation: w.Generation, RefreshKey: refresh, Counts: w.Counts,
 	}, nil
 }
 

@@ -4,11 +4,11 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
-	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // asked is the answer of a gate that asks for a second factor.
@@ -35,7 +35,7 @@ func TestLocalPasswordThatNeedsASecondFactorGivesNoSession(t *testing.T) {
 
 	req := localRequest()
 	req.SecondFactorRequired = true
-	req.Counts = []session.FailureCount{{Name: "digest", Source: "192.0.2.1"}}
+	req.Counts = []authgate.PasswordCount{{Name: "digest", Source: "192.0.2.1"}}
 
 	res, err := w.service(t).CompleteLocal(t.Context(), req)
 	if err != nil {

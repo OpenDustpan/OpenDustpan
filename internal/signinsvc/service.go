@@ -193,7 +193,7 @@ type LocalRequest struct {
 	Generation uint64
 	// Counts are the failure counts of the password, for the end of a sign-in
 	// with a second factor.
-	Counts []session.FailureCount
+	Counts []authgate.PasswordCount
 	// ChangeRequired reports that the person must change the password.
 	ChangeRequired bool
 	// SecondFactorRequired reports a password next to an SSO provider: it
@@ -677,7 +677,7 @@ func (s *Service) startSession(ctx context.Context, e audit.Entry, in *session.S
 }
 
 // finishMethod is Complete with the failure counts of a password method.
-func (s *Service) finishMethod(ctx context.Context, req *Request, counts []session.FailureCount) (Result, error) {
+func (s *Service) finishMethod(ctx context.Context, req *Request, counts []authgate.PasswordCount) (Result, error) {
 	var none Result
 
 	if req.MethodErr != nil && checkProviderKind(&req.Provider) == "" {
@@ -739,7 +739,7 @@ func (s *Service) finishMethod(ctx context.Context, req *Request, counts []sessi
 // person, or starts a pending sign-in when a directory password needs a second
 // factor.
 func (s *Service) startOrPend(
-	ctx context.Context, req *Request, e audit.Entry, person string, counts []session.FailureCount,
+	ctx context.Context, req *Request, e audit.Entry, person string, counts []authgate.PasswordCount,
 ) (Result, error) {
 	var none Result
 
