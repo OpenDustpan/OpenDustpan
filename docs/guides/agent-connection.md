@@ -35,7 +35,7 @@ Use the token of a person with the role `installation-operator` or
 Send the name and the value. The value is at most 16 KiB.
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"name":"openai-key","value":"<the key>"}' \
   "$SERVER/api/agent/secrets"
 ```
@@ -54,7 +54,7 @@ Send the new value to the reference. The answer holds the metadata with
 the new time.
 
 ```
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"value":"<the new key>"}' \
   "$SERVER/api/agent/secrets/itm-abc1"
 ```
@@ -62,7 +62,7 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 ## Read the items
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/secrets"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/agent/secrets"
 ```
 
 The answer holds `secrets`: the reference, the name and the time of each
@@ -71,7 +71,7 @@ item, newest first, and no value.
 ## Read the connection document
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/connection"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/agent/connection"
 ```
 
 The answer holds `document` and `version`. The document holds references
@@ -82,7 +82,7 @@ credential exists.
 ## Read the formats
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/formats"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/agent/formats"
 ```
 
 The answer is an object with one key, `formats`, that holds the list of the
@@ -101,13 +101,13 @@ rule that names the range and the port of the model server. Send the whole list:
 replaces the stored list.
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/server/egress-allowlist"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/server/egress-allowlist"
 ```
 
 A new installation answers `{"hosts":[],"cidrs":[]}`.
 
 ```
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PUT -H @- -H "Content-Type: application/json" \
   -d '{"hosts":["models.example.com"],"cidrs":[{"cidr":"10.0.0.0/8","port":443,"http":false}]}' \
   "$SERVER/api/server/egress-allowlist"
 ```
@@ -122,13 +122,13 @@ holds no document, it answers 404 with the code
 `agent-connection.not-connected`, and the item has no reference to delete.
 
 ```
-curl -X DELETE -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/connection"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X DELETE -H @- "$SERVER/api/agent/connection"
 ```
 
 Then delete the item.
 
 ```
-curl -X DELETE -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/secrets/itm-abc1"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X DELETE -H @- "$SERVER/api/agent/secrets/itm-abc1"
 ```
 
 A delete while a stored document refers to the item answers 409 with the

@@ -122,7 +122,7 @@ These query values filter and page the list:
 - `pageToken`: the `nextPageToken` value of the previous page. Send it with the same `tool`, `namePrefix` and `purgeWithinDays` values. A `pageToken` from a list with other filters answers 400. The `pageSize` can change from page to page.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/deleted-units?tool=pulumi&pageSize=20"
 ```
 
@@ -141,7 +141,7 @@ Send `{}` to restore the unit under its name before the delete. If a live
 unit holds that name, the server answers 409. Then send a new name:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   -d '{"name": "prod-restored"}' \
   "https://dustpan.example/api/inventory/deleted-units/pulumi/<unitID>/restore?organization=acme"
 ```
@@ -278,7 +278,7 @@ namespace, so list each namespace. The list comes in pages: when the answer has 
 `nextPageToken`, send it as `pageToken` to get the next page.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/deleted-units?purgeWithinDays=1"
 ```
 
@@ -286,7 +286,7 @@ Then restore each unit that you keep, with the `tool` and the `unitID` of the
 list:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" -d '{}' \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- -d '{}' \
   "https://dustpan.example/api/inventory/deleted-units/<tool>/<unitID>/restore?organization=acme"
 ```
 

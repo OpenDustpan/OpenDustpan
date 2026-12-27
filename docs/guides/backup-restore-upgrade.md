@@ -425,7 +425,7 @@ server leaves maintenance mode:
   the action `server:maintenance`, for example a bootstrap admin token:
 
   ```sh
-  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
     https://dustpan.example/api/dustpan/v1/maintenance/leave
   ```
 
@@ -536,7 +536,7 @@ command cancels a restore. Send the request to the installation API with a
 token that has the action `server:restore`:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/dustpan/v1/restores/rst-aaa/cancel
 ```
 
