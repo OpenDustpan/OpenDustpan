@@ -422,16 +422,29 @@ func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspa
 	return w, nil
 }
 
-func (m *memStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+// states returns the opener that the backup uses over the fixture.
+func (f fixture) states(t *testing.T) *workspace.BackupStates {
+	t.Helper()
+
+	states, err := workspace.NewBackupStates(f.svc, f.store)
+	if err != nil {
+		t.Fatalf("backup states: %v", err)
+	}
+
+	return states
+}
+
+func (m *memStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := make([]workspace.Workspace, 0, len(ids))
+	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
 		if w, ok := m.workspaces[id]; ok {
-			_, w.InCollection = m.placements[id]
-			out = append(out, w)
+			out = append(out, workspace.StateOwner{
+				ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: false,
+			})
 		}
 	}
 
@@ -5711,7 +5724,7 @@ func plantForeignBlob(t *testing.T, f fixture, sv workspace.StateVersion, foreig
 func assertForeignKeyDenied(t *testing.T, f fixture, foreign blob.Key) {
 	t.Helper()
 
-	foreignReader, foreignErr := f.svc.OpenStateBlob(t.Context(), foreign)
+	foreignReader, foreignErr := f.states(t).OpenStateBlob(t.Context(), foreign)
 	if errors.Is(foreignErr, workspace.ErrStateVersionNotFound) {
 		return
 	}
@@ -5733,7 +5746,7 @@ func assertForeignKeyDenied(t *testing.T, f fixture, foreign blob.Key) {
 func assertVersionKeyOpens(t *testing.T, f fixture, sv workspace.StateVersion, content string) {
 	t.Helper()
 
-	opened, openErr := f.svc.OpenStateBlob(t.Context(), sv.Content)
+	opened, openErr := f.states(t).OpenStateBlob(t.Context(), sv.Content)
 	if openErr != nil {
 		t.Fatalf("open of the version key: %v", openErr)
 	}

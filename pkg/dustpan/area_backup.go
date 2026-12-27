@@ -26,6 +26,9 @@ var (
 	// errBackupNeedsExporter reports a backup target with a namespace store
 	// that cannot capture exports.
 	errBackupNeedsExporter = errors.New("backup target needs a namespace store that captures exports")
+	// errBackupNeedsOwners reports a backup target with a namespace store that
+	// cannot read the workspaces of state versions.
+	errBackupNeedsOwners = errors.New("backup target needs a namespace store that reads the workspaces of state versions")
 	// errBackupNeedsRegistry reports a backup target with a namespace store
 	// that cannot track backups.
 	errBackupNeedsRegistry = errors.New("backup target needs a namespace store that tracks backups")
@@ -143,7 +146,17 @@ func newBackupService(in backupInputs) (*backup.Service, error) {
 
 	var opener backup.StateOpener
 	if in.workspaces != nil {
-		opener = uncachedStateOpener{workspaces: in.workspaces}
+		owners, hasOwners := in.store.(workspace.StateOwners)
+		if !hasOwners {
+			return nil, errBackupNeedsOwners
+		}
+
+		states, statesErr := workspace.NewBackupStates(in.workspaces, owners)
+		if statesErr != nil {
+			return nil, fmt.Errorf("open state for the backup: %w", statesErr)
+		}
+
+		opener = uncachedStateOpener{states: states}
 	}
 
 	ops, err := backupOperations(in.store, in.watch)
@@ -413,7 +426,7 @@ func afterRestore(steps ...restoreStep) restoreStep {
 // without the blob cache, so the check reads the stored bytes and a backup
 // does not fill the cache.
 type uncachedStateOpener struct {
-	workspaces *workspace.Service
+	states *workspace.BackupStates
 }
 
 // PrepareStateBlobs implements backup.StateOpener: the returned function
@@ -422,7 +435,7 @@ type uncachedStateOpener struct {
 func (o uncachedStateOpener) PrepareStateBlobs(
 	ctx context.Context, keys []blob.Key,
 ) (func(ctx context.Context, key blob.Key) (io.ReadCloser, error), error) {
-	page, err := o.workspaces.PrepareStateBlobs(blobcache.WithoutCache(ctx), keys)
+	page, err := o.states.PrepareStateBlobs(blobcache.WithoutCache(ctx), keys)
 	if err != nil {
 		return nil, fmt.Errorf("prepare state blobs: %w", err)
 	}
@@ -439,7 +452,7 @@ func (o uncachedStateOpener) PrepareStateBlobs(
 // both cause that, so a restore stops at it. Every other error keeps its own
 // class.
 func (o uncachedStateOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
-	return openDamageChecked(ctx, key, o.workspaces.OpenStateBlob)
+	return openDamageChecked(ctx, key, o.states.OpenStateBlob)
 }
 
 // openDamageChecked opens the blob under key with open, without the blob

@@ -174,28 +174,6 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspac
 	return w, nil
 }
 
-// GetWorkspacesByID implements workspace.Store.
-func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	if len(ids) == 0 {
-		return []workspace.Workspace{}, nil
-	}
-
-	rows, err := s.queries.ReadWorkspacesByID(ctx, idStrings(ids))
-	if err != nil {
-		return nil, fmt.Errorf("select workspaces: %w", err)
-	}
-
-	out := make([]workspace.Workspace, 0, len(rows))
-
-	for i := range rows {
-		w := workspaceFromRow(rows[i].Workspace, rows[i].NamespaceID)
-		w.InCollection = rows[i].InCollection
-		out = append(out, w)
-	}
-
-	return out, nil
-}
-
 // ListWorkspaces implements workspace.Store.
 func (s *Store) ListWorkspaces(ctx context.Context, ns namespace.Name) ([]workspace.Workspace, error) {
 	rows, err := s.queries.ReadWorkspaces(ctx, ns.String())

@@ -83,6 +83,8 @@ func RunBlobDelete(t *testing.T, newStore BlobDeleteFactory) {
 		{name: "a journal build during a backup keeps the batch blobs", test: testBlobDeleteJournalBuild},
 		{name: "a Pulumi purge during a backup keeps the checkpoint blobs", test: testBlobDeletePulumiPurge},
 		{name: "an OpenTofu purge during a backup keeps the state blobs", test: testBlobDeleteOpenTofuPurge},
+		{name: "a backup holds the state of a deleted workspace", test: testBackupDeletedWorkspace},
+		{name: "a workspace delete during a backup keeps the state blobs", test: testBlobDeleteOpenTofuDelete},
 		{name: "the retention sweep during a backup keeps the blobs of a purged unit", test: testBlobDeleteRetention},
 		{name: "a purge during a restore keeps the blobs", test: testBlobDeleteRestore},
 		{
@@ -277,13 +279,23 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 		t.Fatalf("stack service: %v", err)
 	}
 
+	owners, ok := r.store.(workspace.StateOwners)
+	if !ok {
+		t.Fatalf("store %T does not read the workspaces of state versions", r.store)
+	}
+
+	states, err := workspace.NewBackupStates(r.workspaces, owners)
+	if err != nil {
+		t.Fatalf("backup states: %v", err)
+	}
+
 	r.backups, err = backup.NewService(backup.Config{
 		Jobs:        jobcheck.Checker{},
 		Exporter:    r.store,
 		Kinds:       r.store,
 		Registry:    r.store,
 		Blobs:       r.gate,
-		StateOpener: workspaceOpener{service: r.workspaces},
+		StateOpener: workspaceOpener{states: states},
 		Target:      r.target,
 		TargetName:  "dir:test",
 		Now:         nil,
@@ -752,6 +764,86 @@ func testBlobDeletePulumiPurge(t *testing.T, r *blobDeleteRig) {
 	r.requireDeleted(t, p.keys, "after the backup ended")
 }
 
+// testBackupDeletedWorkspace takes a backup while a deleted workspace is in its
+// retention period: the backup holds its state. The next backups succeed too
+// after a person brings the workspace back, and after a purge.
+func testBackupDeletedWorkspace(t *testing.T, r *blobDeleteRig) {
+	t.Helper()
+
+	ctx := t.Context()
+	w, keys := r.seedWorkspace(t)
+
+	r.softDeleteWorkspace(t, w)
+	r.finish(t, r.startHeldBackup(t), keys)
+
+	if _, err := r.workspaces.RestoreDeleted(
+		ctx, r.ns.Name, w.ID, "", r.blobDeleteEntry("unit:restore", "opentofu:acme/network"),
+	); err != nil {
+		t.Fatalf("bring the workspace back: %v", err)
+	}
+
+	r.fullBackupHolds(t, keys, true)
+	r.softDeleteWorkspace(t, w)
+
+	if _, err := r.workspaces.PurgeDeleted(
+		ctx, r.ns.Name, w.ID, r.blobDeleteEntry("unit:purge", "opentofu:acme/network"),
+	); err != nil {
+		t.Fatalf("purge the workspace: %v", err)
+	}
+
+	r.fullBackupHolds(t, keys, false)
+}
+
+// fullBackupHolds takes a backup, requires that it succeeds, and checks that its
+// manifest names each of keys, or none of them when held is false.
+func (r *blobDeleteRig) fullBackupHolds(t *testing.T, keys []blob.Key, held bool) {
+	t.Helper()
+
+	id := backup.ID(ident.NewID("bkp-"))
+	if err := r.backups.Start(t.Context(), id); err != nil {
+		t.Fatalf("start backup: %v", err)
+	}
+
+	if _, err := r.backups.Await(t.Context(), id); err != nil {
+		t.Fatalf("backup %s ended with an error: %v", id, err)
+	}
+
+	manifest, err := r.backups.ReadManifest(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read manifest of backup %s: %v", id, err)
+	}
+
+	for _, key := range keys {
+		named := slices.ContainsFunc(manifest.Blobs, func(m backup.ManifestBlob) bool { return m.Key == key.String() })
+		if named != held {
+			t.Errorf("manifest of backup %s names blob %q = %t, want %t", id, key, named, held)
+		}
+	}
+}
+
+// testBlobDeleteOpenTofuDelete deletes a workspace while the backup copies. The
+// backup holds its state.
+func testBlobDeleteOpenTofuDelete(t *testing.T, r *blobDeleteRig) {
+	t.Helper()
+
+	w, keys := r.seedWorkspace(t)
+	b := r.startHeldBackup(t)
+	r.softDeleteWorkspace(t, w)
+	r.finish(t, b, keys)
+}
+
+// softDeleteWorkspace deletes w. Its retention period does not end in the case.
+func (r *blobDeleteRig) softDeleteWorkspace(t *testing.T, w workspace.Workspace) {
+	t.Helper()
+
+	err := workspacetest.ForceDelete(t.Context(), r.store, w.Ref, r.ns.Fence(), inventory.Deletion{
+		Entry: r.blobDeleteEntry("unit:manage", "opentofu:acme/network"), PurgeAfter: purgeAt(),
+	})
+	if err != nil {
+		t.Fatalf("delete workspace: %v", err)
+	}
+}
+
 // testBlobDeleteOpenTofuPurge purges a workspace while the backup copies its
 // state blob.
 func testBlobDeleteOpenTofuPurge(t *testing.T, r *blobDeleteRig) {
@@ -956,21 +1048,21 @@ func testBlobDeleteRestore(t *testing.T, r *blobDeleteRig) {
 	}
 }
 
-// workspaceOpener is the backup.StateOpener of the workspace service.
+// workspaceOpener is the backup.StateOpener of the backup states.
 type workspaceOpener struct {
-	service *workspace.Service
+	states *workspace.BackupStates
 }
 
 // OpenStateBlob implements backup.StateOpener.
 func (o workspaceOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
-	return o.service.OpenStateBlob(ctx, key)
+	return o.states.OpenStateBlob(ctx, key)
 }
 
 // PrepareStateBlobs implements backup.StateOpener.
 func (o workspaceOpener) PrepareStateBlobs(
 	ctx context.Context, keys []blob.Key,
 ) (func(ctx context.Context, key blob.Key) (io.ReadCloser, error), error) {
-	page, err := o.service.PrepareStateBlobs(ctx, keys)
+	page, err := o.states.PrepareStateBlobs(ctx, keys)
 	if err != nil {
 		return nil, fmt.Errorf("prepare state blobs: %w", err)
 	}

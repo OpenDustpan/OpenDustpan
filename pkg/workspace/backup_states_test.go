@@ -53,7 +53,7 @@ func TestStateBlobPageOpensWithoutSingleReads(t *testing.T) {
 
 	before := f.store.singleReads.Load()
 
-	page, err := f.svc.PrepareStateBlobs(t.Context(), keys)
+	page, err := f.states(t).PrepareStateBlobs(t.Context(), keys)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -143,7 +143,7 @@ func newHostileKeys(t *testing.T, f fixture) hostileKeys {
 // TestStateBlobPageRefusesHostileKeys sends hostile keys to the page: the
 // sealed bytes of one version planted under the key of another, a key of a
 // version that does not exist, and a key that names another workspace. Each
-// opens nothing, as it does through Service.OpenStateBlob.
+// opens nothing, as it does through BackupStates.OpenStateBlob.
 func TestStateBlobPageRefusesHostileKeys(t *testing.T) {
 	t.Parallel()
 
@@ -151,7 +151,7 @@ func TestStateBlobPageRefusesHostileKeys(t *testing.T) {
 	ctx := t.Context()
 	hostile := newHostileKeys(t, f)
 
-	page, err := f.svc.PrepareStateBlobs(ctx, []blob.Key{
+	page, err := f.states(t).PrepareStateBlobs(ctx, []blob.Key{
 		hostile.versionA.Content, hostile.versionB.Content, hostile.planted, hostile.otherWorkspace, hostile.noVersion,
 	})
 	if err != nil {
@@ -202,7 +202,7 @@ func TestOpenStateBlobRefusesAWorkspaceRowOfAnotherID(t *testing.T) {
 
 	before := len(f.refusals.All())
 
-	reader, err := f.svc.OpenStateBlob(t.Context(), sv.Content)
+	reader, err := f.states(t).OpenStateBlob(t.Context(), sv.Content)
 	if err == nil {
 		if closeErr := reader.Close(); closeErr != nil {
 			t.Errorf("close: %v", closeErr)
@@ -217,5 +217,27 @@ func TestOpenStateBlobRefusesAWorkspaceRowOfAnotherID(t *testing.T) {
 
 	if got := len(f.refusals.All()) - before; got != 1 {
 		t.Errorf("open with the row of another workspace recorded %d refusals, want 1", got)
+	}
+}
+
+// TestBackupStatesNeedsItsPorts proves that a BackupStates without the service or
+// without the read of the owners is a construction error, and that the service
+// itself has no read of a deleted workspace: a handler that holds the service
+// cannot reach one.
+func TestBackupStatesNeedsItsPorts(t *testing.T) {
+	t.Parallel()
+
+	f := newSealedFixture(t)
+
+	if _, err := workspace.NewBackupStates(nil, f.store); !errors.Is(err, workspace.ErrNoStateOwners) {
+		t.Errorf("no service: err = %v, want ErrNoStateOwners", err)
+	}
+
+	if _, err := workspace.NewBackupStates(f.svc, nil); !errors.Is(err, workspace.ErrNoStateOwners) {
+		t.Errorf("no owners: err = %v, want ErrNoStateOwners", err)
+	}
+
+	if _, ok := any(f.svc).(workspace.StateOwners); ok {
+		t.Error("the workspace service reads the owners of deleted workspaces, want only the backup to do so")
 	}
 }
