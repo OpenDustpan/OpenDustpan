@@ -807,10 +807,13 @@ func checkRedelivery(t *testing.T, h Harness, got notify.Delivery, sink notify.S
 		t.Fatalf("Sinks: %v", err)
 	}
 
-	i := slices.IndexFunc(sinks, func(s notify.Sink) bool { return s.ID == want.Sink })
-	if i < 0 || !reflect.DeepEqual(sink, sinks[i]) {
-		t.Fatalf("Redeliver returned the sink %+v, want %s of %+v", sink, want.Sink, sinks)
+	for i := range sinks {
+		if sinks[i].ID == want.Sink && reflect.DeepEqual(sink, sinks[i]) {
+			return
+		}
 	}
+
+	t.Fatalf("Redeliver returned the sink %+v, want %s of %+v", sink, want.Sink, sinks)
 }
 
 // redeliverErr returns the error of a redelivery, for a case that needs no result.
