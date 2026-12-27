@@ -655,8 +655,9 @@ runs each tick. The schedule does these steps in this order:
    durable operation of its phase ended with no result for the job, or does not
    exist. A restore of a backup makes jobs of the second kind. A `dispatched`
    job or a `running` job ends `failed`. A `canceling` job ends `canceled`,
-   unless a step that changes resources began. Then it ends `failed`. The
-   `reason` of a job that a restore left is `restored`.
+   unless a step that changes resources, a direct push or the open of a review request began. Then it ends `failed`.
+   The `reason` of a job that a restore left is `restored`. A `canceling` job that
+   ends `canceled` keeps the reason of its cancel.
 2. It ends each job that stays too long in one state, with the state `expired`
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
@@ -702,6 +703,9 @@ Pulumi and the data sources of OpenTofu.
 | The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
 | The state holds no resource, but it records a create that did not finish | `failed` | `the server cannot confirm the destroy: the state records a create that did not finish` |
 | The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+| The client encrypted the state, and the runner counts no resource | `succeeded` | `the runner counted 0 resources in the state, because the client encrypted it` |
+| The client encrypted the state, and the runner counts 2 resources | `failed` | `the destroy left 2 resources in the state. The runner counted, because the client encrypted the state` |
+| The client encrypted the state, and the runner counts another state | `failed` | `the server cannot confirm the destroy: the runner counted another state, not the current state` |
 
 A create that did not finish is an operation that Pulumi started and that has no
 result, for example after a crash of `pulumi up`. Its resource can exist. Look for
@@ -711,10 +715,21 @@ the resource in the cloud and delete it there. Then run
 When the state holds resources, read it to see which ones. Then start the destroy
 again.
 
-The server cannot count when OpenTofu encrypted the state on the client, when the
-state is damaged, or when the stack or workspace does not exist now. A destroy of a
-workspace with an encrypted state ends `failed`, also when it deleted each
-resource. To check such a workspace, run `tofu state list` with its key.
+The server cannot count when the state is damaged, or when the stack or workspace does
+not exist now.
+
+The server cannot read a state that OpenTofu encrypted on the client. The step of the
+destroy has the key, so the launcher counts the resources after it. The server uses this
+count only for an encrypted state. The code of the repository runs beside this count, so
+it can change it. That is why the reason says that the runner counted. When the launcher
+sends no count, the job ends `failed`. The log of the step says why there is no count.
+The launcher reads the state in the `dir` of the step and with its `env`, so do not
+change the directory or the workspace in a script of the step.
+To check such a workspace, run `tofu state list` with its key.
+
+When the runner counted another state, the configuration of the job does not use the
+state of the workspace. Look for a `cloud` block that is missing or that names another
+workspace.
 
 When the read of the state fails for another reason, the job does not end. The
 launcher gets an error and can send the end of the phase again.
@@ -731,7 +746,7 @@ launcher gets an error and can send the end of the phase again.
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
-| `reason` | Why a job that ended did end, why a job that plans again did so, or that an approval default added a requirement. The field is not there for a job that the server dispatched or that runs. |
+| `reason` | Why a job that ended did end, or why a job that plans again did so. For a `canceling` job, it says who canceled the job. It can also say that an approval default added a requirement. The field is not there for a job that is `dispatched` or `running`. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |

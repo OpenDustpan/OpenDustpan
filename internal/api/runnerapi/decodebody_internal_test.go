@@ -39,7 +39,7 @@ func TestDecodeBodyHostile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			req := protocol.Finish{Succeeded: false, Message: ""}
+			req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
 
 			_, err := decodeBody([]byte(tc.body), &req)
 			if !errors.Is(err, errBadBody) {
@@ -54,7 +54,7 @@ func TestDecodeBodyHostile(t *testing.T) {
 func TestDecodeBodyExact(t *testing.T) {
 	t.Parallel()
 
-	req := protocol.Finish{Succeeded: false, Message: ""}
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
 
 	n, err := decodeBody([]byte("{\"succeeded\": true, \"message\": \"done\"}\n"), &req)
 	if n != 0 || err != nil {
@@ -116,6 +116,17 @@ func TestDecodeBodyIgnoresNewMembers(t *testing.T) {
 				t.Fatalf("exit code = %d, want %d", req.ExitCode, want)
 			}
 		})
+	}
+}
+
+// TestDecodeFinishCountsNewMembers proves that the finish handler gets the number of the
+// members that the server ignored, for its log line.
+func TestDecodeFinishCountsNewMembers(t *testing.T) {
+	t.Parallel()
+
+	req, n, err := decodeFinish([]byte(`{"succeeded":true,"new":1,"other":2}`))
+	if err != nil || n != 2 || !req.Succeeded {
+		t.Fatalf("decodeFinish = %+v, %d, %v; want a success with 2 ignored members", req, n, err)
 	}
 }
 

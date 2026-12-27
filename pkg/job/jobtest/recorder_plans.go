@@ -28,6 +28,7 @@ func planCases() []recorderCase {
 		{"plans: no part, an unknown kind, a kind twice or no content is ErrInvalid", testPlanInvalidParts},
 		{"plans: a phase that is not a plan phase is ErrInvalid and leaves no blob", testPlanWrongPhase},
 		{"plans: a plan is stored during a cancel", testPlanCancel},
+		{"plans: a plan phase that succeeds during a cancel ends the job", testPlanFinishCancel},
 		{"plans: the item key of a plan is of the kind plan", testPlanItemKey},
 		{"plans: parallel PutPlan calls give one plan", testPlanParallel},
 		{"plans: the store refuses hostile parts and keeps the times of the reserve", testPlanHostileRef},
@@ -415,6 +416,7 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
+	mustBegin(t, h, a, stepPlan)
 	cancelJob(t, h.Harness, f, a.Claim.Job)
 
 	p := putPlan(t, h, a)
@@ -423,6 +425,43 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 		got.Phases[0].Plan.ID != p.ID {
 		t.Fatalf("job after a plan during a cancel = %s, plan %+v; want canceling with the plan", got.State,
 			got.Phases[0].Plan)
+	}
+
+	mustEnd(t, h, a, stepPlan, 0)
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
+		t.Fatalf("Finish during a cancel = %v", err)
+	}
+
+	got := jobOf(t, h.Harness, a.Claim.Job)
+	if got.State != job.StateCanceled || got.Phases[0].Plan == nil || got.Phases[0].Plan.ID != p.ID {
+		t.Fatalf("plan job that succeeded during a cancel = %s, plan %+v; want canceled with the plan",
+			got.State, got.Phases[0].Plan)
+	}
+}
+
+// testPlanFinishCancel checks a plan phase of an apply job that stores its plan
+// and succeeds before the executor sees the cancel. The apply phase never
+// starts, so nothing approves or applies the plan.
+func testPlanFinishCancel(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationApply, steps: nil})
+	a := claimOf(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+	endSteps(t, h.Harness, a)
+	cancelJob(t, h.Harness, f, j.ID)
+	putPlan(t, h, a)
+
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
+		t.Fatalf("Finish during a cancel = %v", err)
+	}
+
+	got := jobOf(t, h.Harness, j.ID)
+	if got.State != job.StateCanceled || len(got.Phases) != 2 || got.Phases[1].Operation != "" {
+		t.Fatalf("job after a plan phase that succeeded during a cancel = %s, phases %+v; want canceled "+
+			"with no operation for the apply phase", got.State, got.Phases)
 	}
 }
 
@@ -737,7 +776,7 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -890,7 +929,7 @@ func planOnce(t *testing.T, h RecorderHarness, owner string, j *job.Job) *job.As
 	mustEnd(t, h, a, stepPrepare, 0)
 	putPlan(t, h, a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 

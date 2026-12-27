@@ -190,7 +190,9 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 	}
 
 	if graphErr := checkReadGraph(ctx, reads, job, targets); graphErr != nil {
-		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, graphErr)
+		// The path names profiles that the caller did not name.
+		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure,
+			s.hideNames(ctx, a, job.ns, job.id, graphErr))
 	}
 
 	ids := make([]ID, 0, len(targets))
@@ -415,11 +417,6 @@ func (w *readWalk) checkDepth(p Profile, depth int) error {
 func (s *Service) refuseReads(
 	ctx context.Context, a *Actor, job readsJob, outcome audit.Outcome, err error,
 ) error {
-	fence, fenceErr := s.fence(ctx, job.ns)
-	if fenceErr != nil {
-		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fenceErr)
-	}
-
 	action := identity.ActionProfileWrite
 	if outcome == audit.OutcomeDenied {
 		action = identity.ActionProfileOpen
@@ -430,8 +427,12 @@ func (s *Service) refuseReads(
 	})
 	e.Outcome = outcome
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), appendErr)
+	if fault := s.writeRefusal(ctx, e); fault != nil {
+		// The API answers a fault with a text that does not name the refusal, so
+		// the log names it.
+		s.warnNoRefusalEntry(ctx, action, outcome)
+
+		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fault)
 	}
 
 	return err

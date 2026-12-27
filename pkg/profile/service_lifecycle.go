@@ -50,7 +50,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	// refusal names each referrer and writes its audit entry before the store
 	// is asked, and they do not rely on the store.
 	if p.DeletionProtection {
-		return s.refuseLifecycle(ctx, fence, e, fmt.Errorf(
+		return s.refuseLifecycle(ctx, e, fmt.Errorf(
 			"%w: %s: turn deletion protection off in the settings of the profile, then delete it",
 			ErrDeletionProtected, p.Name,
 		))
@@ -62,7 +62,8 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	if len(refs) > 0 {
-		return s.refuseLifecycle(ctx, fence, e, &InUseError{Profile: p.Name, Referrers: refs})
+		return s.refuseLifecycle(ctx, e,
+			s.hideNames(ctx, a, t.Namespace, p.ID, &InUseError{Profile: p.Name, Referrers: refs}))
 	}
 
 	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}
@@ -72,7 +73,7 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 
 	if err = s.store.Delete(ctx, d, fence, []audit.Entry{e}); err != nil {
 		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
-			return s.refuseLifecycle(ctx, fence, e, err)
+			return s.refuseLifecycle(ctx, e, s.hideNames(ctx, a, t.Namespace, p.ID, err))
 		}
 
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
@@ -125,7 +126,14 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: 0}, fence, []audit.Entry{e})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrLimit) {
-			return Profile{}, s.refuseLifecycle(ctx, fence, e, fmt.Errorf("restore profile %s: %w", id, err))
+			// A conflict names the profile that holds the name, or a profile that this one
+			// reads. A list of the deleted profiles needs the same action on the namespace.
+			if errors.Is(err, ErrConflict) && s.require(ctx, a, ns, identity.ActionProfileRead) != nil {
+				err = fmt.Errorf("%w: a live profile holds the name, or the profile reads one that is not live: %s",
+					ErrConflict, namesLeftOut)
+			}
+
+			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
 		}
 
 		return Profile{}, fmt.Errorf("restore profile %s: %w", id, err)
@@ -196,13 +204,11 @@ func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Sett
 }
 
 // refuseLifecycle writes the audit entry e with the outcome failure for the
-// refusal err, and returns err. A failed write of the entry joins its error.
-func (s *Service) refuseLifecycle(ctx context.Context, fence namespace.Fence, e audit.Entry, err error) error {
+// refusal err, and returns err.
+func (s *Service) refuseLifecycle(ctx context.Context, e audit.Entry, err error) error {
 	e.Outcome = audit.OutcomeFailure
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused %s: %w", e.Action, appendErr))
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
 }

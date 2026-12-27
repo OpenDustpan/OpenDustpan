@@ -134,6 +134,11 @@ type Outcome struct {
 	Succeeded bool
 	// Message tells why a phase failed, in the words of the executor.
 	Message string
+	// ResourcesLeft is the count of the managed resources that the executor made in the
+	// state after a destroy, or nil when it did not count. It is a statement of the
+	// executor and no proof: the server uses it only for a state that the client
+	// encrypted.
+	ResourcesLeft *ResourceCount
 }
 
 // Claimer is the port through which an executor takes, keeps and ends a
@@ -181,14 +186,18 @@ type Claimer interface {
 	// ReleaseGiveBack, and no claim takes it before d passed on the clock of
 	// the store. The job stays dispatched with the wait reason why, and
 	// Phase.Waits grows by 1. The next event of the job clears the reason.
-	// During a cancel, the job ends canceled, as with Release. It returns
+	// During a cancel, the phase ends as with Release: the job is then canceled, failed
+	// or awaiting-state, and nothing waits. It returns
 	// ErrInvalid, and releases nothing, for a phase that is not a deliver
 	// phase, for a d that is not positive or is above MaxPostpone, and for a
 	// reason other than WaitGitHostBudget.
 	Postpone(ctx context.Context, c PhaseClaim, d time.Duration, why WaitReason) error
 	// Finish ends the phase with o, and moves the job by the state machine:
 	// to the next phase, to succeeded or to failed. A phase that fails
-	// during a cancel ends the job failed, never canceled. The end of the
+	// during a cancel ends the job canceled when no change began
+	// (Job.ChangeBegan), and failed when one began. A last phase that
+	// succeeds during a cancel ends it canceled or succeeded by the same
+	// rule. The end of the
 	// operation and the event of the job commit in one transaction
 	// (Change.End), bound to the claim c, and the call does not stop when the
 	// context of the request ends. A successful Finish of a deliver phase

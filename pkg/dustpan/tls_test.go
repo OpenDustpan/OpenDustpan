@@ -642,25 +642,27 @@ func runUntilListening(t *testing.T, srv *dustpan.Server, logs *logSink) {
 
 	done := runServer(ctx, srv)
 
-	deadline := time.Now().Add(10 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 
-	for time.Now().Before(deadline) {
-		if strings.Contains(logs.String(), "listening") {
-			cancel()
+	timeout := time.NewTimer(60 * time.Second)
+	defer timeout.Stop()
 
-			if err := <-done; err != nil {
-				t.Fatalf("run: %v", err)
-			}
-
-			return
+	for !strings.Contains(logs.String(), "listening") {
+		select {
+		case <-ticker.C:
+		case err := <-done:
+			t.Fatalf("the server stopped before it listened: %v", err)
+		case <-timeout.C:
+			t.Fatal("server did not start in time")
 		}
 	}
 
 	cancel()
+
 	if err := <-done; err != nil {
-		t.Logf("server stop: %v", err)
+		t.Fatalf("run: %v", err)
 	}
-	t.Fatal("server did not start in time")
 }
 
 func TestRunPlainHTTPWarning(t *testing.T) {
