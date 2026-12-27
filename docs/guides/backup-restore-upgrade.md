@@ -636,6 +636,10 @@ database file. Do these steps in this order:
 4. Put the database back. Then start the servers, and after them the runners, on
    that database only.
 
+Do not start a second server on a copy with the same blob store. It can delete
+state of the original. See
+[Do not share a blob store between two databases](s3-blobs.md#do-not-share-a-blob-store-between-two-databases).
+
 The failover versions go back too, so the database cannot tell an old server or
 an old runner from a new one, and it can accept a write of an old server or an
 old runner.
