@@ -22,10 +22,11 @@ const grantRefParts = 4
 // NameEntryPrincipal returns e with the name and the namespace of the service
 // principal of a namespace that its object names by ID, as two changes. The
 // object can be the principal, a token of it, a grant that it holds, or a grant
-// on it, which the service refuses at this time. The ID says nothing to a person, and nobody can look it up after a
-// delete. nameOf returns the short name and
-// the namespace for an ID, and an empty name for each other principal and for
-// an unknown ID. A store calls
+// on it, which the service refuses at this time. The ID says nothing to a
+// person, and nobody can look it up after a delete.
+//
+// nameOf returns the short name and the namespace for an ID, and an empty name
+// for each other principal and for an unknown ID. A store calls
 // NameEntryPrincipal for each entry that it appends, in the transaction of the
 // append, so that no writer can forget the name.
 //
@@ -47,7 +48,12 @@ func NameEntryPrincipal(e audit.Entry, nameOf func(id string) (string, namespace
 			return audit.Entry{}, err
 		}
 
-		if name == "" {
+		// Defense in depth: the grant checks of the service and of the store
+		// keep a principal out of the grants of another namespace. This check
+		// does not rely on them. It stays so that a planted grant cannot show
+		// the name of a principal to the readers of another namespace.
+		foreign := e.Namespace != audit.ServerScope && e.Namespace != ns
+		if name == "" || foreign {
 			continue
 		}
 

@@ -14489,27 +14489,39 @@ func (q *Queries) GitHostNamespaceID(ctx context.Context, namespace string) (str
 	return id, err
 }
 
-const grantIDsOnTarget = `-- name: GrantIDsOnTarget :many
-SELECT id FROM grants
+const grantRefsOnTarget = `-- name: GrantRefsOnTarget :many
+SELECT id, subject, role, object FROM grants
 WHERE target = ? AND revoked_at_ms IS NULL
 ORDER BY id
 `
 
-// The IDs of the current grants on one target, in order. A deleted collection
-// revokes each of them, so that none outlives it.
-func (q *Queries) GrantIDsOnTarget(ctx context.Context, target string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, grantIDsOnTarget, target)
+type GrantRefsOnTargetRow struct {
+	ID      string
+	Subject string
+	Role    string
+	Object  string
+}
+
+// The parts of the audit object of each current grant on one target, in order.
+// A deleted collection revokes each of them, so that none outlives it.
+func (q *Queries) GrantRefsOnTarget(ctx context.Context, target string) ([]GrantRefsOnTargetRow, error) {
+	rows, err := q.db.QueryContext(ctx, grantRefsOnTarget, target)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []GrantRefsOnTargetRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i GrantRefsOnTargetRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.Role,
+			&i.Object,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

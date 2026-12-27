@@ -68,6 +68,19 @@ func testObjectName(t *testing.T, ts TestStore) {
 		checkObjectName(t, ts, ns.Fence(), tc)
 	}
 
+	// Another namespace never sees the name, also when an entry of it names the
+	// principal.
+	other := ns
+	other.ID, other.Name = namespace.NewID(), "beta"
+
+	if err := ts.Store.CreateNamespace(t.Context(), other); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	for _, object := range []string{"principal:prn-first", "grant:grt-1 principal:prn-first viewer " + other.Name.String()} {
+		checkObjectName(t, ts, other.Fence(), objectNameCase{nil, object, change, success})
+	}
+
 	check, err := ts.Store.Check(t.Context(), ns.Name)
 	if err != nil || !check.Valid {
 		t.Fatalf("check = %+v, %v; want a valid chain", check, err)

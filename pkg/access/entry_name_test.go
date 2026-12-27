@@ -67,36 +67,72 @@ func TestGrantEntryNamesTheNamespacePrincipal(t *testing.T) {
 }
 
 // TestNameEntryPrincipalKeepsTheTemplate proves that two entries of one
-// template do not share their changes, and that a failed read of the name
-// answers its error and no entry.
+// template do not share their changes, and that the template keeps its own. A
+// template with a reserved key goes through the removal of that key first.
 func TestNameEntryPrincipalKeepsTheTemplate(t *testing.T) {
 	t.Parallel()
 
-	e := testEntry()
-	e.Object, e.Kind, e.Outcome = "principal:prn-1", audit.KindChange, audit.OutcomeSuccess
-	e.Changes = make([]audit.Change, 1, 8)
-	e.Changes[0] = audit.Change{Key: "cause", Old: nil, New: "test", Layer: "", TakesEffect: ""}
+	for _, first := range []string{"cause", access.EntryNameKey} {
+		e := namedTemplate(first)
 
-	named := func(name string) audit.Entry {
-		got, err := access.NameEntryPrincipal(e, func(string) (string, namespace.Name, error) {
-			return name, "acme", nil
-		})
-		if err != nil {
-			t.Fatalf("name the entry: %v", err)
+		var got [2]string
+
+		entries := [2]audit.Entry{nameTemplate(t, e, "one"), nameTemplate(t, e, "two")}
+		for i := range entries {
+			for _, c := range entries[i].Changes {
+				if c.Key == access.EntryNameKey {
+					got[i] = c.New
+				}
+			}
 		}
 
-		return got
-	}
+		if got != [2]string{"one", "two"} {
+			t.Errorf("template with %q: two entries hold the names %q, want one and two", first, got)
+		}
 
-	first, second := named("one"), named("two")
-	if first.Changes[1].New != "one" || second.Changes[1].New != "two" || len(e.Changes) != 1 {
-		t.Errorf("entries of one template: %v, %v, template %v", first.Changes, second.Changes, e.Changes)
+		if len(e.Changes) != 2 || e.Changes[0].Key != first || e.Changes[1].Key != "ticket" {
+			t.Errorf("template with %q changed to %v", first, e.Changes)
+		}
 	}
+}
 
-	got, err := access.NameEntryPrincipal(e, func(string) (string, namespace.Name, error) {
+// TestNameEntryPrincipalFailsClosed proves that a failed read of the name
+// answers its error and no entry.
+func TestNameEntryPrincipalFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	got, err := access.NameEntryPrincipal(namedTemplate("cause"), func(string) (string, namespace.Name, error) {
 		return "", "", errNameRead
 	})
 	if !errors.Is(err, errNameRead) || got.Object != "" {
 		t.Errorf("failed read = %+v, %v; want no entry and the error", got, err)
 	}
+}
+
+// namedTemplate returns the entry of a successful change of the principal
+// prn-1 with the changes first and "ticket", and with room for more changes.
+func namedTemplate(first string) audit.Entry {
+	e := testEntry()
+	e.Namespace, e.Object, e.Kind, e.Outcome = "acme", "principal:prn-1", audit.KindChange, audit.OutcomeSuccess
+	e.Changes = make([]audit.Change, 0, 8)
+
+	for _, key := range []string{first, "ticket"} {
+		e.Changes = append(e.Changes, audit.Change{Key: key, Old: nil, New: "test", Layer: "", TakesEffect: ""})
+	}
+
+	return e
+}
+
+// nameTemplate returns e with the name name of a principal of acme.
+func nameTemplate(t *testing.T, e audit.Entry, name string) audit.Entry {
+	t.Helper()
+
+	got, err := access.NameEntryPrincipal(e, func(string) (string, namespace.Name, error) {
+		return name, "acme", nil
+	})
+	if err != nil {
+		t.Fatalf("name the entry: %v", err)
+	}
+
+	return got
 }

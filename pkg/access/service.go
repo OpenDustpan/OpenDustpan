@@ -899,7 +899,14 @@ func RoleRef(id string) string {
 // entry still says what a grant gave after a revoke:
 // "grant:<id> <subject> <role> <object>".
 func GrantRef(g Grant) string {
-	return "grant:" + g.ID + " " + g.Subject.String() + " " + g.Role + " " + g.Object.String()
+	return GrantRowRef(g.ID, g.Subject.String(), g.Role, g.Object.String())
+}
+
+// GrantRowRef is GrantRef for the stored texts of a grant. A store uses it to
+// end a grant without a decode of the row, so that a row that does not decode
+// cannot keep the grant alive.
+func GrantRowRef(id, subject, role, object string) string {
+	return "grant:" + id + " " + subject + " " + role + " " + object
 }
 
 // GrantIDRef returns the audit object of the grant id when the grant is not
