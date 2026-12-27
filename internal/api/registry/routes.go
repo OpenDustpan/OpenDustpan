@@ -123,11 +123,16 @@ func (*Handler) plainRoute(path string, actions []identity.Action, serve RouteHa
 
 // keyedRoute makes one authorized row that takes the Idempotency-Key header.
 // answer makes the answer that the route keeps for a replay.
-func (*Handler) keyedRoute(
+func (h *Handler) keyedRoute(
 	method, path string, actions []identity.Action, serve RouteHandler, answer func(identity.Object) answerFunc,
 ) Route {
+	resolve := resolveNamespace
+	if path == versionPath || path == moduleVersionPath {
+		resolve = h.resolvePublishNamespace
+	}
+
 	return Route{
-		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolveNamespace,
+		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolve,
 		IdempotencyKey: true, NotFoundOnDeniedRead: false, Answer: answer, Serve: serve,
 	}
 }
@@ -178,6 +183,10 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	}
 
 	steps := route.StepsOf(h.kit(), rt.Route, route.Self)
+	if rt.Method == http.MethodPut && (rt.Path == versionPath || rt.Path == moduleVersionPath) {
+		steps.Authorize = h.publishAuthorization(steps.Authorize)
+	}
+
 	steps.Serve = func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 		if route.Mutating(r) && idempotent.Present(r) {
 			h.serveKeyed(w, r, rt, p, obj)
