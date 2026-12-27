@@ -7,13 +7,13 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -32,7 +32,7 @@ func TestGroupDirectoryConformanceSQLite(t *testing.T) {
 	factory := func(t *testing.T) approverdirectorytest.Fixture {
 		t.Helper()
 
-		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}

@@ -443,7 +443,19 @@ Each release with a refusal reason, all rows of the table except the last, adds 
 to the count of refusals of the phase. The third one fails the phase, and the
 change `release` is `phase-failed`. The reason of the job names the last refusal,
 for example `the runner refused this phase 3 times. The last reason is
-image-pull-failed.` Another reason does not count. Use it when the runner itself
+image-pull-failed.` The job names the runner, the reason and the time of each
+refusal in the field `refusals` of the phase. When the plan is stale and the plan
+phase runs again, the count starts at zero and the list is empty.
+
+After the first and the second refusal, the phase goes to another runner first.
+For 2 minutes, the runners that refused the phase do not get it. This applies
+only when another runner of the pool is online, is not draining and has the
+labels that the job requires. When there is no such runner, each runner can get
+the phase at once. The server does not look at the work of the other runners, so
+the phase can wait for a busy runner until the end of the 2 minutes. A give-back
+of another runner does not end that time.
+
+Another reason does not count. Use it when the runner itself
 stops, for example `runner-stopping`.
 
 ## The job session
@@ -703,6 +715,21 @@ comes, the answer is `source-failed`, and `message` has the reason. A job that
 waited during a restore gets it too, because a backup has no code: start the job
 again. A job that names no commit, and a sweep, get `not-found`.
 
+The launcher does not get this code from the Git host. The server gets it, with
+these rules:
+
+- The server checks the resolved address of each connection. It refuses an
+  address that is not public, unless `--git-host-allowed-ranges` allows its
+  range. See [Connect GitHub](../guides/connect-github.md).
+- The server sends the credential of the connection only to the Git host of that
+  connection. It does not follow a redirect.
+
+After a redirect, the answer is `source-failed`. After a refused
+resolved address, the server tries again, because the name can get another
+address. After the last try, the answer is `source-failed`. For each refusal,
+the server writes an audit entry with the action `source:fetch`, the outcome
+`denied` and the reason `redirect` or `address-refused`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
@@ -758,7 +785,13 @@ The token reads only the repository of the code location of the job, on the
 connection of that code location. It expires within one hour. The launcher
 gives it to git only for `git.host`, only over HTTPS and only until
 `git.expiresAt`. A git request for another host, for another port of the host
-or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
+or for a name under the host gets no credential. A job that ends or is canceled
+does not end the token at the Git host: the token works until `git.expiresAt`. A
+pool with the mode `none` or `custom` gets no `git` object.
+
+When the Git host or the budget of the app asks the server to wait, the answer
+is 503 with the error code `unavailable` and the time to wait in `Retry-After`,
+in seconds.
 
 The server writes one audit entry with the event `git-credential-issued` for
 each git credential. The entry names the job, the step, the host, the
