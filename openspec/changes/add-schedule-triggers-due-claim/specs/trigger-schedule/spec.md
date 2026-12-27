@@ -182,11 +182,15 @@ When a save changes the frequency, the run-as principal or enabled of a trigger,
 
 ### Requirement: Refuse a schedule trigger without a runner pool
 
-When a person saves or enables a schedule trigger in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change and set no slot.
+When a person saves a schedule trigger that is on, or enables one, in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change and set no slot. A save that leaves the trigger off SHALL need no runner pool.
 
 #### Scenario: No runner pool refused
-- **WHEN** a person saves or enables a schedule trigger in a namespace with no runner pool for jobs
+- **WHEN** a person saves a schedule trigger that is on, or enables one, in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `schedule-triggers`, and stores no trigger change and sets no slot.
+
+#### Scenario: Turn off without a runner pool
+- **WHEN** the last runner pool for jobs of the namespace was deleted and a person saves the schedule trigger as off
+- **THEN** the server stores the trigger as off, clears its next slot and writes one audit entry.
 
 ### Requirement: Due slot without a runner pool
 

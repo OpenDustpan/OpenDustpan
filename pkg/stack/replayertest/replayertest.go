@@ -36,6 +36,9 @@ type Case struct {
 // errBaseOpen is the error of the base opener that the suite makes fail.
 var errBaseOpen = errors.New("replayertest: the base cannot be opened")
 
+// errNoDeployment reports a recorded or replayed export with no deployment.
+var errNoDeployment = errors.New("replayertest: the export holds no deployment")
+
 // providerIDPattern matches the random IDs that the engine assigns, for
 // example to the default provider on every run. Each run mints its own, so
 // the comparison numbers them.
@@ -178,13 +181,10 @@ func readFile(t *testing.T, corpus fs.FS, name string) []byte {
 }
 
 // Normalize returns the canonical form of a checkpoint or a stack export. It
-// leaves out what differs between two runs of the same update, or between the
-// two ways to save one state:
+// leaves out only what differs between two runs of the same update, or between
+// the two ways to save one state. The version and the list of the features count:
 //
 //   - the manifest and the times of a resource, also in a pending operation;
-//   - the version, because the CLI lowers it for a server that does not name
-//     the newest version, and a replay does not. A replayer checks its version
-//     in its own tests;
 //   - an empty list of resources, and a property that depends on no resource.
 //     The CLI reads each of them like a member that is absent.
 //
@@ -193,30 +193,33 @@ func readFile(t *testing.T, corpus fs.FS, name string) []byte {
 // completed them, and a replay lists them in journal order. Resources with one
 // URN keep their order, because the engine reads them in that order.
 func Normalize(raw []byte) (string, error) {
-	var doc struct {
-		Deployment map[string]any `json:"deployment"`
-	}
+	var doc map[string]any
 
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return "", fmt.Errorf("decode export: %w", err)
 	}
 
-	delete(doc.Deployment, "manifest")
+	deployment, ok := doc["deployment"].(map[string]any)
+	if !ok {
+		return "", errNoDeployment
+	}
 
-	if resources, ok := doc.Deployment["resources"].([]any); ok {
+	delete(deployment, "manifest")
+
+	if resources, ok := deployment["resources"].([]any); ok {
 		texts, err := normalizeResources(resources)
 		if err != nil {
 			return "", err
 		}
 
-		doc.Deployment["resources"] = texts
+		deployment["resources"] = texts
 
 		if len(texts) == 0 {
-			delete(doc.Deployment, "resources")
+			delete(deployment, "resources")
 		}
 	}
 
-	if pending, ok := doc.Deployment["pending_operations"].([]any); ok {
+	if pending, ok := deployment["pending_operations"].([]any); ok {
 		for _, v := range pending {
 			if operation, ok := v.(map[string]any); ok {
 				dropRunMembers(operation["resource"])
@@ -459,8 +462,8 @@ func testNoBatches(t *testing.T, r stack.JournalReplayer, c Case) {
 	}
 
 	// The base is a bare deployment, and the replay writes a checkpoint that
-	// holds it.
-	checkpoint := slices.Concat([]byte(`{"deployment":`), c.Base, []byte(`}`))
+	// holds it. No resource of the base has a feature that needs version 4.
+	checkpoint := slices.Concat([]byte(`{"version":3,"deployment":`), c.Base, []byte(`}`))
 
 	baseForm, err := Normalize(checkpoint)
 	if err != nil {
