@@ -111,6 +111,10 @@ func (m *memStore) Put(
 		prev = &old
 	}
 
+	if err := unitsettings.CheckOverride(prev, s, defaults); err != nil {
+		return unitsettings.PutResult{}, err
+	}
+
 	next := *s
 	next.Version = expected + 1
 	next.UpdatedAt = e.At
@@ -207,7 +211,7 @@ func (m *memStore) SetDefaults(
 		return emptyDefaults(), unitsettings.ErrConflict
 	}
 
-	if sp.defaults.Pool == d.Pool {
+	if unitsettings.SameDefaults(sp.defaults, d) {
 		if err := m.finish(ctx, sp.defaults); err != nil {
 			return emptyDefaults(), err
 		}
@@ -218,9 +222,10 @@ func (m *memStore) SetDefaults(
 	old := sp.defaults
 	next := unitsettings.NamespaceDefaults{
 		Namespace: d.Namespace,
-		Pool:      d.Pool,
-		Version:   expected + 1,
-		UpdatedAt: e.At,
+		Pool:      d.Pool, ApplyTiming: d.ApplyTiming,
+		ForbidTimingOverride: d.ForbidTimingOverride,
+		Version:              expected + 1,
+		UpdatedAt:            e.At,
 	}
 
 	if err := m.finish(ctx, next); err != nil {
