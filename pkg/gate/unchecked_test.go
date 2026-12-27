@@ -135,7 +135,8 @@ func newWarningService(t *testing.T, engine gate.Engine) *gate.ConfigService {
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store: &recordingStore{Store: nil, writes: nil, rule: nil, def: nil}, Namespaces: fakeNamespaces{},
-		Approvers: newIDGroups(), Users: fakeUsers{}, Engine: engine, LimitGroups: allowReach, Now: configNow,
+		Approvers: newIDGroups(), Users: fakeUsers{}, Engine: engine, LimitGroups: allowReach, Fresh: nil,
+		Now: configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
