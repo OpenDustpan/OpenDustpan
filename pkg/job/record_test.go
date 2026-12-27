@@ -39,6 +39,7 @@ func emptyPhase(k job.PhaseKind) job.Phase {
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
 		Refusals:     nil,
+		Waits:        0,
 	}
 }
 

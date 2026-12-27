@@ -117,6 +117,13 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	return next, nil
 }
 
+// startsTimeout reports whether the event ev, which moved cur to next, starts the
+// timeout of the state of next. A merge starts the timeout of the state version
+// again.
+func startsTimeout(cur, next *job.Job, ev job.Event) bool {
+	return next.State != cur.State || ev == job.EventMerged
+}
+
 // applied is a change of a job from cur to next.
 type applied struct {
 	cur, next *job.Job
@@ -146,7 +153,7 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	// closeLate can end the job, so the time comes after it. The key of the
 	// cleanup holds this time, so it comes before afterChange.
-	if next.State != cur.State {
+	if startsTimeout(cur, next, c.Event) {
 		next.StateChangedAt = now
 	}
 
@@ -338,17 +345,15 @@ func loadJob(ctx context.Context, tx Tx, id job.ID, ns namespace.Name) (job.Job,
 // the reason of next after the event of c moved the job from the version prev
 // to state to. updated is the update time of the write.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued {
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued. A dispatch ends each wait, so the
-	// reason of the wait goes.
-	if to.Terminal() || c.Event == job.EventReplan || c.Event == job.EventDispatch {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }

@@ -67,7 +67,8 @@ const (
 	// it ends the operation canceled, as EndRelease does. So for the last
 	// phase of a job during a cancel, the event (EventLastPhaseDone) ends the
 	// job succeeded, because the change happened, and the durable record of
-	// the operation says canceled.
+	// the operation says canceled. With no change the event is EventPhaseDone, and
+	// the job ends canceled too.
 	EndComplete EndKind = "complete"
 	// EndFail ends the attempt with OperationEnd.Failure, as
 	// durable.Store.Fail does.
@@ -92,16 +93,22 @@ type OperationEnd struct {
 	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
 	Refusal ReleaseReason
+	// Delay is the time of EndRelease before the next claim, on the clock of
+	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// other kinds, and at most MaxPostpone.
+	Delay time.Duration
 	// Avoid keeps the released operation from some runners for a time. It
 	// replaces an earlier one, and an empty one ends it. Nil is for an end
-	// after which no runner claims the operation again. Only EndRelease with a
+	// after which no runner claims the operation again, and for a release that is no
+	// refusal, which keeps an earlier one. Only EndRelease with a
 	// Refusal accepts it.
 	Avoid *durable.Avoidance
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, or a kind that is unknown, for a Refusal that does not count as a
-// refusal, and for an Avoid on another end than a refused release.
+// no token, or a kind that is unknown, for a delay that its kind cannot have, for a
+// Refusal that does not count as a refusal, and for an Avoid on another end than a
+// refused release.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -111,6 +118,8 @@ func (e *OperationEnd) Validate() error {
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
 	case e.Refusal != "" && !e.Refusal.Counts():
 		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	case e.Delay != 0:
+		return e.validateDelay()
 	case e.Avoid != nil:
 		return e.validateAvoid()
 	default:
@@ -137,6 +146,18 @@ func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
 	}
 
 	return append(out, last)
+}
+
+// validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end
+// cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
+// would get lost.
+func (e *OperationEnd) validateDelay() error {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
+			e.Claim.Operation, e.Delay)
+	}
+
+	return nil
 }
 
 // validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on

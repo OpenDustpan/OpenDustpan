@@ -158,15 +158,19 @@ The server SHALL delete the branch of a job that ended without success only when
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
+When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `failed` with a reason that says that it is not known if the commit is on the branch and that names the trailer of the commit. When the open of a review request began and the job has no record of a delivery, the server SHALL end the canceled job as `failed` with a reason that says that the result is not known and that names the branch of the review request. When the job has a record of its delivery, it SHALL wait for the state version, however the deliver phase ends.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
-- **THEN** the job is `canceled`, and the reason says that the commit can be on the branch and names the trailer
+- **THEN** the job is `failed`, and the reason says that it is not known if the commit is on the branch and names the trailer
 
 #### Scenario: Cancel while the result of the push is not known
 - **WHEN** the push gets a timeout, the lookup of the commit fails, and a person cancels the job
-- **THEN** the job is `canceled` with the same reason
+- **THEN** the job is `failed` with the same reason
+
+#### Scenario: Cancel after the record of the delivery
+- **WHEN** a person cancels the job, the deliver phase records its delivery, and the executor then stops
+- **THEN** the job is `awaiting-state` and names the commit
 
 #### Scenario: Unknown result with no cancel
 - **WHEN** the push gets a timeout and the lookup of the commit fails
@@ -279,6 +283,22 @@ When the forge answers with a transport error, a timeout, a rate limit, or 5xx, 
 #### Scenario: Retryable error retries with bound
 - **WHEN** the forge answers with a transport error, a timeout, a rate limit, or 5xx
 - **THEN** the server retries the commit with backoff and fails the job after 5 attempts
+
+### Requirement: Delivery waits for its share
+
+When one Git host connection had 5 deliveries in the last minute on an instance, or the GitHub App used its limit of signed calls, the server SHALL let the delivery wait in the queue, SHALL count no attempt for the wait, and SHALL show the wait reason `git-host-budget` in the job.
+
+#### Scenario: Delivery above the share
+- **WHEN** a connection had 5 deliveries in the last minute and a sixth job can deliver
+- **THEN** the sixth job stays `dispatched` with the wait reason `git-host-budget`, the server makes no call to the forge for it, and a delivery of another connection does not wait
+
+#### Scenario: App limit during a delivery
+- **WHEN** the GitHub App has no signed call left during a delivery
+- **THEN** the job waits, a later claim looks for the commit when the commit step began, and the job has at most 1 commit
+
+#### Scenario: Cancel during the wait
+- **WHEN** a person cancels a direct push that waits after its commit step began
+- **THEN** the job ends `canceled` with a reason that says that the commit can be on the branch
 
 ### Requirement: Single commit on retry
 

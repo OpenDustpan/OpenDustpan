@@ -581,6 +581,29 @@ func (s *Session) Credentials(ctx context.Context, step string) (protocol.Creden
 	return cr, nil
 }
 
+// Variables gets the run variables of the job. The answer holds secrets: the
+// caller must mask them before it starts a step. The error holds no part of the
+// answer.
+func (s *Session) Variables(ctx context.Context) (protocol.RunVariables, error) {
+	var none protocol.RunVariables
+
+	resp, err := s.Get(ctx, protocol.PathSessionVariables)
+	if err != nil {
+		return none, err
+	}
+
+	if err = check(resp, statusOK); err != nil {
+		return none, fmt.Errorf("get the run variables: %w", err)
+	}
+
+	var got protocol.RunVariables
+	if err = json.Unmarshal(resp.Body, &got); err != nil {
+		return none, fmt.Errorf("%w: the answer with the run variables is not valid", ErrRefused)
+	}
+
+	return got, nil
+}
+
 // EndStep records the end of the step.
 func (s *Session) EndStep(ctx context.Context, step string, end protocol.StepEnd) error {
 	if err := checkStep(step); err != nil {
