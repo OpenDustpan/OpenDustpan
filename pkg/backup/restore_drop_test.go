@@ -61,14 +61,14 @@ func cleanupAuditOf(setup *restoreServiceSetup) cleanupAudit {
 	return got
 }
 
-// waitCleanupTicks runs waits ticks with the old data locked. Each tick
-// defers, keeps the restore applying, and counts one wait on the row.
-func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID, waits int) {
+// waitCleanupTicks runs each tick before the last with the old data locked. Each
+// tick defers, keeps the restore applying, and counts one wait on the row.
+func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID) {
 	t.Helper()
 
 	ctx := t.Context()
 
-	for attempt := 1; attempt <= waits; attempt++ {
+	for attempt := 1; attempt < backup.MaxCleanupDeferrals; attempt++ {
 		if err := runRestoreTick(ctx, t, setup); !errors.Is(err, durable.ErrDeferred) {
 			t.Fatalf("attempt %d with old schema locked: got %v, want deferred", attempt, err)
 		}
@@ -96,8 +96,7 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 
 	// More waits than the failure limit of the runner, and fewer than the
 	// wait limit.
-	waits := backup.MaxCleanupDeferrals - 1
-	waitCleanupTicks(t, setup, id, waits)
+	waitCleanupTicks(t, setup, id)
 
 	if got := cleanupAuditOf(setup); got != (cleanupAudit{first: 1, last: 0}) {
 		t.Fatalf("cleanup audit entries = %+v, want the first only", got)
@@ -113,8 +112,9 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 		t.Fatalf("restore after unlock: state %q, error %v, want succeeded", row.State, err)
 	}
 
-	if row.CleanupDeferrals != waits {
-		t.Fatalf("restore after unlock: deferrals %d, want %d", row.CleanupDeferrals, waits)
+	if row.CleanupDeferrals != backup.MaxCleanupDeferrals-1 {
+		t.Fatalf("restore after unlock: deferrals %d, want %d", row.CleanupDeferrals,
+			backup.MaxCleanupDeferrals-1)
 	}
 
 	if got := setup.live.counts().applied; got != 1 {
@@ -141,7 +141,7 @@ func TestRestoreFailedAfterItsSwapReportsTheRunners(t *testing.T) {
 		t.Fatalf("start restore: %v", err)
 	}
 
-	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+	waitCleanupTicks(t, setup, id)
 
 	if err := runRestoreTick(t.Context(), t, setup); err != nil {
 		t.Fatalf("last tick: %v, want the end of the restore", err)
@@ -177,7 +177,7 @@ func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 	}
 
 	// Ticks 1 to 9 wait.
-	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+	waitCleanupTicks(t, setup, id)
 
 	// Tick 10 reaches the limit and ends the restore.
 	if err := runRestoreTick(ctx, t, setup); err != nil {

@@ -553,13 +553,14 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 	}
 
 	registry, err := NewClaimRegistry(ClaimRegistryConfig{
-		Workspaces: cfg.Workspaces,
-		Versions:   cfg.States,
-		Deleted:    nil,
-		Manual:     nil,
-		Store:      claims,
-		Now:        s.now,
-		Lease:      0,
+		Workspaces:    cfg.Workspaces,
+		Versions:      cfg.States,
+		Deleted:       nil,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         claims,
+		Now:           s.now,
+		Lease:         0,
 	})
 	if err != nil {
 		return nil, err
@@ -1227,7 +1228,7 @@ func (s *Service) ForceUnlockLock(
 		return s.repeatedForceUnlock(ctx, w, expect, by)
 	}
 
-	if lockErr := checkLockID(w, expect); lockErr != nil {
+	if lockErr := checkForceUnlock(ctx, w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
 	}
 
@@ -1266,6 +1267,26 @@ func (s *Service) ForceUnlockLock(
 	}
 
 	return released, false, err
+}
+
+// checkForceUnlock refuses a force-unlock of w that names another lock than
+// expect, and a force-unlock by a job of the lock of a restore.
+func checkForceUnlock(ctx context.Context, w Workspace, expect Lock) error {
+	if err := checkLockID(w, expect); err != nil {
+		return err
+	}
+
+	// Defense in depth: the restore ended the token of the job, and the lock
+	// stores no job. This check stays so that no job ends the lock of a restore,
+	// also with the action for a force-unlock: a person examines the resources
+	// first. It does not rely on the token, the action or the stored job.
+	if w.Lock.SetByRestore() && JobFrom(ctx) != "" {
+		return &LockRefusedError{
+			Lock: w.Lock, Err: fmt.Errorf("%w: a job does not end the lock of a restore", ErrLockedByOther),
+		}
+	}
+
+	return nil
 }
 
 // forceUnlockEntry returns the audit entry of a force-unlock of w by the
@@ -2342,7 +2363,7 @@ func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder strin
 		}
 
 		return locked, true, nil
-	case w.Lock.Holder != holder:
+	case w.Lock.Holder != holder, w.Lock.SetByRestore():
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, w.heldBy(holder))
 	default:
 		// A restore under a lock that another token or job of the same

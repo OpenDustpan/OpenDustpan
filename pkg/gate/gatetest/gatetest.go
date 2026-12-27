@@ -1257,6 +1257,14 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Checks:   "A condition with context has cost gives a diagnostic.",
 		},
 		{
+			Name:     "check-refuses-whole-context",
+			Method:   gate.Engine.Check,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "whole")},
+			Want:     nil,
+			Checks:   "A condition or an unless that uses context with no name of a fact after it gives a diagnostic.",
+		},
+		{
 			Name:     "check-refuses-unread-available",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.acme},

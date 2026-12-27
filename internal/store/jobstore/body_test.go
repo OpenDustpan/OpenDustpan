@@ -166,8 +166,8 @@ func fullJob(t *testing.T) job.Job {
 		CreatedAt:      at,
 		UpdatedAt:      at,
 		StateChangedAt: time.Time{},
-		StartedByID:    "prn-alice",
-		StartedWith:    identity.CredentialSession,
+		StartedByID:    "prn-alice", Restored: nil,
+		StartedWith: identity.CredentialSession,
 	}
 }
 
