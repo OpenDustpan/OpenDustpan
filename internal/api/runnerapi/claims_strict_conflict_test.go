@@ -22,11 +22,7 @@ import (
 func TestStrictConflictAudit(t *testing.T) {
 	t.Parallel()
 
-	for name, tc := range map[string]struct {
-		holder, incoming bool
-		address          string
-		want             workspace.StrictCase
-	}{
+	for name, tc := range map[string]strictAuditCase{
 		"strict holder":    {true, false, "aws_instance.b", workspace.StrictDataSource},
 		"strict applicant": {false, true, "aws_instance.b", workspace.StrictDataSource},
 		"both strict":      {true, true, "aws_instance.b", workspace.StrictDataSource},
@@ -36,33 +32,44 @@ func TestStrictConflictAudit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			w := newClaimWorld(t, allowAllAuthorizer{})
-			w.plans.data["job-1"] = tc.holder
-			w.plans.data["job-2"] = tc.incoming
-			w.plans.gone["job-2"] = tc.want == workspace.StrictDataSourceUnproven
-			first := w.registerClaim(t, "job-1", "aws_instance.b")
-			refused := w.refuseOverlap(t, tc.address)
-			if refused.Code != protocol.ErrorClaimOverlap || !strings.Contains(refused.Message, first.ID) {
-				t.Fatal("wrong refusal code or blocker")
-			}
-
-			claims := w.listClaims(t).Claims
-			if len(claims) != 2 {
-				t.Fatalf("got %d claims, want two", len(claims))
-			}
-			reason := job.BlockCaseReason(first.ID, string(tc.want))
-			if tc.address == "aws_instance.b" {
-				wantRefusedClaim(t, claims[1], first.ID)
-				if claims[1].RefusalCase != "" || !strings.Contains(refused.Message, tc.address) ||
-					strings.Contains(refused.Message, "data-source") {
-					t.Fatal("shared address lost precedence")
-				}
-				reason = job.BlockReason(first.ID, tc.address)
-			}
-			w.checkConflictRecord(t, claims[1].ID, first.ID, tc.want)
-			w.checkConflictBlock(t, reason)
+			tc.check(t)
 		})
 	}
+}
+
+type strictAuditCase struct {
+	holder, incoming bool
+	address          string
+	want             workspace.StrictCase
+}
+
+func (tc strictAuditCase) check(t *testing.T) {
+	t.Helper()
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.plans.data["job-1"] = tc.holder
+	w.plans.data["job-2"] = tc.incoming
+	w.plans.gone["job-2"] = tc.want == workspace.StrictDataSourceUnproven
+	first := w.registerClaim(t, "job-1", "aws_instance.b")
+	refused := w.refuseOverlap(t, tc.address)
+	if refused.Code != protocol.ErrorClaimOverlap || !strings.Contains(refused.Message, first.ID) {
+		t.Fatal("wrong refusal code or blocker")
+	}
+
+	claims := w.listClaims(t).Claims
+	if len(claims) != 2 {
+		t.Fatalf("got %d claims, want two", len(claims))
+	}
+	reason := job.BlockCaseReason(first.ID, string(tc.want))
+	if tc.address == "aws_instance.b" {
+		wantRefusedClaim(t, claims[1], first.ID)
+		if claims[1].RefusalCase != "" || !strings.Contains(refused.Message, tc.address) ||
+			strings.Contains(refused.Message, "data-source") {
+			t.Fatal("shared address lost precedence")
+		}
+		reason = job.BlockReason(first.ID, tc.address)
+	}
+	w.checkConflictRecord(t, claims[1].ID, first.ID, tc.want)
+	w.checkConflictBlock(t, reason)
 }
 
 func (w *claimWorld) checkConflictRecord(t *testing.T, id, blocker string, want workspace.StrictCase) {
@@ -72,7 +79,8 @@ func (w *claimWorld) checkConflictRecord(t *testing.T, id, blocker string, want 
 		t.Fatalf("got %d claim records, want accept and refusal", len(entries))
 	}
 	e := &entries[1]
-	if e.Namespace != w.unit.Namespace() || e.ObjectID != id || e.Subject != history.ServerSubject || e.JobID != "job-2" ||
+	if e.Namespace != w.unit.Namespace() || e.ObjectID != id || e.Subject != history.ServerSubject ||
+		e.JobID != "job-2" ||
 		e.Reason != "claim "+id+" refused: blocked by claim "+blocker ||
 		e.Object != entries[0].Object {
 		t.Fatal("wrong refusal scope, subject or reason")
@@ -139,6 +147,7 @@ func (w *claimWorld) checkBlockEntries(t *testing.T, jobID, reason string, want 
 
 type restoredStore struct {
 	workspace.ClaimStore
+
 	change func(*workspace.Claim)
 }
 
@@ -152,6 +161,7 @@ func (s restoredStore) WithClaims(
 
 type restoredTx struct {
 	workspace.ClaimTx
+
 	change func(*workspace.Claim)
 }
 

@@ -695,8 +695,8 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read claims: %w", err)
 	}
 
-	if err := checkClaimHolders(claims, w.ID); err != nil {
-		return Claim{}, err
+	if holderErr := checkClaimHolders(claims, w.ID); holderErr != nil {
+		return Claim{}, holderErr
 	}
 
 	if stored, ok := findClaimRetry(claims, call); ok {
@@ -718,7 +718,7 @@ func (r *ClaimRegistry) registerIn(
 		// The refusal commits: the claim of a job is stored as refused, so that
 		// the job stays blocked and a retry gets the same answer. A claim with no
 		// job has no row that the schema can hold, so it stores nothing.
-		return r.insertRefused(ctx, tx, w, call, overlap, cause)
+		return r.insertRefused(ctx, tx, w, call, claimConflict{overlap: overlap, cause: cause})
 	}
 
 	if disjointErr != nil {
@@ -770,12 +770,18 @@ func (r *ClaimRegistry) endSuperseded(
 	return kept, nil
 }
 
+type claimConflict struct {
+	overlap *OverlapError
+	cause   StrictCase
+}
+
 // insertRefused stores the refused claim of a job that overlapped the accepted
 // claim of overlap, with its audit entry, in the transaction tx. The refused
 // claim has no lease and no end time.
 func (r *ClaimRegistry) insertRefused(
-	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, overlap *OverlapError, cause StrictCase,
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, conflict claimConflict,
 ) (Claim, error) {
+	overlap, cause := conflict.overlap, conflict.cause
 	req, normalized := call.req, call.normalized
 	now := r.now().UTC().Truncate(time.Millisecond)
 
