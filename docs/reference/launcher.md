@@ -100,6 +100,11 @@ once, closes the pipe, and never writes the token to its output or to a log.
    15 minutes. For each call that the server refuses, the launcher logs the
    status and the code of the answer. It does not log the message of the
    answer, because a message can quote the token.
+   When the launcher is too old for the server, the log also has the releases
+   that the server accepts, for example `the server answered 426
+   version-unsupported, and accepts the releases 1.6.x to 1.8.x`. Install a
+   launcher of a release in the range. The launcher shows the range only when it
+   has exactly this form and at most 32 bytes.
    The log can hold the line `a library wrote a line to the default log, and
    this record leaves out its text`. Its `library_line` is a line of Go source, for
    example `transport.go:2668` when the server sends more bytes than its
@@ -252,6 +257,11 @@ credentials helper `dustpan` and holds no token. The launcher links itself as
 looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
 before its program starts.
 
+Each step of an OpenTofu job, also a hook step, gets `TF_FORCE_LOCAL_BACKEND`
+with the value `1`. OpenTofu then runs in the step itself when the code has a
+`cloud` block. Without the variable, the step starts a second remote run. A step
+that sets the variable itself fails before its program starts.
+
 A step of the role `tool` of a Pulumi job gets these variables instead:
 
 | Variable | Value |
@@ -355,8 +365,9 @@ the launcher says `the server took the result of the phase` or `the server did n
 the phase`. The exit code is 69 in both cases.
 
 The result is a success only when each step ended with success. A step that the
-launcher killed makes the result a failure, also with `allowFailure`. A source that failed
-before the claim was lost also makes the result a failure, with the same reason.
+launcher killed makes the result a failure, also with `allowFailure`. A source or
+a request for the run variables that failed before the claim was lost also makes the result a failure,
+with the same reason.
 
 After a destroy, a success also has the count of the resources when the launcher has one. No count
 starts after the claim is lost.
@@ -456,6 +467,47 @@ reason too. In an apply phase, the launcher also records a refusal.
 When the state changed after the start of the plan phase, the server stores no
 plan and fails the phase. This also applies to a job that only plans. The
 launcher ends with the exit code 69. Start the job again.
+
+## Run variables
+
+A job can hold run variables: the values that a person gives with `-var` or
+`-var-file`. The launcher asks the server for them before the first step,
+after the code of the job is in the checkout. When the code fails, the launcher
+does not ask for them. It writes them to the file `run.tfvars` in the directory of the step, on
+the memory volume, with mode 0600. It adds `-var-file=<path>` after the word
+`plan`. The file goes away when the step ends.
+
+Only a step of the role `tool` that runs `tofu plan` in a plan phase gets the
+file. `tofu init`, `tofu show` and a hook step do not get it. The program must be
+`tofu`, with or without a path. Only options such as `-chdir=<directory>` can be
+between the program and the word `plan`.
+
+The launcher masks the variables in the log of each step of the job. It masks the
+whole value as OpenTofu writes it, and each string in it. It also masks each line
+of a string with more than one line, and each string in a string that is a JSON
+object or list, because OpenTofu prints these parts one at a time. The mask has
+these limits:
+
+- A text of less than 4 bytes is not masked.
+- A number, `true`, `false` and `null` are not masked, also inside JSON.
+- The key of an object or a map is not masked when it is an OpenTofu identifier,
+  for example `password`. Do not use a secret as a key.
+- A value that a program divides is not masked, for example a value with spaces
+  in an error message that OpenTofu wraps to the width of the terminal.
+- A value that the code makes from a variable is not masked, for example an
+  encoded secret. The variables can also be in the plan that the job stores.
+- An old value that the state holds is not masked when the variable has a new
+  value.
+
+The phase fails and no step starts in these cases:
+
+| Reason in the phase | Cause |
+| --- | --- |
+| `the assignment has run variables and no step that runs tofu plan` | No step can take the variables. |
+| `run variables: ask for the run variables: ...` | The server did not give the variables. |
+| `run variables: check the run variables: ...` | A name or a value is not valid, or a limit is exceeded. The limits are 256 bytes for a name, 64 KiB for the file, 3840 texts to mask, and 64 KiB for one text. A string can give more than one text, and each of its lines gives one. The signs `<`, `>` and `&` can need six bytes each in a text to mask. A quote and a backslash can need four, and a new line three. |
+
+A reason can name a variable. It never holds a value.
 
 ## Not in this release
 

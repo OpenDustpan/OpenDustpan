@@ -173,9 +173,9 @@ func checkReservedCreation(t *testing.T, svc *principal.Service, subject string)
 		ctx,
 		testEntry(),
 		"acme",
-		principal.NamespaceInput{Subject: subject, DisplayName: ""},
+		principal.NamespaceInput{Name: subject, DisplayName: ""},
 	)
-	if !errors.Is(err, principal.ErrReservedSubject) {
+	if !errors.Is(err, principal.ErrInvalid) {
 		t.Errorf("namespace create %q: %v", subject, err)
 	}
 	for _, create := range []bool{false, true} {

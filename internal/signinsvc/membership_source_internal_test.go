@@ -169,6 +169,7 @@ func TestRefusalNamesNoReservedSubject(t *testing.T) {
 		id    string
 	}{
 		{id: "housekeeping", cause: nil},
+		{id: "namespace-principal", cause: nil},
 		{id: "identity-provider", cause: nil},
 		{id: "scim-token", cause: nil},
 		{id: "sign-in", cause: nil},

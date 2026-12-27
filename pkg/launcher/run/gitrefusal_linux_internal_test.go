@@ -44,11 +44,12 @@ func refusedLine(reason protocol.GitRefusedReason) string {
 // socket, as if the helper program checked nothing. Only the repository of the
 // credential gets the token. Each other path gets a refusal with its reason and
 // leaves one record for the end of the step. The record names a repository only
-// for the reason git-other-repository, and never a token.
+// for the reason git-other-repository, and never a token
+// or a run variable.
 //
 // Removal test: remove the comparison of gitRefusal, and the rows of another
 // repository get the token. Remove the check of an empty path, of PathInvalid,
-// of RepositoryOf or of a token, and the rows of that check fail.
+// of RepositoryOf, of a token or of a run variable, and the rows of that check fail.
 func TestHelperServerGitRepository(t *testing.T) {
 	t.Parallel()
 
@@ -57,6 +58,13 @@ func TestHelperServerGitRepository(t *testing.T) {
 		bad    = protocol.GitRefusedPath
 		other  = protocol.GitRefusedRepository
 	)
+
+	hidden, err := launcher.NewRunVariables([]launcher.RunVariable{
+		{Name: "a", Value: `"hidden-value"`}, {Name: "b", Value: `"acme/hidden.git"`},
+	})
+	if err != nil {
+		t.Fatalf("NewRunVariables: %v", err)
+	}
 
 	longest := "acme/" + strings.Repeat("a", helper.MaxRepository-len("acme/"))
 
@@ -99,6 +107,9 @@ func TestHelperServerGitRepository(t *testing.T) {
 		{"the git token in the path", gitFor("acme/" + gitTestValue), bad, ""},
 		{"the git token in upper case", gitFor("acme/x" + strings.ToUpper(gitTestValue)), bad, ""},
 		{"the job token in the path", gitFor("acme/" + testToken + ".git"), bad, ""},
+		{"a run variable in the path", gitFor("acme/x-hidden-value"), bad, ""},
+		{"a run variable in upper case", gitFor("acme/HIDDEN-VALUE.git"), bad, ""},
+		{"a run variable with the suffix", gitFor("acme/hidden.git"), bad, ""},
 	}
 
 	for _, tc := range rows {
@@ -107,6 +118,7 @@ func TestHelperServerGitRepository(t *testing.T) {
 
 			cfg := testConfig(t, testTimeout)
 			cfg.git = testGit(gitTestHost)
+			cfg.git.hidden = hidden
 
 			s, path := startTestHelper(t, cfg)
 

@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -79,7 +80,6 @@ const (
 	ReasonReplay             = "sign-in value was used before"
 	ReasonBinding            = "callback does not match the sign-in request"
 	ReasonInput              = "sign-in input is not valid"
-	ReasonUntrustedSource    = "request does not come from a trusted proxy"
 	ReasonNoAssertion        = "request carries no sign-in assertion"
 	ReasonGroupsMissing      = "sign-in answer has no groups"
 	ReasonProviderOff        = "sign-in provider is off"
@@ -94,6 +94,9 @@ const (
 	// ReasonSubjectMissing is a code of the catalog: an administrator finds a
 	// provider that sends no sub claim by it.
 	ReasonSubjectMissing = errcode.SignInSubjectMissing
+	// ReasonUntrustedProxy is a code of the catalog: an administrator finds a
+	// request that did not come through the proxy of the provider by it.
+	ReasonUntrustedProxy = errcode.SignInUntrustedProxy
 )
 
 // Answer tells an HTTP adapter which answer a refusal gets.
@@ -153,6 +156,11 @@ type Request struct {
 	// Entry carries the source address, the user agent, the request ID and
 	// the channel of the request. The service fills the other fields.
 	Entry audit.Entry
+	// Peer is the address of the TCP connection of a sign-in with the trusted
+	// header of a proxy, never the address of a forwarded header. The audit
+	// entry of a refusal shows it. The zero Addr is a sign-in of another
+	// method.
+	Peer netip.Addr
 	// Provider is the provider of the route.
 	Provider Provider
 	// Assertion is the Assertion of the method. For ErrSubjectDisabled it
@@ -328,8 +336,11 @@ func SourceOf(kind session.MethodKind) (principal.Source, bool) {
 		return principal.SourceCAS, true
 	}
 
-	// SAML and the trusted header get their source with the first adapter of
-	// the method. The local methods make no principal here. An
+	if kind == session.MethodHeader {
+		return principal.SourceHeader, true
+	}
+
+	// SAML gets its source with the first adapter of the method. The local methods make no principal here. An
 	// empty or unknown kind has no source.
 	return "", false
 }
@@ -456,6 +467,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 	ref := &Request{
 		MethodErr: nil,
 		Entry:     req.Entry,
+		Peer:      netip.Addr{},
 		Assertion: req.Assertion,
 		Provider: Provider{
 			ID:         session.LocalProviderID,

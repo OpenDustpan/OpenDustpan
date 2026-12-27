@@ -2,6 +2,49 @@
 
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and symbol on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
+### Acceptance gates for retries and restore
+
+[Proposed RFC 154](../../../docs/rfc/0154-blueprint-retries-and-git-state.md)
+tracks the conflicts in the [proposal](proposal.md#adr-check) (#6269, #6467).
+The proposal's "none" does not resolve them. Task 2.1 covers store work only.
+Keep tasks 2.3, 2.5, 2.6 and final acceptance open until the applicable
+checks below pass. A draft RFC or a store test cannot close these items.
+Run `TestSelfServiceRequestsRestoreInFlight` and `TestSelfServiceRequestsGuards`
+on SQLite and PostgreSQL. Their shared cases in
+`internal/selfservice/selfservicetest/requesttest/restore.go` and
+`internal/selfservice/selfservicetest/requesttest/statewrite.go` check the
+store boundary. The submit route and durable handlers need their own tests.
+
+- [ ] 0.2 Reconcile ADR 115 decisions 5 and 6 and ADR 116 decision 5.
+  Check the proposal, design items 5 and 11, Restore and the spec against
+  the accepted key rules. Record an accepted amendment or bring the
+  implementation into agreement. Test both stores with a lost reply,
+  reservation transfer, a repeated restore and reuse of a revision number.
+  Require one reservation per create, stable retries and distinct operations
+  across restores. Check exact restore reasons and one audit entry per end.
+- [ ] 0.3 For tasks 1.4 and 2.5 correct design item 7 before wiring.
+  ADR 210 decision 6 and the shared middleware require 422
+  `request.idempotency-key-reused` for changed input. The 409
+  `request.idempotency-key-in-progress` is for concurrent use. Test both
+  on the route. Recheck authority before replay. Test revocation, replacement,
+  a crash after commit and replay after completion. Test that a failed
+  `Completion.Finish` rolls back the submit. Require the same authorized
+  result and no duplicate count, revision, reservation, start or job.
+- [ ] 0.4 For tasks 1.3, 2.3 and 2.6 test job recovery before the job ID
+  is saved and quota retry after a crash. Test each stale claim, wrong owner,
+  namespace, revision key or reservation, malformed restored row and failed
+  read alone. Cover immediate start, last approval, scheduled dispatch and
+  background retries on both stores. Remove each guard in turn to prove the
+  test fails. Require no protected lookup before authorization, no domain write,
+  dispatch or success metadata on refusal and one denial with the exact
+  scope and reason. Check that errors and audit fields hide foreign data.
+- [ ] 0.5 For tasks 2.6 and 4.3 keep Git revisions without jobs outside
+  the feature. Test that a final write without a job leaves the revision,
+  quota and audit unchanged. Check that the guide promises no Git completion.
+  Render stays separate. Its own plan must resolve ADR 116 decision 9 before
+  implementation and test the accepted proof against missing, forged, stale,
+  reused and mismatched evidence. Commit text alone never proves a write.
+
 ## 1. Failing tests first
 
 - [x] 1.1 Run `selfservicetest.Run` and `selfservicetest.RunUnitTx` against the NEW SQL request stores, in internal/store/sqlite/self_service_requests_test.go (NEW), internal/store/postgres/self_service_requests_test.go (NEW) and self_service_units_internal_test.go (NEW) of both directories. Check: TestSelfServiceRequestsConformance and TestSelfServiceUnitTxConformance

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -77,6 +78,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	a := &req.Assertion
 	ref := &Request{
 		MethodErr: nil,
+		Peer:      netip.Addr{},
 		Entry:     req.Entry,
 		Assertion: req.Assertion,
 		Provider: Provider{

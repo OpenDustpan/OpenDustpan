@@ -13,10 +13,19 @@ const (
 	// SignInUnavailable means that the directory of the sign-in provider does not
 	// answer.
 	SignInUnavailable = "sign-in.unavailable"
+	// SignInProvidersUnavailable means that the server has not read the sign-in
+	// providers yet, so it does not know which headers it must remove.
+	SignInProvidersUnavailable = "sign-in.providers-unavailable"
 	// SignInSubjectMissing means that the identity provider sent no usable sub
 	// claim. It is the reason of the audit entry. The browser gets the generic
 	// answer of a failed sign-in.
 	SignInSubjectMissing = "sign-in.subject-missing"
+	// SignInUntrustedProxy means that a sign-in with the trusted header of a
+	// proxy came from an address that is not in the proxy list of the provider.
+	SignInUntrustedProxy = "sign-in.untrusted-proxy"
+	// SignInFreshUnsupported means that the sign-in asked for a new
+	// authentication, and that the sign-in provider cannot prove one.
+	SignInFreshUnsupported = "sign-in.fresh-unsupported"
 )
 
 // signInSpecs are the codes of the sign-in.
@@ -43,8 +52,23 @@ func signInSpecs() []Spec {
 			Args:    nil,
 		},
 		{
+			Code:    SignInProvidersUnavailable,
+			Meaning: "the server cannot read the sign-in providers, so it serves no request",
+			Args:    nil,
+		},
+		{
 			Code:    SignInSubjectMissing,
 			Meaning: "the identity provider sent no usable sub claim, so the server cannot identify the person",
+			Args:    nil,
+		},
+		{
+			Code:    SignInUntrustedProxy,
+			Meaning: "the request did not come from an address in the proxy list of the sign-in provider",
+			Args:    nil,
+		},
+		{
+			Code:    SignInFreshUnsupported,
+			Meaning: "the sign-in provider cannot prove a new authentication",
 			Args:    nil,
 		},
 	}
