@@ -149,7 +149,7 @@ func storeOpenRevision(t *testing.T, fx openFixture, name, doc string, imports .
 
 	r := profile.Revision{
 		Profile: p.ID, Number: p.Latest + 1, Document: []byte(doc), SHA256: "", Author: "admin",
-		CreatedAt: openNow(), Reason: "", Reads: reads, Retracted: nil,
+		CreatedAt: openNow(), Reason: "", Reads: reads, Units: nil, Retracted: nil,
 	}
 
 	at := profile.Anchor{Namespace: fx.ns, ID: p.ID, Latest: p.Latest}
@@ -393,8 +393,11 @@ func TestOpenLimits(t *testing.T) {
 			mids = append(mids, mid)
 		}
 
-		createOpenProfile(t, fx, "root",
-			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n")
+		// The save refuses 65 revisions, so the test writes the imports of the
+		// root to the store.
+		createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  x: 1\n")
+		storeOpenRevision(t, fx, "root",
+			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n", mids...)
 
 		_, err := openRoot(t, fx)
 		if !errors.Is(err, profile.ErrLimit) {

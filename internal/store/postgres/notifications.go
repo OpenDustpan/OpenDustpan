@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/notifystore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -85,7 +86,7 @@ func (s *Store) inScopedTx(
 		err := runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
 			return scopedTx(ctx, tx.q, fence, w, scopedSteps{
 				fn:     fn,
-				finish: func() error { return appendScopedServerEntry(ctx, tx, w.entry) },
+				finish: func(auditlock.Tx) error { return appendScopedServerEntry(ctx, tx, w.entry) },
 			})
 		})
 
@@ -95,7 +96,7 @@ func (s *Store) inScopedTx(
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		return scopedTx(ctx, q, fence, w, scopedSteps{
 			fn:     fn,
-			finish: func() error { return appendScopedEntry(ctx, q, w.entry) },
+			finish: func(locked auditlock.Tx) error { return appendScopedEntry(ctx, locked, w.entry) },
 		})
 	})
 
@@ -129,7 +130,12 @@ func (s *Store) recordFenceDenial(ctx context.Context, err error, w scopedWrite)
 	entry := notifystore.FenceDenial(time.Now(), mismatch.scope, w.entry)
 
 	appendErr := s.inTx(ctx, func(q *db.Queries) error {
-		_, appendErr := appendAuditEntry(ctx, q, entry)
+		locked, lockErr := auditlock.Namespace(ctx, q, entry.Namespace)
+		if lockErr != nil {
+			return lockErr
+		}
+
+		_, appendErr := appendAuditEntry(ctx, locked, entry)
 
 		return appendErr
 	})
@@ -145,7 +151,7 @@ func (s *Store) recordFenceDenial(ctx context.Context, err error, w scopedWrite)
 // in the transaction, which the caller names for the scope of that entry.
 type scopedSteps struct {
 	fn     func(q *db.Queries, scope notify.Scope) error
-	finish func() error
+	finish func(locked auditlock.Tx) error
 }
 
 // scopedTx is the body of inScopedTx in the queries q: the reads and the
@@ -157,6 +163,11 @@ func scopedTx(
 	w scopedWrite,
 	steps scopedSteps,
 ) error {
+	locked, err := lockEntryNamespace(ctx, q, fence, w)
+	if err != nil {
+		return err
+	}
+
 	scope, err := w.scope(ctx, q)
 	if err != nil {
 		return err
@@ -174,17 +185,34 @@ func scopedTx(
 		return fnErr
 	}
 
-	return steps.finish()
+	return steps.finish(locked)
 }
 
-// appendScopedEntry appends e in the transaction of q. A nil entry appends
+// lockEntryNamespace locks the namespace row of fence for a write with an audit
+// entry. The write takes the lock first: a shared lock that becomes exclusive later can
+// deadlock with another write that does the same. A write with no entry keeps the
+// shared lock of the fence check, so it does not hold up the other writes of the
+// namespace. An entry of @server has the advisory lock of its transaction.
+func lockEntryNamespace(
+	ctx context.Context, q *db.Queries, fence namespace.Fence, w scopedWrite,
+) (auditlock.Tx, error) {
+	if w.entry == nil || fence.Namespace == "" {
+		return auditlock.Tx{}, nil
+	}
+
+	// The fence check that follows answers a missing row and compares the
+	// version, so that a fence of another scope keeps its own error.
+	return auditlock.Namespace(ctx, q, fence.Namespace)
+}
+
+// appendScopedEntry appends e in the transaction locked. A nil entry appends
 // nothing.
-func appendScopedEntry(ctx context.Context, q *db.Queries, e *audit.Entry) error {
+func appendScopedEntry(ctx context.Context, locked auditlock.Tx, e *audit.Entry) error {
 	if e == nil {
 		return nil
 	}
 
-	if _, err := appendAuditEntry(ctx, q, *e); err != nil {
+	if _, err := appendAuditEntry(ctx, locked, *e); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 

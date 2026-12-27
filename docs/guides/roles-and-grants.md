@@ -44,7 +44,7 @@ server does not store them, and an operator cannot change them.
 | `secret-viewer` | Everything in `viewer`, plus read the secrets of a unit. |
 | `planner` | Everything in `viewer`, plus start jobs that only plan (`unit:run-plan`), and read their masked plans (`job:read-plans`) and their logs (`job:read-logs`). Create and close change orders (`changeorder:author`). |
 | `writer` | Everything in `planner`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
-| `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
+| `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It cannot delete a unit that still has resources (`unit:delete-forced`). It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
 | `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). It also includes the publish and the retire of blueprints (`blueprint:publish`, `blueprint:retire`). |
 | `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`), and the model connection and its keys (`server:manage-agent`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
@@ -171,7 +171,9 @@ Some rules apply to a create:
   delegation roles.
 - A grant of a delegation role, such as `token-manager`, on a service principal
   needs a caller that holds the reach of that principal. Otherwise the answer is
-  `403`. The reach of a disabled service principal counts as if it were enabled.
+  `403`. Each disabled service principal counts as if it were enabled, also one that
+  the principal acts as through others. The refusal names the disabled
+  principals that you can read. A disabled principal gives the caller nothing.
   See [Access tokens](access-tokens.md) for the reach.
 - The caller must hold every action of the role on that object. Otherwise the
   answer is `403`.
@@ -244,7 +246,9 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 
 The revoke of the last site administrator is refused with `409` and the code
 `access.last-site-administrator`. The refusal writes an audit entry with the
-outcome `failure` and the reason `access.last-site-administrator`.
+outcome `failure` and the reason `access.last-site-administrator`. The rule
+counts only an administrator that can sign in and whose role has no end. See
+[Site administrators](../reference/code-rules.md#site-administrators).
 
 A revoked housekeeping grant (`housekeeping:<purpose>`) stays revoked. The
 server writes these grants only at the install and when it creates a
@@ -280,6 +284,11 @@ discovery on the next request. An answer that a grant allowed carries the
 response header `X-Dustpan-Grant-Id`, with the stable ID of the grant, never
 a name. An answer that no grant allowed, for example an administrator's,
 carries no such header.
+
+A job token discovers only the namespace of its job, and only through the
+start-up reads of its tool: the entitlement set, `GET /api/user` and
+`GET /api/user/organizations/default`. The answer names the grant of the person who started the job,
+also when it is a grant on the namespace or on the installation. See [Jobs and agents](../reference/code-rules.md#jobs-and-agents).
 
 ## Grants on the installation and namespaces
 

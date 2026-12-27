@@ -26,19 +26,24 @@ type UnitRead struct {
 
 // Revision gets Units []UnitRead, in the order of the block and the key.
 
-// UnitResolver finds a unit for a save.
-type UnitResolver interface {
-	// ResolveUnit answers the unit of ns with its stable ID. ErrUnknownObject for a
-	// reference that no unit has and for a unit of another namespace.
-	ResolveUnit(ctx context.Context, ns namespace.Name, reference string) (identity.Object, error)
+// unitResolver finds a unit for a save and for a rollback (profile.WithUnits). The service checks
+// unit:read-outputs of the author itself, with its Authorizer.
+type unitResolver interface {
+	// Unit answers the live unit of ref with its stable ID. ErrUnknownObject for a
+	// reference that no unit has.
+	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
+	// StoredUnit answers the unit of a stored source by its namespace, tool and stable ID, under
+	// its name of now, for a rollback. It also finds a deleted unit, because a restore brings it
+	// back with its ID. ErrUnknownObject only after the purge.
+	StoredUnit(ctx context.Context, stored identity.Object) (identity.Object, error)
 }
 
 // Blocks runs provider blocks for the profile service. pkg/profile/provider imports
 // pkg/profile, so the service cannot call the registry. The wiring gives this port over the
 // registry. A nil port refuses each block with ErrProvider.
 type Blocks interface {
-	// CheckSource checks that p can read the outputs of the source units: for a save, an
-	// attach and a re-authorize. identity.ErrDenied, ErrUnknownObject.
+	// CheckSource checks that p can read the outputs of the source units: for an attach and
+	// a re-authorize. identity.ErrDenied, ErrUnknownObject.
 	CheckSource(ctx context.Context, p identity.Principal, units []UnitRead) error
 	// CheckStart decides the reads of a job that does not exist yet, and loads no value.
 	// The errors are those of the table "Errors".
@@ -243,6 +248,11 @@ A save and a create resolve each name. **A rollback copies the stored IDs** of t
 brings back, and resolves no name. So a rollback never binds a profile to another unit that has the
 old name. It checks the author on each source that exists, and skips a source that is gone: there is
 nothing to read, and the next open names it. A person who wants the new unit saves the profile.
+A rollback refuses a revision whose stored sources are not those of the keys in its text, with 400
+`profile.invalid`: a server before this change saved it and checked no source.
+
+A rollback answers 403 also for a source that the person cannot see. The text of the profile already
+names it. A save answers 404 there, and writes the same denied entry as for a unit that does not exist.
 
 ## Errors
 
@@ -327,7 +337,7 @@ refuses the block.
 | Block text | parser | names, limits, one namespace, no expression in `unit`, no flag | `TestUnitOutputsInputs` |
 | Save | service | the author holds `unit:read-outputs` on the source; an unknown unit and a hidden unit give one answer | `TestSaveUnitOutputs` |
 | Attach, re-authorize | service | the caller holds `unit:read-outputs` on each source, also of an imported profile | `TestAttachUnitOutputs` |
-| Stored revision | store | the unit ID belongs to the namespace of the fence | `profiletest` hostile rows |
+| Stored revision | store | the unit ID belongs to the namespace of the fence and to the tool, also for a deleted unit | `profiletest` hostile rows |
 | Job start | reader | the rule and the authority, with no value | `TestAttachmentStart` |
 | Read by a job | reader, sharing rule alone | the authority holds the action, and no rule, a rule of another consumer, or a rule that does not share the output denies | `TestAttachmentReadRule` |
 | Read by a job | reader, authority alone | a rule names all, and an authority that is disabled or lacks the action denies, also when the starter holds it | `TestAttachmentReadAuthority` |

@@ -334,10 +334,20 @@ func TestNeedsCommitLookup(t *testing.T) {
 // records steps.
 func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 	return job.Phase{
-		Kind: k, Operation: "op-1", Claims: claims, Executor: "runner-1", Steps: steps, StateVersion: "", Plan: nil,
-		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
-		Waits:    0,
+		Kind:         k,
+		Operation:    "op-1",
+		Claims:       claims,
+		Executor:     "runner-1",
+		Steps:        steps,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         nil,
+		Gates:        nil,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     nil,
+		Waits:        0,
 	}
 }
 
@@ -473,6 +483,49 @@ func applyStep(name string, changes bool) job.Step {
 	}
 }
 
+// TestPassedApply proves which jobs passed the apply decision: the current
+// phase is the apply phase or a phase after it. A job with no apply phase, or
+// with a current phase out of range, never passed.
+func TestPassedApply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		kinds   []job.PhaseKind
+		current int
+		want    bool
+	}{
+		{"plan before apply", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, 0, false},
+		{"apply after plan", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, 1, true},
+		{"only apply", []job.PhaseKind{job.PhaseApply}, 0, true},
+		{"after apply", []job.PhaseKind{job.PhaseApply, job.PhasePlan}, 1, true},
+		{"only plan", []job.PhaseKind{job.PhasePlan}, 0, false},
+		{"deliver", []job.PhaseKind{job.PhaseDeliver}, 0, false},
+		{"no phase", nil, 0, false},
+		{"a negative phase", []job.PhaseKind{job.PhaseApply}, -1, false},
+		{"a phase out of range", []job.PhaseKind{job.PhaseApply}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var j job.Job
+
+			j.Current = tc.current
+
+			for _, kind := range tc.kinds {
+				var p job.Phase
+
+				p.Kind = kind
+				j.Phases = append(j.Phases, p)
+			}
+
+			if got := j.PassedApply(); got != tc.want {
+				t.Fatalf("PassedApply() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestCheckSuccessNeedsAStep proves that a phase whose job has no step for it does
 // not succeed, that a phase that the job does not have is refused, and that a
 // deliver phase needs its delivery and no step.
@@ -534,5 +587,94 @@ func TestCheckSuccessCountsEachChangingStep(t *testing.T) {
 
 	if err := job.CheckSuccess(&j, 0, 1); err != nil {
 		t.Errorf("CheckSuccess with a last step that changes nothing = %v, want nil", err)
+	}
+}
+
+// TestHasApplyPhase proves that the answer reads each phase of the job and never
+// the current one.
+func TestHasApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		kinds []job.PhaseKind
+		want  bool
+	}{
+		{"plan and apply", []job.PhaseKind{job.PhasePlan, job.PhaseApply}, true},
+		{"only apply", []job.PhaseKind{job.PhaseApply}, true},
+		{"only plan", []job.PhaseKind{job.PhasePlan}, false},
+		{"deliver", []job.PhaseKind{job.PhaseDeliver}, false},
+		{"no phase", nil, false},
+	} {
+		for current := -1; current <= len(tc.kinds); current++ {
+			var j job.Job
+
+			j.Current = current
+
+			for _, kind := range tc.kinds {
+				var p job.Phase
+
+				p.Kind = kind
+				j.Phases = append(j.Phases, p)
+			}
+
+			if got := j.HasApplyPhase(); got != tc.want {
+				t.Errorf("%s at phase %d: HasApplyPhase() = %t, want %t", tc.name, current, got, tc.want)
+			}
+		}
+	}
+}
+
+// TestApplyStepRuns proves which jobs have a running apply step: the current phase is the
+// apply phase, and a step of its last claim has a start and no end.
+func TestApplyStepRuns(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	step := func(token int64, started, finished time.Time) job.StepRecord {
+		var s job.StepRecord
+
+		s.Token, s.StartedAt, s.FinishedAt = token, started, finished
+
+		return s
+	}
+
+	open := step(1, at, time.Time{})
+
+	for _, tc := range []struct {
+		name    string
+		kind    job.PhaseKind
+		current int
+		steps   []job.StepRecord
+		want    bool
+	}{
+		{"a step runs", job.PhaseApply, 0, []job.StepRecord{open}, true},
+		{"the second step runs", job.PhaseApply, 0, []job.StepRecord{step(1, at, at), open}, true},
+		{"the step ended", job.PhaseApply, 0, []job.StepRecord{step(1, at, at)}, false},
+		{"no step", job.PhaseApply, 0, nil, false},
+		{"a step with no start", job.PhaseApply, 0, []job.StepRecord{step(1, time.Time{}, time.Time{})}, false},
+		{"an open step of an earlier claim", job.PhaseApply, 0, []job.StepRecord{open, step(2, at, at)}, false},
+		{"an open step before the next claim records one", job.PhaseApply, 0, []job.StepRecord{open}, true},
+		{"a plan step", job.PhasePlan, 0, []job.StepRecord{open}, false},
+		{"a deliver step", job.PhaseDeliver, 0, []job.StepRecord{open}, false},
+		{"a negative phase", job.PhaseApply, -1, []job.StepRecord{open}, false},
+		{"a phase out of range", job.PhaseApply, 1, []job.StepRecord{open}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				j job.Job
+				p job.Phase
+			)
+
+			p.Kind, p.Steps = tc.kind, tc.steps
+			j.Phases, j.Current = []job.Phase{p}, tc.current
+
+			if got := j.ApplyStepRuns(); got != tc.want {
+				t.Fatalf("ApplyStepRuns() = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // membershipURLEnv names the variable holding the PostgreSQL URL of the
@@ -168,7 +169,7 @@ func membershipSoftDelete(t *testing.T, s *Store, ns namespace.Namespace) audit.
 	ref := workspace.Ref{Namespace: ns.Name, Name: workspace.Name("web")}
 	d := inventory.Deletion{Entry: e, PurgeAfter: e.At.Add(time.Hour)}
 
-	if err := s.DeleteWorkspace(t.Context(), ref, ns.Fence(), d); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), s, ref, ns.Fence(), d); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 

@@ -121,6 +121,7 @@ type LocalUserStorePorts interface {
 type InstallationStorePorts interface {
 	installation.KindStore
 	installation.InstanceStore
+	installation.AgreementStore
 	// gate.Store is in the set so that a server that uses a built-in store
 	// always runs with the state.write gates on: a store wrapper that does
 	// not keep gates does not compile.

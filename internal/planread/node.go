@@ -48,6 +48,9 @@ type Node struct {
 	unreadable bool
 	// open counts the unknown values in the node.
 	open int
+	// known is true when the plan holds a value, or a part of one, that is not
+	// null. An object of which each field is unknown or null holds none.
+	known bool
 	// digest is the hash of the value, also of a masked one. Two nodes with
 	// one digest hold the same value.
 	digest Digest
@@ -85,15 +88,52 @@ func SensitiveUnknown(count int) *Node {
 	return n
 }
 
+// MaskedUnknown returns the node of a value that the reader masks for reason
+// and that the plan leaves open at count places. known says that the plan holds
+// another part of the value, so that the summary can say that it hides one.
+func MaskedUnknown(reason plansummary.MaskReason, count int, known bool) *Node {
+	n := Unknown(count)
+	n.reason = reason
+	n.known = known
+
+	return n
+}
+
 // Masked returns the node of a masked value. The node keeps only a hash of
 // value, to see whether the two sides differ.
 func Masked(reason plansummary.MaskReason, value any) *Node {
+	return MaskedWith(reason, value, HoldsKnown(value))
+}
+
+// MaskedWith is Masked for a value in which a tool writes constants of its own.
+// known says whether value holds something apart from those constants.
+func MaskedWith(reason plansummary.MaskReason, value any, known bool) *Node {
 	n := newNode(nodeMasked)
 	n.reason = reason
 	n.digest = DigestOf(value)
 	n.opaque = reason == plansummary.MaskNotStored
+	n.known = known && !n.opaque
 
 	return n
+}
+
+// HoldsKnown reports whether value holds something that is not null. An object
+// or a list that is empty, or holds only nulls, holds nothing.
+func HoldsKnown(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if HoldsKnown(item) {
+				return true
+			}
+		}
+
+		return false
+	case []any:
+		return slices.ContainsFunc(v, HoldsKnown)
+	default:
+		return v != nil
+	}
 }
 
 // Unreadable returns the node of a value that the plan should hold and does
@@ -113,6 +153,7 @@ func Scalar(value any) *Node {
 	}
 
 	n := newNode(nodeScalar)
+	n.known = true
 	n.digest = DigestOf(value)
 
 	// The JSON text of a long text can take many times its size, and nobody
@@ -129,6 +170,16 @@ func Scalar(value any) *Node {
 	if n.size > MaxShown {
 		n.text = ""
 	}
+
+	return n
+}
+
+// Constant returns the node of a text that a tool always writes, for example the
+// mark of a kind of value. A person can read it, but it is no part of the value
+// around it, so Known does not count it.
+func Constant(text string) *Node {
+	n := Scalar(text)
+	n.known = false
 
 	return n
 }
@@ -185,19 +236,26 @@ func (n *Node) Digest() Digest {
 // plan leaves something open.
 func (n *Node) Hidden() *Node {
 	if n.open > 0 {
-		return SensitiveUnknown(n.open)
+		return MaskedUnknown(plansummary.MaskSensitive, n.open, n.known)
 	}
 
 	out := newNode(nodeMasked)
 	out.reason = plansummary.MaskSensitive
-	out.digest, out.opaque, out.unreadable = n.digest, n.opaque, n.unreadable
+	out.digest, out.opaque, out.unreadable, out.known = n.digest, n.opaque, n.unreadable, n.known
 
 	return out
+}
+
+// Known reports whether the plan holds a value of n, or a part of one, that is
+// not null.
+func (n *Node) Known() bool {
+	return n.known
 }
 
 // take adds to n what its child holds.
 func (n *Node) take(child *Node) {
 	n.open += child.open
+	n.known = n.known || child.known
 	n.opaque = n.opaque || child.opaque
 	n.unreadable = n.unreadable || child.unreadable
 
@@ -223,6 +281,7 @@ func newNode(state nodeState) *Node {
 		opaque:     false,
 		unreadable: false,
 		open:       0,
+		known:      false,
 		digest:     Digest{},
 		size:       0,
 		text:       "",
@@ -371,12 +430,30 @@ func (n *Node) equal(other *Node) bool {
 	return n.digest == other.digest
 }
 
+// unknownReason returns why the unknown side n is masked. other is the reason of
+// the path. The own reason of n comes first. A value that the tool left out of
+// the plan on the other side is sensitive on this side.
+func (n *Node) unknownReason(other plansummary.MaskReason) plansummary.MaskReason {
+	reason := n.mask()
+	if reason == "" {
+		reason = other
+	}
+
+	if reason == plansummary.MaskNotStored {
+		return plansummary.MaskSensitive
+	}
+
+	return reason
+}
+
 // show returns the side n of a path. reason is not empty when one of the two
 // sides is masked, and then no side shows its value.
 func (n *Node) show(reason plansummary.MaskReason) plansummary.PlanValue {
 	switch {
+	case n.open > 0 && reason != "":
+		return plansummary.MaskedUnknownValue(n.unknownReason(reason), n.known)
 	case n.open > 0:
-		return plansummary.UnknownValue()
+		return plansummary.UnknownValue(n.known)
 	case n.state == nodeAbsent:
 		return plansummary.AbsentValue()
 	case reason != "":

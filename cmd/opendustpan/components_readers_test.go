@@ -119,13 +119,14 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// reads the switch that it locks.
 		"ipAllowlistStatic": "api",
 	},
-	// The ranges apply to the connections that the routes of a namespace make, and
-	// to the calls of the write-back jobs, which the worker component runs. The worker
-	// component also runs the operation that acts on the end of a review request.
+	// The ranges apply to the connections that the routes of a namespace make, to the
+	// calls of the write-back jobs, to the fetch of the code of a job and to the
+	// operation that acts on the end of a review request. The worker component runs the
+	// last three.
 	"gitHost": {
 		"newReviewEnded":    "all",
 		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "gitHostRules": "all",
+		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
@@ -137,6 +138,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// the restore of the installation API and to the start of a process
 		// with the api component.
 		"signInPathOf": "api",
+		// The count of the site administrators applies to the writes of the
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
+		"setSignInFacts": "api",
 	},
 	"ldapProviders": {
 		"bindingOf":         "api",
@@ -149,6 +155,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// the restore of the installation API and to the start of a process
 		// with the api component.
 		"signInPathOf": "api",
+		// The count of the site administrators applies to the writes of the
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
+		"setSignInFacts": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":          {"wrapBlobCache": "all"},
@@ -158,11 +169,13 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxSecretBatchBytes":     {"newServices": "api"},
 	// The settings resource of the api component shows the bound of one state
 	// version as the bound of the read of the state facts.
-	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
-	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
+	"maxStateBytes": {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	// Each start hashes its bootstrap admin tokens to compare them with the record
+	// of the installation, also a start with only the worker component.
+	"passwordHashBudgetKiB":       {"newAgreementStart": "all", "newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
-	"maxPluginSpools":             {"newRegistryService": "api"},
-	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
+	"maxPluginSpools":             {"newRegistryService": "api", "checkPluginSpools": "api"},
+	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api", "checkPluginSpools": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {

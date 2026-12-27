@@ -405,8 +405,8 @@ func planFixture(in credentialsJob) job.Job {
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
-			Waits:    0,
+			ProxyLogs: nil, Refusals: nil,
+			Waits: 0,
 		}},
 		Current:          0,
 		StartedBy:        "ada",
@@ -857,6 +857,10 @@ func checkSessionRefusalLog(t *testing.T, s *tokenEnv, reason string) {
 	}
 
 	rec := records[0]
+	if !strings.Contains(rec, "level=DEBUG") {
+		t.Errorf("the record of a caller with no proof is not at DEBUG: %s", rec)
+	}
+
 	if !strings.Contains(rec, "reason="+reason) {
 		t.Errorf("the record names no reason %q: %s", reason, rec)
 	}

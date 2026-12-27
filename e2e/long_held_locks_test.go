@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,10 @@ import (
 
 // heldLockWorkspace is the workspace that the long-held lock scenario locks.
 const heldLockWorkspace = "lock-watch"
+
+// heldLockCollection is the collection of that workspace. The scenario puts a
+// manual lock on it.
+const heldLockCollection = "held-set"
 
 // heldLockWait is how long the scenario waits for the notification. The limit
 // is 1 minute and the check runs once each minute, so the notification comes
@@ -81,7 +86,9 @@ func (r *heldLockReceiver) matching(parts ...string) []string {
 // too long" on each store: the namespace setting shows its default, a value
 // outside the bounds is refused, a lower limit is stored, and an OpenTofu lock
 // held past the limit gives one notification at the chat destination of a
-// subscription whose filter names the type. Later checks add no second one.
+// subscription whose filter names the type. A manual lock on the collection of
+// the workspace gives its own notification, which names the collection. Later
+// checks add no second one.
 func TestLongHeldLocksE2E(t *testing.T) {
 	t.Parallel()
 
@@ -155,6 +162,8 @@ func longHeldLockScenario(t *testing.T, env *e2e.Env, recv *heldLockReceiver) {
 	}
 
 	unit := "opentofu:" + e2e.Namespace + "/" + heldLockWorkspace
+	lockHeldCollection(t, env, unit)
+
 	// The server reports the age that it measured, and the age is more than
 	// the limit; the unit tests of the check prove the bound on an injected
 	// clock.
@@ -164,6 +173,11 @@ func longHeldLockScenario(t *testing.T, env *e2e.Env, recv *heldLockReceiver) {
 		if !strings.Contains(got, part) {
 			t.Fatalf("the message does not name %q: %s", part, got)
 		}
+	}
+
+	held := e2e.Namespace + "/" + heldLockCollection
+	if got := awaitHeldLockMessage(ctx, t, recv, held); !strings.Contains(got, e2e.Subject) {
+		t.Fatalf("the message does not name the holder of the collection lock: %s", got)
 	}
 
 	// Two more checks add no second notification for the same lock.
@@ -176,13 +190,40 @@ func longHeldLockScenario(t *testing.T, env *e2e.Env, recv *heldLockReceiver) {
 	case <-wait.C:
 	}
 
-	if n := len(recv.matching(unit)); n != 1 {
-		t.Fatalf("messages for %s = %d, want 1", unit, n)
+	for _, object := range []string{unit, held} {
+		if n := len(recv.matching(object)); n != 1 {
+			t.Fatalf("messages for %s = %d, want 1", object, n)
+		}
 	}
 
 	status, body, err = env.TFEStatusA(ctx, http.MethodPost, "/api/v2/workspaces/"+wsID+"/actions/unlock", "")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("unlock the workspace = %d, %v (%s)", status, err, body)
+	}
+}
+
+// lockHeldCollection puts unit into a new collection and takes a manual lock on
+// the collection.
+func lockHeldCollection(t *testing.T, env *e2e.Env, unit string) {
+	t.Helper()
+
+	for _, c := range []collectionCall{
+		{
+			name: "make the collection of the held lock", method: http.MethodPost, path: collectionsBase,
+			body: collectionBody(t, heldLockCollection), want: http.StatusCreated, check: nil,
+		},
+		{
+			name: "move the workspace of the held lock into the collection", method: http.MethodPut,
+			path: "/api/inventory/unit-collection?unit=" + url.QueryEscape(unit),
+			body: moveBody(t, heldLockCollection), want: http.StatusOK, check: nil,
+		},
+		{
+			name: "lock the collection past the limit", method: http.MethodPut,
+			path: collectionsBase + "/" + heldLockCollection + "/lock",
+			body: lockBody(lockReasonText), want: http.StatusOK, check: nil,
+		},
+	} {
+		lockCall(t, env, actorA, c)
 	}
 }
 

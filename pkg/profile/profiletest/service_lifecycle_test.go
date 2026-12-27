@@ -58,7 +58,7 @@ func addReader(t *testing.T, f fixture, name string, target profile.ID) profile.
 	}
 	r := profile.Revision{
 		Profile: id, Number: 1, Document: []byte("schemaVersion: 1\n"), SHA256: "", Author: "writer",
-		CreatedAt: epochTime(), Reason: "", Reads: []profile.ID{target}, Retracted: nil,
+		CreatedAt: epochTime(), Reason: "", Reads: []profile.ID{target}, Units: nil, Retracted: nil,
 	}
 
 	e := auditTemplate()

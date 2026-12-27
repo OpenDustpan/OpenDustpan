@@ -5,8 +5,9 @@ group, and how to stop it again.
 
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
-A protected group is a group whose grants manage the installation or give
-access in every namespace.
+A protected group is a group that holds a sensitive action on the installation,
+or a data role there with an action that `viewer` and `auditor` do not hold, for
+example `writer`.
 The server refuses each add of a member by the identity provider to such a
 group. See [Groups](principals-and-groups.md#groups) for the exact rule. When
 you mark the group as trusted from the identity provider, the server accepts
@@ -70,6 +71,9 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
 ```
 
 The answer is `204`. The call needs the same action, reach and fresh sign-in.
+For this call, the grants of a disabled service principal that the group acts as
+do not count. For a new trust they count, because the server can enable the
+principal again. The right of the group to act as the principal counts for both.
 The members of the group stay. The server refuses the next add by the identity
 provider when the group is protected.
 

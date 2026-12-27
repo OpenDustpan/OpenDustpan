@@ -236,6 +236,7 @@ func cases() []testCase {
 			caseReadBadPath,
 		},
 		{"compare lists each changed file and the ancestry", forge.CapCompare, caseCompareFiles},
+		{"compare lists each file of a large change or fails", forge.CapCompare, caseCompareLarge},
 		{"compare of a rename has the old path", forge.CapCompare, caseCompareRename},
 		{"compare of a base that is not an ancestor says so", forge.CapCompare, caseCompareNotAncestor},
 		{"compare above the limit truncates the patch only", forge.CapCompare, caseCompareTruncates},
@@ -421,6 +422,9 @@ func cases() []testCase {
 		{"repo token of an app expires within one hour", forge.CapRepoToken, caseRepoTokenExpires},
 		// Skips when Connection.Auth is not AuthToken.
 		{"repo token of a token connection is not scoped", forge.CapGitAccess, caseRepoTokenOfAToken},
+		{"repo token of an app goes to one caller only", forge.CapRepoToken, caseRepoTokenHasOneHolder},
+		{"shared repo token reads its repository", forge.CapGitAccess, caseSharedRepoToken},
+		{"shared repo token of an app reads its repository only", forge.CapRepoToken, caseSharedRepoTokenIsNarrow},
 		{"a forge with repo-token also lists git-access", forge.CapRepoToken, caseRepoTokenImpliesGitAccess},
 		{"git address of a repository is an https address", forge.CapGitAccess, caseGitURL},
 		{"git address of an invalid repository name is invalid", forge.CapGitAccess, caseGitURLInvalid},

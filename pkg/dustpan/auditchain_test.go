@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -34,7 +36,7 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 	acme := createChainNamespace(t, st)
 
 	// A new store holds the install entries in the server scope. The start
-	// writes one besides them: the entry of the first session key.
+	// also records the first session key and the agent HMAC key.
 	serverBefore := len(listServer(t, st)) + firstStartEntries
 
 	srv := runChainServer(t, st, audit.ChainOn)
@@ -315,7 +317,7 @@ func (c chainServer) do(t *testing.T, method, path string) (int, string) {
 func openChainStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -414,7 +416,7 @@ func listScope(t *testing.T, st *sqlite.Store, scope namespace.Name) []audit.Ent
 func saveRecord(t *testing.T, st *sqlite.Store, rec audit.ChainRecord) {
 	t.Helper()
 
-	if err := st.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), st, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }
@@ -543,9 +545,13 @@ func waitForLive(t *testing.T, c chainServer) {
 	t.Helper()
 
 	deadline := time.Now().Add(chainWait)
+	// The listener is open before the server accepts, so a request to a server
+	// that refused to start waits until its context ends.
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
 
 	for {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.base+"/health/live", http.NoBody)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health/live", http.NoBody)
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}

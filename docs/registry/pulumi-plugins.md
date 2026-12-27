@@ -190,6 +190,7 @@ plugin publish:
 | 422 | `registry.signature-untrusted-key` | No key of the namespace made the signature. Register the public key (step 1). |
 | 422 | `registry.archive-set-refused` | The checksums file, a hash or a file name fails a check. Read the name in `message`. |
 | 413 | `registry.too-large` | A file is above its limit. See [Limits](#limits). |
+| 503 | `registry.publish-busy` | The server cannot store the files now. The staged files stay. Send the same publish again after the time in `Retry-After`. |
 
 The full list is in the [registry API reference](../reference/registry-api.md#errors).
 
@@ -256,6 +257,17 @@ URL holds `registry:read` in the namespace, that the version is not revoked,
 and the SHA-256 of the stored archive. The answer has the header
 `X-Dustpan-Archive-SHA256` with the SHA-256 that the server checked. The
 download of step 3 has the same header.
+
+The audit log says who got a URL, why and what it downloaded. The entry of the
+lookup and each entry of a download with a valid URL hold these changes, so
+the same `registry.urlIssuance` value joins them. No entry holds the URL.
+
+| Change | Value |
+| --- | --- |
+| `registry.urlIssuance` | The ID of this URL. |
+| `registry.urlKeyId` | The session key version that signed the URL. |
+| `registry.urlExpiresAt` | The end of the 300 seconds. |
+| `registry.readGrants` | The IDs of the grants that give the principal `registry:read` in the namespace at that time. `administrator` for an administrator token, which needs no grant. `none` when no stored grant gives it. A download that the server refuses before or at the access check has no such change. |
 
 The Pulumi CLI shows only the status of a refused download, not its text:
 

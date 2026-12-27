@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -86,18 +87,27 @@ type OperationEnd struct {
 	Kind  EndKind
 	// Failure is the failure of EndFail, and empty for the other kinds.
 	Failure durable.Failure
-	// Refusal adds 1 to Phase.Refusals of the current phase in the
-	// transaction of the end. Only EventRelease and EventPhaseFailed accept
+	// Refusal is the reason of a claim that the runner refused, or empty. The
+	// store appends a Refusal with it to Phase.Refusals of the current phase in
+	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
-	Refusal bool
+	Refusal ReleaseReason
 	// Delay is the time of EndRelease before the next claim, on the clock of
 	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
 	// other kinds, and at most MaxPostpone.
 	Delay time.Duration
+	// Avoid keeps the released operation from some runners for a time. It
+	// replaces an earlier one, and an empty one ends it. Nil is for an end
+	// after which no runner claims the operation again, and for a release that is no
+	// refusal, which keeps an earlier one. Only EndRelease with a
+	// Refusal accepts it.
+	Avoid *durable.Avoidance
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, a kind that is unknown, or a delay that its kind cannot have.
+// no token, or a kind that is unknown, for a delay that its kind cannot have, for a
+// Refusal that does not count as a refusal, and for an Avoid on another end than a
+// refused release.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -105,12 +115,63 @@ func (e *OperationEnd) Validate() error {
 			ErrInvalid)
 	case e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease:
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
-	case e.Delay < 0 || e.Delay > MaxPostpone || e.Delay > 0 && e.Kind != EndRelease:
-		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
-			e.Claim.Operation, e.Delay)
+	case e.Refusal != "" && !e.Refusal.Counts():
+		return fmt.Errorf("%w: the reason %q is no refusal", ErrInvalid, string(e.Refusal))
+	case e.Delay != 0:
+		return e.validateDelay()
+	case e.Avoid != nil:
+		return e.validateAvoid()
 	default:
 		return nil
 	}
+}
+
+// Refuse returns refusals with the refusal of e at the end, at the time now of the
+// store. The Avoid of e replaces the one of an earlier refusal, and an end that fails
+// the phase leaves nothing to claim. So the time of each earlier refusal ends at now at
+// the latest.
+func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
+	out := slices.Clone(refusals)
+	last := Refusal{Runner: e.Claim.Owner, Reason: e.Refusal, At: now, OthersFirstUntil: time.Time{}}
+
+	for i := range out {
+		if out[i].OthersFirstUntil.After(now) {
+			out[i].OthersFirstUntil = now
+		}
+	}
+
+	if e.Avoid != nil && e.Avoid.For > 0 {
+		last.OthersFirstUntil = now.Add(e.Avoid.For)
+	}
+
+	return append(out, last)
+}
+
+// validateDelay returns ErrInvalid for a delay that is out of its bounds, or that the end
+// cannot have. The store applies one rule to the operation: of a delay and an Avoid, one
+// would get lost.
+func (e *OperationEnd) validateDelay() error {
+	if e.Delay < 0 || e.Delay > MaxPostpone || e.Kind != EndRelease || e.Refusal != "" || e.Avoid != nil {
+		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
+			e.Claim.Operation, e.Delay)
+	}
+
+	return nil
+}
+
+// validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on
+// another end than a refused release.
+func (e *OperationEnd) validateAvoid() error {
+	if e.Kind != EndRelease || e.Refusal == "" {
+		return fmt.Errorf("%w: only a refused release can leave operation %s to another runner", ErrInvalid,
+			e.Claim.Operation)
+	}
+
+	if err := e.Avoid.Validate(); err != nil {
+		return fmt.Errorf("%w: the runners that operation %s avoids: %w", ErrInvalid, e.Claim.Operation, err)
+	}
+
+	return nil
 }
 
 // ValidateClaim returns ErrInvalid for a change that carries a claim on
@@ -273,8 +334,12 @@ type Store interface {
 	// that job:
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
-	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
+	// a *LimitError, which wraps ErrLimit, when the unit has MaxOpenPerUnit
+	// jobs that are not terminal, or the namespace MaxOpenPerNamespace. When
+	// both are full, it names the unit. It returns
+	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
+	// of the namespace of fence. When the store cannot read the unit, the error
+	// also matches ErrCheckUnavailable and holds no text of the driver.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
@@ -342,10 +407,12 @@ type Store interface {
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
 	//     caller applies EventReplan.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
-	//     current state version of the unit, at each claim.
+	//     current state version of the unit, at each claim. It also clears
+	//     the plan of an earlier claim of the phase, which a takeover or a
+	//     release left. That plan stays as after EventReplan.
 	//   - EventReplan: Current moves back to the plan phase before it, and
-	//     the plan of that phase and the approvals of the next phase are
-	//     cleared. The old plan stays as a history item until its
+	//     the plan and the refusals of that phase and the approvals of the
+	//     next phase are cleared. The old plan stays as a history item until its
 	//     retention ends. The next EventDispatch of the plan phase starts
 	//     its ended operation again, and the claim token goes on, so no
 	//     claim of the run before is live and no step record is replaced.
@@ -467,9 +534,8 @@ type StartRequest struct {
 	BreakGlass *BreakGlass
 	// Trigger names the run trigger that starts the job. Only a feature of the
 	// server sets it: the REST API of jobs never does. The job keeps it.
-	// Source tells how the trigger started the job: a manual fire keeps the
-	// source of the caller, and any other start by a trigger is the start of
-	// the namespace service principal.
+	// The generic start methods accept only a manual fire. The reference
+	// alone cannot authorize an automatic start or select its service.
 	Trigger *TriggerRef
 	// Channel is where the request came from, for the audit entry.
 	Channel audit.Channel

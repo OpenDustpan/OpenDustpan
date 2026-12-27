@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -247,14 +248,14 @@ func TestEditValuesKeepTheAccessLimits(t *testing.T) {
 }
 
 // TestEditCostsOfTheApp counts the signed calls of the starts and the views of one
-// connection, with no delivery. They fit in 30 calls, and no answer is 503.
+// connection, with no delivery. They fit in 20 calls, and no answer is 503.
 func TestEditCostsOfTheApp(t *testing.T) {
 	t.Parallel()
 
 	const starts, views = 5, 5
 
 	limits := forge.DefaultCheckLimits()
-	limits.PerApp = 4*starts + 2*views
+	limits.PerApp = 2*starts + 2*views
 
 	w := newEditWorldOf(t, "", func(srv *Server) { srv.writeBackExecutor = nil }, WithGitHostCheckLimits(limits))
 
@@ -271,22 +272,33 @@ func TestEditCostsOfTheApp(t *testing.T) {
 }
 
 // TestDeliveryCostsOfTheApp counts the signed calls of one delivery. With one call
-// less, the job waits in the queue and tells why.
+// less, the job waits in the queue and tells why. A delivery signs fewer calls when the
+// connection still has the tokens of the start.
 func TestDeliveryCostsOfTheApp(t *testing.T) {
 	t.Parallel()
 
-	const start = 4
+	const start = 2
 
 	done := waitAnswer{State: string(job.StateAwaitingState), Wait: ""}
 	waits := waitAnswer{State: string(job.StateDispatched), Wait: string(job.WaitGitHostBudget)}
 
-	for d, cost := range map[job.Delivery]int{job.DeliveryDirectPush: 3, job.DeliveryReviewRequest: 4} {
-		if got := deliverWith(t, d, start+cost); got != done {
-			t.Errorf("%s with %d calls: job = %+v, want %+v", d, cost, got, done)
+	for _, tt := range []struct {
+		name     string
+		delivery job.Delivery
+		before   func(t *testing.T, w *abandonWorld)
+		cost     int
+	}{
+		{"a direct push at the first use", job.DeliveryDirectPush, changeAssignments, 3},
+		{"a direct push with the tokens of the start", job.DeliveryDirectPush, keepTokens, 1},
+		{"a review request at the first use", job.DeliveryReviewRequest, changeAssignments, 4},
+		{"a review request with the tokens of the start", job.DeliveryReviewRequest, keepTokens, 2},
+	} {
+		if got := deliverWith(t, tt.delivery, start+tt.cost, tt.before); got != done {
+			t.Errorf("%s: job = %+v, want %+v", tt.name, got, done)
 		}
 
-		if got := deliverWith(t, d, start+cost-1); got != waits {
-			t.Errorf("%s with %d calls: job = %+v, want %+v", d, cost-1, got, waits)
+		if got := deliverWith(t, tt.delivery, start+tt.cost-1, tt.before); got != waits {
+			t.Errorf("%s with one call less: job = %+v, want %+v", tt.name, got, waits)
 		}
 	}
 }
@@ -298,8 +310,11 @@ type waitAnswer struct {
 }
 
 // deliverWith starts one edit with the delivery d, runs its deliver phase one
-// time and returns the job. The app has calls signed calls for both.
-func deliverWith(t *testing.T, d job.Delivery, calls int) waitAnswer {
+// time and returns the job. The app has calls signed calls for both. The
+// function before runs between the start and the delivery.
+func deliverWith(
+	t *testing.T, d job.Delivery, calls int, before func(t *testing.T, w *abandonWorld),
+) waitAnswer {
 	t.Helper()
 
 	var executor *writebacksvc.Service
@@ -316,6 +331,8 @@ func deliverWith(t *testing.T, d job.Delivery, calls int) waitAnswer {
 		t.Fatal("the server has no executor")
 	}
 
+	before(t, w)
+
 	if err := executor.RunOnce(t.Context()); err != nil {
 		t.Fatalf("%s: RunOnce = %v", d, err)
 	}
@@ -328,6 +345,27 @@ func deliverWith(t *testing.T, d job.Delivery, calls int) waitAnswer {
 	}
 
 	return got
+}
+
+// keepTokens changes nothing, so the delivery uses the tokens of the start.
+func keepTokens(*testing.T, *abandonWorld) {}
+
+// changeAssignments stores each assignment again with a new version. The server then
+// uses no token that it got before.
+func changeAssignments(t *testing.T, w *abandonWorld) {
+	t.Helper()
+
+	all, err := w.cfg.gitHost.store.ListAssignments(t.Context())
+	if err != nil || len(all) == 0 {
+		t.Fatalf("list the assignments = %d, %v; want at least one", len(all), err)
+	}
+
+	for i := range all {
+		entry := abandonEntry(audit.ServerScope, "test", all[i].InstallationID)
+		if _, err := w.cfg.gitHost.store.PutAssignment(t.Context(), all[i], all[i].Version, entry); err != nil {
+			t.Fatalf("store the assignment: %v", err)
+		}
+	}
 }
 
 // TestEditPushesDirectly sets the option of the unit: the commit goes to the

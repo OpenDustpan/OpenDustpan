@@ -61,7 +61,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 		States:         st,
 		Locks:          nil,
 		NameKeys:       nil,
-		Logger:         slog.New(slog.DiscardHandler),
+		Logger:         slog.New(w.logs),
 		OnAuditFailure: func() { w.auditFailed++ },
 	})
 	if err != nil {
@@ -296,6 +296,17 @@ func TestCompletePasskeyBreakGlassRaisesTheAlert(t *testing.T) {
 	}
 
 	checkBreakGlassStart(t, w.starts[0].Alert, &w.startEntries[0])
+
+	// One WARN line names the use after the session exists.
+	if n := strings.Count(w.logs.text(), "break-glass sign-in"); n != 1 ||
+		!strings.Contains(w.logs.text(), "the identity provider is down") {
+		t.Errorf("log = %q, want one line of the break-glass sign-in with the reason", w.logs.text())
+	}
+
+	// The stored session keeps the reason for the entry of each request.
+	if w.starts[0].Reason != "the identity provider is down" {
+		t.Errorf("reason of the session = %q, want the reason that the person typed", w.starts[0].Reason)
+	}
 }
 
 // checkBreakGlassStart fails unless n is the critical alert of a break-glass
