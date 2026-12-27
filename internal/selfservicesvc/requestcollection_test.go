@@ -83,24 +83,32 @@ func TestRequestsSubmitCollectionDenied(t *testing.T) {
 				t.Fatalf("Submit() = %v, want %q", err, tc.text)
 			}
 
-			if len(p.submitted) != 0 || len(p.entries) != 1 {
-				t.Fatalf("%d writes and %d entries, want none and 1", len(p.submitted), len(p.entries))
-			}
-
-			// A check of the name would tell which names are in use.
-			if slices.Contains(p.order, "name") {
-				t.Errorf("calls = %v, want no check of the unit name", p.order)
-			}
-
-			e := &p.entries[0]
-			if e.Outcome != audit.OutcomeDenied ||
-				e.Reason != "the requester does not have collection:create-unit on the collection of the blueprint" {
-				t.Errorf("entry = %s, %q", e.Outcome, e.Reason)
-			}
-
-			checkCollectionEntry(t, e)
+			checkDeniedCollection(t, p)
 		})
 	}
+}
+
+// checkDeniedCollection checks what a denied create leaves: no write, and one
+// entry that names the collection.
+func checkDeniedCollection(t *testing.T, p *requestPorts) {
+	t.Helper()
+
+	if len(p.submitted) != 0 || len(p.entries) != 1 {
+		t.Fatalf("%d writes and %d entries, want none and 1", len(p.submitted), len(p.entries))
+	}
+
+	// A check of the name would tell which names are in use.
+	if slices.Contains(p.order, "name") {
+		t.Errorf("calls = %v, want no check of the unit name", p.order)
+	}
+
+	e := &p.entries[0]
+	if e.Outcome != audit.OutcomeDenied ||
+		e.Reason != "the requester does not have collection:create-unit on the collection of the blueprint" {
+		t.Errorf("entry = %s, %q", e.Outcome, e.Reason)
+	}
+
+	checkCollectionEntry(t, e)
 }
 
 // TestRequestsSubmitNoCollection proves that a create with no usable collection is

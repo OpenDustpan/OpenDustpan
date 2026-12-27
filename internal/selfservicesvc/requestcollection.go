@@ -40,14 +40,23 @@ type unitCollection struct {
 	name collection.Name
 }
 
+// checkNewUnit checks the collection of the unit of a create, and then its name.
+// The order matters: a requester with no action on the collection does not learn
+// from the check of the name which names are in use.
+func (w *submit) checkNewUnit(ctx context.Context, name string) error {
+	if err := w.checkCollection(ctx); err != nil {
+		return err
+	}
+
+	return w.checkUnitName(ctx, name)
+}
+
 // checkCollection checks that the collection of the blueprint exists and that the
 // requester can make a unit in it. It runs for each create, also for one that
 // keeps the unit of a failed create: the store alone knows whether someone
 // deleted that unit.
 //
-// The check comes before the one of the unit name, so that a requester with no
-// action on the collection does not learn from it which names are in use. The
-// start of the revision runs it again, because a grant can end in between.
+// The start of the revision runs it again, because a grant can end in between.
 func (w *submit) checkCollection(ctx context.Context) error {
 	w.collection.id = w.version.Blueprint.CollectionID
 
