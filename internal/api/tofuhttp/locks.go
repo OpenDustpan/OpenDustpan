@@ -488,25 +488,16 @@ func (h *Handler) unlockFree(w http.ResponseWriter, r *http.Request, c call, ws 
 
 // unlockHeld releases the lock lockID of the caller, or answers the repeat of
 // its last release. A lock that changed, or that another principal holds,
-// answers 409 with the current lock info.
+// answers 409 with the current lock info. A job token gets 403 when another
+// caller holds the lock now, see lostJobLock.
 func (h *Handler) unlockHeld(w http.ResponseWriter, r *http.Request, c call, id workspace.ID, lockID string) {
 	ctx := r.Context()
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
 	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobMark()), id, lockID, c.principal.Subject)
-	// A different job may have taken the lock after the first read.
-	// The failed unlock is then the same forced action as above.
-	if errors.Is(err, workspace.ErrLockTokenMismatch) && c.principal.ClaimsJob() {
-		obj, objErr := unitObject(c.ref)
-		if objErr != nil {
-			h.writeError(ctx, w, objErr)
-
-			return
-		}
-
-		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, workspace.ErrJobWrite)
-		h.writeError(ctx, w, workspace.ErrJobWrite)
+	if lostJobLock(c.principal, err) {
+		h.refuseJobUnlock(w, r, c)
 
 		return
 	}
@@ -526,6 +517,44 @@ func (h *Handler) unlockHeld(w http.ResponseWriter, r *http.Request, c call, id 
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// lostJobLock reports whether the workspace service refused an UNLOCK of the job
+// token p because of a lock that the job did not take. The handler saw the lock of
+// the job, so the lock changed after that read. It is false for a caller with no
+// mark of a job token, for a free workspace, and for a new lock of the same job.
+func lostJobLock(p identity.Principal, refused error) bool {
+	if !p.ClaimsJob() {
+		return false
+	}
+
+	// ErrLockTokenMismatch wraps this error too.
+	if errors.Is(refused, workspace.ErrLockedByOther) {
+		return true
+	}
+
+	lock, ok := workspace.RefusingLock(refused)
+
+	return ok && lock.Locked() && !ownsJobLock(p, lock)
+}
+
+// refuseJobUnlock answers 403 to a job token whose UNLOCK found a lock that its job
+// did not take, and writes the denied entry of a force-unlock, as for a lock that
+// the handler sees. A wait does not help the job, so the answer is no lock conflict,
+// and it names no holder.
+func (h *Handler) refuseJobUnlock(w http.ResponseWriter, r *http.Request, c call) {
+	ctx := r.Context()
+	refused := fmt.Errorf("unlock: %w: the job did not take the lock", workspace.ErrJobWrite)
+
+	obj, err := unitObject(c.ref)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, refused)
+	h.writeError(ctx, w, refused)
 }
 
 // recordLockRefusal writes the audit entry of an UNLOCK that the workspace
