@@ -8,9 +8,8 @@ The job token names a job. The store of the job tokens refuses it when the job e
 2. **A mark on the route.** The action `unit:write` is also the action of a new lock. So a route marks the last write and the unlock with `jobcancel.WithLastWrite`. A route without the mark is refused.
 3. **The lock names its job token.** The workspace service compares the job token of the lock with the job of the request. This rule is for every job.
 4. **A second question after the body.** A write asks about the job before the body and again before the commit.
-5. **The lease asks about the job.** The one function that reads the update of a lease request asks the port of the job. An update that a person started has no job, and no question.
-6. **The encryption needs a running step.** The step records of the server tell that a step of the apply phase runs. A step of an earlier claim does not count.
-7. **The grace is one constant**, `runner.SessionCancelBound`, for the token, the claim and the lease.
+5. **The encryption needs a running step.** The step records of the server tell that a step of the apply phase runs. An open step of a lost claim stops counting when the next claim records a step. The token of the lost claim is refused in each case.
+6. **The grace is one constant**, `runner.SessionCancelBound`, for the token and the claim.
 
 ## Contract
 
@@ -22,7 +21,6 @@ The job token names a job. The store of the job tokens refuses it when the job e
 The job ports of the state services. Each method returns nil, or an error that wraps `identity.ErrDenied` for a job that may not do it. Any other error means that the answer is not known:
 
 - workspace: `CheckLock(ctx context.Context, jobID string, id workspace.ID) error`
-- stack: `CheckLease(ctx context.Context, jobID string, id stack.ID) error`
 - stack: `CheckEncrypt(ctx context.Context, jobID string, id stack.ID) error`
 
 No route, no request body and no success answer changes. A refusal answers 403 with the code `access.denied`, or 403 with `gate.denied` for a state write of a plan phase. After the end of the token the answer is 401.

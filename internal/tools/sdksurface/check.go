@@ -22,6 +22,11 @@ const (
 	module   = "opendustpan.org/opendustpan/"
 	entry    = "pkg/dustpan"
 	protocol = "pkg/runner/protocol"
+	// runnerOnly is the parent of the packages for the runner of OpenDustpan
+	// only. The runner is a module of its own, so it needs them in pkg. The
+	// snapshot lists them, so that each change shows in a diff. They are not
+	// frozen: they can change in any release.
+	runnerOnly = "pkg/runner/runneronly/"
 )
 
 var (
