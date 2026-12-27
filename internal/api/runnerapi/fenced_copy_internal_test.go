@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -102,6 +103,16 @@ func TestWriteErrorFencedCopy(t *testing.T) {
 	}
 }
 
+// verifiedContext returns the context of a request whose caller the server verified.
+func verifiedContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx := withCaller(t.Context())
+	markVerified(ctx)
+
+	return ctx
+}
+
 // writeErrorOf answers err through a handler that holds only a logger, the one
 // writeErrorOf answers err through a handler that holds only a logger, the one
 // field writeError reads, and returns the answer and the log text.
@@ -116,7 +127,7 @@ func writeErrorOf(t *testing.T, err error) (*httptest.ResponseRecorder, string) 
 	h.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	rec := httptest.NewRecorder()
-	h.writeError(t.Context(), rec, err)
+	h.writeError(verifiedContext(t), rec, err)
 
 	return rec, buf.String()
 }

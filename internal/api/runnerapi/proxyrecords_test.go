@@ -271,8 +271,10 @@ func checkUnknownFieldLog(t *testing.T, p *proxyEnv) {
 	}
 }
 
-// checkRefusedBatch checks that nothing is stored, that one audit entry has the
-// reason, and that no text shows the marker.
+// checkRefusedBatch checks that nothing is stored, that one audit entry and one log
+// line have the reason, and that no text shows the marker.
+//
+// Guard under test: writeRefusal in refuseProxyRecords.
 func checkRefusedBatch(t *testing.T, p *proxyEnv, answer, reason string) {
 	t.Helper()
 
@@ -283,6 +285,12 @@ func checkRefusedBatch(t *testing.T, p *proxyEnv, answer, reason string) {
 	entries := p.audit.entriesOf(recordsRefusedAction)
 	if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason "+reason+";") {
 		t.Fatalf("entries = %+v, want one with the reason %s", entries, reason)
+	}
+
+	logs := p.logs.String()
+	if levels := refusedLevels(logs); len(levels) != 1 || levels[0] != "WARN" ||
+		!strings.Contains(logs, " reason="+reason) || strings.Contains(logs, marker) {
+		t.Errorf("the log is %s, want one refusal with the reason %s and no hostile text", logs, reason)
 	}
 
 	if strings.Contains(answer, marker) || strings.Contains(fmt.Sprintf("%+v", entries), marker) {

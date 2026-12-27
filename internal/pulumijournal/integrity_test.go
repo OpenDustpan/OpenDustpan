@@ -108,6 +108,54 @@ func TestReplayGoodUpdateClearsStaleIntegrityError(t *testing.T) {
 	}
 }
 
+// TestReplayClearsManualEdit checks that an update drops the manual_edit member
+// of the base, when the integrity check passes and when it fails, and that it
+// keeps a member that it does not know.
+func TestReplayClearsManualEdit(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		resource      string
+		wantIntegrity bool
+	}{
+		"integrity check passes": {
+			resource:      resourceJSON("urn:a"),
+			wantIntegrity: false,
+		},
+		"integrity check fails": {
+			resource:      `{"urn":"urn:child","custom":true,"type":"t:mod:T","parent":"urn:missing"}`,
+			wantIntegrity: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			base := `{"manifest":{"time":"2026-01-01T00:00:00Z","magic":"","version":""},` +
+				`"metadata":{"manual_edit":{"command":"pulumi state delete","flags":["yes"]},"other":{"a":1}},` +
+				`"resources":[` + tc.resource + `]}`
+
+			got, err := replay(base, batch())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(got, "manual_edit") || strings.Contains(got, "pulumi state delete") {
+				t.Errorf("the update kept the manual_edit of the base:\n%s", got)
+			}
+
+			if !strings.Contains(got, `"other":{"a":1}`) {
+				t.Errorf("the update dropped a member that it does not know:\n%s", got)
+			}
+
+			if _, ok := integrityErrorOf(t, got); ok != tc.wantIntegrity {
+				t.Errorf("integrity_error present = %v, want %v:\n%s", ok, tc.wantIntegrity, got)
+			}
+		})
+	}
+}
+
 // validIntegrityResource returns a resource that passes the integrity check.
 func validIntegrityResource(urn string) pulumijournal.IntegrityResource {
 	return pulumijournal.IntegrityResource{
