@@ -178,12 +178,16 @@ func (m *Manager) SaverOK(ctx context.Context, t *Trigger) bool {
 	return m.savers.CheckStart(ctx, *t) == nil
 }
 
-// CanRead reports whether caller holds unit:read on unit. A refusal, a unit
-// that is gone and a failed check all report false.
-func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) bool {
+// CanRead reports whether caller holds unit:read on unit. A refusal and a unit
+// that is gone report false with no error. A failed check reports false with its
+// error, so that the caller of CanRead can log it.
+func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) (bool, error) {
 	_, err := m.readable(ctx, caller, unit)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
 
-	return err == nil
+	return err == nil, err
 }
 
 // Replace saves the trigger id of the namespace in.Namespace again. The unit
