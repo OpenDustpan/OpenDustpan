@@ -437,6 +437,13 @@ type RestoreOperations interface {
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
 
+	// LeaveRestoreMaintenance leaves maintenance mode with the rules of
+	// maintenance.Store.LeaveMaintenance, and clears the maintenance flag of
+	// the checking or applying restore id, in one transaction. It checks f
+	// and records no step. It returns the errors of LeaveMaintenance after the
+	// errors of the fence and the row.
+	LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id RestoreID) error
+
 	// ConfirmRestoreMaintenance checks that the installation state is want,
 	// and records the step of f in one transaction. The result is
 	// EncodeRestoreMaintenance of the maintenance flag of the checking or
@@ -697,6 +704,21 @@ const MaxSwapRollbacks = durable.DefaultExpiryLimit
 var ErrSwapRollbackLimit = errors.New("restore swap rolled back " + strconv.Itoa(MaxSwapRollbacks) +
 	" times; the live data did not change; see the restore guide")
 
+// ErrLiveDatabaseWide reports a restore into a live SQLite database with a file
+// that group or other users can access. Only a person can repair the file, so
+// the restore ends failed with this text at the first refusal. A new try could
+// end with the limit of the swap rollbacks, whose text does not name the repair.
+var ErrLiveDatabaseWide = errors.New("group or other users can access the live SQLite database file, or its -wal or " +
+	"-shm file; the live data did not change; run chmod 600 on the file that the server log names, " +
+	"then start the restore again")
+
+// ErrLiveDatabaseLinked reports a restore into a live SQLite database with a
+// file that has more than one hard link, for example because a backup tool made
+// one. The restore ends failed at the first refusal, as for ErrLiveDatabaseWide.
+var ErrLiveDatabaseLinked = errors.New("the live SQLite database file, or its -wal or -shm file, has more than one " +
+	"hard link; the live data did not change; run find / -samefile with the file that the server log names, " +
+	"remove the other links, then start the restore again")
+
 // ErrRestoreSwapTryInvalid reports a swap try that ValidateSwapTry refuses.
 var ErrRestoreSwapTryInvalid = errors.New("restore swap try is not valid")
 
@@ -906,13 +928,14 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // restoreSwapResult is the result that ApplyRestoreArea records with the
 // swap step.
 type restoreSwapResult struct {
-	ExpiredUpdateLeases int64    `json:"expiredUpdateLeases"`
-	KeepAccessTables    bool     `json:"keepAccessTables"`
-	Widened             bool     `json:"widened"`
-	KeepSettingKeys     []string `json:"keepSettingKeys"`
-	SettingBefore       string   `json:"settingBefore"`
-	SettingAfter        string   `json:"settingAfter"`
-	SettingStatic       bool     `json:"settingStatic"`
+	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
+	Runners             RunnerChanges `json:"runners"`
+	KeepAccessTables    bool          `json:"keepAccessTables"`
+	Widened             bool          `json:"widened"`
+	KeepSettingKeys     []string      `json:"keepSettingKeys"`
+	SettingBefore       string        `json:"settingBefore"`
+	SettingAfter        string        `json:"settingAfter"`
+	SettingStatic       bool          `json:"settingStatic"`
 }
 
 // EncodeRestoreSwap returns the step result that ApplyRestoreArea records
@@ -924,14 +947,14 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases,
-		KeepAccessTables:    d.KeepAccessTables, Widened: d.Widened,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Runners: kept.Runners,
+		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"keepAccessTables":true,` +
+		return []byte(`{"expiredUpdateLeases":0,"runners":{},"keepAccessTables":true,` +
 			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
 	}
 
@@ -943,10 +966,10 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 	out, err := parseRestoreSwap(result)
 	if err != nil {
-		return KeepAccessResult{ExpiredUpdateLeases: 0}, err
+		return KeepAccessResult{}, err
 	}
 
-	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases}, nil
+	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, Runners: out.Runners}, nil
 }
 
 // DecodeRestoreSwapDecision returns the decision that EncodeRestoreSwap
@@ -983,7 +1006,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// a line break, one of 1 MiB, or "unknown". The audit entries and the log
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
-	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
+	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,

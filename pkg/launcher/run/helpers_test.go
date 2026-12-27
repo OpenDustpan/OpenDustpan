@@ -195,9 +195,21 @@ func newFake(steps ...protocol.Step) *fakeServer {
 	return &fakeServer{
 		mu: sync.Mutex{}, version: 1,
 		assignment: protocol.Assignment{
-			Namespace: "acme", Unit: "opentofu/acme/net", Tool: "opentofu", Job: "job-1", Phase: "plan", Sweep: "",
-			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
-			Profile: "",
+			Namespace:      "acme",
+			Unit:           "opentofu/acme/net",
+			Tool:           "opentofu",
+			Job:            "job-1",
+			Phase:          "plan",
+			Sweep:          "",
+			ServerURL:      server,
+			Source:         nil,
+			FileSet:        nil,
+			Variables:      false,
+			Steps:          steps,
+			Plan:           nil,
+			GitCredentials: "none",
+			GitHelper:      "",
+			Profile:        "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, credentialCalls: nil,
@@ -572,7 +584,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 func step(name string, args ...string) protocol.Step {
 	return protocol.Step{
 		Name: name, Role: "hook", Args: args, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, Outputs: nil,
+		ChangesResources: false, CountResources: false, Outputs: nil,
 	}
 }
 

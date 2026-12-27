@@ -244,6 +244,7 @@ const (
 	listenFlag       = "--listen"
 	listenSocketFlag = "--listen-socket"
 	socketFlag       = "--socket"
+	vsockPortFlag    = "--vsock-port"
 )
 
 // knownFlags are the flags of ModeRun and ModeCopy.
@@ -364,23 +365,33 @@ func ParseProxyFlags(rest []string) (ProxyFlags, error) {
 type ForwardFlags struct {
 	// Listen is the loopback TCP address that the forwarder listens on.
 	Listen string
-	// Socket is the path of the Unix socket of the job proxy in the sandbox.
+	// Socket is the path of the Unix socket of the job proxy in the sandbox. It is
+	// empty when VsockPort is set.
 	Socket string
+	// VsockPort is the vsock port of the host that leads to the job proxy. It is
+	// empty when Socket is set.
+	VsockPort string
 }
 
-// ParseForwardFlags parses the flags of the forward mode. Both are required.
-// The caller checks the address and the path.
+// ParseForwardFlags parses the flags of the forward mode. The address is required,
+// with exactly one of the path and the port. The caller checks each value.
 func ParseForwardFlags(rest []string) (ForwardFlags, error) {
-	flags, err := parseFlags(rest, []string{listenFlag, socketFlag})
+	flags, err := parseFlags(rest, []string{listenFlag, socketFlag, vsockPortFlag})
 	if err != nil {
 		return ForwardFlags{}, err
 	}
 
-	if flags[listenFlag] == "" || flags[socketFlag] == "" {
-		return ForwardFlags{}, fmt.Errorf("%w: the forward mode needs %s and %s", ErrUsage, listenFlag, socketFlag)
+	if flags[listenFlag] == "" || (flags[socketFlag] == "") == (flags[vsockPortFlag] == "") {
+		return ForwardFlags{}, fmt.Errorf(
+			"%w: the forward mode needs %s and exactly one of %s and %s",
+			ErrUsage,
+			listenFlag,
+			socketFlag,
+			vsockPortFlag,
+		)
 	}
 
-	return ForwardFlags{Listen: flags[listenFlag], Socket: flags[socketFlag]}, nil
+	return ForwardFlags{Listen: flags[listenFlag], Socket: flags[socketFlag], VsockPort: flags[vsockPortFlag]}, nil
 }
 
 func parseTLS(a *Args, flags map[string]string) (tlspolicy.Policy, error) {
@@ -481,8 +492,8 @@ const (
 	// failed. No step began. The launcher reported the failure.
 	ExitSource ExitCode = 68
 	// ExitClaimLost: the claim ended under the launcher: another claim
-	// replaced it, or it expired. The launcher stopped its step and
-	// reported nothing more.
+	// replaced it, or it expired. The launcher stopped its step. It
+	// reported at most the result of a phase that changes resources.
 	ExitClaimLost ExitCode = 69
 	// ExitUnreported: the launcher could not report the end of the phase
 	// to the server after its retries. The claim expires, and the rules

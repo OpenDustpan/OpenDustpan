@@ -85,7 +85,13 @@ func (c classifier) object(value map[string]any) *planread.Node {
 			return planread.Unknown(1)
 		}
 
-		fields[key] = c.node(item)
+		// Read each value one time: a second read of a signature doubles the work
+		// at each level of nested signatures.
+		if key == signatureKey {
+			fields[key] = c.signatureNode(item)
+		} else {
+			fields[key] = c.node(item)
+		}
 	}
 
 	// The CLI writes a reference to a resource whose ID is not known with an
@@ -95,6 +101,17 @@ func (c classifier) object(value map[string]any) *planread.Node {
 	}
 
 	return planread.Object(fields)
+}
+
+// signatureNode classifies the signature of an object. A signature is a constant
+// of Pulumi and no part of the value. The texts that stand for a secret or for an
+// unknown value are no constant.
+func (c classifier) signatureNode(signature any) *planread.Node {
+	if text, ok := signature.(string); ok && text != secretText && !isComputed(text) {
+		return planread.Constant(text)
+	}
+
+	return c.node(signature)
 }
 
 // textNode classifies one text.
@@ -119,12 +136,13 @@ func isComputed(text string) bool {
 
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
-func hide(reason plansummary.MaskReason, value any) *planread.Node {
-	if holdsUnknown(value) {
-		return planread.SensitiveUnknown(1)
+func hide(reason plansummary.MaskReason, value map[string]any) *planread.Node {
+	known := classifier{reveal: true}.object(value).Known()
+	if !holdsUnknown(value) {
+		return planread.MaskedWith(reason, value, known)
 	}
 
-	return planread.Masked(reason, value)
+	return planread.MaskedUnknown(reason, 1, known)
 }
 
 // holdsUnknown reports whether a part of value is not known before the apply.

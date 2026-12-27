@@ -20,33 +20,43 @@ import (
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// ErrUserInfo reports a user-info answer that the client refuses: not a
-// JSON object, or no usable subject claim.
-var ErrUserInfo = errors.New("user-info answer is not valid")
+// Errors of a user-info answer that the client refuses.
+var (
+	// ErrUserInfo reports an answer that is not a JSON object, or that has no
+	// usable subject.
+	ErrUserInfo = errors.New("user-info answer is not valid")
+	// ErrSubjectMissing reports an answer with no usable sub claim. It wraps
+	// ErrUserInfo.
+	ErrSubjectMissing = fmt.Errorf("%w: claim %q is not a non-empty string or a whole number",
+		ErrUserInfo, subjectClaim)
+)
 
-// Claims names the claims of the user-info answer that identify a person.
-// Subject is required: its value is the identity of the person at the
-// provider. Name, Username and Email give the display name, in that order.
+// Claims names the claims of the user-info answer that fill the display
+// fields: Name, Username and Email give the display name, in that order. A
+// person can change each of these values, so they never identify a person. The
+// subject has no name here: it is always the sub claim.
 type Claims struct {
-	Subject  string
 	Name     string
 	Username string
 	Email    string
 }
 
-// Default claim names, as OpenID Connect names them.
+// subjectClaim is the one claim that identifies a person. It is a constant
+// and not a setting, because a claim such as an email address can move to
+// another person, who would then sign in as the first one.
+const subjectClaim = "sub"
+
+// Default names of the display claims, as OpenID Connect names them.
 const (
-	defaultSubjectClaim  = "sub"
 	defaultNameClaim     = "name"
 	defaultUsernameClaim = "preferred_username"
 	defaultEmailClaim    = "email"
 )
 
 // WithDefaults returns c with the OpenID Connect name of each claim that
-// is empty: sub, name, preferred_username and email.
+// is empty: name, preferred_username and email.
 func (c Claims) WithDefaults() Claims {
 	return Claims{
-		Subject:  cmp.Or(c.Subject, defaultSubjectClaim),
 		Name:     cmp.Or(c.Name, defaultNameClaim),
 		Username: cmp.Or(c.Username, defaultUsernameClaim),
 		Email:    cmp.Or(c.Email, defaultEmailClaim),
@@ -56,7 +66,7 @@ func (c Claims) WithDefaults() Claims {
 // PlainConfig configures a client of a plain OAuth 2.0 provider: a
 // provider with no discovery document and no ID token. Each endpoint must
 // be an absolute URL with HTTPS, or with HTTP on a loopback host, and with
-// no fragment. The client finds the person with a GET of UserinfoURL with
+// no fragment. The client authenticates at TokenURL with HTTP Basic. It finds the person with a GET of UserinfoURL with
 // the access token. Scopes are sent as given. HTTPClient, TLS, Now,
 // ClientID, ClientSecret and RedirectURL are as in Config.
 type PlainConfig struct {
@@ -102,7 +112,9 @@ func NewPlain(cfg PlainConfig) (*PlainClient, error) {
 			ClientSecret: cfg.ClientSecret,
 			Endpoint: oauth2.Endpoint{
 				AuthURL: cfg.AuthorizationURL, DeviceAuthURL: "", TokenURL: cfg.TokenURL,
-				AuthStyle: oauth2.AuthStyleAutoDetect,
+				// OAuth 2.0 makes each provider support HTTP Basic for a client with
+				// a secret, and such a provider has no document that names a method.
+				AuthStyle: oauth2.AuthStyleInHeader,
 			},
 			RedirectURL: cfg.RedirectURL,
 			Scopes:      slices.Clone(cfg.Scopes),
@@ -183,19 +195,18 @@ func (c *PlainClient) Begin(_ context.Context, opts Options) (string, Pending, e
 }
 
 // Finish exchanges the code of the callback for an access token, reads
-// the user-info answer with it, and returns the person that the mapped
-// claims name. AuthTime is the time of Finish: the provider gives no time
-// of the authentication. As for Client.Finish, the caller checks the
-// state first and uses p once. Finish answers ErrProvider when the token
-// endpoint refuses the code, the token is not a bearer token, or the
-// user-info endpoint does not answer 200, and ErrUserInfo when the answer
-// is not a JSON object or has no usable subject claim.
+// the user-info answer with it, and returns the person that the sub claim
+// names, with the display fields of the mapped claims. AuthTime is the time
+// of Finish: the provider gives no time of the authentication. As for
+// Client.Finish, the caller checks the state first and uses p once. Finish
+// answers ErrProvider when the token endpoint refuses the code, the token is
+// not a bearer token, or the user-info endpoint does not answer 200,
+// ErrUserInfo when the answer is not a JSON object, and ErrSubjectMissing
+// when it has no usable sub claim.
 func (c *PlainClient) Finish(ctx context.Context, code string, p Pending) (Identity, error) {
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
-
-	token, err := c.oauth2.Exchange(ctx, code, oauth2.VerifierOption(p.Verifier))
+	token, err := exchangeCode(ctx, c.http, &c.oauth2, code, p.Verifier)
 	if err != nil {
-		return Identity{}, exchangeError(err)
+		return Identity{}, err
 	}
 
 	if !strings.EqualFold(token.TokenType, "bearer") || token.AccessToken == "" {
@@ -223,7 +234,7 @@ func (c *PlainClient) readUserinfo(ctx context.Context, access string) (map[stri
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: user-info request: %w", ErrProvider, err)
+		return nil, newFailedRequest("user-info request", "user-info endpoint", err)
 	}
 
 	defer func() {
@@ -268,12 +279,12 @@ func decodeUserinfo(r io.Reader) (map[string]any, error) {
 	return info, nil
 }
 
-// identity returns the person that the mapped claims of info name.
+// identity returns the person that the sub claim of info names, with the
+// display fields of the mapped claims. It never falls back to another claim.
 func (c *PlainClient) identity(info map[string]any) (Identity, error) {
-	subject, ok := subjectText(info[c.claims.Subject])
+	subject, ok := subjectText(info[subjectClaim])
 	if !ok {
-		return Identity{}, fmt.Errorf("%w: claim %q is not a non-empty string or a whole number",
-			ErrUserInfo, c.claims.Subject)
+		return Identity{}, ErrSubjectMissing
 	}
 
 	return Identity{
@@ -288,7 +299,7 @@ func (c *PlainClient) identity(info map[string]any) (Identity, error) {
 
 // subjectText returns the subject that v gives: a non-empty string as it
 // is, or a whole number that is not negative in base 10, as a provider
-// such as GitHub sends its user IDs.
+// with numeric user IDs sends it.
 func subjectText(v any) (string, bool) {
 	switch s := v.(type) {
 	case string:

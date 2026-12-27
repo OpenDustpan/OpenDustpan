@@ -64,6 +64,11 @@ const (
 	// of the pool (UpstreamCredentialResponse). It has no body. Each call is
 	// one reveal in the audit log.
 	PathProxyUpstreamCredential = Prefix + "/proxy/session/upstream-credential"
+	// PathProxyRecords stores one batch of the records of the job proxy
+	// (ProxyRecordsRequest), at most MaxProxyRecordsBody bytes. Path parameter:
+	// {seq}, the number of the batch from 0. A retry with the same number and
+	// the same records changes nothing.
+	PathProxyRecords = Prefix + "/proxy/session/records/{seq}"
 )
 
 // Paths of the launcher: requests with the proof of the session key.
@@ -80,11 +85,20 @@ const (
 	// PathSessionSource streams the source snapshot of the job: the raw
 	// git pack, with the headers HeaderCommit and HeaderPackSHA256. The
 	// answer is 409 with ErrorSourceNotReady and a Retry-After while the
-	// server still gets the pack from the forge.
+	// server still gets the pack from the forge, and 409 with
+	// ErrorSourceFailed when the pack never comes.
 	PathSessionSource = Prefix + "/session/source"
 	// PathSessionSourceObject streams one large file object of the
 	// snapshot (Git LFS). Path parameter: {oid}.
 	PathSessionSourceObject = Prefix + "/session/source/objects/{oid}"
+	// PathSessionFilesManifest streams the plain manifest of the file set of
+	// the job. The request names no file set and no job: the server reads both
+	// from the claim. This is so for the next two paths too.
+	PathSessionFilesManifest = Prefix + "/session/files/manifest"
+	// PathSessionFilesTar streams the plain tar file of the file set.
+	PathSessionFilesTar = Prefix + "/session/files/tar"
+	// PathSessionVariables gets the run variables of the job (RunVariables).
+	PathSessionVariables = Prefix + "/session/variables"
 	// PathSessionPlanPart streams the part plan-apply of the plan that an
 	// apply phase applies. Path parameter: {part}.
 	PathSessionPlanPart = Prefix + "/session/plan/parts/{part}"
@@ -164,6 +178,16 @@ const (
 	// the steps of one phase or sweep.
 	MaxLogChunksPerPhase = 100_000
 	MaxLogBytesPerPhase  = 1 << 30
+	// MaxProxyRecords is the largest number of records in one batch of the job
+	// proxy, and MaxProxyRecordsBody the largest body of a batch, in bytes.
+	MaxProxyRecords     = 1000
+	MaxProxyRecordsBody = 1 << 20
+	// MaxProxyRecordBatches and MaxProxyRecordBytes bound the proxy log of one
+	// claim. At one batch each second, the first one is more than 13 hours,
+	// which is longer than the lifetime of the CA of a job proxy. A step that opens
+	// connections to the server all the time gets to it in more than 3 hours.
+	MaxProxyRecordBatches = 50_000
+	MaxProxyRecordBytes   = 256 << 20
 	// MaxPlanParts bounds the parts of a plan that a session stages. The
 	// server deletes the staged parts of a session that ends with no
 	// commit.
@@ -200,6 +224,7 @@ type Error struct {
 // The codes of Error, and the HTTP status of each.
 const (
 	ErrorInvalid            = "invalid"             // 400
+	ErrorRequestAfterEnd    = "request-after-end"   // 400: send the records before that request in a smaller batch
 	ErrorBadProof           = "bad-proof"           // 401
 	ErrorKeyExpired         = "key-expired"         // 401: join again
 	ErrorRetired            = "retired"             // 403
@@ -211,6 +236,7 @@ const (
 	ErrorCanceled           = "canceled"            // 409: stop the step with the grace period
 	ErrorConflict           = "conflict"            // 409
 	ErrorSourceNotReady     = "source-not-ready"    // 409 with Retry-After
+	ErrorSourceFailed       = "source-failed"       // 409: the code of the job never comes, and the message says why
 	ErrorPlanStale          = "plan-stale"          // 409: the phase failed
 	ErrorVersionUnsupported = "version-unsupported" // 426
 	ErrorVersionAhead       = "version-ahead"       // 426: retry with backoff
@@ -432,7 +458,14 @@ type Assignment struct {
 	ServerURL string `json:"serverURL"`
 	// Source names the snapshot of the code, or nil for a sweep.
 	Source *Source `json:"source,omitempty"`
-	Steps  []Step  `json:"steps"`
+	// FileSet names the uploaded files of the job, or is nil. An assignment has
+	// a Source or a FileSet, never both.
+	FileSet *FileSet `json:"fileSet,omitempty"`
+	// Variables is true when the job has run variables. Only a plan phase has
+	// them. The values are secret, so they are not here: the launcher gets them
+	// at PathSessionVariables.
+	Variables bool   `json:"variables,omitempty"`
+	Steps     []Step `json:"steps"`
 	// Plan is the plan of an apply phase, with the hashes of its parts.
 	Plan *Plan `json:"plan,omitempty"`
 	// GitCredentials is the git credential mode of the pool, and Helper
@@ -442,6 +475,43 @@ type Assignment struct {
 	// Profile names the profile whose credentials the tool steps need, or is
 	// empty when they need none.
 	Profile string `json:"profile,omitempty"`
+}
+
+// FileSet names one uploaded file set. The SHA-256 of the tar file is in the
+// manifest, which the launcher compares with Digest first.
+type FileSet struct {
+	// Digest is "sha256:" and the hex SHA-256 of the manifest.
+	Digest string `json:"digest"`
+	// ManifestSize and TarSize are the sizes in bytes of the plain content.
+	ManifestSize int64 `json:"manifestSize"`
+	TarSize      int64 `json:"tarSize"`
+	// Limits are the effective limits of the pool.
+	Limits FileSetLimits `json:"limits"`
+}
+
+// FileSetLimits are the limits of a file set for the jobs of one pool.
+type FileSetLimits struct {
+	// Manifest is the most bytes of a manifest, Tar of the tar file, Content of
+	// all files together and File of one file.
+	Manifest int64 `json:"manifest"`
+	Tar      int64 `json:"tar"`
+	Content  int64 `json:"content"`
+	File     int64 `json:"file"`
+	// Entries is the most entries of a file set.
+	Entries int `json:"entries"`
+}
+
+// RunVariables is the answer of PathSessionVariables. The values are secret:
+// the launcher masks them in the log.
+type RunVariables struct {
+	Variables []RunVariable `json:"variables"`
+}
+
+// RunVariable is one variable of a run.
+type RunVariable struct {
+	Name string `json:"name"`
+	// Value is the HCL expression as the CLI sent it. It is secret.
+	Value string `json:"value"`
 }
 
 // Source names one source snapshot.
@@ -484,7 +554,10 @@ type Step struct {
 	Timeout          Duration          `json:"timeout"`
 	AllowFailure     bool              `json:"allowFailure,omitempty"`
 	ChangesResources bool              `json:"changesResources,omitempty"`
-	Outputs          []Output          `json:"outputs,omitempty"`
+	// CountResources is true for the step after which the launcher counts the
+	// resources that a destroy left in the state. See Finish.ResourcesLeft.
+	CountResources bool     `json:"countResources,omitempty"`
+	Outputs        []Output `json:"outputs,omitempty"`
 }
 
 // Output is one file that a step leaves.
@@ -587,7 +660,8 @@ type ProxyAssignment struct {
 	Rules []ProxyRule `json:"rules"`
 	// RulesDigest is "sha256:" and the hex SHA-256 of the rendered rules.
 	RulesDigest string `json:"rulesDigest"`
-	// ServerHost is the host of the server, for the tunnel to the server.
+	// ServerHost is the host of the server, for the tunnel to the server. It has a
+	// port, as in "dustpan.example.com:8443", when that is not 443.
 	ServerHost string `json:"serverHost"`
 	// AllowedRanges are the private ranges of the pool that the proxy may
 	// open.
@@ -610,6 +684,51 @@ type ProxyRule struct {
 	Credential        string   `json:"credential,omitempty"`
 	ClientCertificate string   `json:"clientCertificate,omitempty"`
 	ServerTrust       string   `json:"serverTrust"`
+}
+
+// ProxyRecordsRequest is one batch of the records of the job proxy: 1 to
+// MaxProxyRecords records, in the order in which the job proxy made them. The
+// server refuses the whole batch when one record is not valid.
+//
+// With Last, the request is the end mark of the log: it has no records, and its number
+// is the number of the batches before it. No batch comes after it. The server takes the
+// last batches and the end mark for 30 seconds after the end of the phase.
+type ProxyRecordsRequest struct {
+	Records []ProxyRecord     `json:"records"`
+	Last    *ProxyRecordsLast `json:"last,omitempty"`
+}
+
+// ProxyRecordsLast is the end mark of the records of a job proxy.
+type ProxyRecordsLast struct {
+	// Missing is the number of the records that the job proxy could not send. The
+	// server refuses an end mark without it.
+	Missing *int64 `json:"missing"`
+}
+
+// ProxyRecord is one part of the record of one request. It has no field for a
+// header, a body, a query, a credential or the text of an error.
+type ProxyRecord struct {
+	// ID counts the requests of one job proxy from 1. The start and the end of
+	// a request have the same ID.
+	ID int64 `json:"id"`
+	// Part is "start" or "end" for an allowed request, and "refused" for a
+	// refused one.
+	Part      string    `json:"part"`
+	Time      time.Time `json:"time"`
+	Operation string    `json:"operation"`
+	// Mode is the mode of the proxy rule, or empty when no proxy rule names
+	// the host.
+	Mode   string `json:"mode"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	// Path is the canonical path, or empty.
+	Path string `json:"path"`
+	// Rule is the ID of the proxy rule, or empty.
+	Rule string `json:"rule"`
+	// Reason is one of the fixed reasons of the job proxy, or empty.
+	Reason string `json:"reason"`
+	Status int    `json:"status"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // UpstreamCredentialResponse holds the credential of the upstream proxy of
@@ -768,6 +887,27 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
+	// ResourcesLeft is the count of the managed resources that the launcher made in
+	// the state after a destroy. It is absent when the launcher did not count, which
+	// is different from the count 0.
+	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+	// LeaseLost is true when the launcher counted the claim as lost before
+	// this report and ended its steps. The claim can still be live on the
+	// server, because the answer to a renewal can get lost. The last state
+	// write of the step can be missing then. The server does not read this field
+	// yet. While the claim is live, the server takes the result as a normal one,
+	// and the apply claims of the job end with the job. A state lock that the step
+	// still holds stays, as after each job.
+	LeaseLost bool `json:"leaseLost,omitempty"`
+}
+
+// ResourcesLeft is a count of the managed resources in one state.
+type ResourcesLeft struct {
+	// Count is the number of the resources. The server refuses a report without it.
+	Count *int64 `json:"count"`
+	// State names the state that the launcher counted: the SHA-256 of its serial, a
+	// slash and its lineage, in lower case hexadecimal.
+	State string `json:"state"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of

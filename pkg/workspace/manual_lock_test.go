@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -126,7 +127,7 @@ func withManualLocks(t *testing.T, f fixture, locks workspace.ManualLocks) *work
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
-		JobWrites:          nil,
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,
@@ -492,7 +493,7 @@ func TestDeleteMeetsTheManualLock(t *testing.T) {
 			f := newFixture(t)
 			svc := withManualLocks(t, f, tc.locks)
 
-			err := svc.Delete(t.Context(), f.ws.Ref, retentionEntry())
+			err := workspacetest.CheckedDelete(t.Context(), svc, f.ws.Ref, retentionEntry())
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Delete = %v, want %v", err, tc.wantErr)
 			}
@@ -679,8 +680,14 @@ func TestDeleteFailsClosedWhenTheWorkspaceCannotBeRead(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	if delErr := svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); !errors.Is(delErr, errManualLockRead) {
-		t.Fatalf("Delete = %v, want the read error", delErr)
+	deleteErr := workspacetest.CheckedDelete(
+		t.Context(),
+		svc,
+		f.ws.Ref,
+		retentionEntry(),
+	)
+	if !errors.Is(deleteErr, errManualLockRead) {
+		t.Fatalf("Delete = %v, want the read error", deleteErr)
 	}
 
 	if _, getErr := f.svc.GetByID(t.Context(), f.ws.ID); getErr != nil {
@@ -717,7 +724,7 @@ func TestRestoreMeetsTheNamespaceLock(t *testing.T) {
 
 			f := newFixture(t)
 
-			if err := f.svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); err != nil {
+			if err := workspacetest.CheckedDelete(t.Context(), f.svc, f.ws.Ref, retentionEntry()); err != nil {
 				t.Fatalf("Delete: %v", err)
 			}
 

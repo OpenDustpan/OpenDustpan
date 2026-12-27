@@ -88,7 +88,7 @@ func runJobSessionLogCap(t *testing.T, store e2e.Store) {
 	run.endsTheOtherSteps(ctx, t)
 	run.storesThePlan(ctx, t)
 
-	finish := protocol.Finish{Succeeded: true, Message: "cap step done"}
+	finish := protocol.Finish{Succeeded: true, Message: "cap step done", ResourcesLeft: nil, LeaseLost: false}
 	if status, body := launcher.Post(ctx, t, protocol.PathSessionFinish, finish); status != http.StatusNoContent {
 		t.Fatalf("finish = %d %s, want 204", status, body)
 	}

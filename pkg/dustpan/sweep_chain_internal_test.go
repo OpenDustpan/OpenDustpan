@@ -3,17 +3,18 @@ package dustpan
 import (
 	"bytes"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -26,9 +27,13 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
+		agreement: agreementStart{
+			store: nil, audit: nil, signer: nil, tokens: nil, compared: nil, budgetKiB: 0,
+		},
 		notifyDispatcher:     nil,
 		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
+		sourceFetches:        nil,
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		lastAdminWarnings:    nil,
@@ -66,6 +71,7 @@ func sweepChainServer(
 		secrets:              nil,
 		secretKeys:           nil,
 		secretWrapper:        nil,
+		agentKeys:            nil,
 		workspaces:           nil,
 		backups:              nil,
 		restores:             nil,
@@ -115,7 +121,7 @@ func clearChainWait(t *testing.T, chain *auditChain) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }
@@ -239,7 +245,7 @@ func TestSweepDeletedOnceSkipsWhileChainChangeWaits(t *testing.T) {
 func TestSweepOnceSkipsWhileChainChangeWaits(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "tokens.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -162,7 +163,7 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, nil, nil, func() {})
+	_, err := newRegistryService(cfg, grantHolders{access: nil}, nil, func() {})
 
 	return err
 }
@@ -176,7 +177,7 @@ func NewRegistryProtocolForTest(publicURL string, ring *sessionkeysvc.Ring, opts
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, nil, publicURL, ring, func() {})
+	_, err := newRegistryProtocol(cfg, grantHolders{access: nil}, publicURL, ring, func() {})
 
 	return err
 }
@@ -403,3 +404,14 @@ func OpenBuiltinPostgresForTest(dsn string) error {
 // FlushDenials writes the audit entries that wait in memory, as the end of Run
 // does, so that a black-box test can read them without a wait.
 func (s *Server) FlushDenials(ctx context.Context) { s.flushDenials(ctx) }
+
+// WithDenialClock gives the limit on repeated denials the clock now. A test with a
+// clock that stands still gets no entry with the count of an ended window, however
+// slow the machine is.
+func WithDenialClock(now func() time.Time) Option {
+	return func(c *settings) {
+		c.denialLimiter = denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now,
+		})
+	}
+}

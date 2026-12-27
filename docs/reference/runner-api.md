@@ -109,10 +109,21 @@ code `version-ahead`, and an older one gets 426 with `version-unsupported`.
 
 The rules of a request body apply to each JSON body of `/runner/v1`. The body
 is one JSON object and nothing after it, apart from whitespace. Each member
-name is exactly the name in this page, in the same letter case, and occurs one
-time. The server does not accept a member that the request does not have, or
-text that is not valid UTF-8. A body that breaks a rule gets 400 with the code
-`invalid`. The server does not run the requested operation.
+name of this page has the same letter case as in this page, and each member
+occurs one time. The text is valid UTF-8. A body that breaks a rule gets 400
+with the code `invalid`. The server does not run the requested operation.
+
+The server ignores a member that it does not know, because a later release of
+the runner or the launcher can send one. The server then writes one log line at
+the level `debug` for each runner, or for the workspace of a claim. The line has
+the number of the ignored members. It has no name and no value of one. A server
+writes the line again after a restart. A body can have at most 256 unknown
+members, with values of 64 KiB together. A body with more gets 400 with the code
+`invalid`. The objects `stepUser` and `runAs` name
+the user of a step, so they accept only the keys `uid` and `gid`.
+
+A runner and a launcher also ignore a member of an answer that they do not know.
+A new member that changes what a phase does raises the assignment version.
 
 For join, rotate, heartbeat, poll, claim release, plan commit, finish and
 credentials, a body that fails to decode also produces a denial in the
@@ -432,7 +443,19 @@ Each release with a refusal reason, all rows of the table except the last, adds 
 to the count of refusals of the phase. The third one fails the phase, and the
 change `release` is `phase-failed`. The reason of the job names the last refusal,
 for example `the runner refused this phase 3 times. The last reason is
-image-pull-failed.` Another reason does not count. Use it when the runner itself
+image-pull-failed.` The job names the runner, the reason and the time of each
+refusal in the field `refusals` of the phase. When the plan is stale and the plan
+phase runs again, the count starts at zero and the list is empty.
+
+After the first and the second refusal, the phase goes to another runner first.
+For 2 minutes, the runners that refused the phase do not get it. This applies
+only when another runner of the pool is online, is not draining and has the
+labels that the job requires. When there is no such runner, each runner can get
+the phase at once. The server does not look at the work of the other runners, so
+the phase can wait for a busy runner until the end of the 2 minutes. A give-back
+of another runner does not end that time.
+
+Another reason does not count. Use it when the runner itself
 stops, for example `runner-stopping`.
 
 ## The job session
@@ -450,9 +473,14 @@ runner key cannot call them.
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
+| `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded` and a reason | 204 |
+| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost` | 204 |
+
+This version of the server does not use `leaseLost`. While the claim is live, it takes the result
+as a normal one, and the apply claims of the job end. A state lock that the step still holds stays.
+After the lease, it answers `claim-lost`.
 
 The server does not take the word of a runner for a success. `succeeded: true`
 needs an end record under the current claim for each step of the phase, with the
@@ -468,14 +496,26 @@ others in the next entry. The refusal does not end the phase and does not releas
 the claim. If the claim then ends and a step that changes resources began, the job
 fails, and its reason tells the user to read the state of the unit first.
 
+A step of the assignment with `countResources: true` is the last step of a destroy that
+changes resources. When it ends with the exit code 0, the launcher counts the managed
+resources in the state and sends `resourcesLeft` with the finish. `count` is the number.
+`state` names the state that the launcher counted: the SHA-256 of its serial, a slash and
+its lineage, in lower case hexadecimal. The server uses the count only for a state that
+the client encrypted, and only when `state` names the current state. A launcher that
+cannot count leaves `resourcesLeft` out. No `count`, a `count` below 0 or another form of `state`
+gets 400 `invalid`. The [jobs reference](jobs-api.md#the-end-of-a-destroy) has the end of the
+job for each case.
+
 The exchange has no proof of an existing key. The handoff token and the
 signature of the new key authenticate it. Its `Dustpan-Proof` subject is the
 SHA-256 of the handoff token in hex, and the new key signs the proof. A second
 exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
-and the git credential mode of the pool. It holds no secret. It has no source
-yet. The assignment of an apply phase right after a plan phase has `plan`: the
+and the git credential mode of the pool. It holds no secret. The assignment of a
+job that names a commit has `source`: the `commit`, the `objectFormat`, the
+`directory` of the code, and the `packSha256` and the `packSize` of the code. The
+last two are empty until the server has the code. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
 of each part. It also has `applyPath`, the path in the checkout where the steps of
 the apply phase read `plan-apply`. This is the path that the plan phase declared
@@ -523,13 +563,20 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
 and the finish (2 minutes). After that, a renewal gets `claim-lost` and does not
 move the expiry. The claim then expires, and the job ends as canceled. A launcher
 that ignores a cancel cannot keep its claim longer than this.
+
+After a cancel of the job, the server refuses a new step with 409 `canceled`. It
+writes one denied entry with the action `runner.step.refused`, which names the
+claim, the job and the step. The step that runs can still end.
 
 A log chunk has a number from 0. If the launcher sends a chunk again with the same
 number and the same body, the server stores it once. A known number with another body
@@ -567,6 +614,8 @@ the next entry.
 | `unknown` | the recorder refuses the chunk with a cap or a rule that the server does not know | the answer of the error of the recorder |
 
 The end of a step names the number of chunks and the SHA-256 of the whole log.
+It must have `exitCode`: the server refuses an end with no `exitCode`, or with
+`null`, with 400 and the code `invalid`.
 It also names `cleanupMode` and, after a failed sweep, `sweepFailure`. The
 `cleanupMode` is `pid1`, `subreaper` or `process-group`. The server refuses an
 empty or unknown mode with 400 and the code `invalid`. The `sweepFailure` is
@@ -670,6 +719,33 @@ and it deletes each part that the committed plan does not name. It deletes only
 blobs that are older than one hour, and it keeps the parts of a claim that is
 live.
 
+`GET /session/source` streams the code of the commit that the job names, as one
+git pack. The commit comes from the job of the session, never from the request,
+so a launcher cannot read the code of another job. The headers `Content-Length`,
+`Dustpan-Commit` and `Dustpan-Pack-SHA256` have the size, the commit and the hash
+that the server stored, so the launcher checks the bytes that it received. The
+stream ends after 10 minutes, and a session has at most two streams at the same
+time: one more gets `rate-limited`. While the server still gets the code from the Git
+host, the answer is `source-not-ready` with `Retry-After`. When the code never
+comes, the answer is `source-failed`, and `message` has the reason. A job that
+waited during a restore gets it too, because a backup has no code: start the job
+again. A job that names no commit, and a sweep, get `not-found`.
+
+The launcher does not get this code from the Git host. The server gets it, with
+these rules:
+
+- The server checks the resolved address of each connection. It refuses an
+  address that is not public, unless `--git-host-allowed-ranges` allows its
+  range. See [Connect GitHub](../guides/connect-github.md).
+- The server sends the credential of the connection only to the Git host of that
+  connection. It does not follow a redirect.
+
+After a redirect, the answer is `source-failed`. After a refused
+resolved address, the server tries again, because the name can get another
+address. After the last try, the answer is `source-failed`. For each refusal,
+the server writes an audit entry with the action `source:fetch`, the outcome
+`denied` and the reason `redirect` or `address-refused`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
@@ -691,7 +767,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -701,7 +779,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -723,7 +801,13 @@ The token reads only the repository of the code location of the job, on the
 connection of that code location. It expires within one hour. The launcher
 gives it to git only for `git.host`, only over HTTPS and only until
 `git.expiresAt`. A git request for another host, for another port of the host
-or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
+or for a name under the host gets no credential. A job that ends or is canceled
+does not end the token at the Git host: the token works until `git.expiresAt`. A
+pool with the mode `none` or `custom` gets no `git` object.
+
+When the Git host or the budget of the app asks the server to wait, the answer
+is 503 with the error code `unavailable` and the time to wait in `Retry-After`,
+in seconds.
 
 The server writes one audit entry with the event `git-credential-issued` for
 each git credential. The entry names the job, the step, the host, the
@@ -831,11 +915,56 @@ for the settings that the assignment carries.
 | --- | --- | --- |
 | `POST /proxy/session` | the proxy handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the proxy assignment |
 | `POST /proxy/session/upstream-credential` | none | the user name and the password of the upstream proxy |
+| `POST /proxy/session/records/{seq}` | a batch of the records of the job proxy | none (204) |
 
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
+
+The open of a proxy session also opens the proxy log of the claim. If the server
+cannot store that log, it opens no session.
+
+A batch of records has a number from 0 and the body `{"records": [...]}` with 1
+to 1,000 records and at most 1 MiB. A record has the fields `id`, `part`
+(`start`, `end` or `refused`), `time`, `operation`, `mode`, `method`, `host`,
+`path`, `rule`, `reason`, `status` and `bytes`. It has no query, no header and no
+body of the request. The path is complete, so a secret in a path, for example in
+the URL of a webhook, is in the record. All records of a batch have the operation
+of the job. A request has one `start` and one `end`, or one `refused`. If the job proxy sends a batch again with the same number
+and the same records, the server stores it once. The proxy log of one session has
+at most 50,000 batches and 256 MiB.
+
+After the last batch, the job proxy sends the body
+`{"records": [], "last": {"missing": 0}}` with the next number. `missing` is the
+number of records that it could not send. The server then takes no other batch of
+the session.
+
+The server takes the records and this end mark for at most 30 seconds after the
+end of the phase, and only from the proxy session of the claim that ended the
+phase. After that, the answer is 409 `claim-lost`. A batch with a request that
+started after the end of the phase gets 400 `request-after-end`. Send the records
+before that request again in a smaller batch with the same number.
+
+The server refuses a whole batch and stores none of its records. For each refused
+batch, it writes an audit entry with the action `runner.proxy-records.refused` in
+the namespace of the pool. The entry names the reason, the claim and the job, and
+never holds a value of the batch. For one runner, the audit log keeps the first
+refusal of each window and counts the others in the next entry.
+
+| Reason | Cause | Answer |
+| --- | --- | --- |
+| `batch-number` | the number is not from 0 to 49,999 in its shortest form | `invalid` |
+| `body-too-large` | the body has more than 1 MiB | `invalid` |
+| `body-decode` | the body is not valid JSON, has a field two times, or has a field name in another letter case | `invalid` |
+| `record-invalid` | the batch has no record or more than 1,000, or a field of a record is missing or not valid | `invalid` |
+| `log-cap` | the batch passes a limit of the proxy log | `invalid` |
+| `out-of-order` | the batch is not the next one | `invalid` |
+| `end-mark` | an end mark has records, has no empty list of records, or has no number of missing records | `invalid` |
+| `late` | the time after the end of the phase passed, or a request of the batch started after that end | `claim-lost` or `request-after-end` |
+| `hash-mismatch` | a stored batch with the same number has other records | `conflict` |
+| `log-refused` | the proxy log of the session does not take the batch, for example because it belongs to another session | `invalid` |
 
 A runner with the isolation `process` cannot keep proxy rules. The server reads the
 stored isolation of the runner on the handoff path, on the session path and on the
@@ -868,7 +997,7 @@ Each answer with a status of 400 or more has the body
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid` | 400 | The request has a bad or unknown field, or its body breaks the rules of a request body. |
+| `invalid` | 400 | The request has a bad field, or its body breaks the rules of a request body. |
 | `bad-proof` | 401 | The proof does not match, is too old, or repeats a nonce. |
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
@@ -880,6 +1009,8 @@ Each answer with a status of 400 or more has the body
 | `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
+| `source-not-ready` | 409 | The server still gets the code of the job. Wait for `Retry-After`. |
+| `source-failed` | 409 | The code of the job never comes. `message` has the reason, and no step starts. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |

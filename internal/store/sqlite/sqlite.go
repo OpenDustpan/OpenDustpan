@@ -23,12 +23,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// Registers the "sqlite3" database/sql driver. The SQLite library is in
 	// the driver package.
 	_ "github.com/ncruces/go-sqlite3/driver"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
@@ -151,7 +153,11 @@ type Store struct {
 	queries *db.Queries
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
-	path string
+	// signInFacts are the values of the configuration that decide who can sign
+	// in (see SetSignInFacts). No value is a configuration with no provider and
+	// no static value. Read them with facts.
+	signInFacts atomic.Pointer[signinpath.Facts]
+	path        string
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
 	// database file. Lock order: stagingMu, then mu, then enterGate. No path
@@ -299,10 +305,9 @@ var ErrInUse = errors.New("another process holds the SQLite database file")
 // none get the defaults.
 type Option func(*Store)
 
-// WithLogger sets the logger that records the write-ahead log guard warning
-// and the warning for a stored preference that fails its check. The default is
-// a discard logger, so the store stays silent unless the caller passes a
-// logger.
+// WithLogger sets the logger of the store. It records warnings and the causes of
+// failures that an error of the store hides. The default is a discard logger, so
+// the store stays silent unless the caller passes a logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(s *Store) {
 		if logger != nil {
@@ -446,6 +451,7 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 	s := &Store{
 		starts:                   startsignal.Hub{},
 		conn:                     conn,
+		signInFacts:              atomic.Pointer[signinpath.Facts]{},
 		queries:                  db.New(conn),
 		path:                     path,
 		allowWideFileMode:        false,

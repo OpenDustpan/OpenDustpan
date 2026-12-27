@@ -43,19 +43,46 @@ const (
 type httpTransport struct {
 	base   *url.URL
 	client *callerror.Client
+	// once sends each request on a new connection, and closes it after the
+	// answer.
+	once *callerror.Client
 	// stream is client with streamTimeout.
 	stream *callerror.Client
-	// tr is the transport of client and stream.
-	tr *http.Transport
+	// tr is the transport of client and stream, and onceTr is the one of once.
+	tr     *http.Transport
+	onceTr *http.Transport
 }
 
 // newTransport returns the transport to the server at base, an https URL.
 func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("%w: the server URL %q is not an https URL", errTransport, base)
+		return nil, fmt.Errorf("%w: the server URL is not an https URL", errTransport)
 	}
 
+	tr, err := newTLSTransport(u, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	once, err := newTLSTransport(u, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	once.DisableKeepAlives = true
+
+	// The clients follow no redirect: the proof of a request is for one path of
+	// one server.
+	return &httpTransport{
+		base: u, client: callerror.NewClient(tr, callTimeout), once: callerror.NewClient(once, callTimeout),
+		stream: callerror.NewClient(tr, streamTimeout), tr: tr, onceTr: once,
+	}, nil
+}
+
+// newTLSTransport returns an HTTP transport to the server u with the minimum TLS versions
+// of policy.
+func newTLSTransport(u *url.URL, policy tlspolicy.Policy) (*http.Transport, error) {
 	tr, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, fmt.Errorf("%w: the default HTTP transport has an unknown type", errTransport)
@@ -66,6 +93,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	// the TLS connection to the server, so it has the minimum of the server.
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
+	tr.OnProxyConnectResponse = callerror.RefuseProxyStatus
 
 	// Without the ping, the transport uses a dead HTTP/2 connection for each
 	// later call. Then no renewal arrives, and the launcher ends a step although
@@ -78,11 +106,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	http2.SendPingTimeout, http2.PingTimeout = pingAfter, pingTimeout
 	tr.HTTP2 = &http2
 
-	// The clients follow no redirect: the proof of a request is for one path of
-	// one server.
-	return &httpTransport{
-		base: u, client: callerror.NewClient(tr, callTimeout), stream: callerror.NewClient(tr, streamTimeout), tr: tr,
-	}, nil
+	return tr, nil
 }
 
 // dialTimeout limits the TCP connect and the TLS handshake of one dial.
@@ -148,9 +172,14 @@ func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) 
 
 // call is Do with the errors of each step.
 func (t *httpTransport) call(ctx context.Context, req *session.Request) (*session.Response, error) {
+	client := t.client
+	if req.NewConn {
+		client = t.once
+	}
+
 	resp, err := t.send(req, func(target string, header http.Header) (*http.Response, error) {
 		// A *bytes.Reader: net/http can send it again when an idle connection ended.
-		return t.client.Do(ctx, req.Method, target, header, bytes.NewReader(req.Body))
+		return client.Do(ctx, req.Method, target, header, bytes.NewReader(req.Body))
 	})
 	if err != nil {
 		return nil, err
@@ -221,13 +250,23 @@ func (t *httpTransport) send(
 
 	resp, err := call(full.String(), header)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"send the request: %w",
-			tlspolicy.WrapHandshake(err, serverAddress(t.base), "--tls12-destinations"),
-		)
+		return nil, fmt.Errorf("send the request: %w", t.namedVersion(err))
 	}
 
 	return resp, nil
+}
+
+// namedVersion returns the refusal of the TLS version when the handshake with the
+// server behind a proxy failed on it, and else err. The text of err does not show
+// that failure, because the client made it safe. With no proxy, and for the
+// connection to the proxy, policyDialTLS names the failure.
+func (t *httpTransport) namedVersion(err error) error {
+	refused := tlspolicy.WrapHandshake(callerror.Handshake(err), serverAddress(t.base), "--tls12-destinations")
+	if errors.Is(refused, tlspolicy.ErrVersionRefused) {
+		return refused
+	}
+
+	return err
 }
 
 // readAnswer reads the body of resp into memory and closes it.

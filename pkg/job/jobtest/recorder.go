@@ -241,6 +241,7 @@ func RunRecorder(t *testing.T, newHarness RecorderFactory) {
 		chunkKeyCases(),
 		logCapCases(),
 		proxyLogCases(),
+		lateCases(),
 	)
 
 	runRecorderCases(t, newHarness, cases)
@@ -866,7 +867,11 @@ func testWritesAfterEnd(t *testing.T, h RecorderHarness) {
 		a := openPlan(t, h, f, unitName(i))
 		mustBegin(t, h, a, stepPlan)
 
-		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "stopped"})
+		err := h.Claimer.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+		)
 		if err != nil {
 			t.Fatalf("%s: Finish = %v", w.name, err)
 		}

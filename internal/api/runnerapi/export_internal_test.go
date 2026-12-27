@@ -28,7 +28,9 @@ func WriteError(ctx context.Context, w http.ResponseWriter, logger *slog.Logger,
 func CheckRegisterBody(raw []byte) error {
 	var req claimRegisterRequest
 
-	return decodeRegisterBody(raw, &req)
+	_, err := decodeRegisterBody(raw, &req)
+
+	return err
 }
 
 // JobPhaseOf calls the check that every step route makes first, on the
@@ -198,6 +200,19 @@ func JobPhaseWithoutReader(ctx context.Context, h *Handler, sess runner.Session)
 // phase needs.
 func OutputStepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current int) []protocol.Step {
 	return stepsOf(steps, kind, phases, current)
+}
+
+// CountedSteps returns the names of the steps that countAfterDestroy marks.
+func CountedSteps(steps []protocol.Step, op job.Operation, kind job.PhaseKind) []string {
+	var names []string
+
+	for _, s := range countAfterDestroy(steps, op, kind) {
+		if s.CountResources {
+			names = append(names, s.Name)
+		}
+	}
+
+	return names
 }
 
 // RunHelperDenialsCheck calls the check of the helper denials of a step end and

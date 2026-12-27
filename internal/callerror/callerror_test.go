@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
@@ -217,6 +218,49 @@ func TestAClosedConnectionNamesThePeer(t *testing.T) {
 	}
 }
 
+// TestAProxyThatRefusesNamesTheStatus checks a proxy that quotes the request, with
+// the password of the proxy, in the status text and in the header of its refusal.
+//
+// Guards under test: RefuseProxyStatus alone, and Safe above it.
+func TestAProxyThatRefusesNamesTheStatus(t *testing.T) {
+	t.Parallel()
+
+	secret := rand.Text()
+
+	for status, want := range map[string]string{
+		"403": "the proxy refused the connection with the status 403",
+		"407": "the proxy refused the connection with the status 407: check the user and the password of the proxy",
+		"204": "the proxy refused the connection with the status 204",
+	} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+
+			addr := closingPeer(t, "HTTP/1.1 "+status+" tls: protocol version not supported "+secret+
+				"\r\nProxy-Authenticate: "+secret+"\r\n\r\n")
+			tr := &http.Transport{
+				TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS13},
+				Proxy:                  http.ProxyURL(&url.URL{Scheme: "http", Host: addr}),
+				OnProxyConnectResponse: callerror.RefuseProxyStatus,
+			}
+
+			resp, err := callerror.NewClient(tr, time.Minute).
+				Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
+			if err == nil {
+				t.Fatal(resp.Body.Close())
+			}
+
+			if !errors.Is(err, callerror.ErrProxyRefused) || err.Error() != want {
+				t.Errorf("Do = %v, want %q", err, want)
+			}
+
+			// The error of the hook holds no text of the proxy also with no Safe above it.
+			if cause := errors.Unwrap(err); cause == nil || strings.Contains(cause.Error(), secret) {
+				t.Errorf("the cause is missing or holds the text of the proxy: %v", cause)
+			}
+		})
+	}
+}
+
 // TestAClosedHandshakeNamesTheServer checks a transport with its own TLS dial,
 // which net/http does not trace. No proxy is in use.
 func TestAClosedHandshakeNamesTheServer(t *testing.T) {
@@ -287,6 +331,58 @@ func TestAReusedConnectionNamesTheServer(t *testing.T) {
 
 	if err = <-served; err != nil {
 		t.Error(err)
+	}
+}
+
+// dialed is a transport whose dial fails in the TLS handshake with handshake, and
+// whose call ends with err.
+type dialed struct{ handshake, err error }
+
+func (d dialed) RoundTrip(req *http.Request) (*http.Response, error) {
+	var state tls.ConnectionState
+
+	httptrace.ContextClientTrace(req.Context()).TLSHandshakeDone(state, d.handshake)
+
+	return nil, d.err
+}
+
+// TestHandshakeIsTheFailureOfTheCall checks that Handshake gives the error of a
+// handshake only when it ended the call. A dial that the call did not use can fail
+// too, for example after the call took the connection of another one.
+func TestHandshakeIsTheFailureOfTheCall(t *testing.T) {
+	t.Parallel()
+
+	failed := valueError{"tls: protocol version not supported"}
+
+	for name, tc := range map[string]struct {
+		transport dialed
+		want      error
+	}{
+		"the handshake ended the call": {dialed{failed, fmt.Errorf("dial: %w", failed)}, failed},
+		"a dial that the call left":    {dialed{failed, io.ErrUnexpectedEOF}, nil},
+		"a correct handshake":          {dialed{nil, io.ErrUnexpectedEOF}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			resp, err := callerror.NewClient(tc.transport, time.Minute).
+				Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
+			if err == nil {
+				t.Fatal(resp.Body.Close())
+			}
+
+			if got := callerror.Handshake(err); !errors.Is(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Errorf("Handshake = %v, want %v", got, tc.want)
+			}
+
+			if !errors.Is(err, tc.transport.err) || strings.Contains(err.Error(), failed.Error()) {
+				t.Errorf("Do = %v, want its cause and no text of the handshake", err)
+			}
+		})
+	}
+
+	if got := callerror.Handshake(nil); got != nil {
+		t.Errorf("Handshake(nil) = %v, want nil", got)
 	}
 }
 
@@ -448,6 +544,7 @@ func TestSafeTexts(t *testing.T) {
 		"too large with a limit": {
 			quoted(callerror.TooLarge(1024)), "the answer is larger than the limit of 1024 bytes",
 		},
+		"proxy refused": {quoted(callerror.ErrProxyRefused), "the proxy refused the connection"},
 		"not sent with a path": {
 			quoted(callerror.NotSent("/a\n?token=" + secret)),
 			`the request is not valid, so the client did not send it: the path "/a\n"`,
