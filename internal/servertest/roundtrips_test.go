@@ -1416,12 +1416,14 @@ func requestFlows() []requestFlow {
 		// reads the limit settings and the count of the triggers of the unit.
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
-		// The jobs pool check adds triggerPoolCheckTrips before the write.
+		// The jobs pool check adds triggerPoolCheckTrips before the write. The
+		// write transaction reads the pools one more time under the lock of the
+		// namespace, so that the last pool cannot go away before the commit.
 		// The answer to a push trigger shows its paths, so the save also reads
 		// the settings record of the unit.
 		{
 			"trigger save",
-			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + unitSettingsReadTrips,
+			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + 1 + unitSettingsReadTrips,
 			func(h *rtHarness) {
 				h.ensureJobsPool()
 				h.token = h.storedTokensWithRole("admin")[0]
@@ -1512,7 +1514,10 @@ func requestFlows() []requestFlow {
 				h.complete(run)
 			},
 		},
-		// The budget is 68. The second save replaces the previous checkpoint
+		// The base of the budget is 90. The create meets the gates of
+		// state.write, which holds 20 round trips: the principal record, the
+		// unit facts, the gate configuration, the installation kind and the
+		// decision record. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
 		// round trips, and the mark of the replaced blob holds 1.
 		// The transaction of the create writes
@@ -1524,7 +1529,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			92 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -2373,6 +2378,9 @@ const attemptClaimTrips = 23
 // the place of the walk of the job artifact sweep, which a restore leaves
 // empty. It takes blobHoldTableTrips off for registry_blob_holds.
 //
+// The fixed part takes agreementTableTrips off for the three tables of the
+// record of the signing keys and the admin tokens.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -2401,7 +2409,7 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips + selfServiceRequestTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
+			restoredSignInPathTrips - jobSweepCursorTrips - agreementTableTrips - blobHoldTableTrips -
 			breakGlassPassTableTrips -
 			profileReferenceTrips -
 			profileUnitTrips -
@@ -2731,6 +2739,14 @@ const sessionKeyTableTrips = 1
 // A backup holds none of its rows, and the restore only reads it for its
 // column check, 1 round trip, where perOther gives 2.
 const jobSweepCursorTrips = 1
+
+// agreementTableTrips is the change in the fixed part for audit_signing_keys,
+// bootstrap_tokens and bootstrap_token_hashing, the record that each start
+// compares its signing key and its admin tokens with. They are control tables
+// in the control schema, which a swap does not replace. So a restore copies no
+// row of them and makes only the column check: 1 round trip for each table,
+// where perOther gives 2.
+const agreementTableTrips = 3
 
 // blobHoldTableTrips is the change in the fixed part for registry_blob_holds,
 // the table of the holds on the content blobs of the registry. A backup holds
