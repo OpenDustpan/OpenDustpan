@@ -67,6 +67,8 @@ type jobResponse struct {
 	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
 	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed    *closedResponse    `json:"closed,omitempty"`
+	// Restored is the mark of the restore that rolled the job back.
+	Restored *restoredResponse `json:"restored,omitempty"`
 	// TokenLimit is what the job token can do in the current phase. A job that
 	// can have no live job token has none.
 	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
@@ -74,6 +76,16 @@ type jobResponse struct {
 	Version      int64               `json:"version"`
 	CreatedAt    time.Time           `json:"createdAt"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
+}
+
+// restoredResponse is the mark of a restore on a job: the job had not ended in
+// the backup.
+type restoredResponse struct {
+	// Restore is the ID of the restore, empty for a restore with no record.
+	Restore string    `json:"restore,omitempty"`
+	At      time.Time `json:"at"`
+	// StateInBackup is the state of the job in the backup.
+	StateInBackup string `json:"stateInBackup"`
 }
 
 // tokenLimitResponse is the limit of the job token of a job. Actions are the
@@ -579,6 +591,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Delivery:       deliveryOf(j.Delivery),
 		Cleanup:        cleanupOf(j),
 		Closed:         nil,
+		Restored:       nil,
 		TokenLimit:     tokenLimitOf(j),
 		Verification:   string(j.Verification),
 		Version:        j.Version,
@@ -588,6 +601,10 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 
 	for i := range j.Phases {
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+	}
+
+	if m := j.Restored; m != nil {
+		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
 
 	if j.BreakGlass != nil {

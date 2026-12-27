@@ -167,6 +167,9 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// Jobs is set when the restore ended a job of the backup or keeps a
+	// workspace locked.
+	Jobs *restoredJobsJSON `json:"jobs,omitempty"`
 	// Runners is set when the restore changed a runner or a join token of the
 	// backup, or brought back active ones into an empty installation.
 	Runners *restoredRunnersJSON `json:"runners,omitempty"`
@@ -175,6 +178,20 @@ type getRestoreResponse struct {
 	// Cleanup is the count of cleanup tries that waited for a lock on the
 	// old data, with the effective limit and the reason of the last wait.
 	Cleanup restoreCleanupJSON `json:"cleanup"`
+}
+
+// restoredJobsJSON counts what a restore did with the jobs of the backup that
+// had not ended. The audit log names each job and each workspace.
+type restoredJobsJSON struct {
+	// Canceled counts the jobs that the restore ended as canceled: their change
+	// did not begin.
+	Canceled int64 `json:"canceled"`
+	// Failed counts the jobs that the restore ended as failed: their change
+	// began, or a runner had them.
+	Failed int64 `json:"failed"`
+	// LockedWorkspaces counts the workspaces that stay locked until a person
+	// examines them. It includes the locks of earlier restores.
+	LockedWorkspaces int64 `json:"lockedWorkspaces"`
 }
 
 // restoredRunnersJSON counts what a restore did with the runners and the join
@@ -482,6 +499,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
+		Jobs:             restoredJobsOf(record),
 		Runners:          restoredRunnersOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
@@ -634,6 +652,18 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	}
 
 	return findingsJSON(record.DevReport.NotHeld)
+}
+
+// restoredJobsOf renders what the restore of record did with the jobs of the
+// backup, or nil when it ended no job and keeps no workspace locked.
+func restoredJobsOf(record backup.RestoreRecord) *restoredJobsJSON {
+	if record.DevReport == nil || record.DevReport.Jobs == nil || record.DevReport.Jobs.Empty() {
+		return nil
+	}
+
+	out := restoredJobsJSON(*record.DevReport.Jobs)
+
+	return &out
 }
 
 // restoredRunnersOf renders what the restore of record did with the runners and

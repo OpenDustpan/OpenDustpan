@@ -206,6 +206,30 @@ func newFixtureWithRouteAuthorizer(t *testing.T, handlerAuthz identity.Authorize
 // handler of a fixture.
 type fixtureAuthz struct {
 	service, handler identity.Authorizer
+	// logs gets the log records of the service and of the handler, or is nil.
+	logs io.Writer
+}
+
+// logger returns the logger of the fixture: every level into logs, or none.
+func (a fixtureAuthz) logger() *slog.Logger {
+	if a.logs == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+
+	return slog.New(slog.NewJSONHandler(a.logs, &slog.HandlerOptions{
+		AddSource: false, Level: slog.LevelDebug, ReplaceAttr: nil,
+	}))
+}
+
+// fixtureGrant is the grant that the fixture names for each principal.
+const fixtureGrant = "grt-fixture"
+
+type fixtureGrants struct{}
+
+func (fixtureGrants) GrantIDsFor(
+	context.Context, identity.Principal, identity.Action, identity.Object,
+) ([]string, error) {
+	return []string{fixtureGrant}, nil
 }
 
 // fixtureAuthorizers returns the authorizers of a fixture. A nil override keeps
@@ -223,10 +247,10 @@ func fixtureAuthorizers(override, handlerAuthz identity.Authorizer, deny []ident
 	}
 
 	if handlerAuthz == nil {
-		return fixtureAuthz{service: authz, handler: authz}
+		return fixtureAuthz{service: authz, handler: authz, logs: nil}
 	}
 
-	return fixtureAuthz{service: authz, handler: handlerAuthz}
+	return fixtureAuthz{service: authz, handler: handlerAuthz, logs: nil}
 }
 
 // newFixtureWithAuthorizers builds the fixture with the authorizers that
@@ -299,7 +323,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		Audit:                 store,
 		ServerAudit:           store,
 		DenialLimiter:         nil,
-		Logger:                slog.New(slog.DiscardHandler),
+		Logger:                authz.logger(),
 		OnAuditFailure:        func() {},
 		Now:                   nil,
 		MaxArchiveBytes:       maxUpload,
@@ -309,6 +333,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		// One principal holds every slot in the spool tests of this package.
 		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
 		PluginURLs:                  signer,
+		GrantNames:                  fixtureGrants{},
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
@@ -327,7 +352,7 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		AddressGate: nil,
 		Service:     svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
 		Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: idem,
-		Logger: slog.New(slog.DiscardHandler),
+		Logger: authz.logger(),
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

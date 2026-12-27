@@ -167,6 +167,14 @@ type RestoreDevData struct {
 	Classes    map[string]int64 `json:"classes"`
 }
 
+// RestoredJobs counts what a restore did with the jobs of the backup that had
+// not ended.
+type RestoredJobs struct {
+	Canceled         int64 `json:"canceled"`
+	Failed           int64 `json:"failed"`
+	LockedWorkspaces int64 `json:"lockedWorkspaces"`
+}
+
 // RestoredRunners counts what a restore did with the runners and the join
 // tokens of the backup.
 type RestoredRunners struct {
@@ -196,6 +204,7 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	Jobs        *RestoredJobs    `json:"jobs"`
 	Runners     *RestoredRunners `json:"runners"`
 	// PreBackupFound is what the backup before the restore found at the live
 	// files, and NotHeld is what the restored backup holds no copy of.
@@ -780,6 +789,29 @@ func warnDevBackup(ctx context.Context, params restoreReadParams, stderr io.Writ
 	}
 }
 
+// writeRestoredJobs prints what the restore did with the jobs of the backup,
+// and the next step. It prints nothing for a restore that did nothing with
+// them.
+func writeRestoredJobs(stdout io.Writer, jobs *RestoredJobs) error {
+	if jobs == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf("jobs that the restore ended: %d as canceled, %d as failed\n",
+		jobs.Canceled, jobs.Failed)
+
+	if jobs.LockedWorkspaces > 0 {
+		text += fmt.Sprintf("workspaces locked by a restore: %d. Examine the resources of each one, "+
+			"then force-unlock it.\n", jobs.LockedWorkspaces)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	return nil
+}
+
 // writeRestoreWarnings prints the warnings that the server answered, once
 // each, and the dev data that the restore removed or would remove.
 func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc RestoreStatusResponse) error {
@@ -803,6 +835,10 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 	}
 
 	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
+		return err
+	}
+
+	if err := writeRestoredJobs(stdout, doc.Jobs); err != nil {
 		return err
 	}
 
