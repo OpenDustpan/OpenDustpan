@@ -4,11 +4,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -167,7 +165,7 @@ func testChangeFinished(t *testing.T, h Harness, f fixture) {
 
 	req = get(t, h)
 
-	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, nil)
+	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, changed())
 	if !errors.Is(err, selfservice.ErrFinished) {
 		t.Fatalf("Change(canceled to running) = %v, want ErrFinished", err)
 	}
@@ -179,7 +177,7 @@ func testChangeStale(t *testing.T, h Harness, f fixture) {
 	req, _ := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
 	mustChange(t, h, f, change(&req, selfservice.StateQueued))
 
-	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, nil)
+	_, err := h.Requests.Change(t.Context(), change(&req, selfservice.StateRunning), f.fence, changed())
 	if !errors.Is(err, selfservice.ErrConflict) {
 		t.Fatalf("Change(stale) = %v, want ErrConflict", err)
 	}
@@ -215,36 +213,6 @@ func testSubmitFenced(t *testing.T, h Harness, f fixture) {
 
 	if _, err := h.Requests.Get(t.Context(), ref()); !errors.Is(err, selfservice.ErrNotFound) {
 		t.Fatalf("Get() after a fenced submit = %v, want ErrNotFound", err)
-	}
-}
-
-func testObserve(t *testing.T, h Harness, f fixture) {
-	t.Helper()
-
-	s := submission(f, none(), selfservice.OperationCreate, "small")
-	s.Revision.Origin = selfservice.OriginGit
-	s.Revision.Commit = "c0ffee"
-	req, _ := submit(t, h, s, f)
-	mustChange(t, h, f, change(&req, selfservice.StateAwaitingState))
-
-	at := time.Now().UTC()
-	version := func(commit string, final bool) *job.StateVersion {
-		return &job.StateVersion{Unit: f.unit, VersionID: "sv-" + commit, Commit: commit, Job: "", At: at, Final: final}
-	}
-
-	for _, v := range []*job.StateVersion{version("c0ffee", false), version("badcafe", true)} {
-		if _, changed, err := h.Requests.ObserveStateVersion(t.Context(), *v, f.fence); err != nil || changed {
-			t.Fatalf("ObserveStateVersion(%s, final %v) = %v, %v, want no change", v.Commit, v.Final, changed, err)
-		}
-	}
-
-	rev, changed, err := h.Requests.ObserveStateVersion(t.Context(), *version("c0ffee", true), f.fence)
-	if err != nil || !changed || rev.State != selfservice.StateApplied {
-		t.Fatalf("ObserveStateVersion(c0ffee) = %+v, %v, %v, want applied", rev, changed, err)
-	}
-
-	if got := get(t, h); got.Applied != 1 {
-		t.Fatalf("Get() = applied %d, want 1", got.Applied)
 	}
 }
 
@@ -328,7 +296,12 @@ func testList(t *testing.T, h Harness, f fixture) {
 func mustChange(t *testing.T, h Harness, f fixture, c selfservice.RevisionChange) selfservice.Revision {
 	t.Helper()
 
-	rev, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{entry(selfservice.ActionSelfServiceRead, "x")})
+	rev, err := h.Requests.Change(
+		t.Context(),
+		c,
+		f.fence,
+		saying(entry(selfservice.ActionSelfServiceRead, "x"), c.Applied),
+	)
 	if err != nil {
 		t.Fatalf("Change(%s) = %v", c.To, err)
 	}

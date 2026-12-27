@@ -167,11 +167,13 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxSecretBatchBytes":     {"newServices": "api"},
 	// The settings resource of the api component shows the bound of one state
 	// version as the bound of the read of the state facts.
-	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
-	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
+	"maxStateBytes": {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	// Each start hashes its bootstrap admin tokens to compare them with the record
+	// of the installation, also a start with only the worker component.
+	"passwordHashBudgetKiB":       {"newAgreementStart": "all", "newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
-	"maxPluginSpools":             {"newRegistryService": "api"},
-	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
+	"maxPluginSpools":             {"newRegistryService": "api", "checkPluginSpools": "api"},
+	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api", "checkPluginSpools": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {

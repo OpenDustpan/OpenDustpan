@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -19,7 +20,7 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 	terminalFixture(t, s, refuseCorruptDelivery).CheckCorruption(t)
 }
 
-type terminalWrite func(context.Context, *db.Queries, namespace.Fence, db.FollowsDelivery, int64) error
+type terminalWrite func(context.Context, auditlock.Tx, namespace.Fence, db.FollowsDelivery, int64) error
 
 func terminalFixture(t *testing.T, s *Store, end terminalWrite) storetest.DeliveryTerminal {
 	t.Helper()
@@ -36,19 +37,20 @@ func terminalFixture(t *testing.T, s *Store, end terminalWrite) storetest.Delive
 			return n
 		},
 		End: func(lock, fence namespace.Fence, old *storetest.DueRow, now int64) error {
-			return s.inFencedUpdateTx(ctx, lock, func(q *db.Queries) error {
+			return s.inFencedUpdateTx(ctx, lock, func(locked auditlock.Tx) error {
 				if old != nil {
-					return end(ctx, q, fence, db.FollowsDelivery(*old), now)
+					return end(ctx, locked, fence, db.FollowsDelivery(*old), now)
 				}
-				ns, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+				ns, err := locked.Queries().GetNamespaceID(ctx, fence.Namespace.String())
 				if err != nil {
 					return err
 				}
-				row, err := q.LockDueFollowsDelivery(ctx, db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: now})
+				row, err := locked.Queries().
+					LockDueFollowsDelivery(ctx, db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: now})
 				if err != nil {
 					return err
 				}
-				return end(ctx, q, fence, row, now)
+				return end(ctx, locked, fence, row, now)
 			})
 		},
 		FailUpdate: func() func() {
@@ -78,12 +80,12 @@ func TestFollowsDeliveryBadHistory(t *testing.T) {
 // needs. It never writes a claim.
 func endDueFixture(
 	ctx context.Context,
-	q *db.Queries,
+	locked auditlock.Tx,
 	fence namespace.Fence,
 	row db.FollowsDelivery,
 	now int64,
 ) error {
-	if ended, err := refuseBadHistory(ctx, q, fence, row, now); ended || err != nil {
+	if ended, err := refuseBadHistory(ctx, locked, fence, row, now); ended || err != nil {
 		return err
 	}
 	id := trigger.ID(row.TriggerID)
@@ -96,7 +98,7 @@ func endDueFixture(
 	if !errors.Is(err, trigger.ErrDeliveryExpired) {
 		return err
 	}
-	return expireDueFixture(ctx, q, fence, row, now)
+	return expireDueFixture(ctx, locked, fence, row, now)
 }
 
 // expireDueFixture tests the statement and fallback audit in the same
@@ -104,7 +106,7 @@ func endDueFixture(
 // to expire it and resolve the actor and configurer under the lock.
 func expireDueFixture(
 	ctx context.Context,
-	q *db.Queries,
+	locked auditlock.Tx,
 	fence namespace.Fence,
 	row db.FollowsDelivery,
 	now int64,
@@ -112,7 +114,7 @@ func expireDueFixture(
 	if row.Outcome != "pending" {
 		return trigger.ErrNotFound
 	}
-	reason, err := q.ExpireDueFollowsDelivery(ctx, db.ExpireDueFollowsDeliveryParams{
+	reason, err := locked.Queries().ExpireDueFollowsDelivery(ctx, db.ExpireDueFollowsDeliveryParams{
 		Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion, NowMs: now,
 		NamespaceID: row.NamespaceID, TriggerID: row.TriggerID, VersionID: row.VersionID,
 		SourceUnitID: row.SourceUnitID, TargetUnitID: row.TargetUnitID, RunAsID: row.RunAsID,
@@ -126,7 +128,7 @@ func expireDueFixture(
 		return namespace.ErrUnavailable
 	}
 	entry := storetest.UnresolvedExpiry(fence.Namespace, now, reason)
-	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+	if _, err = appendAuditEntry(ctx, locked, entry); err != nil {
 		return namespace.ErrUnavailable
 	}
 	return nil
