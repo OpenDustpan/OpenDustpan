@@ -212,6 +212,7 @@ func profileErrorTable() []profileErrorRow {
 		{sentinel: profile.ErrNeverStore, status: http.StatusUnprocessableEntity, code: errcode.ProfileNeverStore},
 		{sentinel: profile.ErrFinal, status: http.StatusUnprocessableEntity, code: errcode.ProfileFinal},
 		{sentinel: profile.ErrReference, status: http.StatusUnprocessableEntity, code: errcode.ProfileReference},
+		{sentinel: profile.ErrUnfinished, status: http.StatusServiceUnavailable, code: errcode.ProfileUnfinished},
 		{sentinel: profile.ErrImportCycle, status: http.StatusUnprocessableEntity, code: errcode.ProfileImportCycle},
 		{sentinel: profile.ErrInUse, status: http.StatusConflict, code: errcode.ProfileInUse},
 		{
@@ -248,10 +249,39 @@ func profileErrors(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// keepDenied answers the classes of the profile API that wrap a denial and
-// keep their own code: a refused change of the routing of a profile, and an
-// attachment authority that may not open the profile.
+// keepDenied answers the classes of the profile API that wrap a denial and have
+// their own answer: a refused change of a flag, a refused change of the routing
+// of a profile, the refused reads of a rollback, a source that the caller cannot
+// read, and an attachment authority that cannot open the profile.
+// The text is the text of the refusal alone. The answer for a source has its
+// place in the document and never the name of the stack or workspace, which can be
+// another one now.
+//
+// Defense in depth: the service joins no fault to a refusal. This function does
+// not rely on that, so a wrap of a refusal never reaches the caller.
 func keepDenied(err error) (problem.Problem, bool) {
+	// First, so that an error with a second refusal keeps the action that the caller
+	// needs on the source. The text of the error can name the source, so the answer
+	// never uses it.
+	if source, ok := errors.AsType[*profile.SourceError](err); ok {
+		if source.Path == "" {
+			return problem.Denied(err, source.Error())
+		}
+
+		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
+			" on this stack or workspace")
+	}
+
+	// A denial with a code of its own, and a denial of a job token, keep their answer.
+	if hidden, ok := errors.AsType[*profile.HiddenReadsError](err); ok &&
+		errcode.Forbidden(err) == errcode.AccessDenied && identity.JobTokenRefusalText(err) == "" {
+		return problem.New(http.StatusForbidden, errcode.AccessDenied, hidden.Error()), true
+	}
+
+	if flags, ok := errors.AsType[*profile.FlagError](err); ok {
+		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, flags.Error()), true
+	}
+
 	// The error can also hold the failure to record the refusal, with text of the
 	// database. The answer holds only the fixed text of the class.
 	for _, class := range []error{profileattachsvc.ErrNoPrincipal, profile.ErrAttachmentAuthority} {

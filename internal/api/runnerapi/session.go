@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 	c.body = body
 
 	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
-	if err = decodeBody(c.body, &req); err != nil {
+	if c.handoffIgnored, err = decodeBody(c.body, &req); err != nil {
 		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
 
@@ -99,6 +100,8 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 	if tokenErr := h.checkHandoffToken(r, rt, subject, now); tokenErr != nil {
 		return tokenErr
 	}
+
+	markVerified(r.Context())
 
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
 		reason = sessionRefusedStore
@@ -165,13 +168,8 @@ func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Tim
 		return none, handoffRefusedKey, err
 	}
 
-	rel, err := runner.ParseRelease(req.Release)
-	if err != nil {
-		return none, handoffRefusedLauncherRelease, fmt.Errorf("parse launcher release: %w", err)
-	}
-
-	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return none, handoffRefusedLauncherRelease, fmt.Errorf("check launcher release: %w", err)
+	if _, err := h.clientRelease("launcher release", req.Release); err != nil {
+		return none, handoffRefusedLauncherRelease, err
 	}
 
 	return key, "", nil
@@ -211,7 +209,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
-	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
+	sess, late, err := h.lookupSession(r.Context(), rt, proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
 		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
 
@@ -235,6 +233,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
+	markVerified(r.Context())
+
 	// The proof came first, so a caller without the key learns nothing about
 	// the kind of the session. A launcher session never reaches a path of the
 	// job proxy, and a proxy session never reaches a path of the launcher. A
@@ -245,13 +245,37 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return errWrongSessionKind
 	}
 
-	if rt.Scope == ScopeSessionKey && !h.sessionRate.allow(sess.ID, h.now()) {
+	if !h.sessionRate.allow(sess.ID, h.now()) {
 		return h.refuseRate(r, sess.Runner, actionSessionRefused)
 	}
 
-	c.session, c.proof, c.contentSHA256 = sess, proof, sum
+	c.session, c.late, c.proof, c.contentSHA256 = sess, late, proof, sum
 
 	return nil
+}
+
+// lookupSession returns the session id. For the records of a job proxy, and for no other
+// route, it also returns a proxy session whose claim ended its operation: the last
+// records come after the call that ends the phase. The late session is nil for a session
+// with a live claim.
+func (h *Handler) lookupSession(
+	ctx context.Context, rt Route, id string,
+) (runner.Session, *runner.LateSession, error) {
+	sess, err := h.handoffs.Session(ctx, id)
+	if err == nil {
+		return sess, nil, nil
+	}
+
+	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
+		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
+	}
+
+	late, err := h.handoffs.LateProxySession(ctx, id)
+	if err != nil {
+		return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", err)
+	}
+
+	return late.Session, &late, nil
 }
 
 // recordSessionRefusal records a refusal of the session layer before the proof
@@ -658,6 +682,8 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	resp, err := h.sessionResponse(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -836,6 +862,34 @@ func (h *Handler) recordStepUser(r *http.Request, sess *runner.Session) error {
 // decimalBase is the base of the numbers in an audit change.
 const decimalBase = 10
 
+// sweepResponse returns the answer to the exchange of a sweep session. Its assignment has
+// the sweep ID but no job, phase, unit or tool.
+func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol.SessionResponse {
+	return protocol.SessionResponse{
+		Session:           sess.ID,
+		ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
+		Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
+		AssignmentVersion: runner.AssignmentVersion,
+		Assignment: protocol.Assignment{
+			Namespace:      sp.pool.Namespace.String(),
+			Unit:           "",
+			Tool:           "",
+			Job:            "",
+			Phase:          "",
+			Sweep:          sp.op.Key, // The operation key is the sweep ID
+			ServerURL:      h.serverURL,
+			Source:         nil,
+			FileSet:        nil,
+			Variables:      false,
+			Steps:          nil,
+			Plan:           nil,
+			GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			GitHelper:      sp.pool.GitCredentials.Helper,
+			Profile:        "",
+		},
+	}
+}
+
 // sessionResponse returns the answer to the exchange: the session, its lease
 // and the assignment of the phase.
 func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protocol.SessionResponse, error) {
@@ -849,29 +903,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	if sp.sweep {
-		// For a sweep session, the assignment has the sweep ID but no job,
-		// phase, unit or tool.
-		return protocol.SessionResponse{
-			Session:           sess.ID,
-			ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
-			Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
-			AssignmentVersion: runner.AssignmentVersion,
-			Assignment: protocol.Assignment{
-				Namespace:      sp.pool.Namespace.String(),
-				Unit:           "",
-				Tool:           "",
-				Job:            "",
-				Phase:          "",
-				Sweep:          sp.op.Key, // The operation key is the sweep ID
-				ServerURL:      h.serverURL,
-				Source:         nil,
-				Steps:          nil,
-				Plan:           nil,
-				GitCredentials: gitModeOf(sp.pool.GitCredentials),
-				GitHelper:      sp.pool.GitCredentials.Helper,
-				Profile:        "",
-			},
-		}, nil
+		return h.sweepResponse(sess, &sp), nil
 	}
 
 	j, err := h.jobs.Get(ctx, sp.claim.Job)
@@ -892,13 +924,18 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		}
 	}
 
+	var code *protocol.Source
+	if j.Spec.Location.Revision != "" {
+		code = h.assignedSource(ctx, sp.claim.Fence.Namespace, &j)
+	}
+
 	resp := protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
 		AssignmentVersion: runner.AssignmentVersion,
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
-			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
+			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code, FileSet: nil, Variables: false,
+			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
@@ -936,18 +973,37 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		outputs := make([]protocol.Output, 0, len(s.Outputs))
 		for _, o := range s.Outputs {
 			outputs = append(outputs, protocol.Output{
-				Kind: string(o.Kind), Path: o.Path, Needed: outputNeeded(o.Kind, phases, current),
+				Kind: string(o.Kind), Path: o.Path, Args: o.Args, Needed: outputNeeded(o.Kind, phases, current),
 			})
 		}
 
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			Outputs: outputs,
+			CountResources: false, Outputs: outputs,
 		})
 	}
 
 	return out
+}
+
+// countAfterDestroy marks the step after which the launcher counts the resources that a
+// destroy left: the last tool step of the apply phase that changes resources, because the
+// tool has its credentials there. Each other operation and phase has no such step.
+func countAfterDestroy(steps []protocol.Step, op job.Operation, kind job.PhaseKind) []protocol.Step {
+	if op != job.OperationDestroy || kind != job.PhaseApply {
+		return steps
+	}
+
+	for i := len(steps) - 1; i >= 0; i-- {
+		if s := &steps[i]; s.ChangesResources && s.Role == string(job.RoleTool) {
+			s.CountResources = true
+
+			break
+		}
+	}
+
+	return steps
 }
 
 // outputNeeded reports whether a later phase of the job reads an output of
@@ -989,7 +1045,8 @@ func (h *Handler) sessionRenew(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-		ExpiresAt: renewed.ExpiresAt.UTC(), Canceled: sp.op.CancelRequested, SessionOpen: false,
+		ExpiresAt: renewed.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
+		Canceled: sp.op.CancelRequested, SessionOpen: false,
 	})
 }
 
@@ -1033,13 +1090,48 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.recorder.BeginStep(ctx, sp.claim, name); err != nil {
+	if err = h.beginStep(ctx, &sp, name); err != nil {
+		if errors.Is(err, job.ErrCanceled) || errors.Is(err, durable.ErrCanceled) {
+			h.recordStepRefusal(r, c, &sp, name)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// beginStep records the begin of the step name. It returns job.ErrCanceled after a
+// cancel.
+//
+// Defense in depth: the store refuses a new step of a canceling job. The check here
+// reads the cancel of the operation, and it does not rely on the state of the job.
+func (h *Handler) beginStep(ctx context.Context, sp *sessionPhase, name string) error {
+	if sp.op.CancelRequested {
+		return fmt.Errorf("%w: no new step starts", job.ErrCanceled)
+	}
+
+	return h.recorder.BeginStep(ctx, sp.claim, name)
+}
+
+// actionStepRefused is the action of the audit entry of a step that does not start.
+const actionStepRefused identity.Action = "runner.step.refused"
+
+// recordStepRefusal writes the audit entry of a new step that a cancel refuses,
+// through the shared denial limiter, as recordLogRefusal does for a chunk.
+func (h *Handler) recordStepRefusal(r *http.Request, c *call, sp *sessionPhase, step string) {
+	h.refusals.Record(r.Context(), r, identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: string(sp.claim.Job),
+	}, refusal.Denial{
+		Action: actionStepRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
+		Reason: fmt.Sprintf("step refused: reason %s; claim %s token %d; job %s; step %s",
+			reasonCanceled, c.session.Operation, c.session.Token, sp.claim.Job, step),
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // readStepEnd reads and checks the body of a step end: the fields, then the
@@ -1052,10 +1144,10 @@ func (h *Handler) readStepEnd(
 ) (protocol.StepEnd, *job.RunAs, bool) {
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		CleanupMode: "", SweepFailure: "", RunAs: nil, HelperDenials: nil,
+		CleanupMode: "", SweepFailure: "", RunAs: nil, HelperDenials: nil, GitRefusals: nil,
 	}
 
-	err := decodeBody(c.body, &req)
+	ignored, err := decodeStepEnd(c.body, &req)
 	if err == nil {
 		err = checkStepEnd(&req)
 	}
@@ -1066,6 +1158,8 @@ func (h *Handler) readStepEnd(
 
 		return req, nil, false
 	}
+
+	h.noteRunner(r.Context(), c.session.Runner, ignored)
 
 	runAs, ok := h.readRunAs(w, r, c, &req)
 
@@ -1137,27 +1231,33 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	// The step is stored. A failed sweep needs its entry before the answer, so
-	// that the server has at least one entry for each failed sweep: when the
-	// write fails, the answer is 503, and the retry of the end writes it again.
-	if req.SweepFailure != protocol.SweepFailureNone {
-		if err = h.recordSweepFailure(r, c, &sp, name, req.SweepFailure); err != nil {
-			h.writeError(ctx, w, err)
-
-			return
-		}
-	}
-
-	// The helper denials need their entry before the answer too, for the same
-	// reason: when the write fails, the answer is 503, and the retry of the end
-	// writes the entry.
-	if err = h.recordHelperDenials(r, c, &sp, name, req.HelperDenials); err != nil {
+	if err = h.recordEndReports(r, c, &sp, name, &req); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// recordEndReports writes the audit entries of what the end of a stored step
+// reports: a failed sweep, the helper denials and the refused git requests.
+// They need their entries before the answer: when a write fails, the answer is
+// 503, and the retry of the end writes the entries again.
+func (h *Handler) recordEndReports(
+	r *http.Request, c *call, sp *sessionPhase, step string, req *protocol.StepEnd,
+) error {
+	if req.SweepFailure != protocol.SweepFailureNone {
+		if err := h.recordSweepFailure(r, c, sp, step, req.SweepFailure); err != nil {
+			return err
+		}
+	}
+
+	if err := h.recordHelperDenials(r, c, sp, step, req.HelperDenials); err != nil {
+		return err
+	}
+
+	return h.recordStepGitRefusals(r, c, sp, step, req.GitRefusals)
 }
 
 // actionStepSweepFailed is the action of the audit entry of a step end that
@@ -1170,26 +1270,18 @@ const actionStepSweepFailed identity.Action = "runner.step.sweep-failed"
 func (h *Handler) recordSweepFailure(
 	r *http.Request, c *call, sp *sessionPhase, step string, failure protocol.SweepFailure,
 ) error {
-	ctx := r.Context()
-	ns := sp.pool.Namespace
-
-	fence, err := h.fenceOf(r, ns)
-	if err != nil {
-		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
-	}
-
 	rule := runner.AuditRule{Action: actionStepSweepFailed, Kind: audit.KindChange}
-	e := h.entry(r, ns, c.session.Runner, rule, h.now())
-	e.Outcome = audit.OutcomeFailure
-	e.JobID = string(sp.claim.Job)
-	e.Reason = fmt.Sprintf("sweep failed: reason %s; claim %s token %d; job %s; step %s",
-		failure, c.session.Operation, c.session.Token, e.JobID, step)
 
-	if _, err = h.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("%w: append the entry of a failed sweep: %w", namespace.ErrUnavailable, err)
-	}
+	return h.recordStepReport(r, stepReportKey(c, sp, rule.Action, step),
+		func(ctx context.Context, suppressed int) error {
+			e := h.entry(r, sp.pool.Namespace, c.session.Runner, rule, h.now())
+			e.Outcome = audit.OutcomeFailure
+			e.JobID = string(sp.claim.Job)
+			e.Reason = fmt.Sprintf("sweep failed: reason %s; claim %s token %d; job %s; step %s%s",
+				failure, c.session.Operation, c.session.Token, e.JobID, step, furtherReports(suppressed))
 
-	return nil
+			return h.appendStepReport(ctx, r, sp, e)
+		})
 }
 
 // actionStepEndRefused is the action of the audit entry of a refused exit
@@ -1403,6 +1495,35 @@ func checkRunAs(body []byte, req *protocol.StepEnd, step *runner.StepUser) (job.
 	return job.RunAs{UID: got.UID, GID: got.GID}, true, nil
 }
 
+// stepEndBody is the body of a step end that tells a missing exit code from the
+// exit code 0. Its ExitCode takes the place of the one of StepEnd.
+type stepEndBody struct {
+	protocol.StepEnd
+
+	ExitCode *int `json:"exitCode"`
+}
+
+// decodeStepEnd decodes the body of a step end into req. It refuses a body with no
+// exitCode, or with null: 0 is a success, so a missing or misspelled exit code must
+// never read as 0.
+func decodeStepEnd(body []byte, req *protocol.StepEnd) (int, error) {
+	in := stepEndBody{StepEnd: *req, ExitCode: nil}
+
+	ignored, err := decodeBody(body, &in)
+	if err != nil {
+		return 0, err
+	}
+
+	if in.ExitCode == nil {
+		return 0, fmt.Errorf("%w: a step end needs its exitCode", runner.ErrInvalid)
+	}
+
+	*req = in.StepEnd
+	req.ExitCode = *in.ExitCode
+
+	return ignored, nil
+}
+
 // checkStepEnd checks the fields of the end of a step that the server does not
 // take from its own records.
 func checkStepEnd(req *protocol.StepEnd) error {
@@ -1423,9 +1544,13 @@ func checkStepEnd(req *protocol.StepEnd) error {
 		return fmt.Errorf("%w: a step has 0 to %d log chunks", runner.ErrInvalid, protocol.MaxLogChunksPerStep)
 	case req.LogChunks > 0 && !job.ValidHash(req.LogSHA256):
 		return fmt.Errorf("%w: the hash of the log is not a SHA-256 in hex", runner.ErrInvalid)
-	default:
-		return checkHelperDenials(req.HelperDenials)
 	}
+
+	if err := checkHelperDenials(req.HelperDenials); err != nil {
+		return err
+	}
+
+	return checkGitRefusals(req.GitRefusals)
 }
 
 // checkHelperDenials checks the helper denials of a step end. Each entry has a
@@ -1488,31 +1613,33 @@ func (h *Handler) recordHelperDenials(
 		return nil
 	}
 
-	ctx := r.Context()
-	ns := sp.pool.Namespace
-
-	fence, err := h.fenceOf(r, ns)
-	if err != nil {
-		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
-	}
-
 	parts := make([]string, 0, len(denials))
 	for _, d := range denials {
 		parts = append(parts, fmt.Sprintf("%s %d", d.Reason, d.Count))
 	}
 
 	rule := runner.AuditRule{Action: actionHelperDenied, Kind: audit.KindChange}
-	e := h.entry(r, ns, c.session.Runner, rule, h.now())
-	e.Outcome = audit.OutcomeDenied
-	e.JobID = string(sp.claim.Job)
-	e.Reason = fmt.Sprintf("helper connections refused: %s; claim %s token %d; job %s; step %s",
-		strings.Join(parts, ", "), c.session.Operation, c.session.Token, e.JobID, step)
 
-	if _, err = h.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("%w: append the entry of the helper denials: %w", namespace.ErrUnavailable, err)
-	}
+	return h.recordStepReport(r, stepReportKey(c, sp, rule.Action, step),
+		func(ctx context.Context, suppressed int) error {
+			e := h.entry(r, sp.pool.Namespace, c.session.Runner, rule, h.now())
+			e.Outcome = audit.OutcomeDenied
+			e.JobID = string(sp.claim.Job)
+			e.Reason = fmt.Sprintf(
+				"helper connections refused: %s; claim %s token %d; job %s; step %s%s",
+				strings.Join(
+					parts,
+					", ",
+				),
+				c.session.Operation,
+				c.session.Token,
+				e.JobID,
+				step,
+				furtherReports(suppressed),
+			)
 
-	return nil
+			return h.appendStepReport(ctx, r, sp, e)
+		})
 }
 
 // putLog stores one chunk of the log of a step. The proof signed the hash of
@@ -1552,11 +1679,7 @@ func (h *Handler) putLog(w http.ResponseWriter, r *http.Request, c *call) {
 		// A refusal of the recorder gets its own message and an audit entry.
 		// Other errors keep the answer of their sentinel.
 		if refused, ok := logRefusalOf(err, chunk.step, chunk.seq); ok {
-			// A refusal with a cause is logged by writeError in refuseLog.
-			if refused.cause == nil {
-				h.logRefused(ctx, err, refused.status, refused.body.Code, refused.body.Message)
-			}
-
+			refused.source = err
 			h.refuseLog(w, r, c, &sp, refused)
 
 			return
@@ -1609,7 +1732,7 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		return chunk, &logRefusalError{
 			reason: logRefusedBodyUnreadable, step: name,
 			cause:  fmt.Errorf("%w: the body is not readable", runner.ErrInvalid),
-			status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
+			source: nil, status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 		}
 	}
 
@@ -1635,12 +1758,15 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 	if err = runner.CheckContentHash(c.contentSHA256, got[:]); err != nil {
 		return chunk, &logRefusalError{
 			reason: logRefusedHashBody, step: name, cause: fmt.Errorf("log chunk: %w", err),
-			status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
+			source: nil, status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 		}
 	}
 
 	return logChunk{step: name, seq: seq, data: data}, nil
 }
+
+// actionFinishRefused is the action of the audit entry of a refused finish.
+const actionFinishRefused identity.Action = "runner.finish.refused"
 
 // actionLogRefused is the action of the audit entry of a refused log chunk.
 const actionLogRefused identity.Action = "runner.log.refused"
@@ -1667,11 +1793,13 @@ const logCapMessage = "the log of the step or of the phase is at its cap"
 // logRefusalError is the refusal of a log chunk: the audit reason, the checked
 // step name (empty when the name is not valid) and the answer. When cause is
 // not nil, the answer is the answer of cause (writeError), and status and body
-// are not used.
+// are not used. source is the error of the recorder for the log line, or nil when the
+// handler refused the chunk itself.
 type logRefusalError struct {
 	reason string
 	step   string
 	cause  error
+	source error
 	status int
 	body   protocol.Error
 }
@@ -1689,7 +1817,7 @@ func (e *logRefusalError) Error() string {
 // logRefusalOf knows. Its answer is the answer of err.
 func unknownLog(step string, err error) *logRefusalError {
 	return &logRefusalError{
-		reason: logRefusedUnknown, step: step, cause: err,
+		reason: logRefusedUnknown, step: step, cause: err, source: nil,
 		status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 	}
 }
@@ -1698,7 +1826,7 @@ func unknownLog(step string, err error) *logRefusalError {
 // answer 400 invalid with message.
 func invalidLog(reason, step, message string) *logRefusalError {
 	return &logRefusalError{
-		reason: reason, step: step, cause: nil, status: http.StatusBadRequest,
+		reason: reason, step: step, cause: nil, source: nil, status: http.StatusBadRequest,
 		body: protocol.Error{Code: protocol.ErrorInvalid, Message: message, Supported: ""},
 	}
 }
@@ -1763,7 +1891,12 @@ func (h *Handler) refuseLog(
 		return
 	}
 
-	h.writeJSON(r.Context(), w, refused.status, refused.body)
+	line := refusedRequest{err: refused, status: refused.status, body: refused.body, reason: refused.reason}
+	if refused.source != nil {
+		line.err = refused.source
+	}
+
+	h.writeRefusal(r.Context(), w, line)
 }
 
 // sessionLogCaps returns the caps of the log of a job session, from the limits
@@ -1806,15 +1939,17 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.Finish{Succeeded: false, Message: ""}
-	if err := decodeBody(c.body, &req); err != nil {
-		h.refuseBody(r, "runner.finish.refused", c.session.Runner)
+	req, ignored, err := decodeFinish(c.body)
+	if err != nil {
+		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if err := checkFinishMessage(req.Message); err != nil {
+	h.noteRunner(ctx, c.session.Runner, ignored)
+
+	if err = checkFinishMessage(req.Message); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -1859,7 +1994,11 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.claimer.Finish(ctx, sp.claim, job.Outcome{Succeeded: req.Succeeded, Message: req.Message}); err != nil {
+	if err = h.finishPhase(ctx, &sp, outcomeOf(&req)); err != nil {
+		if errors.Is(err, job.ErrUnprovenSuccess) {
+			h.recordUnprovenFinish(r, c, &sp)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
@@ -1870,6 +2009,83 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	h.logger.InfoContext(ctx, "launcher finished a phase", slog.String("session", c.session.ID),
 		slog.String("operation", c.session.Operation), slog.Bool("succeeded", req.Succeeded))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// finishPhase ends the phase of sp with the outcome o. It refuses a success that
+// the step records or the stored plan of the job do not support.
+//
+// Defense in depth: the claimer in pkg/job checks these records in its write
+// too. The check here stays so that a runner cannot report a success that did not
+// happen to another claimer, and it does not rely on the claimer.
+func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outcome) error {
+	if o.Succeeded {
+		j, err := h.jobs.Get(ctx, sp.claim.Job)
+		if err != nil {
+			return fmt.Errorf("get job: %w", err)
+		}
+
+		if err = job.CheckSuccess(&j, sp.claim.Phase, sp.claim.Claim.Token); err != nil {
+			return fmt.Errorf("check the success of the phase: %w", err)
+		}
+	}
+
+	if err := h.claimer.Finish(ctx, sp.claim, o); err != nil {
+		return fmt.Errorf("finish the phase: %w", err)
+	}
+
+	return nil
+}
+
+// recordUnprovenFinish writes the audit entry of a success that the job record
+// does not support.
+func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhase) {
+	var p identity.Principal
+
+	p.Subject, p.JobID = c.session.Runner, string(sp.claim.Job)
+	reason := fmt.Sprintf(
+		"finish refused: the records of the phase do not support its success; claim %s token %d; phase %d",
+		c.session.Operation,
+		c.session.Token,
+		sp.claim.Phase,
+	)
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionFinishRefused, Object: identity.NamespaceObject(sp.pool.Namespace), Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// stateNamePattern matches the name of a state in a count: a SHA-256 in lower case
+// hexadecimal.
+var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// decodeFinish decodes the body of a finish and checks its count. It also returns the
+// number of the members that the server ignored. A report with no number,
+// with a number below 0 or with no valid name of the state is not valid. A finish with no count is valid.
+func decodeFinish(body []byte) (protocol.Finish, int, error) {
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
+
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
+		return req, 0, err
+	}
+
+	left := req.ResourcesLeft
+	if left != nil && (left.Count == nil || *left.Count < 0 || !stateNamePattern.MatchString(left.State)) {
+		return req, 0, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
+	}
+
+	return req, ignored, nil
+}
+
+// outcomeOf returns the outcome of the phase that req ends.
+func outcomeOf(req *protocol.Finish) job.Outcome {
+	o := job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil}
+	if left := req.ResourcesLeft; left != nil && left.Count != nil {
+		o.ResourcesLeft = &job.ResourceCount{Resources: *left.Count, State: left.State}
+	}
+
+	return o
 }
 
 // checkFinishMessage checks the reason of a failed phase: valid text of at

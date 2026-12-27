@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -354,7 +355,10 @@ func (p *Profiles) Purge(
 
 	var written profile.Written
 
-	return p.inAuditedTx(ctx, fence, e, &written, func(q *db.Queries) error {
+	result := func() any { return written }
+
+	return p.store.inLockedProfileWrite(ctx, fence, e, result, func(locked auditlock.Tx) error {
+		q := locked.Queries()
 		nsID, err := profileNamespaceID(ctx, q, at.Namespace)
 		if err != nil {
 			return err
@@ -369,8 +373,8 @@ func (p *Profiles) Purge(
 			return fmt.Errorf("%w: the recovery window of %s has not ended", profile.ErrNotFound, at.ID)
 		}
 
-		// inAuditedTx refused an empty list of entries.
-		if err := deleteProfileAttachments(ctx, q, nsID, at.ID, e[len(e)-1]); err != nil {
+		// inLockedProfileWrite refused an empty list of entries.
+		if err := deleteProfileAttachments(ctx, locked, nsID, at.ID, e[len(e)-1]); err != nil {
 			return err
 		}
 
@@ -387,8 +391,8 @@ type profilePurge struct {
 }
 
 // purgeProfileRows deletes the rows of the deleted profile t in foreign-key
-// order: the reads that name it, its own reads, its open sessions, its
-// labels, its tags, its retractions, its revisions, its data key and the
+// order: the reads that name it, its own reads, its sources, its open
+// sessions, its labels, its tags, its retractions, its revisions, its data key and the
 // profile row.
 func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error {
 	id := string(t.id)
@@ -405,6 +409,11 @@ func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error 
 	})
 	if err != nil {
 		return fmt.Errorf("delete reads by profile %s: %w", id, err)
+	}
+
+	err = q.DeleteProfileRevisionUnits(ctx, db.DeleteProfileRevisionUnitsParams{NamespaceID: t.nsID, ProfileID: id})
+	if err != nil {
+		return fmt.Errorf("delete sources of profile %s: %w", id, err)
 	}
 
 	err = q.DeleteProfileOpenSessionsOfProfile(ctx, db.DeleteProfileOpenSessionsOfProfileParams{

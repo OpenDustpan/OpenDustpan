@@ -91,7 +91,7 @@ func testInUseCount(t *testing.T, s Store) {
 	p := create(t, s, ns, "aws")
 
 	for i := range units {
-		unit, _ := s.NewUnit(t, ns.Name, fmt.Sprintf("unit-%d", i), "")
+		unit, _ := s.PlaceUnit(t, ns.Name, fmt.Sprintf("unit-%d", i), "")
 		attach(t, s, ns, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	}
 
@@ -109,7 +109,7 @@ func testAttachTenants(t *testing.T, s Store) {
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p, foreign := create(t, s, acme, "aws"), create(t, s, globex, "aws")
-	unit, _ := s.NewUnit(t, acme.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, acme.Name, "network", "")
 	a := attach(t, s, acme, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	ctx, es := t.Context(), entries(acme.Name, attachAction)
 
@@ -168,7 +168,7 @@ func testAttachSharedProfileID(t *testing.T, s Store) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	unit, _ := s.NewUnit(t, globex.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, globex.Name, "network", "")
 	foreign := attach(t, s, globex, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	a := attach(t, s, acme, attachSpec{
 		object: identity.NamespaceObject(acme.Name), profile: p.ID, tag: "", position: 1,
@@ -203,9 +203,9 @@ func testAttachForeignObject(t *testing.T, s Store) {
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p := create(t, s, acme, "aws")
-	unit, coll := s.NewUnit(t, globex.Name, "network", "payments")
-	gone, _ := s.NewUnit(t, globex.Name, "gone", "")
-	s.RemoveUnit(t, gone)
+	unit, coll := s.PlaceUnit(t, globex.Name, "network", "payments")
+	gone, _ := s.PlaceUnit(t, globex.Name, "gone", "")
+	s.DeleteUnit(t, gone)
 
 	rows := []attachmentRow{
 		rowOn(p.ID, profile.AttachmentUnit, unit.UnitID()),
@@ -233,12 +233,12 @@ func testAttachSharedUnitID(t *testing.T, s Store) {
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p := create(t, s, acme, "aws")
-	unit, _ := s.NewUnit(t, acme.Name, "network", "")
-	live, _ := s.NewUnit(t, globex.Name, "live", "")
-	gone, _ := s.NewUnit(t, globex.Name, "gone", "")
+	unit, _ := s.PlaceUnit(t, acme.Name, "network", "")
+	live, _ := s.PlaceUnit(t, globex.Name, "live", "")
+	gone, _ := s.PlaceUnit(t, globex.Name, "gone", "")
 	a := attach(t, s, acme, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 
-	s.RemoveUnit(t, gone)
+	s.DeleteUnit(t, gone)
 
 	runStatement(t, s, "UPDATE inventory SET unit_id = '"+unit.UnitID()+"' WHERE unit_id = '"+live.UnitID()+"'")
 	wantAttachmentsFor(t, s, unit, a)
@@ -256,12 +256,12 @@ func testAttachForeignCollection(t *testing.T, s Store) {
 	needRawWrites(t, s)
 
 	first, mid, last := newNamespace(t, s, "aaa"), newNamespace(t, s, "mmm"), newNamespace(t, s, "zzz")
-	s.NewUnit(t, first.Name, "one", "payments")
+	s.PlaceUnit(t, first.Name, "one", "payments")
 
 	p := create(t, s, mid, "aws")
-	unit, coll := s.NewUnit(t, mid.Name, "network", "payments")
-	loose, _ := s.NewUnit(t, mid.Name, "loose", "")
-	_, foreign := s.NewUnit(t, last.Name, "one", "payments")
+	unit, coll := s.PlaceUnit(t, mid.Name, "network", "payments")
+	loose, _ := s.PlaceUnit(t, mid.Name, "loose", "")
+	_, foreign := s.PlaceUnit(t, last.Name, "one", "payments")
 	a := attach(t, s, mid, attachSpec{object: coll, profile: p.ID, tag: "", position: 1})
 
 	wantAttachmentsFor(t, s, unit, a)
@@ -278,8 +278,8 @@ func testAttachRepeatedRow(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
-	other, _ := s.NewUnit(t, ns.Name, "other", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
+	other, _ := s.PlaceUnit(t, ns.Name, "other", "")
 	a := attach(t, s, ns, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	runStatement(t, s, "UPDATE inventory SET unit_id = '"+unit.UnitID()+"' WHERE unit_id = '"+other.UnitID()+"'")
 
@@ -305,7 +305,7 @@ func testAttachHostileID(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
 
 	r := rowOn(p.ID, profile.AttachmentUnit, unit.UnitID())
 	r.ID = hostile
@@ -363,7 +363,7 @@ func testAttachMixedCase(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, coll := s.NewUnit(t, ns.Name, "network", "Payments")
+	unit, coll := s.PlaceUnit(t, ns.Name, "network", "Payments")
 	a := attach(t, s, ns, attachSpec{object: coll, profile: p.ID, tag: "", position: 1})
 
 	wantAttachmentsFor(t, s, unit, a)

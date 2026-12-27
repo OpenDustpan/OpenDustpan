@@ -63,6 +63,8 @@ type fakeUnits struct {
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
 	forced []audit.Entry
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 	// change and changeErr are what ReadWriteChange answers.
 	change    workspace.RollbackChange
 	changeErr error
@@ -96,6 +98,7 @@ func newFakeUnits(exists bool) *fakeUnits {
 		createErr: nil,
 		writeErr:  nil,
 		lockErr:   nil,
+		onForce:   nil,
 		admitErr:  nil,
 		created:   0,
 		written:   0,
@@ -233,9 +236,15 @@ func (f *fakeUnits) RepeatsRelease(w workspace.Workspace, q workspace.ReleaseRep
 //
 //nolint:revive // The port takes the lock ID beside the caller, the allowance and the audit record.
 func (f *fakeUnits) ForceUnlockLock(
-	_ context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
+	ctx context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
 	entry audit.Entry,
 ) (workspace.Workspace, bool, error) {
+	if f.onForce != nil {
+		if err := f.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -445,10 +454,20 @@ func do(
 	}
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(deadlineRecorder{ResponseRecorder: rec}, req)
 
 	return rec
 }
+
+// deadlineRecorder is a recorder that accepts a read deadline, as the
+// connection of a real server does. The write path refuses a writer that
+// cannot set one.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+}
+
+// SetReadDeadline accepts each deadline.
+func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
 
 // bearer returns the header of a Bearer token.
 func bearer(token string) map[string]string {

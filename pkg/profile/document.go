@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -23,6 +24,8 @@ const (
 	keyType        = "$type"
 	keyDescription = "$description"
 	keyNeverStore  = "$neverStore"
+	keyID          = "$id"
+	keyEntryAccess = "$access"
 )
 
 // Top-level keys of a document.
@@ -55,7 +58,18 @@ const (
 type Entry struct {
 	// Path joins the keys with ".". A "." or "\" in a key is written with a
 	// leading "\".
-	Path        string
+	Path string
+	// ID is the stable ID of an entry map. A plain value with no entry map has
+	// none.
+	ID string
+	// Access says which jobs get a static secret. It is empty when the entry has
+	// no $access. In a View, it is also the access of a value of an expression.
+	Access string
+	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
+	AllowUntrustedPreviews bool
+	// AllowReviewUnitApplies gives a write secret to the applies of a review unit.
+	AllowReviewUnitApplies bool
+
 	Secret      bool
 	Final       bool
 	NeverStore  bool
@@ -76,9 +90,14 @@ type Secret struct {
 
 // Document is a parsed and checked document.
 type Document struct {
+	// head is the node above root. It holds the first and the last comment.
+	head   *yaml.Node
 	root   *yaml.Node
 	text   []byte
 	leaves []leafNode
+	blocks []blockNode
+	// changed reports that the tree is not the text.
+	changed bool
 	// index finds a path under values.
 	index nodeIndex
 }
@@ -102,23 +121,31 @@ func ParseDocument(text []byte) (*Document, error) {
 		return nil, fmt.Errorf("%w: document is not valid UTF-8", ErrInvalid)
 	}
 
-	root, err := decodeRoot(text)
+	head, err := decodeHead(text)
 	if err != nil {
 		return nil, err
 	}
 
-	d := &Document{root: root, text: slices.Clone(text), leaves: nil, index: nodeIndex{}}
+	d := &Document{
+		head:    head,
+		root:    head.Content[0],
+		text:    slices.Clone(text),
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+		index:   nodeIndex{},
+	}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
 
-	d.index.add(mapGet(root, topValues))
+	d.index.add(mapGet(d.root, topValues))
 
 	return d, nil
 }
 
-// decodeRoot reads the one YAML document of text and returns its map.
-func decodeRoot(text []byte) (*yaml.Node, error) {
+// decodeHead reads the one YAML document of text. Its content is one map.
+func decodeHead(text []byte) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(text))
 
 	var doc yaml.Node
@@ -140,7 +167,7 @@ func decodeRoot(text []byte) (*yaml.Node, error) {
 		return nil, fmt.Errorf("%w: document must be a map", ErrInvalid)
 	}
 
-	return doc.Content[0], nil
+	return &doc, nil
 }
 
 // Text returns the document text as parsed.
@@ -190,8 +217,10 @@ func decodeSealed(n *yaml.Node) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s is missing", ErrInvalid, keySealed)
 	}
 
+	// Only the canonical text counts, so one secret has one text: the decoder
+	// ignores line ends, and accepts padding bits that are not zero.
 	raw, err := base64.StdEncoding.DecodeString(n.Value)
-	if err != nil {
+	if err != nil || base64.StdEncoding.EncodeToString(raw) != n.Value {
 		return nil, fmt.Errorf("%w: %s is not base64", ErrInvalid, keySealed)
 	}
 
@@ -200,8 +229,8 @@ func decodeSealed(n *yaml.Node) ([]byte, error) {
 
 // Seal replaces each $secret by $sealed. seal turns the plain texts into
 // ciphertexts, one for each text, in order. It returns the text to store.
-// A document with no $secret is returned as written. Otherwise the document
-// is written again from its tree: comments and the order of keys stay, and
+// A document with no $secret and no new ID is returned as written. Otherwise the
+// document is written again from its tree: comments and the order of keys stay, and
 // spacing may change.
 func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error) {
 	var nodes []*yaml.Node
@@ -213,7 +242,7 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 	}
 
 	if len(nodes) == 0 {
-		return d.text, nil
+		return d.storedText()
 	}
 
 	plain := make([][]byte, len(nodes))
@@ -239,7 +268,9 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 		for j := 0; j < len(n.Content); j += pairSize {
 			if n.Content[j].Value == keySecret {
 				n.Content[j].Value = keySealed
-				n.Content[j+1] = newNode(yaml.ScalarNode, tagStr, base64.StdEncoding.EncodeToString(sealed[i]))
+				old := n.Content[j+1]
+				old.Kind, old.Style, old.Tag = yaml.ScalarNode, 0, tagStr
+				old.Value = base64.StdEncoding.EncodeToString(sealed[i])
 			}
 		}
 	}
@@ -247,20 +278,40 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 	return d.encode()
 }
 
+// storedText returns the text as written, or the text of the tree when the tree
+// has changed.
+func (d *Document) storedText() ([]byte, error) {
+	if d.changed {
+		return d.encode()
+	}
+
+	return d.text, nil
+}
+
 // RoutingChanges returns what a change from before to after changes in where
 // a block sends secrets: a difference in a block of providers or rotators,
 // in imports, in exports, or in a path that a block reads. It works on the
 // syntax of the two documents. It errs on the side of reporting too much: a
 // computed index counts as a read of the whole subtree. A nil before is an
-// empty document. Each item names the block, the import or the path.
+// empty document. Each item names the block, the import or the path. The IDs of
+// entries and of login blocks are no part of the comparison.
+//
+// Two more things are routing changes: a stored secret that before does not hold
+// with the same entry ID, bytes and access, and a login block with the ID of
+// another block.
 //
 // The function reads is the method Reads of the Evaluator that computes the
 // expressions of an open. An expression that it refuses counts as a read of all
 // values.
 func RoutingChanges(before, after *Document, reads func(source string) ([][]string, error)) []string {
+	return diffRouting(before, after, arrival{plain: nil, noID: nil}, readOnce(reads)).changes
+}
+
+// diffRouting is RoutingChanges for a document that arrived in a request, where a
+// $secret is no stored secret.
+func diffRouting(before, after *Document, arrived arrival, reads readsOf) routingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
-	reads = readOnce(reads)
-	sums := nodeDigests{}
+	sums := newDigests(true)
 
 	var out []string
 
@@ -284,7 +335,18 @@ func RoutingChanges(before, after *Document, reads func(source string) ([][]stri
 		maps.Copy(tainted, doc.taint(reads, readers...))
 	}
 
-	return append(out, changedReads(b, a, tainted, sums)...)
+	diff := routingDiff{changes: append(out, changedReads(b, a, tainted, sums)...), missingIDs: nil}
+	diff.add(movedBlockIDs(b, a)...)
+
+	for _, s := range unboundSecrets(b, a, arrived) {
+		diff.add(s.at)
+
+		if arrived.noID[s.id] {
+			diff.missingIDs = append(diff.missingIDs, s.at)
+		}
+	}
+
+	return diff
 }
 
 // changedReads returns the paths of reads whose value differs between the two
@@ -383,7 +445,8 @@ func blockChanges(b, a *Document, group string, sums nodeDigests) []string {
 	var changed []string
 
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if sums.of(blockOf(b, group, name)) != sums.of(blockOf(a, group, name)) {
+		bn, an := withoutBlockID(group, blockOf(b, group, name)), withoutBlockID(group, blockOf(a, group, name))
+		if sums.of(bn) != sums.of(an) {
 			changed = append(changed, group+"."+name)
 		}
 	}
@@ -421,6 +484,9 @@ func (d *Document) check() error {
 		func() error { return checkChecks(seen[topChecks]) },
 		func() error { return checkNoEntryKeys(seen) },
 		func() error { return d.collectLeaves(seen[topValues]) },
+		func() error { return d.collectBlocks(seen[topProviders]) },
+		d.checkUniqueIDs,
+		d.checkFlaggedBlocks,
 	}
 
 	for _, c := range checks {
@@ -447,47 +513,66 @@ func checkNoEntryKeys(top map[string]*yaml.Node) error {
 	return nil
 }
 
-func noEntryKeys(n *yaml.Node, path string) error {
-	if n.Kind == yaml.MappingNode {
-		return noEntryKeysInMap(n, path)
-	}
+// maxKeyPathText is the longest path of an entry key in an error, in characters.
+const maxKeyPathText = 200
 
-	if n.Kind != yaml.SequenceNode {
+func noEntryKeys(n *yaml.Node, path string) error {
+	under, found := entryKeyUnder(n)
+	if !found {
 		return nil
 	}
 
-	for i, c := range n.Content {
-		if err := noEntryKeys(c, fmt.Sprintf("%s[%d]", path, i)); err != nil {
-			return err
-		}
-	}
+	slices.Reverse(under)
 
-	return nil
+	return fmt.Errorf("%w: %.*s: entry keys such as $secret are allowed only under values: "+
+		"put the secret in values and read it with ${ values.<path> }",
+		ErrInvalid, maxKeyPathText, path+strings.Join(under, ""))
 }
 
-func noEntryKeysInMap(n *yaml.Node, path string) error {
+// entryKeyUnder returns the parts of the path from n to the first key that starts
+// with "$", the last part first. The caller joins them once: a join at each level
+// would copy a long key once for each map above it, or for each key under it.
+func entryKeyUnder(n *yaml.Node) ([]string, bool) {
+	if n.Kind == yaml.SequenceNode {
+		for i, c := range n.Content {
+			if under, found := entryKeyUnder(c); found {
+				return append(under, "["+strconv.Itoa(i)+"]"), true
+			}
+		}
+
+		return nil, false
+	}
+
+	if n.Kind != yaml.MappingNode {
+		return nil, false
+	}
+
 	for i := 0; i+1 < len(n.Content); i += pairSize {
 		k := n.Content[i].Value
 		if strings.HasPrefix(k, "$") {
-			return fmt.Errorf("%w: %s.%s: entry keys such as $secret are allowed only under values: "+
-				"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, k)
+			return []string{"." + k}, true
 		}
 
-		if err := noEntryKeys(n.Content[i+1], path+"."+k); err != nil {
-			return err
+		if under, found := entryKeyUnder(n.Content[i+1]); found {
+			return append(under, "."+k), true
 		}
 	}
 
-	return nil
+	return nil, false
 }
 
+// encode writes the document from its tree. It refuses a text that does not read
+// as the same document: a save never changes a value without a word.
 func (d *Document) encode() ([]byte, error) {
 	var buf bytes.Buffer
+
+	want := newDigests(false).of(d.root)
+	prepare(d.root)
 
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(pairSize)
 
-	if err := enc.Encode(d.root); err != nil {
+	if err := enc.Encode(d.head); err != nil {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
@@ -495,7 +580,49 @@ func (d *Document) encode() ([]byte, error) {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
+	// Defense in depth: prepare avoids each form that the encoder is known to
+	// change. This check finds a form that nobody knows yet.
+	if err := checkWritten(buf.Bytes(), want); err != nil {
+		return nil, err
+	}
+
 	return buf.Bytes(), nil
+}
+
+// checkWritten refuses a text whose digest is not want.
+func checkWritten(text []byte, want digest) error {
+	head, err := decodeHead(text)
+	if err != nil || newDigests(false).of(head.Content[0]) != want {
+		return fmt.Errorf("%w: the server cannot write this document again with the same values: "+
+			"write each text of more than one line, and each empty key, in double quotes", ErrInvalid)
+	}
+
+	return nil
+}
+
+// prepare gives each scalar under n a form that the encoder writes with the same
+// value.
+func prepare(n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == tagNull && n.Value == "" {
+		// In a flow map, the encoder writes an empty null as an empty text.
+		n.Value = "null"
+	}
+
+	if n.Style&yaml.FoldedStyle != 0 {
+		// The encoder adds a line end before a deeper line of a folded text.
+		n.Style = yaml.LiteralStyle
+	}
+
+	// The encoder writes no indent for a literal text that starts with a gap, so
+	// the gap is lost or the text is not valid.
+	if first := strings.TrimLeft(n.Value, "\n"); n.Style&yaml.LiteralStyle != 0 &&
+		(strings.HasPrefix(first, " ") || strings.HasPrefix(first, "\t")) {
+		n.Style = yaml.DoubleQuotedStyle
+	}
+
+	for _, c := range n.Content {
+		prepare(c)
+	}
 }
 
 func (d *Document) orEmpty() *Document {
@@ -503,7 +630,15 @@ func (d *Document) orEmpty() *Document {
 		return d
 	}
 
-	return &Document{root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, index: nil}
+	return &Document{
+		head:    nil,
+		root:    newNode(yaml.MappingNode, tagMap, ""),
+		text:    nil,
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+		index:   nil,
+	}
 }
 
 type secretNode struct {
@@ -595,7 +730,19 @@ func newNode(kind yaml.Kind, tag, value string) *yaml.Node {
 
 func newEntry(path string) Entry {
 	return Entry{
-		Path: path, Secret: false, Final: false, NeverStore: false, Description: "", Kind: "", Value: nil,
+		Path:   path,
+		ID:     "",
+		Access: "",
+
+		AllowUntrustedPreviews: false,
+		AllowReviewUnitApplies: false,
+
+		Secret:      false,
+		Final:       false,
+		NeverStore:  false,
+		Description: "",
+		Kind:        "",
+		Value:       nil,
 	}
 }
 
@@ -669,6 +816,11 @@ func joinPath(parent, key string) string {
 	}
 
 	return parent + "." + escapeKey(key)
+}
+
+// joinPaths returns the path of an entry with these keys.
+func joinPaths(keys []string) string {
+	return strings.TrimPrefix(joinSegments(keys), ".")
 }
 
 func joinSegments(p []string) string {

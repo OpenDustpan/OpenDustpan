@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -449,9 +450,9 @@ func deleteObjectAttachments(
 // transaction of its purge, and appends an entry that lists them. A delete
 // refuses a profile with an attachment, so only a restored backup holds one.
 func deleteProfileAttachments(
-	ctx context.Context, q *db.Queries, nsID string, id profile.ID, purge audit.Entry,
+	ctx context.Context, locked auditlock.Tx, nsID string, id profile.ID, purge audit.Entry,
 ) error {
-	ids, err := q.DeleteProfileAttachmentsOfProfile(ctx, db.DeleteProfileAttachmentsOfProfileParams{
+	ids, err := locked.Queries().DeleteProfileAttachmentsOfProfile(ctx, db.DeleteProfileAttachmentsOfProfileParams{
 		NamespaceID: nsID, ProfileID: string(id),
 	})
 	if err != nil {
@@ -465,7 +466,7 @@ func deleteProfileAttachments(
 
 	purge.Changes = []audit.Change{c}
 
-	if _, err = appendAuditEntry(ctx, q, purge); err != nil {
+	if _, err = appendAuditEntry(ctx, locked, purge); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 

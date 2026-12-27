@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,15 +29,10 @@ const (
 	MaxAttachmentCreatorBytes = 256
 )
 
-var (
-	// ErrUnknownObject reports an attachment on a unit or a collection that
-	// is not live in the namespace under the stable ID of the call.
-	ErrUnknownObject = errors.New("the object of the profile attachment does not exist")
-	// ErrAttachmentAuthority reports an attachment whose authority may no
-	// longer open the profile. It wraps identity.ErrDenied.
-	ErrAttachmentAuthority = fmt.Errorf("the authority of the profile attachment may not open the profile: %w",
-		identity.ErrDenied)
-)
+// ErrAttachmentAuthority reports an attachment whose authority may no
+// longer open the profile. It wraps identity.ErrDenied.
+var ErrAttachmentAuthority = fmt.Errorf("the authority of the profile attachment may not open the profile: %w",
+	identity.ErrDenied)
 
 // AttachmentID is the stable ID of a profile attachment. It starts with "pat-".
 type AttachmentID string

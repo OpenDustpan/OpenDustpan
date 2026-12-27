@@ -9,7 +9,7 @@ To try the commands on your machine, see [Start a local server for these guides]
 | Route | Action | Object |
 | --- | --- | --- |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals` | `job:approve` | the unit of the job |
-| `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel` | `job:cancel` | the unit of the job |
+| `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel` | `job:cancel` | the unit of the job, or the namespace for a damaged job of a deleted unit |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations` | the run action of the job operation | the unit of the job |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` | `unit:redact` | the unit of the job |
 
@@ -53,8 +53,9 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
 
 The 409 has the same text each time. The text names the cancel route. It holds
-no content of the row. A caller without `job:read` on the unit of the job, a damaged job of
-another namespace, and a damaged job whose unit the server cannot find get the
+no content of the row. For a job of a deleted stack or workspace, the object of
+each action is the namespace. A caller without `job:read` on that object, a damaged job of
+another namespace, and a damaged job whose unit ID is not valid get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
 
@@ -62,6 +63,8 @@ Each entry of `damagedJobs.rows` has the job ID (`id`), the kind of the damage
 (`reason`, for example `the body is not JSON`), the state of the row (`state`)
 and its stack or workspace (`unit`, with `id`, `tool` and `name`). The values
 come from the columns of the row and from the inventory, never from the body.
+When the stack or workspace is deleted, `unit` has its `id` and
+`"deleted": true`, and `tool` and `name` are empty.
 To find the damaged jobs of a namespace:
 
 ```
@@ -83,9 +86,23 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 The server finds the unit of the job from the unit ID column of the row, not
 from the body. The caller needs `job:read` and `job:cancel` on that unit. A
-row whose unit the server cannot find, a row of another namespace, and a
-caller without `job:read` get the same 404 as for an unknown job. The server
-changes the state of the row to `canceled` and writes the audit entry
+row whose unit ID is not valid, a row of another namespace, and a
+caller without `job:read` get the same 404 as for an unknown job.
+
+You can also cancel a damaged job after the stack or workspace was deleted or
+purged. The caller then needs `job:read` and `job:cancel` on the whole
+namespace. A grant on the deleted stack does not count, and a new stack with
+the same name does not change this. The access limits of the deleted stack or
+workspace still hold. After a purge, a limit has no facts to read. So for a
+purged one, each access limit of the installation, of the namespace or of a
+collection in it refuses the cancel, and the server answers 403. This is so for
+a break-glass session too. Delete the limit, cancel the job, and add the limit
+again. If somebody restores the stack or workspace at the same time, the server
+answers 409: send the request again. The answer has `"deleted": true` in `unit`.
+The audit entry names the namespace, and its change `deletedUnit` has the ID of
+the stack or workspace.
+
+The server changes the state of the row to `canceled` and writes the audit entry
 `job:cancel` with the reason of the caller and the change `damaged`. It ends no
 durable operation for the row. The answer holds the ID, the unit and the state
 `canceled`. It holds no other stored value, because the server cannot read the
@@ -146,6 +163,9 @@ approve a plan in its first 24 hours only.
 | `(masked: unclassified)` | The server cannot tell if the value is a secret. The reveal shows it when the plan holds it. |
 | `(masked: not-stored)` | The plan does not hold the value, so nobody can see it. It can also be unknown. |
 | `(unknown until the apply)` | The tool knows the value only after the apply. |
+| `(a part is unknown until the apply, and the plan holds the other part)` | Nothing here is masked, but the summary cannot compare the two sides part by part. This occurs, for example, when a text becomes an object. The summary does not show the part that the plan holds, and the reveal does not show it either. |
+| `(unknown until the apply, and masked: sensitive)` | The tool knows the value only after the apply, and one side of the change is or holds a secret. The reveal shows nothing more. The reason can also be `unclassified`. |
+| `(masked: sensitive, and a part is unknown until the apply)` | The plan holds one part of the value, and the tool knows the other part only after the apply. The reveal shows the part that the plan holds when the change changes that part. [The jobs API](../reference/jobs-api.md) lists the exceptions. The reason can also be `unclassified`. |
 | `(no value)` | The value does not exist on this side. |
 | `(too large to show: 20000 bytes)` | The value is larger than 16 KiB. No answer shows it, and the reveal does not show it either. |
 | `(the whole resource)` | The value is the resource, and not one of its fields. |
@@ -275,6 +295,9 @@ The `log-redactions` route needs `unit:redact` on the unit. The built-in
 | `reason` | Required. The reason, 1 to 1000 characters of plain text. |
 
 The route replaces each match with the text `[redacted]` in a new log version.
+Matches that overlap in the log get one `[redacted]` together, and no part of
+them stays. For example, the matches `abc` and `cdef` make `k=[redacted];` from
+`k=abcdef;`. Matches that only touch get one `[redacted]` each.
 The server never keeps the text of a match.
 
 A match is UTF-8 text. JSON cannot hold a byte that is not valid UTF-8, so a
@@ -313,12 +336,17 @@ The answer has these fields:
 | --- | --- |
 | `log` | The new log version, with its `id` and `version`. |
 | `redactedVersion` | The ID of the log version that you redacted. |
-| `matches` | The number of matches that the server replaced. |
+| `matches` | The number of places that the server replaced. Matches that overlap count as one place. |
+
+With this answer, the server replaced each text that you sent, in every place.
+The new version can still hold a text that is part of the marker `[redacted]`,
+for example when you send `red` or `[redacted]` as the match. It can also hold
+a text that a marker makes together with the text next to it, for example `]x`.
 
 ### Read the log
 
 Read the log of the phase, `plan`, `apply` or `deliver`. The new version
-shows `[redacted]` where each match was:
+shows `[redacted]` in each place that the server replaced:
 
 ```
 curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
@@ -337,12 +365,22 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={
 
 ### What stays
 
-- The server shreds the key of the old log version at once. The sealed blobs of
-  that version cannot be read from then on.
-- A separate shred operation removes the sealed blobs later. Until it runs,
-  each shred target stays `pending`.
+- The server refuses to show the old log version. It does not delete the
+  encrypted bytes yet. The old log version and its encrypted key stay in the
+  blob store, and in each backup that holds them.
+- A person who can read the blob store or a backup, and who has the
+  key-encryption key, can still open the old log version.
+- A restore of a backup from before the redaction brings the old text back, and
+  the server shows it again. Redact the log again after such a restore.
 - The text can stay in a place that the server does not control, for example
-  in a copy that a runner or a person made. Rotate a secret that was in the log.
+  in a copy that a runner or a person made.
+- Rotate each secret that was in the log.
+
+A log that an earlier build redacted can stop each backup with the error
+`backup data is corrupt: blob "…/log/jlv-…" holds N bytes, the SQL data names M`.
+Redact the current version of that log one more time.
+Send `[redacted]` as the match. The text of the log does not change.
+The job ID and the log version are in the key of the blob.
 
 ### Errors
 
@@ -359,3 +397,21 @@ The server answers in this order:
    and redact the newer version in `log`.
 5. A server with no store for job logs answers 422 with the code
    `job.unsupported`. It writes nothing.
+6. A `match` that is not in the log answers 400 with the code
+   `job.log-match-not-found`. The error names the position of the substitution,
+   for example "substitution 2 of 2", and never its text. The log does not
+   change, also when other matches are in it. Read the log again and send only
+   text that it holds.
+   A caller with no `job:read-logs` on the unit gets the code `job.invalid`
+   and no positions, because the positions tell which texts the log holds. That
+   caller gets the same answer when the new text of the log is too large.
+7. An error 500 can leave a new version while the old version stays readable.
+   The new version shows in `log`, and the old one shows under `earlier` with
+   `redacted` as `false`. Send the same request again to finish the redaction.
+8. If you send other matches for the old version after such an error, the server
+   redacts the old version and answers 409 with the code
+   `job.log-other-redaction`. It does not replace your matches in the new
+   version. Read the log again, choose the text from what it shows now, and send
+   a new redaction for the version in
+   `log`. For example, when the first request replaced `abc` and you want to
+   replace `abcdef`, the log shows `[redacted]def`. Send that text.

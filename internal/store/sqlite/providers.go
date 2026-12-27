@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -106,6 +107,34 @@ func installationKeyOf(row db.InstallationSecretKey) secret.WrappedKey {
 	}
 }
 
+// txBinder is the session.ProviderStore of one transaction, so a provider and
+// the binding of its ID commit together.
+type txBinder struct{ q *db.Queries }
+
+// BindProvider implements session.ProviderStore.
+func (b txBinder) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
+	err := b.q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
+		ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
+	})
+	if err != nil {
+		return "", fmt.Errorf("insert sign-in provider: %w", err)
+	}
+
+	recorded, err := b.q.GetOIDCProviderIssuer(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("select sign-in provider: %w", err)
+	}
+
+	return recorded, nil
+}
+
+// bindProvider binds the ID of p to what identifies its people, in the
+// transaction of q. It returns session.ErrIssuerChanged when the ID has another
+// binding.
+func bindProvider(ctx context.Context, q *db.Queries, p *session.ProviderConfig) error {
+	return session.BindProviders(ctx, txBinder{q: q}, []session.Provider{p.Binding()}, p.UpdatedAt)
+}
+
 // CreateProviderConfig implements session.ProviderConfigStore.
 func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
 	row, err := providerRowOf(p)
@@ -121,26 +150,31 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 			return err
 		}
 
+		if err := bindProvider(ctx, q, &p); err != nil {
+			return err
+		}
+
 		n, err := q.CreateSignInProvider(ctx, db.CreateSignInProviderParams{
-			ProviderID:       row.ProviderID,
-			Issuer:           row.Issuer,
-			DisplayName:      row.DisplayName,
-			ClientID:         row.ClientID,
-			ClientSecret:     row.ClientSecret,
-			Scopes:           row.Scopes,
-			AutoCreate:       sqliteBool(row.AutoCreate).column(),
-			Enabled:          sqliteBool(row.Enabled).column(),
-			CreatedAtMs:      row.CreatedAtMs,
-			UpdatedAtMs:      row.UpdatedAtMs,
-			Version:          row.Version,
-			Mode:             row.Mode,
-			AuthorizationUrl: row.OAuth.AuthorizationURL,
-			TokenUrl:         row.OAuth.TokenURL,
-			UserinfoUrl:      row.OAuth.UserinfoURL,
-			SubjectClaim:     row.OAuth.SubjectClaim,
-			NameClaim:        row.OAuth.NameClaim,
-			UsernameClaim:    row.OAuth.UsernameClaim,
-			EmailClaim:       row.OAuth.EmailClaim,
+			ProviderID:          row.ProviderID,
+			Issuer:              row.Issuer,
+			DisplayName:         row.DisplayName,
+			ClientID:            row.ClientID,
+			ClientSecret:        row.ClientSecret,
+			Scopes:              row.Scopes,
+			AutoCreate:          sqliteBool(row.AutoCreate).column(),
+			Enabled:             sqliteBool(row.Enabled).column(),
+			CreatedAtMs:         row.CreatedAtMs,
+			UpdatedAtMs:         row.UpdatedAtMs,
+			Version:             row.Version,
+			Mode:                row.Mode,
+			AuthorizationUrl:    row.OAuth.AuthorizationURL,
+			TokenUrl:            row.OAuth.TokenURL,
+			UserinfoUrl:         row.OAuth.UserinfoURL,
+			NameClaim:           row.OAuth.NameClaim,
+			UsernameClaim:       row.OAuth.UsernameClaim,
+			EmailClaim:          row.OAuth.EmailClaim,
+			CasServerUrl:        row.CASServerURL,
+			CasSubjectAttribute: row.CASSubjectAttribute,
 		})
 		if err != nil {
 			return fmt.Errorf("insert sign-in provider: %w", err)
@@ -213,23 +247,24 @@ func (s *Store) UpdateProviderConfig(
 		}
 
 		n, err := q.UpdateSignInProvider(ctx, db.UpdateSignInProviderParams{
-			Issuer:           row.Issuer,
-			DisplayName:      row.DisplayName,
-			ClientID:         row.ClientID,
-			ClientSecret:     row.ClientSecret,
-			Scopes:           row.Scopes,
-			AutoCreate:       sqliteBool(row.AutoCreate).column(),
-			Enabled:          sqliteBool(row.Enabled).column(),
-			UpdatedAtMs:      row.UpdatedAtMs,
-			Version:          row.Version,
-			ProviderID:       row.ProviderID,
-			AuthorizationUrl: row.OAuth.AuthorizationURL,
-			TokenUrl:         row.OAuth.TokenURL,
-			UserinfoUrl:      row.OAuth.UserinfoURL,
-			SubjectClaim:     row.OAuth.SubjectClaim,
-			NameClaim:        row.OAuth.NameClaim,
-			UsernameClaim:    row.OAuth.UsernameClaim,
-			EmailClaim:       row.OAuth.EmailClaim,
+			Issuer:              row.Issuer,
+			DisplayName:         row.DisplayName,
+			ClientID:            row.ClientID,
+			ClientSecret:        row.ClientSecret,
+			Scopes:              row.Scopes,
+			AutoCreate:          sqliteBool(row.AutoCreate).column(),
+			Enabled:             sqliteBool(row.Enabled).column(),
+			UpdatedAtMs:         row.UpdatedAtMs,
+			Version:             row.Version,
+			ProviderID:          row.ProviderID,
+			AuthorizationUrl:    row.OAuth.AuthorizationURL,
+			TokenUrl:            row.OAuth.TokenURL,
+			UserinfoUrl:         row.OAuth.UserinfoURL,
+			NameClaim:           row.OAuth.NameClaim,
+			UsernameClaim:       row.OAuth.UsernameClaim,
+			EmailClaim:          row.OAuth.EmailClaim,
+			CasServerUrl:        row.CASServerURL,
+			CasSubjectAttribute: row.CASSubjectAttribute,
 		})
 		if err != nil {
 			return fmt.Errorf("update sign-in provider: %w", err)
@@ -239,23 +274,38 @@ func (s *Store) UpdateProviderConfig(
 			return missingOrChanged(ctx, q, p.ID)
 		}
 
+		if bindErr := bindProvider(ctx, q, &p); bindErr != nil {
+			return bindErr
+		}
+
 		if !p.Enabled {
-			ended, endErr := q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
-				AtMs: codec.Millis(e.At), EndReason: string(session.ReasonEnded), Prefix: session.SubjectPrefix(p.ID),
-			})
-			if endErr != nil {
-				return fmt.Errorf("end sessions of sign-in provider: %w", endErr)
-			}
-
-			e = session.WithSessionsEnded(e, ended)
-
-			if pathErr := signinpath.CheckWrite(ctx, guard, signInPathReader{q: q}); pathErr != nil {
-				return fmt.Errorf("disable sign-in provider %s: %w", p.ID, pathErr)
+			if err := endDisabledProvider(ctx, q, p.ID, guard, &e); err != nil {
+				return err
 			}
 		}
 
 		return appendProviderEntry(ctx, q, e)
 	})
+}
+
+// endDisabledProvider ends the sessions of the provider id, which an update
+// disabled in the transaction of q, records their count in e, and checks with
+// guard that a sign-in path remains.
+func endDisabledProvider(ctx context.Context, q *db.Queries, id string, guard setting.Guard, e *audit.Entry) error {
+	ended, err := q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
+		AtMs: codec.Millis(e.At), EndReason: string(session.ReasonEnded), Prefix: session.SubjectPrefix(id),
+	})
+	if err != nil {
+		return fmt.Errorf("end sessions of sign-in provider: %w", err)
+	}
+
+	*e = session.WithSessionsEnded(*e, ended)
+
+	if err := signinpath.CheckWrite(ctx, guard, signInPathReader{q: q}); err != nil {
+		return fmt.Errorf("disable sign-in provider %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // DisableProviderConfig implements session.ProviderConfigStore. It runs on the
@@ -390,9 +440,10 @@ func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
 		UpdatedAtMs: row.UpdatedAtMs, Version: row.Version, AutoCreate: row.AutoCreate != 0, Enabled: row.Enabled != 0,
 		Mode: row.Mode, OAuth: session.OAuthSettings{
 			AuthorizationURL: row.AuthorizationUrl, TokenURL: row.TokenUrl, UserinfoURL: row.UserinfoUrl,
-			SubjectClaim: row.SubjectClaim, NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
+			NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
 			EmailClaim: row.EmailClaim,
 		},
+		CASServerURL: row.CasServerUrl, CASSubjectAttribute: row.CasSubjectAttribute,
 	})
 	if err != nil {
 		return session.ProviderConfig{}, fmt.Errorf("decode sign-in provider: %w", err)

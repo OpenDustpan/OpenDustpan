@@ -36,7 +36,7 @@ func TestReadClosureFollowsEachRead(t *testing.T) {
 	fx := newOpenFixture(t)
 	createOpenProfile(t, fx, "deep", "schemaVersion: 1\n")
 	createOpenProfile(t, fx, "left", "schemaVersion: 1\nimports: [deep]\n")
-	createOpenProfile(t, fx, "right", "schemaVersion: 1\nimports: [{ profile: deep, merge: false }]\n")
+	createOpenProfile(t, fx, "right", "schemaVersion: 1\nimports: [{ profile: deep }]\n")
 	createOpenProfile(t, fx, "read", "schemaVersion: 1\n")
 	root := createOpenProfile(t, fx, "root",
 		"schemaVersion: 1\nimports: [left, right]\nvalues:\n  v: ${profiles[\"read\"].x}\n")

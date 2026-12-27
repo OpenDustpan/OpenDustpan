@@ -14,19 +14,24 @@ import (
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // maxUnitIDLength bounds the unit ID of a path. A longer value is no unit ID.
 const maxUnitIDLength = 100
 
 // target is the object of a request, found before any authorization check: the
-// namespace, the live unit of the path and its authorization object, and, for
-// a trigger route, the trigger.
+// namespace, the live unit of the path and its authorization object, and the
+// trigger when the route resolves it before authorization.
 type target struct {
 	ns      namespace.Namespace
 	unit    coreinventory.Entry
 	obj     identity.Object
 	trigger trigger.Trigger
+	// settings is the settings record of the unit, or nil for a unit with no
+	// record. It is known only when settingsRead is true (Handler.unitSettings).
+	settings     *unitsettings.Settings
+	settingsRead bool
 }
 
 // findNamespace returns the namespace that the path names. A name that is not
@@ -91,7 +96,14 @@ func (h *Handler) resolveUnit(r *http.Request) (target, error) {
 		return target{}, errNotFound
 	}
 
-	return target{ns: ns, unit: e, obj: obj.WithUnitID(e.UnitID), trigger: noTrigger()}, nil
+	return target{
+		ns:           ns,
+		unit:         e,
+		obj:          obj.WithUnitID(e.UnitID),
+		trigger:      noTrigger(),
+		settings:     nil,
+		settingsRead: false,
+	}, nil
 }
 
 // resolveTrigger finds the unit of the path and the trigger of the path on it.
@@ -122,9 +134,20 @@ func (h *Handler) resolveWith(
 		return target{}, err
 	}
 
+	if readErr := h.readTrigger(r, &t, read); readErr != nil {
+		return target{}, readErr
+	}
+
+	return t, nil
+}
+
+// readTrigger resolves a trigger on a unit that the route already found.
+func (h *Handler) readTrigger(
+	r *http.Request, t *target, read func(context.Context, namespace.Name, trigger.ID) (trigger.Trigger, error),
+) error {
 	id := trigger.ID(r.PathValue("trigger_id"))
 	if id.Validate() != nil {
-		return target{}, errNotFound
+		return errNotFound
 	}
 
 	got, err := read(r.Context(), t.ns.Name, id)
@@ -132,33 +155,33 @@ func (h *Handler) resolveWith(
 	// same 404. This mapping stays so that this resolver does not rely on that
 	// error-writer mapping.
 	if errors.Is(err, trigger.ErrNotFound) {
-		return target{}, errNotFound
+		return errNotFound
 	}
 
 	// A stored row that fails its checks (the store wraps trigger.ErrInvalid)
-	// answers as an unknown trigger, before any authorization check. Another
+	// answers as an unknown trigger, even for an authorized caller. Another
 	// answer would tell a caller with no right on the unit that a damaged row
 	// exists. The cause goes to the log.
-	if errors.Is(err, trigger.ErrInvalid) {
+	if err != nil && errors.Is(err, trigger.ErrInvalid) {
 		h.logger.WarnContext(r.Context(), "stored trigger is not served",
 			slog.String("trigger_id", logtext.Clean(string(id))), slog.String("error", logtext.Clean(err.Error())))
 
-		return target{}, errNotFound
+		return errNotFound
 	}
 
 	if err != nil {
-		return target{}, fmt.Errorf("get trigger: %w", err)
+		return fmt.Errorf("get trigger: %w", err)
 	}
 
 	// Defense in depth: the store looks a trigger up by its namespace and ID.
 	// A trigger of another unit must not answer under this unit.
 	if got.Unit.Namespace != t.ns.Name || got.Unit.ID != t.unit.UnitID {
-		return target{}, errNotFound
+		return errNotFound
 	}
 
 	t.trigger = got
 
-	return t, nil
+	return nil
 }
 
 // noTrigger is the trigger of a target that has none.
@@ -166,6 +189,6 @@ func noTrigger() trigger.Trigger {
 	return trigger.Trigger{
 		ID: "", Unit: graph.Unit{Namespace: "", Tool: "", ID: ""}, Kind: "",
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graph.Unit{Namespace: "", Tool: "", ID: ""},
-		Enabled: false, LastSaver: "", RunAsID: "", LastSaverID: "",
+		Enabled: false, LastSaver: "", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "",
 	}
 }

@@ -219,12 +219,12 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 	// The switches are on in both namespaces, and on in one unit of each
 	// kind, so the round trip carries every switch column with a value that
 	// is not the default (ADR 44, decision 6).
-	if err := s.SetOverrides(ctx, "acme", namespace.Overrides{Forced: true, Unlocked: false}, f.fence); err != nil {
+	if err := setOverrides(t, s, "acme", namespace.Overrides{Forced: true, Unlocked: false}, f.fence); err != nil {
 		t.Fatalf("set acme switches: %v", err)
 	}
 
-	err := s.SetOverrides(
-		ctx,
+	err := setOverrides(
+		t, s,
 		other.Name,
 		namespace.Overrides{Forced: false, Unlocked: true},
 		other.Fence(),
@@ -780,7 +780,12 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
 
-	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}); err != nil {
+	routed, err := notifications.Subscriptions(ctx, d.Scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery %s: %v", d.ID, err)
 	}
 
@@ -945,10 +950,26 @@ func seedBackupGate(t *testing.T, s BackupStore, acme namespace.Namespace) {
 // seedGateRecord returns a refusal record of an access limit in ns.
 func seedGateRecord(ns namespace.Name) gate.Record {
 	return gate.Record{
-		ID: gate.NewRecordID(), Point: "", Change: gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""}, Namespace: ns,
-		At: now(), Subject: "agent-1", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
-		PathSets: nil, Units: nil, Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "",
-		Result: gate.ResultDeny, Action: "state.read", Count: 1, LastAt: now(),
+		OnlyGateErrors: false, Access: nil,
+		SubjectID:    "",
+		ID:           gate.NewRecordID(),
+		Point:        "",
+		Change:       gate.ChangeRef{Kind: gate.ChangeAccess, ID: ""},
+		Namespace:    ns,
+		At:           now(),
+		Subject:      "agent-1",
+		Schema:       gate.SchemaVersion{Subject: "", Major: 0, Minor: 0},
+		PathSets:     nil,
+		Units:        nil,
+		Requirements: nil,
+		Warnings:     nil,
+		AutoApply:    false,
+		Controls:     nil,
+		BreakGlass:   "",
+		Result:       gate.ResultDeny,
+		Action:       "state.read",
+		Count:        1,
+		LastAt:       now(),
 	}
 }
 
@@ -1272,9 +1293,9 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			CreatedAt: now(), UpdatedAt: now(), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example",
 			DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"),
 			Scopes: []string{"profile"}, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
-			}, Version: 1, AutoCreate: true, Enabled: false,
+			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: true, Enabled: false,
 		}
 		if err := pc.CreateProviderConfig(ctx, p, ServerChange(now(), "sign-in-provider:corp")); err != nil {
 			t.Fatalf("create sign-in provider: %v", err)
@@ -1286,9 +1307,9 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
-				UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "name",
+				UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 				UsernameClaim: "login", EmailClaim: "email",
-			}, Version: 1, AutoCreate: false, Enabled: true,
+			}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: true,
 		}
 		if err := pc.CreateProviderConfig(ctx, plain, ServerChange(now(), "sign-in-provider:hub")); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)
@@ -1933,6 +1954,25 @@ func claimBackupWhenExpired(t *testing.T, s BackupStore, id backup.ID, owner str
 	}
 }
 
+// takeOverBackup releases claim and claims the operation of backup id for
+// owner. The new claim has another token, as after an expired lease. A case that
+// needs the first claim live before the takeover uses this, so that a slow store
+// cannot end the claim early.
+func takeOverBackup(t *testing.T, s BackupStore, id backup.ID, claim durable.Claim, owner string) durable.Claim {
+	t.Helper()
+
+	if err := s.DurableOperationsPort().Release(t.Context(), claim); err != nil {
+		t.Fatalf("release the claim of backup %s: %v", id, err)
+	}
+
+	next := claimBackupOperation(t, s, id, owner, backupLongLease)
+	if next.Token == claim.Token {
+		t.Fatalf("the claim of %s has the token %d of the released claim", owner, next.Token)
+	}
+
+	return next
+}
+
 // bareBackupClaim starts a bare operation under the start key of the backup
 // id and claims it for a long lease. It serves a row that CreateBackup
 // stored.
@@ -2052,7 +2092,7 @@ func sameBlobRef(a, b backup.BlobRef) bool {
 }
 
 // testBackupTablesCoverSchema checks that the data tables of the migrated
-// schema are exactly the tables of backup.Tables and backup.ControlTables.
+// schema are exactly the tables of the four lists of pkg/backup.
 // It reads the schema tables through the Inspector, never through the lists
 // themselves, so a migration that adds a table fails here until its author
 // adds the table to one of the lists.
@@ -2068,13 +2108,14 @@ func testBackupTablesCoverSchema(t *testing.T, newStore BackupFactory) {
 
 	want := append(backup.TablesCopy(), backup.ControlTables...)
 	want = append(want, backup.EmptiedTables...)
+	want = append(want, backup.DerivedTables()...)
 	slices.Sort(want)
 
 	got := slices.Clone(schema)
 	slices.Sort(got)
 
 	if !slices.Equal(got, want) {
-		t.Fatalf("schema tables = %q, want backup.Tables, backup.ControlTables and backup.EmptiedTables %q", got, want)
+		t.Fatalf("schema tables = %q, want each table in one list of pkg/backup: %q", got, want)
 	}
 }
 
@@ -2457,10 +2498,7 @@ func recordFreshBackupAttempt(t *testing.T, s BackupStore, r backup.Record) (dur
 	t.Helper()
 
 	mustStartBackup(t, s, r)
-	// The lease outlasts the slowest store round trips of the case below: a
-	// claim that expires before the repeat of the record reports
-	// durable.ErrClaimLost instead of durable.ErrStepDone.
-	first := claimBackupOperation(t, s, r.ID, "first", 2*time.Second)
+	first := claimBackupOperation(t, s, r.ID, "first", backupLongLease)
 	attempt := backup.AttemptOf(first.Token)
 
 	if err := s.RecordBackupAttempt(t.Context(), first.Step(backup.StepWrite), r.ID, attempt); err != nil {
@@ -2524,7 +2562,7 @@ func refuseOtherBackupAttempt(
 	// fence names an unrecorded step, so the call reaches the compare of the
 	// row: with the recorded write step the call would stop at ErrStepDone
 	// before the row check, as the runner never runs a recorded step again.
-	live := claimBackupWhenExpired(t, s, id, "second")
+	live := takeOverBackup(t, s, id, first, "second")
 
 	if err := s.RecordBackupAttempt(t.Context(), live.Step("probe"), id, "9"); !errors.Is(
 		err, durable.ErrClaimLost,

@@ -182,14 +182,13 @@ func testSubmitDeadline(t *testing.T, h Harness, f fixture) {
 	wantQuota(t, h, 0, 0)
 }
 
-// gitSubmission returns a revision from git at commit that supersedes the
+// gitSubmission returns a revision from git that supersedes the
 // revision n of req.
-func gitSubmission(f fixture, req selfservice.Request, commit string, n int) *selfservice.Submission {
+func gitSubmission(f fixture, req selfservice.Request, n int) *selfservice.Submission {
 	s := submission(f, req, selfservice.OperationCreate, "large")
 	s.Revision.Origin = selfservice.OriginGit
-	s.Revision.Commit = commit
+	s.Revision.Commit = "c0ffee"
 	s.Revision.Deadline = selfservice.RevisionDeadline(selfservice.OriginGit, time.Now().UTC().Add(time.Hour))
-	s.Audit = nil
 	s.Supersedes = n
 
 	return s
@@ -206,7 +205,7 @@ func testSupersedeCreate(t *testing.T, h Harness, f fixture) {
 
 	// The revision from git asks for no reservation: it takes over the one
 	// of the create that it supersedes, with a limit of 1 that is full.
-	_, rev := submit(t, h, gitSubmission(f, get(t, h), "c0ffee", 1), f)
+	_, rev := submit(t, h, gitSubmission(f, get(t, h), 1), f)
 
 	if rev.Number != 2 || rev.Origin != selfservice.OriginGit || rev.Reservation != first.Reservation {
 		t.Fatalf("Submit(git) = %+v, want revision 2 with the reservation of revision 1", rev)
@@ -258,13 +257,13 @@ func testSupersedeDelivered(t *testing.T, h Harness, f fixture) {
 	c.Job, c.JobVersion = "job-1", 3
 	mustChange(t, h, f, c)
 
-	_, _, err := h.Requests.Submit(t.Context(), gitSubmission(f, get(t, h), "c0ffee", 1), f.fence)
+	_, _, err := h.Requests.Submit(t.Context(), gitSubmission(f, get(t, h), 1), f.fence)
 	if !errors.Is(err, selfservice.ErrConflict) {
 		t.Fatalf("Submit(supersede of a change in git) = %v, want ErrConflict", err)
 	}
 
 	// A supersede that names a revision that is not the last one.
-	if _, _, err := h.Requests.Submit(t.Context(), gitSubmission(f, get(t, h), "c0ffee", 7), f.fence); !errors.Is(
+	if _, _, err := h.Requests.Submit(t.Context(), gitSubmission(f, get(t, h), 7), f.fence); !errors.Is(
 		err, selfservice.ErrConflict,
 	) {
 		t.Fatalf("Submit(supersede of revision 7) = %v, want ErrConflict", err)
@@ -280,13 +279,10 @@ func testSubmitProvisions(t *testing.T, h Harness, f fixture) {
 
 	provision := func(s *selfservice.Submission) *selfservice.Submission {
 		s.Request.Unit = identity.Object{}
-		s.Request.UnitName = "databases/from-git"
+		s.Request.UnitName = "databases-from-git"
 		s.Revision.Origin = selfservice.OriginGit
 		s.Revision.Commit = "c0ffee"
-		s.Provision = &selfservice.Provision{
-			Request: "", Tool: "opentofu", Unit: "databases/from-git", Ref: ref(),
-			Blueprint: selfservice.BlueprintRef{Namespace: ns, Name: "postgres"}, Version: 1,
-		}
+		s.Provision = provisionOf(f, "databases-from-git")
 
 		return s
 	}
@@ -297,13 +293,13 @@ func testSubmitProvisions(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("Submit(refused) = %v, want ErrExceeded", err)
 	}
 
-	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases/from-git"); err != nil || ok {
+	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases-from-git"); err != nil || ok {
 		t.Fatalf("Unit() after a refused submit = %v, %v, want none", ok, err)
 	}
 
 	req, _ := submit(t, h, provision(submission(f, none(), selfservice.OperationCreate, "small")), f)
 
-	u, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases/from-git")
+	u, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases-from-git")
 	if err != nil || !ok || u.UnitID() == "" || req.Unit.UnitID() != u.UnitID() {
 		t.Fatalf("Unit() = %v, %v, %v, want the unit of the request %v", u, ok, err, req.Unit)
 	}

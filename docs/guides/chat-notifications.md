@@ -76,7 +76,7 @@ Each delivery has one of four states:
 | `delivered` | The receiver accepted the message. |
 | `pending` | The message waits for its next attempt. It shows `attempts`, `nextAt` and `lastError`. |
 | `abandoned` | The server stopped the delivery. It shows `lastError`. |
-| `skipped` | The server did not try the delivery. |
+| `skipped` | The server did not send the message, for example because the creator of the subscription cannot read this notification. |
 
 The `lastError` is one class: `refused`, `permanent` or `temporary`. It never
 holds an address, a secret, or the text of an error.
@@ -96,4 +96,5 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 ```
 
 The answer is 204. The dispatcher then sends it. A delivery from before a
-change of the sink or of the subscription never goes to the new place.
+change of the destination or of the subscription never goes to a place that its
+creator did not approve.

@@ -126,9 +126,9 @@ func newLockoutEnvWith(
 		_, err := e.admin.Create(t.Context(), lockoutEntry(e.clock.Now()), session.ProviderInput{
 			ID: id, Mode: session.ModeOIDC, Issuer: e.beta.Issuer(), DisplayName: id, ClientID: "dustpan-beta",
 			ClientSecret: betaSecret, Scopes: []string{"profile", "email"}, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
-			},
+			}, CASServerURL: "", CASSubjectAttribute: "",
 			AutoCreate: true, Enabled: true,
 		})
 		if err != nil {
@@ -363,9 +363,9 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 				_, err := e.admin.Update(t.Context(), lockoutEntry(e.clock.Now()), "beta", session.ProviderChange{
 					Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
 					OAuth: session.OAuthChange{
-						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 						UsernameClaim: nil, EmailClaim: nil,
-					}, AutoCreate: nil, Enabled: &disabled, Version: 1,
+					}, CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: &disabled, Version: 1,
 				})
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)

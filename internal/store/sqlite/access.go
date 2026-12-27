@@ -43,6 +43,51 @@ func (s *Store) CreateGrant(
 	})
 }
 
+// CreateGrantWithTrust implements access.GrantStore.
+func (s *Store) CreateGrantWithTrust(
+	ctx context.Context, g access.Grant, d access.TrustDecision, e audit.Entry, check access.GrantCheck,
+) error {
+	// Defense in depth: the service always gives a check, and it gives a trust
+	// only for a group and an object of the installation. This guard stays so
+	// that a new caller cannot write a trust that no check approved.
+	if check == nil || g.Subject.Kind != access.SubjectGroup || g.Object.Namespace() != "" {
+		return fmt.Errorf("%w: a grant with a trust needs a check, a group and the installation", access.ErrInvalid)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	first := e
+
+	return s.inAuditedTxOf(ctx, &first, func(q *db.Queries) error {
+		if err := runCheck(ctx, q, check); err != nil {
+			return err
+		}
+
+		if err := insertGrant(ctx, q, g); err != nil {
+			return err
+		}
+
+		changed, err := decideGroupTrust(ctx, q, g.Subject.ID, d.Trust, d.Entry.At)
+		if err != nil {
+			return err
+		}
+
+		second := d.Entry
+		second.Changes = append(slices.Clone(d.Entry.Changes), changed)
+
+		if err := validServerEntry(second); err != nil {
+			return err
+		}
+
+		if _, err := appendAuditEntry(ctx, q, second); err != nil {
+			return fmt.Errorf("append the entry of the trust: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // runCheck runs check, when it is not nil, with reads in the transaction of
 // q. The transaction is IMMEDIATE, so it holds the write lock of the
 // database.
@@ -382,7 +427,7 @@ func (s *Store) RevokeGrant(
 		fence,
 		e,
 		rev,
-		guardSiteAdministrator(ctx, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
+		guardSiteAdministrator(ctx, s.facts(), s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
 			if err := runCheck(ctx, q, check); err != nil {
 				return err
 			}
@@ -919,6 +964,17 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 	rows, err := s.queries.SubjectsOfCaller(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("select subjects of caller: %w", err)
+	}
+
+	return callerSubjects(rows), nil
+}
+
+// GrantTargetSubjects reads active memberships even for a disabled grant
+// target. SubjectsOf still requires an enabled caller.
+func (r grantReads) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
+	rows, err := r.q.SubjectsOfCaller(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("select grant target subjects: %w", err)
 	}
 
 	return callerSubjects(rows), nil

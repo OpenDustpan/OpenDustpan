@@ -459,9 +459,11 @@ var Settings = []*Setting{
 		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",
 	).WithFile("max-checkpoint-bytes"),
 	intSetting(
-		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "33554432",
+		"max-secret-batch-bytes",
+		"DUSTPAN_MAX_SECRET_BATCH_BYTES",
+		"33554432",
 		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`.",
+		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this.",
 	).WithFile("max-secret-batch-bytes"),
 	intSetting(
 		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "33554432",
@@ -473,10 +475,13 @@ var Settings = []*Setting{
 		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
 			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
 		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
-			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
+			"The server can use several times this memory, because it also holds the decoded values and the answers. "+
+			"The budget covers OpenTofu state uploads as well, and the read of the state in the delete of an "+
+			"OpenTofu workspace. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
-			"that can never fit answers 413.",
+			"that can never fit answers 413. One person gets at most one half of the budget, but the only running "+
+			"request of a person can use more.",
 	).WithFile("max-body-bytes-in-flight"),
 	intSetting(
 		"max-plugin-spools", "DUSTPAN_MAX_PLUGIN_SPOOLS", "8",
@@ -594,6 +599,16 @@ var Settings = []*Setting{
 			"(DUSTPAN_DESTINATION_PORTS)",
 		"(none: port 443 only). For example `8443,9443`",
 	).WithFile("destination-ports"),
+	stringSetting(
+		"cas-allowed-ranges", "DUSTPAN_CAS_ALLOWED_RANGES", "",
+		"comma-separated CIDRs that a connection to a CAS server of the sign-in may reach, in addition to public "+
+			"addresses (DUSTPAN_CAS_ALLOWED_RANGES)",
+		"(none: a connection reaches public addresses only). Set the range of a CAS server on a private network, "+
+			"for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and "+
+			"unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. "+
+			"The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, "+
+			"also inside a range. It checks this when a person sets the server address and at each connection.",
+	).WithFile("cas.allowedRanges"),
 	stringSetting(
 		"oidc-issuer", "DUSTPAN_OIDC_ISSUER", "",
 		"issuer URL of the OpenID Connect provider of the console sign-in, with https; the sign-in also needs "+
@@ -843,7 +858,8 @@ var Settings = []*Setting{
 	envSetting(
 		"DUSTPAN_ADMIN_TOKEN",
 		"Required when you set no token file. At least 32 bytes. Comma-separated tokens sign in as "+
-			"distinct administrators: `admin`, `admin-2`, and so on. Give each CI job or runner that writes "+
+			"distinct administrators: `admin`, `admin-2`, and so on. A list has at most 32 tokens. `serve` "+
+			"refuses to start when a token moved to another position of the list. Give each CI job or runner that writes "+
 			"OpenTofu state its own token, because the server checks the lock holder by subject. Each token "+
 			"is a full administrator, and a change to the list needs a restart. The server clears the "+
 			"variable from its environment after the read.",

@@ -113,6 +113,7 @@ func (s *Service) refuseWithoutFacts(ctx context.Context, c Change, err error) e
 			Unit: UnitRef{
 				Object: c.Units[i],
 			},
+			UnitID: c.Units[i].UnitID(),
 			Facts:  none,
 			Digest: "",
 			Gates:  []PolicyResult{},

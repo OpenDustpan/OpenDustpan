@@ -105,13 +105,13 @@ func endCalls() []endCall {
 	return []endCall{
 		{
 			"finish", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: true, Message: ""})
+				return c.Finish(ctx, pc, succeeded())
 			},
 			job.StateSucceeded, durable.StateSucceeded,
 		},
 		{
 			"finish with a failure", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1"})
+				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil})
 			},
 			job.StateFailed, durable.StateFailed,
 		},
@@ -185,9 +185,11 @@ func endAfterTakeover(t *testing.T, h Harness, f fixture, tc *endCall, unit stri
 		t.Fatalf("Renew by the new holder after %s = %v", tc.name, err)
 	}
 
-	record(t, h, &b, beginApply(&b))
+	record(t, h, &b, endApply(&b))
 
-	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	endSteps(t, h, &b)
+
+	if err := h.Claimer.Finish(t.Context(), b.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish by the new holder after %s = %v", tc.name, err)
 	}
 
@@ -208,6 +210,8 @@ func testEndFenceChanges(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
+
 		before := jobOf(t, h, j.ID)
 		fence := f.fence
 
@@ -264,6 +268,7 @@ func testEndCancelBetween(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		// A cancel changes the job between the read and the end: the claimer reads
 		// the job again, and ends the operation and the job in one write.
@@ -313,7 +318,7 @@ func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 	return &job.OperationEnd{
 		Claim:   c.Claim,
 		Kind:    kind,
-		Refusal: false,
+		Refusal: "", Avoid: nil,
 		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
 	}
 }
@@ -461,6 +466,7 @@ func testEndSurvivesRequest(t *testing.T, h Harness) {
 		tc := &calls[i]
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		endSteps(t, h, &a)
 
 		// The runner dropped its connection: the context of the request ended.
 		ctx, cancel := context.WithCancel(t.Context())
@@ -513,7 +519,9 @@ func testClaimAudit(t *testing.T, h Harness) {
 		t.Fatalf("entries after the claim of a plan phase = %d, want 0", len(got))
 	}
 
-	if err := h.Claimer.Finish(t.Context(), p.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	endSteps(t, h, &p)
+
+	if err := h.Claimer.Finish(t.Context(), p.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish of the plan phase = %v", err)
 	}
 
@@ -557,9 +565,11 @@ func testClaimAudit(t *testing.T, h Harness) {
 		t.Fatalf("entries after the second claim = %d; want 2, the second for runner-2", len(got))
 	}
 
+	endSteps(t, h, &b)
+
 	before = len(allEntries(t, h, f))
 
-	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), b.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 

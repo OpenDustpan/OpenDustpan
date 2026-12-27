@@ -33,7 +33,8 @@ func newLifecycleFixture(t *testing.T, retention time.Duration, wrap func(*mem) 
 			"writer":   {read, write},
 			"reader":   {read},
 			"manager":  {read, manage},
-			"operator": {manage, identity.ActionUnitRead},
+			"blind":    {manage, identity.ActionUnitRead},
+			"operator": {read, manage, identity.ActionUnitRead},
 		},
 		Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: lifecycleNow, Logger: nil,
 		Retention: retention,
@@ -59,7 +60,7 @@ func addReader(t *testing.T, f fixture, name string, target profile.ID) profile.
 	}
 	r := profile.Revision{
 		Profile: id, Number: 1, Document: []byte("schemaVersion: 1\n"), SHA256: "", Author: "writer",
-		CreatedAt: epochTime(), Reason: "", Reads: []profile.ID{target}, Retracted: nil,
+		CreatedAt: epochTime(), Reason: "", Reads: []profile.ID{target}, Units: nil, Retracted: nil,
 	}
 
 	e := auditTemplate()
@@ -293,13 +294,24 @@ func TestDeleteNamesReadableObjectsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	missing := unit
+	unit = unit.WithUnitID("unit-network")
+
+	foreign, err := identity.UnitObject("opentofu", "other", "private-unit")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	objects := []identity.Object{
-		identity.NamespaceObject("acme"), identity.CollectionObject("acme", "payments"), unit,
+		identity.NamespaceObject("acme"),
+		identity.CollectionObject("acme", "payments").WithCollectionID("collection-payments"),
+		missing, foreign.WithUnitID("foreign-id"), unit,
 	}
 
 	for caller, want := range map[string]string{
-		"manager": "profile aws-prod is in use: it has 3 attachments: detach each one, then delete the profile",
-		"operator": "profile aws-prod is in use: it has 3 attachments, for example on " + unit.String() +
+		"blind":   "profile is in use: this message leaves out names, because they need the action profile:read",
+		"manager": "profile aws-prod is in use: it has 5 attachments: detach each one, then delete the profile",
+		"operator": "profile aws-prod is in use: it has 5 attachments, for example on " + unit.String() +
 			": detach each one, then delete the profile",
 	} {
 		t.Run(caller, func(t *testing.T) {
@@ -311,13 +323,51 @@ func TestDeleteNamesReadableObjectsOnly(t *testing.T) {
 				func(m *mem) profile.Store { return attachedStore{mem: m, objects: objects} },
 			)
 			p := f.create(t)
+			before := len(f.m.entries[f.ns])
 
 			err := f.svc.Delete(t.Context(), actor(caller), f.target(profile.RefByID(p.ID)),
-				profile.Removal{IfLatest: 0, Reason: ""})
+				profile.Removal{IfLatest: 0, Reason: "retire"})
 			if !errors.Is(err, profile.ErrInUse) || err.Error() != want {
 				t.Errorf("Delete error = %v, want %q", err, want)
 			}
+
+			checkAttachmentRefusal(t, f, before, p.ID, caller)
+			checkVisibleAttachments(t, err, caller, unit)
 		})
+	}
+}
+
+func checkVisibleAttachments(t *testing.T, err error, caller string, unit identity.Object) {
+	t.Helper()
+
+	inUse, ok := errors.AsType[*profile.InUseError](err)
+	if ok != (caller != "blind") {
+		t.Fatal("unexpected visibility of typed refusal")
+	}
+
+	if caller == "operator" {
+		if len(inUse.Attached) != 1 || inUse.Attached[0].UnitID() != unit.UnitID() {
+			t.Fatal("expected only the readable unit with its stable ID")
+		}
+	} else if ok && len(inUse.Attached) != 0 {
+		t.Fatal("typed refusal exposed an unreadable object")
+	}
+}
+
+func checkAttachmentRefusal(t *testing.T, f fixture, before int, id profile.ID, caller string) {
+	t.Helper()
+
+	checkRefusalEntry(t, f, before, audit.OutcomeFailure, id)
+
+	e := lastEntryOf(t, f)
+	if e.Namespace != f.ns || e.Object != identity.NamespaceObject(f.ns).String() ||
+		e.Subject != caller || e.Kind != audit.KindChange || e.Reason != "retire" ||
+		len(e.Changes) != 1 || e.Changes[0].Key != "profile" {
+		t.Error("expected a scoped refusal without a purge date")
+	}
+
+	if _, err := f.m.Get(t.Context(), f.ns, profile.RefByID(id)); err != nil {
+		t.Errorf("profile missing after refusal: %v", err)
 	}
 }
 

@@ -50,8 +50,10 @@ func moduleArchiveName(addr registry.Address, version string, format modulecheck
 // stays unreferenced. It returns registry.ErrInvalid or
 // ErrBadRequest for a request that fails its checks, ErrNotStaged,
 // ErrTooLarge, modulecheck.ErrRefused, registry.ErrVersionExists,
-// namespace.ErrNotFound or namespace.ErrFenced. The staged file is removed
-// whatever the result.
+// namespace.ErrNotFound or namespace.ErrFenced. It returns
+// registry.ErrBlobDeleting or registry.ErrHoldEnded when the same request can
+// succeed later, and it then keeps the staged file. For every other result it
+// removes the staged file.
 func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublishRequest) (registry.Release, error) {
 	if err := c.check(); err != nil {
 		return registry.Release{}, err
@@ -77,15 +79,18 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 		return registry.Release{}, fmt.Errorf("%w: the upload token is not valid", ErrBadRequest)
 	}
 
-	// The staged file goes away whatever happens. A caller who retries uploads
-	// it again, or replays the answer through the Idempotency-Key.
-	defer s.dropStaged(ctx, view, key)
+	// The staged file goes away after each result except one that asks for the
+	// same request again. Another caller who retries uploads it again, or
+	// replays the answer through the Idempotency-Key.
+	keep := false
 
-	f := measured{
-		Role: RoleArchive, Name: addr.Name, Token: req.Upload,
-		key: key, sum: "", size: 0, md5: "", bytes: nil,
-		facts: unpackFacts{h1: ""}, unpackErr: nil,
-	}
+	defer func() {
+		if !keep {
+			s.dropStaged(ctx, view, key)
+		}
+	}()
+
+	f := moduleFile(addr, req.Upload, key)
 
 	if measureErr := s.measureModule(ctx, view, &f); measureErr != nil {
 		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, measureErr)
@@ -98,12 +103,9 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 
 	f.Name = moduleArchiveName(addr, req.Version, format)
 
-	rel := s.stagedModuleRelease(c, addr, req.Version, f)
-
-	if err = rel.Validate(); err != nil {
-		return registry.Release{}, s.refusal(
-			ctx, c, rec, req.Version, fmt.Errorf("check the release: %w: %w", errReleaseRefused, err),
-		)
+	rel, err := s.stagedModuleRelease(c, addr, req.Version, f)
+	if err != nil {
+		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, err)
 	}
 
 	p := modulePublishing(view, req, addr, rec)
@@ -115,16 +117,23 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 
 	f.bytes = nil
 
-	if moveErr := s.move(ctx, view, rec.ID, []measured{f}); moveErr != nil {
-		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, moveErr)
-	}
-
-	rel, err = s.record(ctx, c, p, rel)
+	rel, err = s.commit(ctx, c, p, []measured{f}, rel)
 	if err != nil {
+		keep = sendAgain(err)
+
 		return registry.Release{}, s.refusal(ctx, c, rec, req.Version, err)
 	}
 
 	return rel, nil
+}
+
+// moduleFile returns the staged archive of a module before its measure.
+func moduleFile(addr registry.Address, token string, key blob.Key) measured {
+	return measured{
+		Role: RoleArchive, Name: addr.Name, Token: token,
+		key: key, sum: "", size: 0, md5: "", bytes: nil,
+		facts: unpackFacts{h1: ""}, unpackErr: nil,
+	}
 }
 
 // modulePublishing returns what the publish of a module needs after its checks:
@@ -163,17 +172,25 @@ func checkModuleRequest(req ModulePublishRequest) (registry.Address, error) {
 	return addr, nil
 }
 
-// stagedModuleRelease returns the release of the staged archive f, before the
-// checks of the release. The H1 of its archive stays empty: h1 is the install
+// stagedModuleRelease returns the release of the staged archive f. It returns
+// errReleaseRefused, wrapped, for a release that fails its checks. The H1 of its archive stays empty: h1 is the install
 // hash of a provider, and OpenTofu does not read it for a module.
-func (s *Service) stagedModuleRelease(c *Caller, addr registry.Address, version string, f measured) registry.Release {
-	return registry.Release{
+func (s *Service) stagedModuleRelease(
+	c *Caller, addr registry.Address, version string, f measured,
+) (registry.Release, error) {
+	rel := registry.Release{
 		State:       registry.Published,
 		PublishedAt: s.now().UTC(), Address: addr, Version: version, SumsFile: "", SumsSHA256: "",
 		SignatureFile: "", SignatureSHA256: "", KeyFingerprint: "", PublishedBy: c.Principal.Subject, Protocols: nil,
 		Archives: []registry.Archive{{Platform: "", FileName: f.Name, SHA256: f.sum, Size: f.size, H1: ""}},
 		Files:    storedFiles([]measured{f}),
 	}
+
+	if err := rel.Validate(); err != nil {
+		return registry.Release{}, fmt.Errorf("check the release: %w: %w", errReleaseRefused, err)
+	}
+
+	return rel, nil
 }
 
 // measureModule reads the staged archive of a module into memory, up to the
@@ -212,8 +229,11 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 // IndexedModuleReleases returns the releases of the module at addr that the
 // module protocol lists: published and deprecated versions, from the lowest
 // version to the highest. It returns registry.ErrNotFound when no such release
-// is left, and the errors of ModuleReleases.
-func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+// is left, and the errors of ModuleReleases. With an ID that is not empty, it
+// returns ErrNamespaceMoved when the namespace of addr no longer has this ID.
+func (s *Service) IndexedModuleReleases(
+	ctx context.Context, addr registry.Address, id namespace.ID,
+) ([]registry.Release, error) {
 	out, err := s.ModuleReleases(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -222,6 +242,10 @@ func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Addre
 	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
 	if len(out) == 0 {
 		return nil, registry.ErrNotFound
+	}
+
+	if idErr := s.checkNamespaceID(ctx, addr.Namespace, id); idErr != nil {
+		return nil, idErr
 	}
 
 	return out, nil
@@ -257,16 +281,30 @@ func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]
 	return out, nil
 }
 
-// ModuleRelease returns the release of version of the module name/system in ns,
-// or registry.ErrNotFound.
+// ModuleRelease returns the release of version of the module at addr, or
+// registry.ErrNotFound, also for an address that is not a module. With an ID
+// that is not empty, it returns ErrNamespaceMoved when the namespace of addr no
+// longer has this ID.
 func (s *Service) ModuleRelease(
-	ctx context.Context, ns namespace.Name, name, system, version string,
+	ctx context.Context, addr registry.Address, version string, id namespace.ID,
 ) (registry.Release, error) {
-	return s.releaseAt(
-		ctx,
-		registry.Address{Namespace: ns, Kind: registry.KindModule, Name: name, System: system},
-		version,
-	)
+	// Defense in depth: the HTTP adapters build a module address. This check
+	// stays so that a new caller cannot read a provider through the module
+	// routes.
+	if addr.Kind != registry.KindModule {
+		return registry.Release{}, registry.ErrNotFound
+	}
+
+	rel, err := s.releaseAt(ctx, addr, version)
+	if err != nil {
+		return registry.Release{}, err
+	}
+
+	if idErr := s.checkNamespaceID(ctx, addr.Namespace, id); idErr != nil {
+		return registry.Release{}, idErr
+	}
+
+	return rel, nil
 }
 
 // OpenModuleFile opens the archive of the published release of version at addr

@@ -54,9 +54,9 @@ func testClaim() durable.Claim {
 // testPhase returns a phase of kind k with the operation op.
 func testPhase(kind job.PhaseKind, op string) job.Phase {
 	return job.Phase{
-		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
+		Kind: kind, Operation: op, Claims: 0, Executor: "", Steps: nil, ProxyLogs: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Refusals: nil,
 	}
 }
 
@@ -79,6 +79,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 		},
 		State:          job.StateQueued,
 		Wait:           job.WaitNone,
+		WaitsFor:       "",
 		Reason:         "",
 		Phases:         []job.Phase{testPhase(job.PhaseApply, "")},
 		Current:        0,

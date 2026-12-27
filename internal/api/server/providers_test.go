@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,11 +17,14 @@ import (
 	"time"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/casauth"
+	"opendustpan.org/opendustpan/internal/castest"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -47,6 +52,13 @@ type providerEnv struct {
 	stale *atomic.Bool
 	// admin is the provider admin of the handler.
 	admin *session.ProviderAdmin
+	// casTrust names the CAS server that the CAS providers can reach.
+	casTrust *casTrust
+}
+
+// casTrust holds the CAS server of a test, or nil with none.
+type casTrust struct {
+	server *castest.Server
 }
 
 // testStored finds the enabled stored providers, as the server does, with
@@ -57,6 +69,9 @@ type testStored struct {
 	client *http.Client
 	now    func() time.Time
 	stale  *atomic.Bool
+	cas    *casTrust
+	// tickets records the used CAS tickets in the store of the environment.
+	tickets session.UsedTickets
 }
 
 func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInProvider, bool, error) {
@@ -69,6 +84,15 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 	if err != nil {
 		return none, false, err
+	}
+
+	if p.Mode == session.ModeCAS {
+		method, casErr := s.casMethod(&p)
+
+		return apiserver.SignInProvider{
+			Method: method, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+			AutoCreate: p.AutoCreate, Stored: true,
+		}, casErr == nil, casErr
 	}
 
 	clientSecret, err := s.admin.ClientSecret(ctx, p)
@@ -112,6 +136,23 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 	}, true, nil
 }
 
+// casMethod makes the CAS method of p, as the server does for the cas mode. It
+// trusts the certificate of the CAS server of the test. An environment with no
+// CAS server cannot make the method, as a server that refuses the settings.
+func (s testStored) casMethod(p *session.ProviderConfig) (*casauth.Method, error) {
+	if s.cas.server == nil {
+		return nil, fmt.Errorf("%w: the environment has no CAS server", session.ErrMethodUnavailable)
+	}
+
+	return casauth.New(casauth.Config{
+		TLS: tlspolicy.Policy{}, Enabled: func(context.Context) (bool, error) { return true, nil },
+		Tickets: s.tickets, Now: s.now, RootCAs: s.cas.server.RootCAs(), Resolver: nil,
+		ServerURL: p.CASServerURL, ExternalURL: signInBase, ProviderID: p.ID,
+		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "", EmailAttribute: "",
+		GroupsAttribute: "", Rules: egress.Rules{Allow: nil, LoopbackForTests: true}, Timeout: 0,
+	})
+}
+
 // plainClient makes the plain OAuth 2.0 client of p, as the server does
 // for the oauth mode.
 func (s testStored) plainClient(p *session.ProviderConfig, clientSecret string) (*oauth.PlainClient, error) {
@@ -121,7 +162,7 @@ func (s testStored) plainClient(p *session.ProviderConfig, clientSecret string) 
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: signInBase + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 		Claims: oauth.Claims{
-			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
+			Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
 			Email: p.OAuth.EmailClaim,
 		},
 	})
@@ -184,7 +225,7 @@ func newProviderEnvLockout(
 
 	var noFaults oauthtest.Faults
 
-	stale := &atomic.Bool{}
+	stale, trust := &atomic.Bool{}, &casTrust{server: nil}
 
 	var admin *session.ProviderAdmin
 
@@ -224,20 +265,30 @@ func newProviderEnvLockout(
 			}
 
 			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
-				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
+				Store: configs, Secrets: secrets, Now: clock.Now, Static: static,
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
-				Guard: signinpath.New(lockout == nil, nil),
+				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),
+				// The CAS server of a test is on a loopback address.
+				Egress:    egress.Rules{Allow: nil, LoopbackForTests: true},
+				PublicURL: signInBase, CASAllowed: nil,
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)
 			}
 
-			return admin, testStored{admin: admin, client: beta.Client(), now: clock.Now, stale: stale}
+			tickets, err := session.NewStoreTickets(st, clock.Now)
+			if err != nil {
+				t.Fatalf("used tickets: %v", err)
+			}
+
+			return admin, testStored{
+				admin: admin, client: beta.Client(), now: clock.Now, stale: stale, cas: trust, tickets: tickets,
+			}
 		},
 	})
 
-	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin}
+	return providerEnv{signInEnv: e, beta: beta, hub: hub, stale: stale, admin: admin, casTrust: trust}
 }
 
 // adminDo sends a request as an administrator. A read uses the access token
@@ -283,7 +334,6 @@ type providerDoc struct {
 
 // claimsDoc is the claim mapping of a provider answer.
 type claimsDoc struct {
-	Subject  string `json:"subject"`
 	Name     string `json:"name"`
 	Username string `json:"username"`
 	Email    string `json:"email"`
@@ -825,12 +875,12 @@ func TestSignInDisableBeforeTheCallback(t *testing.T) {
 	}
 }
 
-// hubBody is the body of the plain OAuth 2.0 provider hub, with only its
-// subject claim mapped.
+// hubBody is the body of the plain OAuth 2.0 provider hub, with no claim
+// mapped.
 func (e providerEnv) hubBody() string {
 	return `{"id":"hub","mode":"oauth","displayName":"Hub","clientID":"dustpan-hub","clientSecret":"` + hubSecret +
 		`","authorizationURL":"` + e.hub.AuthorizationEndpoint() + `","tokenURL":"` + e.hub.TokenEndpoint() +
-		`","userinfoURL":"` + e.hub.UserinfoEndpoint() + `","claims":{"subject":"sub"},"autoCreate":true}`
+		`","userinfoURL":"` + e.hub.UserinfoEndpoint() + `","autoCreate":true}`
 }
 
 // TestSignInPlainOAuthProvider proves a stored provider in the oauth mode:
@@ -849,7 +899,7 @@ func TestSignInPlainOAuthProvider(t *testing.T) {
 
 	got := decodeProvider(t, rec)
 	if got.Mode != "oauth" || got.Issuer != "" || got.UserinfoURL != e.hub.UserinfoEndpoint() || got.Claims == nil ||
-		got.Claims.Subject != "sub" || got.Claims.Name != "name" || got.Claims.Email != "email" {
+		got.Claims.Name != "name" || got.Claims.Email != "email" {
 		t.Fatalf("provider = %+v, want the oauth mode with the default claims", got)
 	}
 
@@ -875,16 +925,16 @@ func (e providerEnv) checkSource(t *testing.T, subject string, want principal.So
 	}
 }
 
-// checkHubChanges proves that a change of the mode, the user-info URL or
-// the subject claim of hub is refused, and that a change of its name claim
-// works.
+// checkHubChanges proves that a change of the mode or the user-info URL of hub
+// and a request for a subject claim are refused, and that a change of its name
+// claim works.
 func (e providerEnv) checkHubChanges(t *testing.T) {
 	t.Helper()
 
 	for body, want := range map[string]int{
 		`{"version":1,"mode":"oidc"}`:                                       http.StatusBadRequest,
 		`{"version":1,"userinfoURL":"` + e.hub.UserinfoEndpoint() + `/me"}`: http.StatusConflict,
-		`{"version":1,"claims":{"subject":"email"}}`:                        http.StatusConflict,
+		`{"version":1,"claims":{"subject":"email"}}`:                        http.StatusBadRequest,
 	} {
 		refused := e.adminDo(t, http.MethodPatch, "/api/server/sign-in-providers/hub", body)
 		if refused.Code != want {
@@ -974,7 +1024,7 @@ func TestReservedProviderIDsAreRefused(t *testing.T) {
 		body := `{"id":"` + id + `","mode":"oauth","displayName":"Reserved","clientID":"dustpan",` +
 			`"clientSecret":"` + hubSecret + `","authorizationURL":"` + e.hub.AuthorizationEndpoint() +
 			`","tokenURL":"` + e.hub.TokenEndpoint() + `","userinfoURL":"` + e.hub.UserinfoEndpoint() +
-			`","claims":{"subject":"sub"},"autoCreate":true}`
+			`","autoCreate":true}`
 
 		rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is reserved") {

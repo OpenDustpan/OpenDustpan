@@ -157,7 +157,9 @@ Rules for the registration:
   `10.20.0.0/16`. A range opens private-network addresses only (RFC 1918 and
   unique local). It must have at least 8 bits for IPv4 and 32 bits for IPv6.
   The server refuses loopback, link-local, metadata, unspecified and multicast
-  addresses also inside a range.
+  addresses also inside a range. When you run the components in separate
+  processes, set the ranges on the `api` and on the `worker` processes: the
+  worker gets the code of a job from the Git host.
 - A replacement keeps the `hookID`. To change the key, the event secret, the
   app ID or the address, send all four fields again. Send `If-Match` with the
   version that you read to make sure that no one else changed it. To change the
@@ -230,6 +232,13 @@ is 409 for the default connection while the namespace has another connection.
 Make another connection the default first. You can delete the only connection
 of a namespace.
 
+The answer is also 409 while the settings of a stack or a workspace name the
+connection, or a job that has not ended names it. Change the code location in the
+[settings of the stack or workspace](../reference/unit-settings-api.md), or wait
+for the job. A [deleted stack or workspace](deleted-units.md) keeps its settings
+until you purge it or its recovery window ends. Settings that name no connection use the default connection, and they
+do not stop the delete.
+
 ## Step 4: check the connection
 
 ```sh
@@ -268,12 +277,56 @@ instance, below the GitHub limit of 5,000. All installations and all
 namespaces of the app share this budget. A call over the budget makes no call
 to GitHub, and the request answers 503 with `Retry-After`.
 
+The server keeps the installation tokens that it uses itself in memory, so most
+of its reads and writes sign no call. The read of the source for a job is one of
+them. The first use of a connection reads the installation. Then the server
+signs one call for each repository and permission. It uses such a token until 4
+minutes before the token expires, and at most 50 minutes after the first use of
+the connection. It never gives such a token to a job.
+
+Each step of a job that gets a token for its `git` commands gets a new one,
+and the server signs one call for it. These steps and the reads of the source
+use the same 80 calls. So about 80 such steps that start in one minute can use
+the whole budget. A later step asks up to 5 times in at most 2 minutes. It fails
+when it gets no token in that time. Then start fewer steps at one time, or start
+the job again.
+
+The server drops the tokens of a connection when GitHub refuses one, and when
+the connection, its installation or the key of the app changes. When another
+instance made the change, the server uses no older token. An old token stays in
+its memory for at most 51 minutes after the first use of the connection.
+
+A job that ends or is canceled does not end the token that its step got. The
+token works until it expires, at most one hour after the step got it.
+
 The budget lives in the memory of one instance: each instance keeps its own
 budget. With several instances, the app can sign 80 calls in a minute in each
 instance, and the sum can pass the GitHub limit of 5,000 in an hour. An
 operator who runs several instances and embeds the server sets a lower
 `PerApp` with `WithGitHostCheckLimits`, so that the sum of the instances
 stays below 5,000 in an hour. The server has no flag for these limits.
+
+A write-back uses this budget too:
+
+| Step | Signed calls |
+| --- | --- |
+| The start of an edit | 4 |
+| The delivery as a direct push | 3 |
+| The delivery as a review request | 4 |
+| A read of the values of an edit | 2 |
+
+A retry and the cleanup of a job need more calls. The server allows 10 starts and
+8 reads in a minute for one connection. These limits do not count the deliveries,
+so one busy connection can use up the budget, and so can several namespaces
+together. A start or a read then answers 503 with the code
+`git-host.app-budget-spent`. The message names the limit and gives a wait of at
+most 60 seconds. After the wait, a start can need one more retry, because it needs
+four calls. A step of a delivery makes at most 5 tries, with a wait between them.
+Then the job fails with the reason "the Git host did not answer after 5 tries". A
+direct push can fail with the reason that its result is not known. Then search the
+branch for the trailer of the job before you send the edit again. A namespace
+cannot leave the shared budget in this release, because the installation has one
+app.
 
 When one namespace uses the budget, the other namespaces wait too. A refused
 check writes a warning to the server log with the namespace, the connection

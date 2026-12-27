@@ -31,7 +31,7 @@ const executableMode os.FileMode = 0o755
 
 // stepUserShim prints the user, the groups and the effective capabilities of
 // the step process on one line each.
-const stepUserShim = "#!/bin/sh\nid -u\nid -G\ngrep '^CapEff:' /proc/self/status\n"
+const stepUserShim = "#!/bin/sh\nid -u\nid -G\ngrep '^CapEff:' /proc/self/status\n" + writePlan
 
 // TestLauncherStepUser drives the real launcher binary as user 0 with exactly
 // the capabilities CAP_SETUID and CAP_SETGID and the step user 3000:3000. It
@@ -420,7 +420,7 @@ func backgroundProcessEnds(t *testing.T, env *e2e.Env, how background) {
 		return "#!/bin/sh\n" +
 			"if [ \"$1\" = init ]; then\n" + start + "fi\n" +
 			"if [ \"$1\" = plan ]; then kill -0 \"$(cat " + out + "/pid)\" 2>/dev/null && echo alive > " + out + "/alive; fi\n" +
-			"exit 0\n"
+			writePlan + "exit 0\n"
 	})
 	if code != int(launcher.ExitOK) {
 		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
@@ -586,8 +586,8 @@ type canceledStep struct {
 }
 
 // checkCanceledStep reads the job through the API and checks that it ended
-// failed with the cancel as its reason, and that its only step record is init
-// with the exit code of SIGINT and the step user.
+// canceled, because init changes no resource, with the person and their words as its
+// reason. Its only step record is init with the exit code of SIGINT and the step user.
 func checkCanceledStep(t *testing.T, env *e2e.Env, jobID string) {
 	t.Helper()
 
@@ -600,10 +600,11 @@ func checkCanceledStep(t *testing.T, env *e2e.Env, jobID string) {
 				return fmt.Errorf("decode job: %w", err)
 			}
 
-			if doc.State != "failed" || doc.Reason != "step init: the job was canceled" ||
+			if doc.State != "canceled" || !strings.HasPrefix(doc.Reason, "canceled by admin at ") ||
+				!strings.HasSuffix(doc.Reason, ": wrong branch") ||
 				len(doc.Phases) == 0 || len(doc.Phases[0].Steps) != 1 {
 				return fmt.Errorf(
-					"%w: want a job failed by the cancel with one step record in %s",
+					"%w: want a job canceled by admin with one step record in %s",
 					errLauncherRun,
 					body,
 				)

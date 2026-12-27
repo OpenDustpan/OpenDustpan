@@ -39,7 +39,8 @@ type Field struct {
 	Description string
 	Required    bool
 	// Secret marks a field that holds a secret. An input of this field must
-	// come from a secret. An output of this field must have the secret mark.
+	// come from a secret. An output of this field must have the secret mark,
+	// except for an adapter with DynamicOutputs, which declares its own marks.
 	Secret bool
 }
 

@@ -24,10 +24,22 @@ func TestProfileConformance(t *testing.T) {
 		wrapper := idempotencytest.TestWrapper(t, 1)
 
 		return withAttachments(s, profiletest.Store{
-			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
-			Sessions: s.ProfileSessions(), Keys: s,
-			Attachments: nil, NewUnit: nil, MoveUnit: nil, RemoveUnit: nil, PurgeUnit: nil, RemakeCollection: nil,
-			InsertAttachmentRow: nil, RunStatement: nil, DropAttachmentChecks: nil,
+			Profiles:             s.Profiles(),
+			Namespaces:           s,
+			Audit:                s,
+			Records:              s.Idempotency(wrapper),
+			Sessions:             s.ProfileSessions(),
+			Keys:                 s,
+			Attachments:          nil,
+			PlaceUnit:            nil,
+			MoveUnit:             nil,
+			NewUnit:              nil,
+			DeleteUnit:           nil,
+			PurgeUnit:            nil,
+			RemakeCollection:     nil,
+			InsertAttachmentRow:  nil,
+			RunStatement:         nil,
+			DropAttachmentChecks: nil,
 			Remnants: func(t *testing.T, ns namespace.Name, id profile.ID) int {
 				t.Helper()
 
@@ -64,19 +76,20 @@ func TestProfileConformance(t *testing.T) {
 			},
 			// SQLite compares text by byte unless a column names another
 			// collation, and the schema names none.
-			LabelCollation: nil,
+			Collation: nil,
 		})
 	})
 }
 
 // profileRemnantsQuery counts the rows that name one profile of one
 // namespace, by the name of the namespace: the profile row, its revisions,
-// its reads, the reads that name it and its open sessions.
+// its sources, its reads, the reads that name it and its open sessions.
 const profileRemnantsQuery = `
 WITH ns AS (SELECT id FROM namespaces WHERE name = ?1)
 SELECT
   (SELECT COUNT(*) FROM profiles WHERE namespace_id = (SELECT id FROM ns) AND id = ?2) +
   (SELECT COUNT(*) FROM profile_revisions WHERE namespace_id = (SELECT id FROM ns) AND profile_id = ?2) +
+  (SELECT COUNT(*) FROM profile_revision_units WHERE namespace_id = (SELECT id FROM ns) AND profile_id = ?2) +
   (SELECT COUNT(*) FROM profile_references WHERE namespace_id = (SELECT id FROM ns)
      AND (profile_id = ?2 OR target_id = ?2)) +
   (SELECT COUNT(*) FROM profile_open_sessions WHERE namespace_id = (SELECT id FROM ns) AND root_profile_id = ?2) +
