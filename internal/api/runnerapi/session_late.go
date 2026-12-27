@@ -80,14 +80,20 @@ func lateReason(err error) string {
 
 // lostPhase returns the refusal of the session id, whose claim is not the
 // running claim of its operation. It wraps runner.ErrClaimLost, and it names the
-// restore when a restore ended or removed the job of the claim.
+// restore when a restore ended or removed the job of the claim. When the store does
+// not answer, it returns that error, so that the runner sends the request again.
 func (h *Handler) lostPhase(ctx context.Context, id string) error {
 	ended, err := h.handoffs.EndedSession(ctx, id)
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return fmt.Errorf("select ended session: %w", err)
+	}
+
 	if err != nil {
 		return runner.ErrClaimLost
 	}
 
-	if err = h.afterRestore(ctx, ended.Job); errors.Is(err, runner.ErrClaimLost) {
+	err = h.afterRestore(ctx, ended.Job)
+	if errors.Is(err, runner.ErrClaimLost) || errors.Is(err, namespace.ErrUnavailable) {
 		return err
 	}
 
@@ -142,6 +148,9 @@ type lateProof struct {
 // first: only the holder of the session key writes that entry. The answer is
 // the refusal of a lost claim, and the request changes nothing. The rate of the
 // session applies, as for a session with a live claim.
+//
+// When the store does not answer, lateReport returns that error: the runner sends the
+// report again, and the audit log can still keep the result.
 func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause error) error {
 	if !errors.Is(cause, runner.ErrClaimLost) {
 		return nil
@@ -151,7 +160,11 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 		return nil
 	}
 
-	ended, ok := h.provenSession(r, in)
+	ended, ok, err := h.provenSession(r, in)
+	if err != nil {
+		return err
+	}
+
 	if !ok {
 		return nil
 	}
@@ -163,6 +176,10 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 	}
 
 	lost := h.afterRestore(r.Context(), ended.Job)
+	if errors.Is(lost, namespace.ErrUnavailable) {
+		return lost
+	}
+
 	if !lateResult(lost) {
 		return nil
 	}
@@ -178,16 +195,21 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 }
 
 // provenSession returns the ended launcher session whose key signed the request
-// in, and false for each other request.
-func (h *Handler) provenSession(r *http.Request, in lateProof) (runner.EndedSession, bool) {
+// in, and false for each other request. It returns an error only when the store does
+// not answer.
+func (h *Handler) provenSession(r *http.Request, in lateProof) (runner.EndedSession, bool, error) {
 	ended, err := h.handoffs.EndedSession(r.Context(), in.proof.Subject)
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return ended, false, fmt.Errorf("select ended session: %w", err)
+	}
+
 	if err != nil || ended.Kind != runner.SessionKindLauncher {
-		return ended, false
+		return ended, false, nil
 	}
 
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: in.sum}
 
-	return ended, runner.CheckProof(ended.Key, in.proof, signed, h.now()) == nil
+	return ended, runner.CheckProof(ended.Key, in.proof, signed, h.now()) == nil, nil
 }
 
 // readLateReport reads the report from the body of a step end or a finish, with
