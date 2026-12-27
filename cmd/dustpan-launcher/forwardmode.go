@@ -40,6 +40,13 @@ const (
 	// its answer. A tool can keep such a connection open, and it would hold its
 	// slot. The job proxy has the same idle limit.
 	forwardIdle = 2 * time.Minute
+	// forwardStall is the time that new connections wait at the limit before the forwarder
+	// closes one that still writes to its step. It is far below the limit of a call of the
+	// launcher.
+	forwardStall = time.Second
+	// forwardCalm is the time without a wait at the limit after which forwardStall counts
+	// again.
+	forwardCalm = 10 * time.Second
 	// forwardAcceptWait is the wait after the first temporary accept error. Each
 	// further one in a series doubles it, up to forwardAcceptMax.
 	forwardAcceptWait = 5 * time.Millisecond
@@ -70,7 +77,9 @@ type forwarder struct {
 	drain time.Duration
 	// idle is the longest silence of a step after the job proxy ended its side.
 	idle time.Duration
-	log  *slog.Logger
+	// stall is the time that new connections wait before a write to a step ends early.
+	stall time.Duration
+	log   *slog.Logger
 }
 
 // newForwarder checks the address and the path of a forwarder. The address is
@@ -125,7 +134,7 @@ func forwarderTo(
 ) *forwarder {
 	return &forwarder{
 		listen: ap, target: target, connect: connect, maxConns: forwardMaxConns, drain: forwardDrain,
-		idle: forwardIdle, log: log,
+		idle: forwardIdle, stall: forwardStall, log: log,
 	}
 }
 
@@ -249,7 +258,7 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
-	stalled := newStalledConns()
+	stalled := newStalledConns(f.stall)
 	wait := forwardAcceptWait
 
 	for {
@@ -297,9 +306,10 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-// slot takes a slot for a new connection. When none is free, it closes the connection that
-// does not move for the longest time: a step that keeps such connections open must not stop
-// the calls of the launcher. It returns false when ctx ends first.
+// slot takes a slot for a new connection. When none is free, it closes one that the job
+// proxy ended: a step that keeps such connections open must not stop the calls of the
+// launcher. When there is none, it waits for a short time and then closes the connection
+// whose write to its step goes on for the longest time. It returns false when ctx ends first.
 func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, stalled *stalledConns) bool {
 	for {
 		select {
@@ -309,20 +319,50 @@ func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, stalled *st
 		}
 
 		// The slot is free at once, so one new connection closes one other at most.
-		if c := stalled.oldest(); c != nil {
-			f.closeQuiet(ctx, c.step)
-			f.closeQuiet(ctx, c.up)
-			c.free()
+		if c := stalled.oldestEnded(); c != nil {
+			f.evict(ctx, c)
 
 			continue
+		}
+
+		wait := stalled.patience()
+		if wait <= 0 {
+			if c := stalled.oldestWrite(); c != nil {
+				f.log.WarnContext(ctx, "close a connection of a step that did not take its whole answer")
+				resetOnClose(c.step)
+				f.evict(ctx, c)
+
+				continue
+			}
+
+			wait = stalled.stall
 		}
 
 		select {
 		case slots <- struct{}{}:
 			return true
 		case <-stalled.added:
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return false
+		}
+	}
+}
+
+// evict closes both sides of c and frees its slot.
+func (f *forwarder) evict(ctx context.Context, c *carried) {
+	f.closeQuiet(ctx, c.step)
+	f.closeQuiet(ctx, c.up)
+	c.free()
+}
+
+// resetOnClose makes the close of a TCP connection a reset. The step then sees an error, and
+// does not take a part of an answer for the whole one. A connection that is not TCP, or that
+// closed already, needs no reset.
+func resetOnClose(c net.Conn) {
+	if tc, ok := c.(interface{ SetLinger(sec int) error }); ok {
+		if err := tc.SetLinger(0); err != nil {
+			return
 		}
 	}
 }
@@ -403,8 +443,6 @@ func (f *forwarder) carry(ctx context.Context, c *carried, stalled *stalledConns
 		if copyHalf(client, up, bound) && client.arm() != nil {
 			closeBoth()
 		}
-
-		stalled.add(c)
 	})
 	wg.Wait()
 }

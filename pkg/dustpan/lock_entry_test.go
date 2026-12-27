@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -286,7 +286,7 @@ func TestInheritedLockRevision(t *testing.T) {
 	t.Parallel()
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
-		checkInheritedLockRevision(t, "sqlite:"+filepath.Join(t.TempDir(), "lock.db"))
+		checkInheritedLockRevision(t, "sqlite:"+sqlitetest.Path(t))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
