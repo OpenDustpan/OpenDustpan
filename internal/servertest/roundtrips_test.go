@@ -2360,9 +2360,10 @@ func checkSettingsStateBatch(t *testing.T, trips []roundTrip) {
 // It is the same value as portableBatchRows of the store packages.
 const loadBatchRows = 200
 
-// TestHousekeepingSeedFitsOneBatch checks that the housekeeping rows that the
-// backup holds fit in one batch for each table, as the term
-// housekeepingSeed counts. A new purpose that makes a table need a second batch fails here.
+// TestHousekeepingSeedFitsOneBatch checks that the housekeeping rows that
+// the backup holds fit in one batch for each table, as the term
+// housekeepingSeed counts. A new purpose that makes a table need a second
+// batch fails here.
 func TestHousekeepingSeedFitsOneBatch(t *testing.T) {
 	t.Parallel()
 	purposes := principal.HousekeepingPurposes()

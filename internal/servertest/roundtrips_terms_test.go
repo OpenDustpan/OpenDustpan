@@ -41,7 +41,7 @@ func restoreTerms() []tripTerm {
 		{"agentConnectionTables", -13},
 		// The installation key adds eight fixed restore trips at both sizes.
 		{"agentHMACKey", 8},
-		// It removes the extra trip that perOther counts for agent_probes. The portable export
+		// This term removes the extra trip that perOther counts for agent_probes. The portable export
 		// reads its columns once. The restore leaves the table empty, so the swap neither deletes
 		// nor copies its rows. A failed swap does not repeat the column check.
 		{"agentProbeTable", -1},
@@ -94,7 +94,8 @@ func restoreTerms() []tripTerm {
 		// model: the dev strip does not count its rows, because it counts only the tables of the
 		// dev classes, so the counts of the strip and of the swap check are absent. The other
 		// statements are the two column checks and the export read of the backup, the column read
-		// before the staging load, and the row count of the staged table.
+		// before the staging load, and the row count of the staged table. The run saves no mark, so
+		// the table is empty.
 		{"checkpointSupersedes", 5 - 7},
 		// The change in the fixed part for the two tables of the apply claims (workspace_claims
 		// and workspace_claim_touches). A backup leaves them out and a restore leaves them empty,
@@ -190,7 +191,7 @@ func restoreTerms() []tripTerm {
 		// each.
 		{"mfaEmptiedTable", -2},
 		{"mfaFactorStep", mfaFactorStepTrips},
-		// It removes the extra round trip that perOther counts for plan_upload_attempts. Restore
+		// This term removes the extra round trip that perOther counts for plan_upload_attempts. Restore
 		// leaves the table empty and checks its columns once before the swap, even when the swap
 		// retries.
 		{"planUploadAttemptsTable", -1},
