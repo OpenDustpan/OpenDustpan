@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
+	"opendustpan.org/opendustpan/internal/runnersvc"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -124,15 +125,23 @@ func newClaimRegistry(cfg *settings, svc services, store workspace.ClaimStore) (
 		deleted = d
 	}
 
+	// Without a job store the server issues no job token, so no job registers a
+	// claim. The registry then refuses each claim of a job token.
+	var checkApplyJob func(context.Context, string, workspace.ID) error
+	if cfg.jobStore != nil {
+		checkApplyJob = applyJobs{jobs: cfg.jobStore}.CheckApplyJob
+	}
+
 	config := workspace.ClaimRegistryConfig{
-		Workspaces: cfg.workspaceStore,
-		Versions:   cfg.stateStore,
-		Deleted:    deleted,
-		Manual:     manual,
-		Plans:      nil,
-		Store:      store,
-		Now:        cfg.now,
-		Lease:      cfg.claimTiming.lease,
+		Workspaces:    cfg.workspaceStore,
+		Versions:      cfg.stateStore,
+		Deleted:       deleted,
+		Manual:        manual,
+		Plans:         nil,
+		CheckApplyJob: checkApplyJob,
+		Store:         store,
+		Now:           cfg.now,
+		Lease:         cfg.claimTiming.lease,
 	}
 
 	// A nil reader in the field would not be a nil port, so the field stays unset.
@@ -323,6 +332,22 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireOtherRunners gives the claimer the runners of the server, so that a phase
+// that a runner refused goes first to another runner. A server with no runner
+// stores has no runner that refuses a phase.
+func wireOtherRunners(cfg *settings, claimer job.Claimer) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok || cfg.runners == nil {
+		return nil
+	}
+
+	if err := dc.UseOtherRunners(runnersvc.NewOtherRunners(cfg.runners, cfg.now)); err != nil {
+		return fmt.Errorf("give the claimer the other runners: %w", err)
+	}
+
+	return nil
+}
+
 // wireRemainingResources gives the claimer the count of the resources that a destroy
 // left. A server that has no reader of the state of a tool is an error, not a skip: the
 // claimer would end each destroy job failed.
@@ -375,6 +400,10 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	if err := wireOtherRunners(cfg, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	if err := wireRemainingResources(cfg, svc, claimer); err != nil {

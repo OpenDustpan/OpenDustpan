@@ -429,7 +429,8 @@ func (h *Handler) refuseProxyRecords(
 		ReasonWithin: nil, Window: 0,
 	})
 
-	h.writeJSON(r.Context(), w, refused.status, protocol.Error{
-		Code: refused.code, Message: refused.message, Supported: "",
+	h.writeRefusal(r.Context(), w, refusedRequest{
+		err: refused, status: refused.status, reason: refused.reason,
+		body: protocol.Error{Code: refused.code, Message: refused.message, Supported: ""},
 	})
 }

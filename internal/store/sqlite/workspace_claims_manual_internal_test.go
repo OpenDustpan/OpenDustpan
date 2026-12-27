@@ -151,14 +151,11 @@ func buildManualWorld(t *testing.T, phase fixedPhase, reader lockReader) *manual
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s,
-		Versions:   s,
-		Deleted:    s,
-		Manual:     service,
-		Plans:      claimplantest.Managed,
-		Now:        nil,
-		Lease:      0,
-		Store:      &lockAfterPreCheck{ClaimStore: s, put: put, armed: armed},
+		Workspaces: s, Versions: s, Deleted: s, Manual: service,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Now:           nil, Lease: 0,
+		Store: &lockAfterPreCheck{ClaimStore: s, put: put, armed: armed},
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
