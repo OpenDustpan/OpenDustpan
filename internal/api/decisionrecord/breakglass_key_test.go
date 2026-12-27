@@ -8,12 +8,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/gatepasssvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // storingPasses is fakePasses with the last step of the store: it keeps the
@@ -41,11 +45,41 @@ func (s storingPasses) Issue(ctx context.Context, req *gatepasssvc.Request) (gat
 	)
 }
 
+// The credentials of the keyed tests. Bo has a console session and an access
+// token, and both have the same subject.
+const (
+	boSession = "bo-session"
+	alSession = "al-session"
+)
+
+// sessionAuthenticator signs in the persons of the keyed tests.
+type sessionAuthenticator struct{}
+
+func (sessionAuthenticator) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	p, err := tokenAuthenticator{}.AuthenticateToken(ctx, testToken)
+	if err != nil {
+		return p, err
+	}
+
+	switch token {
+	case testToken:
+	case boSession:
+		p.Credential, p.TokenID = identity.CredentialSession, ""
+	case alSession:
+		p.Credential, p.TokenID, p.Subject = identity.CredentialSession, "", "al@example.com"
+	default:
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+
+	return p, nil
+}
+
 // keyedPassRig is a handler that keeps the key records in memory.
 type keyedPassRig struct {
 	h      testHandler
 	passes *fakePasses
 	authz  *recordingAuthorizer
+	sink   *testAudit
 }
 
 func newKeyedPassRig(t *testing.T) keyedPassRig {
@@ -60,20 +94,35 @@ func newKeyedPassRig(t *testing.T) keyedPassRig {
 		t.Fatalf("idempotency: %v", err)
 	}
 
-	passes, authz := &fakePasses{err: nil, got: nil}, passHolder()
+	passes, authz := &fakePasses{err: nil, got: nil, unanswered: false}, passHolder()
+	sink := &testAudit{entries: nil}
 	h := buildKeyed(t, authz, newFakeRecords(), storingPasses{fakePasses: passes, records: records},
-		handlerParts{sink: &testAudit{entries: nil}, idem: idem})
+		handlerParts{sink: sink, idem: idem, auth: sessionAuthenticator{}})
 
-	return keyedPassRig{h: h, passes: passes, authz: authz}
+	return keyedPassRig{h: h, passes: passes, authz: authz, sink: sink}
 }
 
-// post sends body with the key "k1".
+// post sends body with the key "k1" in the console session of bo.
 func (r keyedPassRig) post(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, breakGlassPath, strings.NewReader(body))
+	return r.postAs(inSession(t), t, boSession, body)
+}
+
+// inSession returns a context that the session cookie authenticated.
+func inSession(t *testing.T) context.Context {
+	t.Helper()
+
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.UnixMilli(1), Provider: "corp"})
+}
+
+// postAs sends body with the key "k1" and the credential token.
+func (r keyedPassRig) postAs(ctx context.Context, t *testing.T, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, breakGlassPath, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(idempotent.Header, "k1")
 
 	rec := httptest.NewRecorder()
@@ -139,6 +188,66 @@ func TestReplayOfAPassChecksTheAction(t *testing.T) {
 	}
 }
 
+// TestReplayOfAPassNeedsASession proves that a caller with no console session gets
+// no stored pass, also with the key of the same person. Each of the two marks of a
+// session is needed.
+func TestReplayOfAPassNeedsASession(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		token   string
+		session bool
+	}{
+		"an access token": {testToken, false},
+		"an access token in the context of a session": {testToken, true},
+		"a session principal with no session context": {boSession, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newKeyedPassRig(t)
+			if rec := r.post(t, reasonBody); rec.Code != http.StatusCreated {
+				t.Fatalf("first answer = %d %s, want 201", rec.Code, rec.Body)
+			}
+
+			ctx := t.Context()
+			if tc.session {
+				ctx = inSession(t)
+			}
+
+			rec := r.postAs(ctx, t, tc.token, reasonBody)
+			wantPassCode(t, rec, http.StatusForbidden, errcode.MFAFreshStepRequired)
+
+			if strings.Contains(rec.Body.String(), "bgp-") || len(r.passes.got) != 1 {
+				t.Errorf("answer = %s after %d issues, want no pass and one issue", rec.Body, len(r.passes.got))
+			}
+
+			if len(r.sink.entries) != 1 || r.sink.entries[0].Outcome != audit.OutcomeDenied {
+				t.Errorf("entries = %+v, want one denied", r.sink.entries)
+			}
+		})
+	}
+}
+
+// TestKeyOfAnotherPersonGivesNoStoredPass proves that a key belongs to one person:
+// the same key of another person issues a new pass.
+func TestKeyOfAnotherPersonGivesNoStoredPass(t *testing.T) {
+	t.Parallel()
+
+	r := newKeyedPassRig(t)
+	first := r.post(t, reasonBody)
+	second := r.postAs(inSession(t), t, alSession, reasonBody)
+
+	if first.Code != http.StatusCreated || second.Code != http.StatusCreated ||
+		first.Body.String() == second.Body.String() || second.Header().Get(idempotent.ReplayedHeader) != "" {
+		t.Fatalf("answers = %d %s, then %d %s; want two passes", first.Code, first.Body, second.Code, second.Body)
+	}
+
+	if len(r.passes.got) != 2 || r.passes.got[1].Principal.Subject != "al@example.com" {
+		t.Errorf("the service got %+v, want a second issue for the other person", r.passes.got)
+	}
+}
+
 // TestRefusedPassFreesTheKey proves that a refusal is no stored answer.
 func TestRefusedPassFreesTheKey(t *testing.T) {
 	t.Parallel()
@@ -160,9 +269,11 @@ func TestRefusedPassFreesTheKey(t *testing.T) {
 func TestIssueBreakGlassWithNoKeyStore(t *testing.T) {
 	t.Parallel()
 
-	passes := &fakePasses{err: nil, got: nil}
+	passes := &fakePasses{err: nil, got: nil, unanswered: false}
 	r := keyedPassRig{
-		h: buildWith(t, passHolder(), newFakeRecords(), passes, &testAudit{entries: nil}), passes: passes, authz: nil,
+		h: buildKeyed(t, passHolder(), newFakeRecords(), passes,
+			handlerParts{sink: &testAudit{entries: nil}, idem: nil, auth: sessionAuthenticator{}}),
+		passes: passes, authz: nil, sink: nil,
 	}
 
 	wantPassCode(t, r.post(t, reasonBody), http.StatusBadRequest, errcode.RequestIdempotencyKeyUnavailable)

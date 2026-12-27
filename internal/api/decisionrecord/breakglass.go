@@ -112,12 +112,29 @@ func (h *Handler) issueBreakGlass(w http.ResponseWriter, r *http.Request, p iden
 }
 
 // issueBreakGlassKeyed serves the issue of a pass for a request that may have the
-// Idempotency-Key header. The wrapper authorized the caller first, so a replay
-// never skips the check of the action. A replay answers the pass that the first
-// request made: the pass is for the same person and works one time.
+// Idempotency-Key header. The wrapper checked the namespace action first, so a
+// replay never skips that check. A replay answers the pass that the first request
+// made: the pass is for the same person, works one time and keeps its end. It does
+// not check the age of the sign-in or the action for a final gate again. The use of
+// the pass checks both actions again.
 func (h *Handler) issueBreakGlassKeyed(w http.ResponseWriter, r *http.Request, p identity.Principal, t target) {
 	if !idempotent.Present(r) {
 		h.issueBreakGlass(w, r, p, t)
+
+		return
+	}
+
+	// A replay does not reach the service, and a person's access token has the
+	// same subject as the session of that person. Without this check, a token
+	// would get the pass that a session made. The mark of the context and the
+	// credential of the principal come from different code, and both must say
+	// session.
+	//
+	// Defense in depth: the service refuses such a caller too, but only for a
+	// request that is not a replay. This check does not rely on it.
+	if p.Credential != identity.CredentialSession || !sessionauth.FromSession(r.Context()) {
+		h.recordPassRefusal(r, p, t, gatepasssvc.ErrSignInRequired)
+		h.writePassError(r.Context(), w, gatepasssvc.ErrSignInRequired)
 
 		return
 	}

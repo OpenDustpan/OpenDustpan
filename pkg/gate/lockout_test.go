@@ -494,7 +494,7 @@ func newManagedService(t *testing.T, managers managersPort) (*gate.ConfigService
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil, Engine: lockoutEngine(),
-		LimitGroups: allowReach, Managers: managers, Now: configNow,
+		LimitGroups: allowReach, Managers: managers, Fresh: nil, Now: configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)

@@ -1,12 +1,15 @@
 package gatetest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 )
 
 // checkedCases returns the cases of gate.CheckedObjects.
@@ -39,6 +42,12 @@ func checkedCases(fx *fixtures) []StoreCase {
 			Checks: "Of many PutChecked calls at the same time with empty Others, for other IDs of one scope, " +
 				"exactly one commits and each other one returns ErrConflict.",
 		},
+		{
+			Name: "put-checked-stores-the-answer", Port: PortObjects, Method: method, Kinds: kinds,
+			Scopes: []gate.Scope{fx.installation, fx.acme}, Policies: nil, Want: nil,
+			Checks: "PutChecked with a completion stores the answer of the request in its transaction. A call that " +
+				"returns ErrConflict stores no answer, and a call whose request lost its key stores no limit.",
+		},
 	}
 }
 
@@ -49,6 +58,7 @@ func checkedRunners() map[string]runner {
 		"put-checked-other-set-conflicts":  once(caseCheckedOtherSet),
 		"put-checked-ignores-other-scopes": once(caseCheckedOtherScopes),
 		"put-checked-race-has-one-winner":  once(caseCheckedRace),
+		"put-checked-stores-the-answer":    once(caseCheckedCompletion),
 	}
 }
 
@@ -56,11 +66,20 @@ func checkedRunners() map[string]runner {
 func (e *env) putChecked(scope gate.Scope, id gate.ID, prev int64, checked ...gate.ObjectRef) error {
 	e.t.Helper()
 
+	return e.putCheckedIn(e.t.Context(), scope, id, prev, checked...)
+}
+
+// putCheckedIn is putChecked with a context, for example of a request with a key.
+func (e *env) putCheckedIn(
+	ctx context.Context, scope gate.Scope, id gate.ID, prev int64, checked ...gate.ObjectRef,
+) error {
+	e.t.Helper()
+
 	l := sample[gate.AccessLimit](e.t, scope, id, "one")
 
 	read := gate.CheckedWrite{Prev: prev, Others: checked}
 
-	_, err := e.h.Store.AccessLimits().PutChecked(e.t.Context(), l, read, e.fence(scope), e.entry(scope))
+	_, err := e.h.Store.AccessLimits().PutChecked(ctx, l, read, e.fence(scope), e.entry(scope))
 	if err != nil {
 		return fmt.Errorf("put checked: %w", err)
 	}
@@ -110,6 +129,34 @@ func caseCheckedOtherSet(t *testing.T, e *env) {
 	if _, err := e.h.Store.AccessLimits().Get(t.Context(), acme, "b"); !errors.Is(err, gate.ErrNotFound) {
 		t.Fatalf("Get after the conflicts = %v, want ErrNotFound", err)
 	}
+}
+
+func caseCheckedCompletion(t *testing.T, e *env) {
+	t.Helper()
+
+	inst, acme := e.fx.installation, e.fx.acme
+
+	stored := begin(t, e.h, "checked", writtenText[gate.AccessLimit])
+	mustNil(t, "PutChecked with a key", e.putCheckedIn(stored.ctx(t), inst, "wide", 0))
+	stored.wantReplay(t, e.h, "wide@1")
+
+	refused := begin(t, e.h, "checked-refused", writtenText[gate.AccessLimit])
+	wantErr(t, "PutChecked(another set)", e.putCheckedIn(refused.ctx(t), acme, "a", 0), gate.ErrConflict)
+
+	res, err := e.h.Records.Begin(t.Context(), refused.ref, []byte("body"), completionTime())
+	if err != nil || res.Outcome != idempotency.InProgress || refused.c.Stored() {
+		t.Fatalf("repeat after a conflict = outcome %d, %v, stored %t; want InProgress, nil, false",
+			res.Outcome, err, refused.c.Stored())
+	}
+
+	lost := begin(t, e.h, "checked-lost", writtenText[gate.AccessLimit])
+	start(t, e.h, lost.ref, completionTime().Add(idempotency.PendingTTL+time.Second))
+
+	err = e.putCheckedIn(lost.ctx(t), acme, "a", 0, limitRef(inst, "wide", 1))
+	wantErr(t, "PutChecked(lost record)", err, idempotency.ErrLost)
+
+	_, err = e.h.Store.AccessLimits().Get(t.Context(), acme, "a")
+	wantErr(t, "Get(lost put)", err, gate.ErrNotFound)
 }
 
 func caseCheckedOtherScopes(t *testing.T, e *env) {
