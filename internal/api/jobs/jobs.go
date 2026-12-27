@@ -347,6 +347,12 @@ func classify(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errTooManyStreams.Error()), true
 	case errors.Is(err, errLogNotAvailable):
 		return problem.New(http.StatusNotFound, errcode.JobLogNotAvailable, errLogNotAvailable.Error()), true
+	case errors.Is(err, errRecordsStopped):
+		// The text is fixed: the wrapped error can hold driver text.
+		return problem.RefusedText(errRecordsStopped.Error(),
+			http.StatusServiceUnavailable, errcode.JobRecordsReadStopped), true
+	case errors.Is(err, errRecordsGone):
+		return problem.New(http.StatusGone, errcode.JobLogGone, errRecordsGone.Error()), true
 	case errors.Is(err, job.ErrNoActiveFreeze):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, job.ErrNoActiveFreeze.Error()), true
 	case errors.Is(err, errPageToken):

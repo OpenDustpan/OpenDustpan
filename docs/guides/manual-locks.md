@@ -66,6 +66,9 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
   lock, when the phase started before the lock. A job whose phase started after
   the lock, and a job of another unit, meet the lock. When the server cannot
   read the start of the phase, the request meets the lock.
+- The log of such a job has the time and the reason of the lock, and
+  `another-principal` in place of the holder. A person who reads the lock sees the
+  holder.
 - Break-glass does not pass a manual lock. `namespace:break-freeze` lets a job
   start in a change freeze. It gives no way past a manual lock. The way out is the
   force-unlock.
