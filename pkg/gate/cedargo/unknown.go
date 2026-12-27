@@ -102,7 +102,7 @@ func groupsNeeded(schema gate.Schema, point gate.DecisionPoint, c *compiled) ([]
 func canMatch(p *xast.Policy, env eval.Env) bool {
 	rest, keep := eval.PartialPolicy(env, p)
 
-	return keep && !cannotMatch(rest)
+	return keep && (rest == nil || !cannotMatch(rest))
 }
 
 // cannotMatch reports whether a clause of p stops each match. p is partly evaluated.
