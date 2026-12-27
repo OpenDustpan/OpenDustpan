@@ -3,6 +3,7 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -199,7 +200,7 @@ func TestStoppedRestoreReportsTheRunners(t *testing.T) {
 				t.Errorf("error code = %q, want %q", report.ErrorCode, backup.CodeDataNotChecked)
 			}
 
-			if (report.Runners == nil) != (tc.want == nil) || (tc.want != nil && *report.Runners != *tc.want) {
+			if !reflect.DeepEqual(report.Runners, tc.want) {
 				t.Errorf("runners = %+v, want %+v", report.Runners, tc.want)
 			}
 

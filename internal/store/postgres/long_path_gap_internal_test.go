@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,6 +154,25 @@ type discardCloser struct{ io.Writer }
 
 func (discardCloser) Close() error { return nil }
 
+// lateGap ends the session of its transaction before the read of the wait of the
+// audit chain, so that the read before it still succeeds.
+type lateGap struct {
+	db.DBTX
+
+	store *Store
+	tx    pgx.Tx
+}
+
+func (g lateGap) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	if strings.Contains(query, "LockAuditChainWait") {
+		if err := endSession(ctx, g.store, g.tx.Conn().PgConn().PID()); err != nil {
+			return failedRow{err: err}
+		}
+	}
+
+	return g.DBTX.QueryRow(ctx, query, args...)
+}
+
 // TestMaintenanceReadsKeepTheGap proves that the reads and writes of a restore
 // that report maintenance.ErrUnavailable also report the gap behind it.
 func TestMaintenanceReadsKeepTheGap(t *testing.T) {
@@ -163,6 +183,9 @@ func TestMaintenanceReadsKeepTheGap(t *testing.T) {
 	for name, call := range map[string]func(ctx context.Context, tx pgx.Tx) error{
 		"leave at the end": func(ctx context.Context, tx pgx.Tx) error {
 			return s.leaveAtRestoreEnd(ctx, db.New(tx), backup.MintRestoreID())
+		},
+		"the wait of the audit chain": func(ctx context.Context, tx pgx.Tx) error {
+			return s.leaveAtRestoreEnd(ctx, db.New(lateGap{DBTX: tx, store: s, tx: tx}), backup.MintRestoreID())
 		},
 		"minimum in a transaction": s.checkTxMinimum,
 	} {
@@ -176,8 +199,10 @@ func TestMaintenanceReadsKeepTheGap(t *testing.T) {
 
 			t.Cleanup(func() { rollbackQuietly(context.WithoutCancel(t.Context()), tx) })
 
-			if err := endSession(t.Context(), s, tx.Conn().PgConn().PID()); err != nil {
-				t.Fatal(err)
+			if name != "the wait of the audit chain" {
+				if err := endSession(t.Context(), s, tx.Conn().PgConn().PID()); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			checkMaintenanceGap(t, call(t.Context(), tx))

@@ -783,7 +783,7 @@ func (s *Store) FinishRestore(
 	finish := func(q *db.Queries) error {
 		var err error
 
-		out, err = s.finishRestore(ctx, q, f, end)
+		out, err = s.finishRestoreIn(ctx, q, f, end)
 
 		return err
 	}
@@ -811,9 +811,9 @@ func (s *Store) FinishRestore(
 	return out, nil
 }
 
-// finishRestore ends the running restore of end under the fence f, records
+// finishRestoreIn ends the running restore of end under the fence f, records
 // the step of f and returns the finished row.
-func (s *Store) finishRestore(
+func (s *Store) finishRestoreIn(
 	ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
 	if err := recordedRestore(ctx, q, f, end.ID); err != nil {

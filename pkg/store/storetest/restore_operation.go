@@ -1024,6 +1024,7 @@ func endWhileAChangeWaits(t *testing.T, s RestoreStore, held durable.Operation, 
 
 	_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
+		Audit: nil,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)

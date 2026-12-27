@@ -624,7 +624,10 @@ records `unit:write` with outcome `denied` in the audit log.
 - A step that fails because the database cannot be reached
   (`namespace.ErrUnreachable`) gives its attempt back. The server counts no
   failure, and the operation runs again. This holds for every background
-  operation. A statement timeout, a server that refuses more connections and a
+  operation, with one exception. The warning about the last permanent
+  administrator does not run again after a gap: the next tick of
+  its schedule does the work, so that one tick writes at most one audit entry for
+  each person. A statement timeout, a server that refuses more connections and a
   full connection pool count as a failure, and at 5 failures the operation ends
   failed. A pool can be full because its connections stopped answering in a gap.
   A step that waits 30 seconds for such a pool counts as a failure too.
@@ -665,7 +668,7 @@ records `unit:write` with outcome `denied` in the audit log.
   is live, and that step did not end. After the end of `after-apply`, the code is
   `restore.data-live`. Before the swap, the code is `restore.stuck-step`. The
   restore never ends succeeded. After the swap, it leaves the maintenance mode
-  that it entered.
+  that it entered, unless a change of the audit chain waits.
 - A restore whose operation ended with no end write gets the same two codes after
   its swap. Before the swap, its text says to start the restore again.
 - The end of a failed restore and its audit entries are one write. A database that

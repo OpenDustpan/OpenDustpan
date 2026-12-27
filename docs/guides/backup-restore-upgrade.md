@@ -197,7 +197,7 @@ A step of a restore can fail to end while the process that runs it lives. After 
 | `restore.data-not-checked` | The restored data, and nothing checked it | Run `opendustpan backup` and `opendustpan backup check`, or restore the backup before restore |
 | `restore.data-live` | The restored data, and the restore checked it | Do not run the restore again |
 
-A restore that the server ends after the swap leaves the maintenance mode that it entered. With the code `restore.data-not-checked`, the installation then accepts writes on data that nothing checked. Check the data at once, or restore again.
+A restore that the server ends after the swap leaves the maintenance mode that it entered. While a change of the audit chain waits, the mode stays, and an administrator must leave it when that change ends. With the code `restore.data-not-checked`, the installation then accepts writes on data that nothing checked. Check the data at once, or restore again.
 
 The audit log holds an entry for the end of each failed restore. Before the swap and at `after-apply`, the server writes the end and its entries in one transaction. When the database is too slow or full for that write, the server tries again as a counted failure. At the last of 5 attempts it writes the end without the entries. The log then has the line `audit append failed`. After the swap, the report of the restore also has the warning `audit-append-failed`.
 
