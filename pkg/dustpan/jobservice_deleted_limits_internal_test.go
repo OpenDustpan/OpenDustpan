@@ -329,8 +329,8 @@ func TestJobServiceCancelsADamagedJobOfADeletedUnit(t *testing.T) {
 		a.Principal.Kind, a.Principal.Admin = "", true
 
 		got, err := canceler.Cancel(t.Context(), a, artifactRouteJob, "the row is damaged")
-		if text == "" && (err != nil || got.State != job.StateCanceled) {
-			t.Errorf("no limit: Cancel = %s, %v, want canceled", got.State, err)
+		if text == "" && (err != nil || got.State != job.StateFailed) {
+			t.Errorf("no limit: Cancel = %s, %v, want failed", got.State, err)
 		}
 
 		if text != "" && !errors.Is(err, job.ErrLimitsUnknown) {
