@@ -370,3 +370,48 @@ func TestNoVariablesAfterAFailedSource(t *testing.T) {
 		t.Errorf("requests for the variables = %d, steps = %q, want none", *asked, f.begun)
 	}
 }
+
+// TestRefusedGitRequestHidesAVariable proves that a git request that the launcher
+// refuses puts no run variable in the end of the step, which goes to the audit log, or in
+// the log of the launcher.
+//
+// Removal test: give the helper of the step no texts of the variables.
+func TestRefusedGitRequestHidesAVariable(t *testing.T) {
+	t.Parallel()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("find the test program: %v", err)
+	}
+
+	// The helper of the test asks for the repository of the job, for acme/other
+	// and with no path.
+	f := newFake(tofuPlanStep())
+	giveVariables(f, map[string]string{"v": `"acme/other"`})
+
+	cfg := variableRun(t, f, helperVar+"=helper-git exec "+exe)
+	f.assignment.GitCredentials = "forge"
+	f.credentials = func(string) *session.Response {
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Git: &protocol.GitCredential{
+				Host: "git.example.test", Repository: "acme/infra", Username: "x-access-token",
+				Token: stubBearer() + "-git", ExpiresAt: time.Now().Add(time.Hour),
+			},
+		})
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	want := []protocol.GitRefusal{
+		{Reason: protocol.GitRefusedPath, Repository: "", Count: 1},
+		{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1},
+	}
+	if got := f.ends["plan"].GitRefusals; !slices.Equal(got, want) {
+		t.Errorf("the refused git requests = %+v, want %+v", got, want)
+	}
+
+	if strings.Contains(cfg.messages.String(), "acme/other") {
+		t.Errorf("the log of the launcher holds the variable: %q", cfg.messages.String())
+	}
+}

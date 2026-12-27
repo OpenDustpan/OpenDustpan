@@ -85,6 +85,8 @@ func (r *phaseRun) openToolHelper(
 		return nil, err
 	}
 
+	git.hidden = r.variables
+
 	lines, err := prepareToolFiles(&creds, r.identity, sDir, log)
 	if err != nil {
 		return nil, err
