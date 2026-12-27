@@ -2,9 +2,9 @@ package dustpan
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -17,7 +17,7 @@ import (
 func TestPrincipalServiceWithoutGrantsRefusesANonAdministrator(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestPrincipalServiceWithoutGrantsRefusesANonAdministrator(t *testing.T) {
 func TestPrincipalServiceWithGrantsUsesTheAccessService(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
