@@ -1248,6 +1248,14 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Checks:   "A condition with context has cost gives a diagnostic.",
 		},
 		{
+			Name:     "check-refuses-whole-context",
+			Method:   gate.Engine.Check,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "whole")},
+			Want:     nil,
+			Checks:   "A condition or an unless that uses context with no name of a fact after it gives a diagnostic.",
+		},
+		{
 			Name:     "check-refuses-unread-available",
 			Method:   gate.Engine.Check,
 			Scopes:   []gate.Scope{fx.acme},
@@ -1270,6 +1278,15 @@ func engineCheckCases(fx *fixtures) []EngineCase {
 			Policies: []gate.PolicyID{pid(fx.acme, "write-cost")},
 			Want:     nil,
 			Checks:   "A gate of state.write that reads the group cost, which state.write does not hold, gives a diagnostic.",
+		},
+		{
+			Name:     "check-refuses-import-at-state-write",
+			Method:   gate.Engine.Check,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "import-kind")},
+			Want:     nil,
+			Checks: "A gate of state.write that compares context.operation.kind with import gives a diagnostic that " +
+				"names the kind apply. The same gate at change.planned gives none.",
 		},
 		{
 			Name:     "check-refuses-unknown-path-set",

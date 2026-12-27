@@ -854,6 +854,8 @@ var storedRestoreSentinels = []error{
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
 	ErrPreBackupNotRun,
+	ErrLiveDatabaseWide,
+	ErrLiveDatabaseLinked,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,
@@ -925,6 +927,10 @@ func typedRestoreText(err error) (string, bool) {
 
 	if mismatch, ok := errors.AsType[*AccessMismatchError](err); ok && mismatch != nil {
 		return mismatch.Error(), true
+	}
+
+	if live, ok := errors.AsType[*liveRegistryFileError](err); ok && live != nil {
+		return live.Error(), true
 	}
 
 	return "", false

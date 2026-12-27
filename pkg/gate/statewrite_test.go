@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	principalpkg "opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // withTestID returns unit with a stable ID that is the same for each reference with
@@ -431,6 +432,13 @@ func (e swEnv) putGate(t *testing.T, g swGate) {
 
 func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 	t.Helper()
+	e.putGateOf(t, g, unless, "test/1")
+}
+
+// putGateOf stores g as a gate that passed the engine with the version engine. The
+// service checks a gate of the current engine at state.write only when it evaluates it.
+func (e swEnv) putGateOf(t *testing.T, g swGate, unless, engine string) {
+	t.Helper()
 
 	obj := gate.Gate{
 		Scope: scopeAt(
@@ -448,7 +456,7 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		OnError:       g.onError,
 		Final:         g.final,
 		CheckedWith: gate.CheckedWith{
-			Engine: "test/1", Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
+			Engine: engine, Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
 		},
 		State: "",
 		Reads: nil,
@@ -1467,7 +1475,7 @@ func TestStateWriteGateStaysWithTheUnit(t *testing.T) {
 	ref := workspace.Ref{Namespace: "acme", Name: "web"}
 	del := inventory.Deletion{Entry: swEntry(), PurgeAfter: time.Now().Add(time.Hour)}
 
-	if err = e.store.DeleteWorkspace(t.Context(), ref, e.fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), e.store, ref, e.fence, del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -1503,7 +1511,7 @@ func (e swEnv) deleteSWWeb(t *testing.T) {
 	ref := workspace.Ref{Namespace: "acme", Name: "web"}
 	del := inventory.Deletion{Entry: swEntry(), PurgeAfter: time.Now().Add(time.Hour)}
 
-	if err := e.store.DeleteWorkspace(t.Context(), ref, e.fence, del); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), e.store, ref, e.fence, del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 }
@@ -1672,7 +1680,6 @@ func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
 		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed"},
 		{"unless", "false", count, "state read failed"},
 		{"whole record", "context.state.available && context.state == context.state", "", "state read failed"},
-		{"whole context", "context.state.available && context == context", "", "state read failed"},
 		{"claimed encryption", count, "", "state is client-encrypted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

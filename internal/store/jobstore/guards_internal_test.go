@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -212,7 +213,7 @@ func validCommit() job.LogVersionCommit {
 
 	var row job.ChunkRow
 	row.Confirmed, row.Size, row.BlobKey = true, 1, "job/job-1/log/a"
-	c.Chunks = []job.ChunkRow{row}
+	c.Chunks, c.Stored = []job.ChunkRow{row}, []blob.Digest{{Size: 2, MD5: [16]byte{1}}}
 
 	return c
 }
@@ -241,6 +242,7 @@ func TestCheckLogVersionCommitRefusesHostileRequests(t *testing.T) {
 		{"next is open", func(c *job.LogVersionCommit) { c.Next.ClosedAt = time.Time{} }, job.ErrInvalid},
 		{"next is redacted", func(c *job.LogVersionCommit) { c.Next.RedactedAt = time.Unix(2, 0) }, job.ErrInvalid},
 		{"fewer rows than chunks", func(c *job.LogVersionCommit) { c.Chunks = nil }, job.ErrInvalid},
+		{"no stored bytes", func(c *job.LogVersionCommit) { c.Stored = nil }, job.ErrInvalid},
 	}
 
 	for _, tt := range tests {
@@ -291,6 +293,39 @@ func TestCheckCommitChunksRefusesHostileRows(t *testing.T) {
 			err := checkCommitChunks(tt.chunks)
 			if tt.ok && err != nil || !tt.ok && !errors.Is(err, job.ErrInvalid) {
 				t.Fatalf("checkCommitChunks = %v, want ok = %t", err, tt.ok)
+			}
+		})
+	}
+}
+
+// TestCheckStoredChunksRefusesHostileEntries sends lists for two chunks with a
+// wrong count of entries, or with an entry that has no size or no MD5.
+func TestCheckStoredChunksRefusesHostileEntries(t *testing.T) {
+	t.Parallel()
+
+	good := blob.Digest{Size: 2, MD5: [16]byte{1}}
+
+	tests := []struct {
+		name   string
+		stored []blob.Digest
+		ok     bool
+	}{
+		{"one entry for each chunk", []blob.Digest{good, good}, true},
+		{"no entries", nil, false},
+		{"fewer entries than chunks", []blob.Digest{good}, false},
+		{"more entries than chunks", []blob.Digest{good, good, good}, false},
+		{"no size", []blob.Digest{good, {Size: 0, MD5: [16]byte{1}}}, false},
+		{"negative size", []blob.Digest{good, {Size: -1, MD5: [16]byte{1}}}, false},
+		{"no MD5", []blob.Digest{good, {Size: 2, MD5: [16]byte{}}}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkStoredChunks(2, tt.stored)
+			if tt.ok && err != nil || !tt.ok && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("checkStoredChunks = %v, want ok = %t", err, tt.ok)
 			}
 		})
 	}
