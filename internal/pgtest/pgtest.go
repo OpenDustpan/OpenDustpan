@@ -165,7 +165,9 @@ func MigratedURLWithTimeout(tb testing.TB, base, template string, timeout time.D
 func EmptyURL(tb testing.TB, base string) string {
 	tb.Helper()
 
-	name, err := CloneName("dustpan_empty")
+	// The cleanup of old test databases in internal/store/postgres finds this
+	// prefix and time, so a database that a killed run left does not stay.
+	name, err := CloneName(fmt.Sprintf("dustpan_test_%d_empty", time.Now().Unix()))
 	if err != nil {
 		tb.Fatalf("database name: %v", err)
 	}
@@ -196,7 +198,7 @@ func dropDatabaseAtCleanup(tb testing.TB, base, name string, timeout time.Durati
 
 		if err := dropDatabase(ctx, base, name); err != nil {
 			tb.Logf(
-				"drop the test database %s: %v: DropClones tries again for a clone at the end of the run",
+				"drop the test database %s: %v: a later cleanup tries again",
 				name,
 				err,
 			)

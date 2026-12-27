@@ -340,6 +340,10 @@ func TestEmptyURLSharesNoLock(t *testing.T) {
 	}
 
 	rec := newRecorder(t)
+	// A test that fails before its own call of the cleanups drops the
+	// database here. A second drop does nothing.
+	t.Cleanup(rec.runCleanups)
+
 	conn := connect(t, pgtest.EmptyURL(rec, base))
 
 	var (

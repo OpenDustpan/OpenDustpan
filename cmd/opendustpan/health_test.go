@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -63,8 +64,8 @@ func startHealthServer(t *testing.T, args ...string) (string, func()) {
 
 	var logs lockedBuffer
 
-	// The answer of a probe names only the check that failed. The log has the
-	// reason.
+	// The answer of a probe names only the check that failed. The log shows
+	// what the server did, and the reason of a failed chain gate check.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("server log:\n%s", logs.String())
@@ -464,7 +465,7 @@ func TestHealthAgainstServer(t *testing.T) {
 }
 
 // healthWhenReady runs health as runHealthCommand does, and again while the
-// server is not ready or does not answer in time, for at most
+// server answers 503 or does not answer in time, for at most
 // serveStartTimeout. A server opens many database connections right after its
 // start, which needs much processor time. On a busy machine, the first
 // readiness check can then pass its own limit of 2 seconds. Each other error
@@ -477,7 +478,7 @@ func healthWhenReady(t *testing.T, args ...string) (string, error) {
 
 	for {
 		out, err := runHealthCommand(t, args...)
-		if !errors.Is(err, errHealthNotReady) && !errors.Is(err, context.DeadlineExceeded) {
+		if !notReadyYet(err) && !errors.Is(err, context.DeadlineExceeded) {
 			return out, err
 		}
 
@@ -487,6 +488,14 @@ func healthWhenReady(t *testing.T, args ...string) (string, error) {
 		case <-time.After(serveStartPoll):
 		}
 	}
+}
+
+// notReadyYet reports whether err is the 503 answer of a server that is not
+// ready. errHealthNotReady stands for each answer that is no success, so the
+// status decides.
+func notReadyYet(err error) bool {
+	return errors.Is(err, errHealthNotReady) &&
+		strings.Contains(err.Error(), fmt.Sprintf(" answered %d ", http.StatusServiceUnavailable))
 }
 
 // healthReadyPlainServer proves health exits 0 against a running server
