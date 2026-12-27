@@ -22,8 +22,8 @@ const (
 	// ModeSAML is a SAML 2.0 identity provider. Validate refuses it until
 	// the SAML method and its settings exist.
 	ModeSAML ProviderMode = "saml"
-	// ModeCAS is a CAS 3.0 server. Validate refuses it until the CAS method
-	// and its settings exist.
+	// ModeCAS is a CAS 3.0 server: the server checks a service ticket with
+	// it, and an attribute of the answer identifies the person.
 	ModeCAS ProviderMode = "cas"
 	// ModeLDAP is an LDAP directory. Validate refuses it until the LDAP
 	// method and its settings exist.
@@ -52,6 +52,12 @@ func (m ProviderMode) MethodKind() (MethodKind, bool) {
 	default:
 		return "", false
 	}
+}
+
+// hasClient reports whether a provider in the mode m has a client ID and a
+// client secret at the identity provider.
+func (m ProviderMode) hasClient() bool {
+	return m == ModeOIDC || m == ModeOAuth
 }
 
 // Limits of the settings of a provider in ModeOAuth.

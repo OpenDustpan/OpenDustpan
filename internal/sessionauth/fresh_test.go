@@ -117,7 +117,12 @@ func TestCallerFreshHostile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			caller, err := authenticateWith(t, &fakeSessions{err: nil, match: m, calls: 0}, h, value)
+			caller, err := authenticateWith(
+				t,
+				&fakeSessions{err: nil, match: m, entry: noEntry(), signOut: false, calls: 0},
+				h,
+				value,
+			)
 			if err != nil {
 				t.Fatalf("Authenticate = %v, want the stored session to authenticate", err)
 			}
@@ -131,7 +136,12 @@ func TestCallerFreshHostile(t *testing.T) {
 	t.Run("a cookie with no stored session", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := authenticateWith(t, &fakeSessions{err: session.ErrUnauthenticated, match: m, calls: 0}, h, good)
+		_, err := authenticateWith(
+			t,
+			&fakeSessions{err: session.ErrUnauthenticated, match: m, entry: noEntry(), signOut: false, calls: 0},
+			h,
+			good,
+		)
 		if err == nil {
 			t.Fatal("Authenticate with no stored session = nil, want an error")
 		}
@@ -140,7 +150,12 @@ func TestCallerFreshHostile(t *testing.T) {
 	t.Run("the cookie of the session", func(t *testing.T) {
 		t.Parallel()
 
-		caller, err := authenticateWith(t, &fakeSessions{err: nil, match: m, calls: 0}, h, good)
+		caller, err := authenticateWith(
+			t,
+			&fakeSessions{err: nil, match: m, entry: noEntry(), signOut: false, calls: 0},
+			h,
+			good,
+		)
 		if err != nil || caller.Fresh.Kind != session.FreshPasskey {
 			t.Fatalf("Authenticate = %+v, %v; want the passkey fact", caller.Fresh, err)
 		}
@@ -172,8 +187,14 @@ func TestCallerFreshOpenError(t *testing.T) {
 		ExpiresAt: now.Add(session.AccessLifetime), KeyID: "",
 	}
 
-	c, err := sessionauth.New(clockSessions{fakeSessions: &fakeSessions{err: nil, match: m, calls: 0}, now: now},
-		[]string{consoleOrigin}, sessionauth.WithSealer(errSealer{Sealer: nil, claims: claims}))
+	c, err := sessionauth.New(
+		clockSessions{
+			fakeSessions: &fakeSessions{err: nil, match: m, entry: noEntry(), signOut: false, calls: 0},
+			now:          now,
+		},
+		[]string{consoleOrigin},
+		sessionauth.WithSealer(errSealer{Sealer: nil, claims: claims}),
+	)
 	if err != nil {
 		t.Fatalf("new checker: %v", err)
 	}
@@ -213,7 +234,7 @@ func TestSessionAuth_URLTokenIsNotACookie(t *testing.T) {
 	}
 
 	claims, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
-		pluginurl.Issuer{Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
+		pluginurl.Issuer{PrincipalID: "prn-alice", Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
 	if err != nil {
 		t.Fatalf("NewClaims: %v", err)
 	}
@@ -223,7 +244,7 @@ func TestSessionAuth_URLTokenIsNotACookie(t *testing.T) {
 		t.Fatalf("Sign: %v", err)
 	}
 
-	f := &fakeSessions{err: nil, match: freshMatch(now), calls: 0}
+	f := &fakeSessions{err: nil, match: freshMatch(now), entry: noEntry(), signOut: false, calls: 0}
 
 	_, _, err = newChecker(t, f).Authenticate(request(t, http.MethodGet, u.Token, nil))
 	if !errors.Is(err, identity.ErrUnauthenticated) || f.calls != 0 {

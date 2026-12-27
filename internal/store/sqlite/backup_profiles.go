@@ -67,7 +67,7 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				backupColNamespaceID,
 				"id",
 				backupColState,
-				"public_key",
+				backupColPublicKey,
 				"sealed",
 				backupColCreatedAtMs,
 				"activated_at_ms",
@@ -90,7 +90,7 @@ func sqliteProfileAttachmentTable() sqliteBackupTable {
 	return sqliteBackupTable{
 		table: "profile_attachments",
 		columns: []string{
-			backupColNamespaceID, "id", backupColProfileID, "object_kind", backupColObjectID, "tag", "position",
+			backupColNamespaceID, "id", backupColProfileID, "object_kind", backupColObjectID, "tag", backupColPosition,
 			"authority_id", backupColCreatedBy, backupColCreatedAtMs, backupColVersion,
 		},
 	}

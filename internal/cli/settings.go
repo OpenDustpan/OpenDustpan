@@ -600,6 +600,16 @@ var Settings = []*Setting{
 		"(none: port 443 only). For example `8443,9443`",
 	).WithFile("destination-ports"),
 	stringSetting(
+		"cas-allowed-ranges", "DUSTPAN_CAS_ALLOWED_RANGES", "",
+		"comma-separated CIDRs that a connection to a CAS server of the sign-in may reach, in addition to public "+
+			"addresses (DUSTPAN_CAS_ALLOWED_RANGES)",
+		"(none: a connection reaches public addresses only). Set the range of a CAS server on a private network, "+
+			"for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and "+
+			"unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. "+
+			"The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, "+
+			"also inside a range. It checks this when a person sets the server address and at each connection.",
+	).WithFile("cas.allowedRanges"),
+	stringSetting(
 		"oidc-issuer", "DUSTPAN_OIDC_ISSUER", "",
 		"issuer URL of the OpenID Connect provider of the console sign-in, with https; the sign-in also needs "+
 			"--oidc-provider, --oidc-client-id, the client secret and --public-url. To use another issuer, "+
@@ -848,7 +858,8 @@ var Settings = []*Setting{
 	envSetting(
 		"DUSTPAN_ADMIN_TOKEN",
 		"Required when you set no token file. At least 32 bytes. Comma-separated tokens sign in as "+
-			"distinct administrators: `admin`, `admin-2`, and so on. Give each CI job or runner that writes "+
+			"distinct administrators: `admin`, `admin-2`, and so on. A list has at most 32 tokens. `serve` "+
+			"refuses to start when a token moved to another position of the list. Give each CI job or runner that writes "+
 			"OpenTofu state its own token, because the server checks the lock holder by subject. Each token "+
 			"is a full administrator, and a change to the list needs a restart. The server clears the "+
 			"variable from its environment after the read.",

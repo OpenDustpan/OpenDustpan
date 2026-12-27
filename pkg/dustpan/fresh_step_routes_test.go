@@ -448,7 +448,7 @@ func (s staleServer) send(t *testing.T, c sessionStart, pattern string, q staleR
 
 	_, secret, err := s.sessions.Start(t.Context(), entry, session.Start{
 		AuthTime: entry.At.Add(-c.age), PrincipalID: c.person, Provider: c.provider,
-		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Stored: false, Alert: nil,
+		SourceIP: "192.0.2.1", UserAgent: "test", Generation: 0, Reason: "", Stored: false, Alert: nil,
 	})
 	if err != nil {
 		t.Fatalf("%s: start the console session: %v", pattern, err)

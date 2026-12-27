@@ -15,7 +15,8 @@ import (
 
 // SourceError reports a write of a profile whose caller lacks
 // unit:read-outputs on a stack or a workspace that a block reads. Path is the
-// place in the document. It wraps identity.ErrDenied.
+// place in the document. It is empty for a caller with no profile:read, who does not
+// get the names of a stored document. It wraps identity.ErrDenied.
 type SourceError struct {
 	Path string
 
@@ -23,7 +24,13 @@ type SourceError struct {
 }
 
 // Error implements error.
-func (e *SourceError) Error() string { return e.err.Error() }
+func (e *SourceError) Error() string {
+	if e.Path == "" {
+		return "a source of the document needs unit:read-outputs: " + namesLeftOut
+	}
+
+	return e.err.Error()
+}
 
 // Unwrap returns the error of the check.
 func (e *SourceError) Unwrap() error { return e.err }
@@ -181,7 +188,7 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 		}
 
 		if err != nil {
-			return s.refuseUnit(ctx, a, job, u, err)
+			return s.hideNames(ctx, a, job.ns, job.id, s.refuseUnit(ctx, a, job, u, err))
 		}
 	}
 
@@ -209,15 +216,8 @@ func (s *Service) refuseUnit(ctx context.Context, a *Actor, job unitsJob, u *Uni
 
 // refuseUnits writes the audit entry of a write that a check of the sources
 // refused, and returns err. The entry names the source u as the profile names
-// it, or no source for a nil u, and never an output. If the entry cannot be
-// written, the error is that of the write of the entry. It holds err as text
-// only, so the fault never answers as a refusal.
+// it, or no source for a nil u, and never an output.
 func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *UnitRead, err error) error {
-	fence, fenceErr := s.fence(ctx, job.ns)
-	if fenceErr != nil {
-		return fmt.Errorf("record refused write of %s (%s): %w", job.name, err.Error(), fenceErr)
-	}
-
 	e := s.entry(a, record{
 		ns: job.ns, action: identity.ActionUnitReadOutputs, id: job.id, name: job.name, rev: 0,
 		kind: audit.KindChange, reason: "",
@@ -233,9 +233,7 @@ func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *Un
 		e.Outcome = audit.OutcomeDenied
 	}
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return fmt.Errorf("record refused write of %s (%s): %w", job.name, err.Error(), appendErr)
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
 }

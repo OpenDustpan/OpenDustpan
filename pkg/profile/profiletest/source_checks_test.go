@@ -1,10 +1,14 @@
 package profiletest_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -359,18 +363,46 @@ func TestSaveUnitOutputsHidesASource(t *testing.T) {
 	}
 }
 
-// TestUnitOutputsRefusalNeedsItsEntry shows that a refusal with no audit entry
-// answers as a fault of the audit log, and not as the refusal.
-func TestUnitOutputsRefusalNeedsItsEntry(t *testing.T) {
+// TestUnitOutputsRefusalHidesTheFaultOfItsEntry refuses a save and a rollback of a
+// block that reads a source, while the audit store is down. The answer is the
+// same refusal as with a working store, and the server logs and counts the lost entry.
+func TestUnitOutputsRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	t.Parallel()
 
 	f := newSourceFixture(t)
+	old := f.storeRevision(t, unitReadOf(goodUnit, "[a]"), profile.UnitRead{Block: "net", Key: "core", Unit: f.network})
+	newest := f.storeRevision(t, importDoc())
+
+	logs, lost := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}, &atomic.Int64{}
+	f.svc = rebuildOpenService(t, f.openFixture, func(c *profile.Config) {
+		c.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	}, profile.WithUnits(memUnits{m: f.m, err: nil}), profile.WithLostRefusalCount(func() { lost.Add(1) }))
+
+	refuse := func() [2]error {
+		_, save := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
+		_, rollback := f.rollback(t, newest, old)
+
+		return [2]error{save, rollback}
+	}
+
+	// The save names a source that nobody can see, and the rollback has a stored one
+	// that the caller cannot read.
+	sentinels, want := [2]error{profile.ErrUnknownObject, identity.ErrDenied}, refuse()
+
 	f.m.failAppend = true
 
-	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, errAppend) || errors.Is(err, profile.ErrUnknownObject) {
-		t.Errorf("error = %v, want only the error of the audit log", err)
+	for i, got := range refuse() {
+		if !errors.Is(want[i], sentinels[i]) || got == nil || got.Error() != want[i].Error() ||
+			errors.Is(got, errAppend) {
+			t.Errorf("answer %d = %v, want only %v", i, got, want[i])
+		}
 	}
+
+	if n := lost.Load(); n != 2 {
+		t.Errorf("lost entries = %d, want 2", n)
+	}
+
+	checkWarning(t, logs.String())
 }
 
 // vanishingNamespace is a finder that finds no unit and deletes the namespace.
@@ -384,9 +416,9 @@ func (v vanishingNamespace) Unit(ctx context.Context, ref identity.Object) (iden
 	return v.memUnits.Unit(ctx, ref)
 }
 
-// TestUnitOutputsRefusalNeedsItsFence shows the same for a namespace that goes
-// away before the entry.
-func TestUnitOutputsRefusalNeedsItsFence(t *testing.T) {
+// TestUnitOutputsRefusalHidesTheFaultOfItsFence shows the same for a namespace that
+// goes away before the entry.
+func TestUnitOutputsRefusalHidesTheFaultOfItsFence(t *testing.T) {
 	t.Parallel()
 
 	f := newSourceFixture(t)
@@ -394,8 +426,8 @@ func TestUnitOutputsRefusalNeedsItsFence(t *testing.T) {
 	f.build(t, grantsFunc(f.grants), profile.WithUnits(vanishingNamespace{memUnits{m: f.m, err: nil}}))
 
 	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, namespace.ErrNotFound) || errors.Is(err, profile.ErrUnknownObject) {
-		t.Errorf("error = %v, want only the error of the namespace", err)
+	if !errors.Is(err, profile.ErrUnknownObject) || errors.Is(err, namespace.ErrNotFound) {
+		t.Errorf("error = %v, want only the refusal", err)
 	}
 }
 

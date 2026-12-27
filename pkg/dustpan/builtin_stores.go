@@ -472,6 +472,7 @@ func sharedStoreOptions(
 		WithInstallationKindStore(st),
 		WithInstanceStore(st),
 		WithProfileAttachments(attachments),
+		WithAgreementStore(st),
 	}
 }
 

@@ -68,7 +68,7 @@ A rule of a namespace that matches a Pulumi project pattern and a stack-name pat
 _Avoid_: Routing rule, assignment rule
 
 **Sharing rule**:
-A rule of the producer namespace that lets the jobs of named units read the root outputs of a producer (ADR 273). Its producer is a unit, a collection or a namespace. Its consumer is a unit, a collection, or the namespace of the producer. It can name a unit or a collection of another namespace, never a whole other namespace, and never a principal. The rule keeps each unit and each collection by its stable ID, never by its name. A rename keeps the rule. A unit or collection that someone deletes and makes again does not match. A job token reads the outputs of another unit only when two checks pass. A sharing rule names the unit of the job, and the principal whose grants decide holds `unit:read-outputs` on the producer. That principal is one of three (ADR 273 decision 5). It is the principal that started the job, or the last saver of the trigger that started the job. For an open of the profile block `outputs/opendustpan`, it is the attachment authority. A sharing rule gives a person nothing: a person reads outputs with a grant of `unit:read-outputs`.
+A rule of the producer namespace that lets the jobs of named units read the root outputs of a producer (ADR 273). It shares each plain output, or only the outputs that it names (ADR 393). Its producer is a unit, a collection or a namespace. Its consumer is a unit, a collection, or the namespace of the producer. It can name a unit or a collection of another namespace, never a whole other namespace, and never a principal. The rule keeps each unit and each collection by its stable ID, never by its name. A rename keeps the rule. A unit or collection that someone deletes and makes again does not match. A job token reads the outputs of another unit only when two checks pass. A sharing rule names the unit of the job, and the principal whose grants decide holds `unit:read-outputs` on the producer. That principal is one of three (ADR 273 decision 5). It is the principal that started the job, or the last saver of the trigger that started the job. For an open of the profile block `outputs/opendustpan`, it is the attachment authority. A sharing rule gives a person nothing: a person reads outputs with a grant of `unit:read-outputs`.
 _Avoid_: Remote state sharing (except when naming the HCP Terraform feature), output grant, share, output-sharing rule (in new text)
 _Copy says_: "sharing rule", with "who can read the outputs" where it helps. The `unit:read-outputs` and `unit:manage-sharing` action names stay in the API.
 
@@ -519,10 +519,10 @@ The place where a principal, a group or a custom role belongs: the installation 
 _Avoid_: Principal scope, tenant, realm
 
 **Principal source**:
-Where a principal comes from. The API makes a `local` principal. The first sign-in of a person through an OpenID Connect provider makes an `oidc` principal, and through a plain OAuth 2.0 provider an `oauth` principal. A directory sync keeps an `ldap` or `scim` principal. The subject of an `oidc` principal is the provider ID and the subject of the identity provider, separated by a colon. So a provider ID must never change after its first sign-in.
+Where a principal comes from. The API makes a `local` principal. The first sign-in of a person through an OpenID Connect provider makes an `oidc` principal, and through a plain OAuth 2.0 provider an `oauth` principal. A first sign-in through a CAS server makes a `cas` principal. A directory sync keeps an `ldap` or `scim` principal. The subject of an `oidc` principal is the provider ID and the subject of the identity provider, separated by a colon. So a provider ID must never change after its first sign-in.
 
 **Sign-in provider**:
-A configured identity provider through which persons sign in to the console. Its mode is `oidc` or `oauth`, and the adapters of ADR 321 add `saml`, `cas`, `ldap` and `header`. A plain OAuth 2.0 provider identifies a person by a claim of its user-info answer. A provider of the flags or the configuration file has the source `static`, and the API cannot change it. A provider that the API creates has the source `api`. Each provider has an ID that is part of the subject of each person who signs in through it.
+A configured identity provider through which persons sign in to the console. Its mode is `oidc`, `oauth` or `cas`, and the adapters of ADR 321 add `saml`, `ldap` and `header`. A plain OAuth 2.0 provider identifies a person by the `sub` claim of its user-info answer. A CAS server identifies a person by the attribute that the provider names. A provider of the flags or the configuration file has the source `static`, and the API cannot change it. A provider that the API creates has the source `api`. Each provider has an ID that is part of the subject of each person who signs in through it.
 _Avoid_: Identity source, IdP connection
 
 **Installation scope**:
@@ -749,7 +749,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider or full sync is on.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -968,7 +968,7 @@ _Avoid_: Notification target, notification channel
 _Copy says_: "notification destination", and for a chat webhook "Slack channel" or the same pattern for another platform. Never write "sink" in copy.
 
 **Signing key**:
-The secret of a webhook sink. The server makes it when a person creates the sink: 32 random bytes, written as 64 hex digits. The server answers it once, in the answer of the create. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
+The secret of a webhook sink. The server makes it when a person creates the sink or adds a second key: 32 random bytes, written as 64 hex digits. The server answers it once, in that answer. A sink has one or two keys, and with two keys each request has one signature of each key. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
 _Avoid_: Webhook secret, signing secret (the code uses "signing secret" for the value of a key)
 
 **Test message**:
@@ -1119,6 +1119,14 @@ _Avoid_: Diff (a state diff compares two versions of one unit), delta
 **Job**:
 Work that OpenDustpan asks an executor to do on one unit (ADR 100 decision 19). Its unit is a unit reference with the stable unit ID set, so a rename of the unit keeps its jobs. A change to many units is many jobs. A job has one of four tool-neutral operations: `plan`, `apply`, `destroy` or `refresh`. Each tool maps them to its own commands, and user-facing text keeps the words of the tool. A job is a list of phases. The server fixes the spec of a job at start. A later change of the unit settings or of the branch does not change it.
 _Avoid_: Task, deployment, run (without a tool), operation (alone: name the operation of the job or the durable operation)
+
+**Remote run**:
+A run that the OpenTofu CLI starts on the server with `tofu plan` or `tofu apply`. It plans one configuration version. Its ID is the ID of its job with the prefix `run-`, so a remote run and its job always name each other. A remote run whose job did not start holds the reason itself.
+_Avoid_: Run (alone), cloud run
+
+**Configuration version**:
+One upload of the configuration of a workspace from the OpenTofu CLI, for remote runs. It waits for its upload, and it takes one content. It belongs to one workspace, and only a remote run of that workspace can plan it. Its files are a file set.
+_Avoid_: Upload (alone), state version (that is the state of a workspace)
 
 **Job purpose**:
 The field `purpose` of the job spec. It says why a job runs when its operation alone does not say. `drift-check` is the only value. The server fixes it at start, and it selects the phase list of the operation: a drift check has the one phase `plan`. A job with no purpose has the phases of its operation. The purpose never changes what the policy sees: the policy gets the spec with the purpose.
@@ -1386,6 +1394,14 @@ _Avoid_: Gate, policy
 **Final gate**:
 A gate with `final: true` (ADR 224 decision 12). A narrower scope cannot save a gate with its ID or an approval rule with the ID that it names. It cannot pass the gate with a break-glass. Each of these fails with `gate.ErrFinal`. The owner of the gate's own scope can make it weaker only with a reason, a fresh authentication and an audit entry. No gate, final or not, can be changed from a narrower scope.
 _Avoid_: Locked gate, mandatory gate
+
+**Gate in error**:
+A gate in `enforce` mode with `onError` `fail` whose condition gave an error at an evaluation. The server does not know its answer, so it refuses the change with `gate.rule-failed`. A break-glass pass can pass it. A gate that matched is not in error, also when its message does not render.
+_Avoid_: Broken gate, failed gate, errored gate
+
+**Break-glass pass**:
+A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
+_Avoid_: Override token, bypass, break-glass token
 
 **Path set**:
 A stored set of glob patterns of a scope, with an ID (ADR 226 decision 13). Go matches the globs against the changed paths, and gives the facts `paths.touches["<set>"]` (at least one changed path matches) and `paths.only["<set>"]` (each changed path matches). Cedar reads the booleans.

@@ -72,7 +72,7 @@ func pgCopyProfileTables() []pgCopyTable {
 		{
 			table: "issuer_keys",
 			columns: []string{
-				pgColNamespaceID, "id", pgColState, "public_key", "sealed", pgColCreatedAtMs, "activated_at_ms",
+				pgColNamespaceID, "id", pgColState, pgColPublicKey, "sealed", pgColCreatedAtMs, "activated_at_ms",
 				pgColRetiredAtMs, "deleted_at_ms",
 			},
 			orderBy: []string{pgColNamespaceID, "id"},
@@ -93,7 +93,7 @@ func pgCopyProfileAttachmentTable() pgCopyTable {
 	return pgCopyTable{
 		table: "profile_attachments",
 		columns: []string{
-			pgColNamespaceID, "id", pgColProfileID, "object_kind", pgColObjectID, "tag", "position", "authority_id",
+			pgColNamespaceID, "id", pgColProfileID, "object_kind", pgColObjectID, "tag", pgColPosition, "authority_id",
 			pgColCreatedBy, pgColCreatedAtMs, pgColVersion,
 		},
 		orderBy: []string{pgColNamespaceID, "id"},

@@ -27,6 +27,9 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
+		agreement: agreementStart{
+			store: nil, audit: nil, signer: nil, tokens: nil, compared: nil, budgetKiB: 0,
+		},
 		notifyDispatcher:     nil,
 		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
@@ -84,6 +87,7 @@ func sweepChainServer(
 		beforeServe:          nil,
 		deleted:              deleted,
 		signInRequests:       nil,
+		usedTickets:          nil,
 		signInPruneEvery:     0,
 		signInProviders:      providerBinding{store: nil, providers: nil},
 		durable:              nil,

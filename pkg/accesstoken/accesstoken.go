@@ -59,6 +59,13 @@ var (
 	// ErrNoTokenForKind reports a principal of a kind that gets no access
 	// token: a workload proves its identity in another way (ADR 54).
 	ErrNoTokenForKind = errors.New("principal kind gets no access token")
+	// ErrBreakGlassToken reports a token that a break-glass account asks for.
+	// A token has neither the time limit nor the typed reason of its console
+	// session.
+	//
+	// Code rule: docs/reference/code-rules.md lists it.
+	ErrBreakGlassToken = errors.New("a break-glass account gets no access token: " +
+		"for a CLI, make a short-lived token of a service principal")
 	// ErrUnknownKind reports a stored token of a kind that this version does
 	// not know. No code acts on such a token.
 	ErrUnknownKind = errors.New("unknown access token kind")

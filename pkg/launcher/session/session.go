@@ -33,13 +33,19 @@ var (
 	// names.
 	ErrRefused = errors.New("the server refused the call")
 	// ErrClaimLost reports the code claim-lost: the claim ended. The
-	// launcher stops its work and reports nothing more.
+	// launcher stops its work. It reports at most the result of a change.
 	ErrClaimLost = errors.New("the claim of the session is lost")
 	// ErrVersionUnsupported reports the code version-unsupported.
 	ErrVersionUnsupported = errors.New("the server does not accept the release of the launcher")
 	// ErrVersionAhead reports the code version-ahead: the server is older
 	// than the launcher. The launcher retries with backoff.
 	ErrVersionAhead = errors.New("the release of the launcher is newer than the server")
+	// ErrSourceNotReady reports the code source-not-ready: the server still
+	// gets the code of the job. The launcher asks again.
+	ErrSourceNotReady = errors.New("the server does not have the source of the job yet")
+	// ErrWrite reports that the launcher could not keep the source that came. A
+	// retry does not help, for example on a full disk.
+	ErrWrite = errors.New("the source could not be written")
 	// ErrUnavailable reports a call that got no answer, or an answer of 429
 	// or 503. A retry can succeed.
 	ErrUnavailable = errors.New("the server is not available")
@@ -118,6 +124,8 @@ func (e *Error) Is(target error) bool {
 		return target == ErrVersionAhead
 	case protocol.ErrorRateLimited, protocol.ErrorUnavailable:
 		return target == ErrUnavailable
+	case protocol.ErrorSourceNotReady:
+		return target == ErrSourceNotReady
 	default:
 		return target == ErrRefused
 	}
@@ -179,16 +187,7 @@ func (c *Client) Signed(
 // that wraps ErrUnavailable when the transport got no answer. The text of that
 // error holds the call and the safe text of the failure only.
 func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
-	header := maps.Clone(req.Header)
-	if header == nil {
-		header = map[string]string{}
-	}
-
-	header[protocol.HeaderRelease] = c.Release
-
-	resp, err := c.Transport.Do(ctx, &Request{
-		Method: req.Method, Path: req.Path, Body: req.Body, Header: header, NewConn: req.NewConn,
-	})
+	resp, err := c.Transport.Do(ctx, c.released(req))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
@@ -225,6 +224,18 @@ func (c *Client) signedHeader(
 	}
 
 	return header, nil
+}
+
+// released returns req with the release header.
+func (c *Client) released(req *Request) *Request {
+	header := maps.Clone(req.Header)
+	if header == nil {
+		header = map[string]string{}
+	}
+
+	header[protocol.HeaderRelease] = c.Release
+
+	return &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header, NewConn: req.NewConn}
 }
 
 // now returns the time of a proof.
@@ -553,6 +564,29 @@ func (s *Session) Credentials(ctx context.Context, step string) (protocol.Creden
 	}
 
 	return cr, nil
+}
+
+// Variables gets the run variables of the job. The answer holds secrets: the
+// caller must mask them before it starts a step. The error holds no part of the
+// answer.
+func (s *Session) Variables(ctx context.Context) (protocol.RunVariables, error) {
+	var none protocol.RunVariables
+
+	resp, err := s.Get(ctx, protocol.PathSessionVariables)
+	if err != nil {
+		return none, err
+	}
+
+	if err = check(resp, statusOK); err != nil {
+		return none, fmt.Errorf("get the run variables: %w", err)
+	}
+
+	var got protocol.RunVariables
+	if err = json.Unmarshal(resp.Body, &got); err != nil {
+		return none, fmt.Errorf("%w: the answer with the run variables is not valid", ErrRefused)
+	}
+
+	return got, nil
 }
 
 // EndStep records the end of the step.

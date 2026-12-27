@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -354,7 +355,10 @@ func (p *Profiles) Purge(
 
 	var written profile.Written
 
-	return p.inAuditedTx(ctx, fence, e, &written, func(q *db.Queries) error {
+	result := func() any { return written }
+
+	return p.store.inLockedProfileWrite(ctx, fence, e, result, func(locked auditlock.Tx) error {
+		q := locked.Queries()
 		nsID, err := profileNamespaceID(ctx, q, at.Namespace)
 		if err != nil {
 			return err
@@ -369,8 +373,8 @@ func (p *Profiles) Purge(
 			return fmt.Errorf("%w: the recovery window of %s has not ended", profile.ErrNotFound, at.ID)
 		}
 
-		// inAuditedTx refused an empty list of entries.
-		if err := deleteProfileAttachments(ctx, q, nsID, at.ID, e[len(e)-1]); err != nil {
+		// inLockedProfileWrite refused an empty list of entries.
+		if err := deleteProfileAttachments(ctx, locked, nsID, at.ID, e[len(e)-1]); err != nil {
 			return err
 		}
 

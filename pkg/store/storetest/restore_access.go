@@ -220,10 +220,10 @@ func createKeepSession(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-keep",
 		PrincipalID: "prn-ses",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	entry := ServerChange(now(), "session:ses-keep")
@@ -447,7 +447,7 @@ func updateKeepGroup(t *testing.T, principals principal.Store) {
 	group.Description = "changed after the backup"
 	group.UpdatedAt = now().Add(3 * time.Hour)
 
-	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops")); err != nil {
+	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops"), nil); err != nil {
 		t.Fatalf("update group: %v", err)
 	}
 }
@@ -1261,10 +1261,10 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-live-only",
 		PrincipalID: "prn-live-only",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.11",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.11",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	digest := session.Digest(sha256.Sum256([]byte("live-only session")))

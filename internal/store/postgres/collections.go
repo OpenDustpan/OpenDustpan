@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/outputsharestore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -87,7 +88,9 @@ func (s *Store) ListCollections(ctx context.Context, ns namespace.Name) ([]colle
 func (s *Store) DeleteCollection(
 	ctx context.Context, ref collection.Ref, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		live, err := q.CountLiveCollectionMembers(ctx, db.CountLiveCollectionMembersParams{
 			Namespace:     ref.Namespace.String(),
 			CollectionKey: ref.Name.Key(),
@@ -112,7 +115,7 @@ func (s *Store) DeleteCollection(
 			return err
 		}
 
-		if revokeErr := s.revokeCollectionGrants(ctx, q, id, e); revokeErr != nil {
+		if revokeErr := s.revokeCollectionGrants(ctx, locked, id, e); revokeErr != nil {
 			return revokeErr
 		}
 
@@ -337,7 +340,9 @@ func collectionFromRow(id, ns, name string, createdAtMs int64) collection.Collec
 // stable ID id. Each grant gets its own audit entry, in the same transaction
 // as the delete, so a deleted collection leaves no grant that a re-created
 // name could inherit.
-func (s *Store) revokeCollectionGrants(ctx context.Context, q *db.Queries, id string, e audit.Entry) error {
+func (s *Store) revokeCollectionGrants(ctx context.Context, locked auditlock.Tx, id string, e audit.Entry) error {
+	q := locked.Queries()
+
 	ids, err := q.GrantIDsOnTarget(ctx, collectionTargetPrefix+id)
 	if err != nil {
 		return fmt.Errorf("list collection grants: %w", err)
@@ -348,7 +353,7 @@ func (s *Store) revokeCollectionGrants(ctx context.Context, q *db.Queries, id st
 		ge.Object = "grant:" + gid
 		ge.ObjectID = gid
 
-		if _, err := appendAuditEntry(ctx, q, ge); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, ge); err != nil {
 			return fmt.Errorf("audit revoke of grant %s: %w", gid, err)
 		}
 

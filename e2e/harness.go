@@ -609,15 +609,40 @@ func startInprocessServer(
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
 	if in.servesTLS() {
-		if clientAuth != tls.NoClientCert {
-			ts.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: clientAuth}
-		}
+		ts.TLS = inprocessTLS(tb, in, clientAuth)
 		ts.StartTLS()
 	} else {
 		ts.Start()
 	}
 
 	return &inprocessServer{URL: ts.URL, Client: ts.Client(), ts: ts, close: ts.Close}, build, signIn
+}
+
+// inprocessTLS returns the TLS configuration of an in-process server. The
+// public URL of an env with passkeys has the host name localhost, and the
+// server puts it in the links of the state, so the certificate of that env
+// names localhost and the loopback address. The default certificate of httptest
+// does not name localhost.
+func inprocessTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tls.Config {
+	tb.Helper()
+
+	config := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: clientAuth}
+	if clientAuth != tls.NoClientCert {
+		config.MinVersion = tls.VersionTLS13
+	}
+
+	if in.passkeys {
+		files := writeBackendCert(tb, in.dir)
+
+		pair, err := tls.LoadX509KeyPair(files.cert, files.key)
+		if err != nil {
+			tb.Fatalf("load the certificate of the server: %v", err)
+		}
+
+		config.Certificates = []tls.Certificate{pair}
+	}
+
+	return config
 }
 
 // runPublicURL returns the public URL of the server that runs its own
@@ -1241,12 +1266,12 @@ const (
 )
 
 // seedStateDocument returns a minimal tfstate document with lineage, serial
-// and the outputs of the seed. The outputs come from this body, not from the
+// and outputs. The outputs come from this body, not from the
 // declared rendering (ADR 49, decision 8), so the body carries both outputs.
-func seedStateDocument(lineage string, serial int64) []byte {
+func seedStateDocument(lineage string, serial int64, outputs string) []byte {
 	doc := `{"version":4,"terraform_version":"1.11.0","serial":` + strconv.FormatInt(serial, 10) +
 		`,"lineage":` + strconv.Quote(lineage) +
-		`,"outputs":` + seedStateOutputs + `,"resources":[]}`
+		`,"outputs":` + outputs + `,"resources":[]}`
 
 	return []byte(doc)
 }
@@ -1278,6 +1303,13 @@ type seedStateDoc struct {
 // unlocked workspace with state.
 func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 	tb.Helper()
+	e.SeedTofuOutputs(ctx, tb, seedStateOutputs)
+}
+
+// SeedTofuOutputs is SeedTofuState with outputs, the JSON object of the outputs
+// of a state document.
+func (e *Env) SeedTofuOutputs(ctx context.Context, tb testing.TB, outputs string) {
+	tb.Helper()
 
 	byID := "/api/v2/workspaces/" + e.WorkspaceID(ctx, tb)
 
@@ -1306,7 +1338,7 @@ func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 		tb.Fatalf("read current state version answers %d: %s", current.Status, current.Body)
 	}
 
-	content := seedStateDocument(lineage, serial)
+	content := seedStateDocument(lineage, serial, outputs)
 	sum := md5.Sum(content) //nolint:gosec // The TFE protocol names state by MD5 for integrity.
 
 	var created seedStateDoc
@@ -2725,7 +2757,7 @@ func (e *Env) runCLI(ctx context.Context, call cliCall) (Result, error) {
 	// The CLI configuration of OpenTofu takes its providers from the mirror
 	// only, so the mirror must hold them before init.
 	if call.cli.Tool == ToolTofu && len(call.args) > 0 && call.args[0] == "init" {
-		if err := fillProviderMirror(ctx); err != nil {
+		if err := fillProviderMirror(ctx, call.cli.fetcher); err != nil {
 			return Result{}, err
 		}
 	}

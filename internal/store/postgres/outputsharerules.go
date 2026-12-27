@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/outputsharestore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -92,36 +93,24 @@ func (o OutputSharingStore) List(ctx context.Context, producer identity.Object) 
 
 // Delete implements outputshare.Store.
 func (o OutputSharingStore) Delete(
-	ctx context.Context, producer identity.Object, id outputshare.ID, fence namespace.Fence, e audit.Entry,
+	ctx context.Context, r outputshare.Removal, fence namespace.Fence, e audit.Entry,
 ) error {
-	key, err := outputsharestore.ProducerKey(producer)
+	key, err := outputsharestore.CheckDelete(r, fence)
 	if err != nil {
 		return err
 	}
 
-	if idErr := outputsharestore.CheckKeyID(id); idErr != nil {
-		return idErr
-	}
-
-	// Defense in depth: the fence check of the transaction compares the
-	// failover version only. This check stays so that a rule of one namespace
-	// cannot be removed under the fence of another namespace.
-	if fence.Namespace != key.Namespace {
-		return fmt.Errorf(
-			"%w: the rule names %q, the fence names %q", namespace.ErrFenced, key.Namespace, fence.Namespace,
-		)
-	}
-
 	return o.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
 		n, delErr := q.DeleteOutputSharingRule(ctx, db.DeleteOutputSharingRuleParams{
-			Namespace: key.Namespace.String(), ID: string(id), ProducerKind: key.Kind, ProducerID: key.ID,
+			Namespace: key.Namespace.String(), ID: string(r.ID), ProducerKind: key.Kind, ProducerID: key.ID,
+			Version: r.Version,
 		})
 		if delErr != nil {
 			return fmt.Errorf("delete sharing rule: %w", delErr)
 		}
 
 		if n == 0 {
-			return outputshare.ErrNotFound
+			return outputsharestore.NotDeleted(ctx, ruleTx{q: q}, key, r.ID)
 		}
 
 		return nil
@@ -143,8 +132,11 @@ func (o OutputSharingStore) Replace(
 		var txErr error
 
 		out, txErr = outputsharestore.Replace(ctx, ruleTx{q: q}, key, c)
+		if txErr != nil {
+			return txErr
+		}
 
-		return txErr
+		return finishCompletion(ctx, q, out)
 	})
 	if err != nil {
 		return outputshare.Rule{}, err
@@ -248,7 +240,9 @@ func causeOfEntry(fence namespace.Fence, e audit.Entry) unitCause {
 // and its audit entry. With the setting nobody it writes nothing. A stored
 // setting that fails Validate refuses the create with ErrInvalid. The create
 // has no caller, so the server is the actor of the rule.
-func writeNewUnitRule(ctx context.Context, q *db.Queries, u newUnit) error {
+func writeNewUnitRule(ctx context.Context, locked auditlock.Tx, u newUnit) error {
+	q := locked.Queries()
+
 	raw, err := q.GetNamespaceOutputSharingDefault(ctx, u.Namespace.String())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return namespace.ErrNotFound
@@ -307,7 +301,7 @@ func writeNewUnitRule(ctx context.Context, q *db.Queries, u newUnit) error {
 		return putErr
 	}
 
-	if _, appendErr := appendAuditEntry(ctx, q, e); appendErr != nil {
+	if _, appendErr := appendAuditEntry(ctx, locked, e); appendErr != nil {
 		return fmt.Errorf("append audit entry: %w", appendErr)
 	}
 

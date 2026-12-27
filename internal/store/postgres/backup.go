@@ -36,70 +36,73 @@ const pgMD5Len = 16
 
 // COPY column names shared by several backup tables.
 const (
-	pgColArrival     = "arrival"
-	pgColUnitID      = "unit_id"
-	pgColUnitTool    = "unit_tool"
-	pgColRequestID   = "request_id"
-	pgColSecret      = "secret"
-	pgColNameKey     = "name_key"
-	pgColCreatedAtMs = "created_at_ms"
-	pgColCreatedBy   = "created_by"
-	pgColGroupID     = "group_id"
-	pgColSourceID    = "source_id"
-	pgColSourceKind  = "source_kind"
-	pgColDigest      = "digest"
-	pgColEndedAtMs   = "ended_at_ms"
-	pgColError       = "error"
-	pgColName        = "name"
-	pgColDescription = "description"
-	pgColKey         = "key"
-	pgColIssuer      = "issuer"
-	pgColNamespace   = "namespace"
-	pgColNamespaceID = "namespace_id"
-	pgColReason      = "reason"
-	pgColSeq         = "seq"
-	pgColBlobKey     = "blob_key"
-	pgColSequence    = "sequence"
-	pgColSize        = "size"
-	pgColStackID     = "stack_id"
-	pgColWrapperID   = "wrapper_id"
-	pgColRetiredAtMs = "retired_at_ms"
-	pgColScopeID     = "scope_id"
-	pgColStartedAtMs = "started_at_ms"
-	pgColState       = "state"
-	pgColStatus      = "status"
-	pgColUpdateID    = "update_id"
-	pgColVersion     = "version"
-	pgColUpdatedBy   = "updated_by"
-	pgColBundleID    = "bundle_id"
-	pgColUpdatedAtMs = "updated_at_ms"
-	pgColDeletedAtMs = "deleted_at_ms"
-	pgColSource      = "source"
-	pgColKind        = "kind"
-	pgColUsedAtMs    = "used_at_ms"
-	pgColTarget      = "target"
-	pgColObject      = "object"
-	pgColSubject     = "subject"
-	pgColDeletedName = "deleted_name"
-	pgColTool        = "tool"
-	pgColPosition    = "position"
-	pgColProject     = "project"
-	pgColJobID       = "job_id"
-	pgColObjectKind  = "object_kind"
-	pgColObjectID    = "object_id"
-	pgColResourceKey = "resource_key"
-	pgColPrincipalID = "principal_id"
-	pgColAttempt     = "attempt"
-	pgColProbeID     = "probe_id"
-	pgColDisplayName = "display_name"
-	pgColProviderID  = "provider_id"
-	pgColSink        = "sink"
-	pgColExpiresAtMs = "expires_at_ms"
-	pgColOwnerID     = "owner_id"
-	pgColOwnerKind   = "owner_kind"
-	pgColSealed      = "sealed"
-	pgColPoolID      = "pool_id"
-	pgColEnabled     = "enabled"
+	pgColArrival      = "arrival"
+	pgColUnitID       = "unit_id"
+	pgColUnitTool     = "unit_tool"
+	pgColRequestID    = "request_id"
+	pgColSecret       = "secret"
+	pgColNameKey      = "name_key"
+	pgColCreatedAtMs  = "created_at_ms"
+	pgColKeyID        = "key_id"
+	pgColPublicKey    = "public_key"
+	pgColRecordedAtMs = "recorded_at_ms"
+	pgColCreatedBy    = "created_by"
+	pgColGroupID      = "group_id"
+	pgColSourceID     = "source_id"
+	pgColSourceKind   = "source_kind"
+	pgColDigest       = "digest"
+	pgColEndedAtMs    = "ended_at_ms"
+	pgColError        = "error"
+	pgColName         = "name"
+	pgColDescription  = "description"
+	pgColKey          = "key"
+	pgColIssuer       = "issuer"
+	pgColNamespace    = "namespace"
+	pgColNamespaceID  = "namespace_id"
+	pgColReason       = "reason"
+	pgColSeq          = "seq"
+	pgColBlobKey      = "blob_key"
+	pgColSequence     = "sequence"
+	pgColSize         = "size"
+	pgColStackID      = "stack_id"
+	pgColWrapperID    = "wrapper_id"
+	pgColRetiredAtMs  = "retired_at_ms"
+	pgColScopeID      = "scope_id"
+	pgColStartedAtMs  = "started_at_ms"
+	pgColState        = "state"
+	pgColStatus       = "status"
+	pgColUpdateID     = "update_id"
+	pgColVersion      = "version"
+	pgColUpdatedBy    = "updated_by"
+	pgColBundleID     = "bundle_id"
+	pgColUpdatedAtMs  = "updated_at_ms"
+	pgColDeletedAtMs  = "deleted_at_ms"
+	pgColSource       = "source"
+	pgColKind         = "kind"
+	pgColUsedAtMs     = "used_at_ms"
+	pgColTarget       = "target"
+	pgColObject       = "object"
+	pgColSubject      = "subject"
+	pgColDeletedName  = "deleted_name"
+	pgColTool         = "tool"
+	pgColPosition     = "position"
+	pgColProject      = "project"
+	pgColJobID        = "job_id"
+	pgColObjectKind   = "object_kind"
+	pgColObjectID     = "object_id"
+	pgColResourceKey  = "resource_key"
+	pgColPrincipalID  = "principal_id"
+	pgColAttempt      = "attempt"
+	pgColProbeID      = "probe_id"
+	pgColDisplayName  = "display_name"
+	pgColProviderID   = "provider_id"
+	pgColSink         = "sink"
+	pgColExpiresAtMs  = "expires_at_ms"
+	pgColOwnerID      = "owner_id"
+	pgColOwnerKind    = "owner_kind"
+	pgColSealed       = "sealed"
+	pgColPoolID       = "pool_id"
+	pgColEnabled      = "enabled"
 
 	pgColPublishedAtMs = "published_at_ms"
 	pgColVersionID     = "version_id"
@@ -134,6 +137,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyGateTables()...)
 	tables = append(tables, pgInventoryChangeTables()...)
 	tables = append(tables, pgCopyWorkspaceTables()...)
+	tables = append(tables, pgCopyRemoteRunTables()...)
 	tables = append(tables, pgCopyIdentityTables()...)
 	tables = append(tables, pgCopySessionTables()...)
 	tables = append(tables, pgCopyImportTables()...)
@@ -584,8 +588,30 @@ func pgControlTables() []pgCopyTable {
 
 	return slices.Concat(
 		core, pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
-		pgNameLockControlTables(), pgMFAControlTables(),
+		pgNameLockControlTables(), pgMFAControlTables(), pgAgreementControlTables(),
 	)
+}
+
+// pgAgreementControlTables holds the COPY columns of the record that each
+// start compares its signing key and its admin tokens with.
+func pgAgreementControlTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   backup.TableAuditSigningKeys,
+			columns: []string{pgColKeyID, pgColPublicKey, pgColRecordedAtMs, "recorded_by"},
+			orderBy: []string{pgColKeyID},
+		},
+		{
+			table:   backup.TableBootstrapTokens,
+			columns: []string{"id", "position", "verifier", pgColRecordedAtMs, "recorded_by"},
+			orderBy: []string{"id"},
+		},
+		{
+			table:   backup.TableBootstrapTokenHashing,
+			columns: []string{"id", "salt", "memory_kib", "iterations", "parallelism"},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgNameLockControlTables holds the COPY columns of the counts of the
@@ -702,7 +728,7 @@ func pgBreakGlassPassTables() []pgCopyTable {
 			table: backup.TableGateBreakGlassPasses,
 			columns: []string{
 				"id", pgColNamespaceID, pgColHolder, pgColUnitID, "operation_kind", "record_id", pgColReason,
-				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id",
+				"issued_at_ms", pgColExpiresAtMs, "used_at_ms", "used_record_id", "final_gates", "unanswered_gates",
 			},
 			orderBy: []string{"id"},
 		},
@@ -866,7 +892,7 @@ func pgCopySessionTables() []pgCopyTable {
 			table: "sessions",
 			columns: []string{
 				"id", pgColPrincipalID, pgColDigest, "provider", pgColCreatedAtMs, "last_seen_at_ms", "auth_time_ms",
-				"ended_at_ms", "end_reason", "source_ip", "user_agent", "generation",
+				"ended_at_ms", "end_reason", "sign_in_reason", "source_ip", "user_agent", "generation",
 			},
 			orderBy: []string{"id"},
 		},
@@ -893,7 +919,8 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim", "cas_server_url",
+				"cas_subject_attribute",
 			},
 			orderBy: []string{pgColProviderID},
 		},
@@ -2702,12 +2729,35 @@ func checkStagedBreakGlassAndUnmanaged(ctx context.Context, pool pgQuerier, stag
 	return checkStagedUnmanaged(ctx, pool, staging)
 }
 
+// pgCopyRemoteRunTables lists the columns of the tables of the remote runs and their
+// configuration versions, in the order of backup.Tables.
+func pgCopyRemoteRunTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: "configuration_versions",
+			columns: []string{
+				"id", pgColWorkspaceID, pgColCreatedBy, pgColCreatedAtMs, "speculative", pgColState, "upload_digest",
+				"upload_expires_at_ms", "uploaded_at_ms", "body_mac", "file_set", pgColReason,
+			},
+			orderBy: []string{"id"},
+		},
+		{
+			table: "remote_runs",
+			columns: []string{
+				"id", pgColWorkspaceID, "configuration_version_id", pgColCreatedBy, pgColCreatedAtMs, "message",
+				"end_state", pgColReason, pgColEndedAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	}
+}
+
 func pgProbeUsage() pgCopyTable {
 	return pgCopyTable{
 		table: "agent_probe_usage",
 		columns: []string{
 			pgColProbeID, "check_name", pgColAttempt, "origin", "model", "provider_request_id",
-			"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
+			"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", pgColRecordedAtMs,
 		},
 		orderBy: []string{pgColProbeID, "check_name", pgColAttempt},
 	}
