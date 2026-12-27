@@ -42,6 +42,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -338,7 +339,7 @@ func (s *Store) RenameStack(
 
 // CreateUpdate persists a new update, unless a fault fires first.
 func (s *Store) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+	ctx context.Context, u stack.Update, key secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	if err := s.before(ctx, "CreateUpdate"); err != nil {
 		return err

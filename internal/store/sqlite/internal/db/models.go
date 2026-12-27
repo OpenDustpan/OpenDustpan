@@ -147,38 +147,40 @@ type AuditChainState struct {
 }
 
 type AuditEntry struct {
-	Namespace     string
-	Sequence      int64
-	Subject       string
-	IdpSubject    string
-	TokenID       string
-	Action        string
-	Object        string
-	Version       string
-	ValuePath     string
-	AtMs          int64
-	SourceIp      string
-	UserAgent     string
-	Channel       string
-	AgentRun      string
-	AgentSession  string
-	ArgsDigest    string
-	BreakGlass    int64
-	DelegationID  string
-	SecretStage   string
-	Tool          string
-	Kind          string
-	Outcome       string
-	RequestID     string
-	PrevHash      string
-	Hash          string
-	ValueCount    sql.NullInt64
-	Changes       sql.NullString
-	ObjectID      string
-	FenceVersion  int64
-	Reason        string
-	PrincipalKind string
-	JobID         string
+	Namespace        string
+	Sequence         int64
+	Subject          string
+	IdpSubject       string
+	TokenID          string
+	Action           string
+	Object           string
+	Version          string
+	ValuePath        string
+	AtMs             int64
+	SourceIp         string
+	UserAgent        string
+	Channel          string
+	AgentRun         string
+	AgentSession     string
+	ArgsDigest       string
+	BreakGlass       int64
+	DelegationID     string
+	SecretStage      string
+	Tool             string
+	Kind             string
+	Outcome          string
+	RequestID        string
+	PrevHash         string
+	Hash             string
+	ValueCount       sql.NullInt64
+	Changes          sql.NullString
+	ObjectID         string
+	FenceVersion     int64
+	Reason           string
+	PrincipalKind    string
+	JobID            string
+	SubjectName      string
+	SubjectNamespace string
 }
 
 type AuditSigningKey struct {
@@ -1235,6 +1237,7 @@ type Principal struct {
 	LastSignInAtMs sql.NullInt64
 	NamespaceID    sql.NullString
 	BreakGlass     bool
+	Name           sql.NullString
 }
 
 type PrincipalGroup struct {
@@ -1267,6 +1270,20 @@ type Profile struct {
 	DeletedAtMs        int64
 	PurgeAfterMs       int64
 	DeletionProtection int64
+}
+
+type ProfileAttachment struct {
+	NamespaceID string
+	ID          string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	Tag         string
+	Position    int64
+	AuthorityID string
+	CreatedBy   string
+	CreatedAtMs int64
+	Version     int64
 }
 
 type ProfileLabel struct {

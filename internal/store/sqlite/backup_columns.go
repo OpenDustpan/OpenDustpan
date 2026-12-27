@@ -397,11 +397,13 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"hash",
 				"value_count",
 				"changes",
-				"object_id",
+				backupColObjectID,
 				"fence_version",
 				"principal_kind",
 				backupColJobID,
 				backupColReason,
+				"subject_name",
+				"subject_namespace",
 			},
 		},
 	}
@@ -1092,6 +1094,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"last_sign_in_at_ms",
 				backupColNamespaceID,
 				"break_glass",
+				backupColName,
 			},
 		},
 		{

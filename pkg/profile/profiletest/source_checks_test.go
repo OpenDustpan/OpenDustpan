@@ -36,18 +36,20 @@ type memUnits struct {
 }
 
 func (u memUnits) Unit(_ context.Context, ref identity.Object) (identity.Object, error) {
-	return u.find(func(o identity.Object) bool {
-		return o.String() == ref.String() && !u.m.deletedUnits[o.UnitID()]
+	return u.find(func(unit *memUnit) bool {
+		return unit.object.String() == ref.String() && !unit.deleted
 	})
 }
 
 func (u memUnits) StoredUnit(_ context.Context, stored identity.Object) (identity.Object, error) {
-	return u.find(func(o identity.Object) bool {
+	return u.find(func(unit *memUnit) bool {
+		o := unit.object
+
 		return o.UnitID() == stored.UnitID() && o.Namespace() == stored.Namespace() && o.Tool() == stored.Tool()
 	})
 }
 
-func (u memUnits) find(match func(identity.Object) bool) (identity.Object, error) {
+func (u memUnits) find(match func(*memUnit) bool) (identity.Object, error) {
 	if u.err != nil {
 		return identity.Object{}, u.err
 	}
@@ -56,8 +58,8 @@ func (u memUnits) find(match func(identity.Object) bool) (identity.Object, error
 	defer u.m.mu.Unlock()
 
 	for id := range u.m.units {
-		if o := u.m.units[id]; match(o) {
-			return o, nil
+		if unit := u.m.units[id]; unit != nil && match(unit) {
+			return unit.object, nil
 		}
 	}
 
@@ -480,7 +482,12 @@ func (f *sourceFixture) renameNetwork(t *testing.T) {
 		t.Fatalf("unit reference: %v", err)
 	}
 
-	f.m.units[f.network.UnitID()] = renamed.WithUnitID(f.network.UnitID())
+	unit := f.m.units[f.network.UnitID()]
+	if unit == nil {
+		t.Fatalf("the store has no unit %s", f.network)
+	}
+
+	unit.object = renamed.WithUnitID(f.network.UnitID())
 }
 
 // TestRollbackUnitOutputs rolls back to a revision with one stored source. The

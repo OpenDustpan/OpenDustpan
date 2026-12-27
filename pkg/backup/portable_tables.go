@@ -603,11 +603,13 @@ func portableSpec() []PortableTable {
 				{Name: "hash", Kind: KindText},
 				{Name: "value_count", Kind: KindInteger},
 				{Name: "changes", Kind: KindText},
-				{Name: "object_id", Kind: KindText},
+				{Name: portColObjectIDOfLock, Kind: KindText},
 				{Name: "fence_version", Kind: KindInteger},
 				{Name: "principal_kind", Kind: KindText},
 				{Name: portColJobID, Kind: KindText},
 				{Name: portColReason, Kind: KindText},
+				{Name: "subject_name", Kind: KindText},
+				{Name: "subject_namespace", Kind: KindText},
 			},
 		},
 		{
@@ -627,6 +629,7 @@ func portableSpec() []PortableTable {
 				{Name: "last_sign_in_at_ms", Kind: KindTime},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "break_glass", Kind: KindBool},
+				{Name: portColName, Kind: KindText},
 			},
 		},
 		{

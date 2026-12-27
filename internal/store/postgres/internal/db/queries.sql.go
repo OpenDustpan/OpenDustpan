@@ -2299,6 +2299,27 @@ func (q *Queries) CountNameLocks(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countNamespacePrincipals = `-- name: CountNamespacePrincipals :one
+SELECT COUNT(*) FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) COLLATE "C" >= $1::text
+  AND ($2::text = '' OR COALESCE(p.name, p.subject) COLLATE "C" < $2::text)
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = $3::text)
+`
+
+type CountNamespacePrincipalsParams struct {
+	Low       string
+	High      string
+	Namespace string
+}
+
+func (q *Queries) CountNamespacePrincipals(ctx context.Context, arg CountNamespacePrincipalsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countNamespacePrincipals, arg.Low, arg.High, arg.Namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countNamespaces = `-- name: CountNamespaces :one
 SELECT COUNT(*)
 FROM namespaces
@@ -2684,16 +2705,14 @@ WHERE deleted_at_ms IS NULL
   AND subject COLLATE "C" >= $1::text
   AND ($2::text = '' OR subject COLLATE "C" < $2::text)
   AND ($3::text = '' OR kind = $3::text)
-  AND ($4::text = '' OR namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = $4::text))
-  AND ($5::boolean = false OR namespace_id IS NULL)
-  AND ($6::text = '' OR source = $6::text)
+  AND ($4::boolean = false OR namespace_id IS NULL)
+  AND ($5::text = '' OR source = $5::text)
 `
 
 type CountPrincipalsParams struct {
 	Low              string
 	High             string
 	Kind             string
-	Namespace        string
 	InstallationOnly bool
 	Source           string
 }
@@ -2703,7 +2722,6 @@ func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams
 		arg.Low,
 		arg.High,
 		arg.Kind,
-		arg.Namespace,
 		arg.InstallationOnly,
 		arg.Source,
 	)
@@ -2720,6 +2738,25 @@ SELECT COUNT(*) FROM principals WHERE starts_with(subject, $1)
 // and no case folding. Deleted principals count too.
 func (q *Queries) CountPrincipalsWithSubjectPrefix(ctx context.Context, prefix string) (int64, error) {
 	row := q.db.QueryRow(ctx, countPrincipalsWithSubjectPrefix, prefix)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countProfileAttachmentsOfProfile = `-- name: CountProfileAttachmentsOfProfile :one
+SELECT COUNT(*)
+FROM profile_attachments
+WHERE namespace_id = $1 AND profile_id = $2
+`
+
+type CountProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The number of attachments of one profile.
+func (q *Queries) CountProfileAttachmentsOfProfile(ctx context.Context, arg CountProfileAttachmentsOfProfileParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -4130,9 +4167,10 @@ func (q *Queries) CreatePlacementRule(ctx context.Context, arg CreatePlacementRu
 }
 
 const createPrincipal = `-- name: CreatePrincipal :execrows
-INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass, name)
 VALUES ($1, $2, $3, $4, $5,
-  $6, $7, (CASE WHEN $8::text = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = $8::text), '') END), $9)
+  $6, $7, (CASE WHEN $8::text = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = $8::text), '') END), $9,
+  NULLIF($10::text, ''))
 ON CONFLICT DO NOTHING
 `
 
@@ -4146,6 +4184,7 @@ type CreatePrincipalParams struct {
 	UpdatedAtMs int64
 	Namespace   string
 	BreakGlass  bool
+	Name        string
 }
 
 func (q *Queries) CreatePrincipal(ctx context.Context, arg CreatePrincipalParams) (int64, error) {
@@ -4159,6 +4198,7 @@ func (q *Queries) CreatePrincipal(ctx context.Context, arg CreatePrincipalParams
 		arg.UpdatedAtMs,
 		arg.Namespace,
 		arg.BreakGlass,
+		arg.Name,
 	)
 	if err != nil {
 		return 0, err
@@ -6082,6 +6122,92 @@ func (q *Queries) DeletePrincipal(ctx context.Context, arg DeletePrincipalParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteProfileAttachment = `-- name: DeleteProfileAttachment :execrows
+DELETE FROM profile_attachments
+WHERE namespace_id = $1 AND id = $2 AND version = $3
+`
+
+type DeleteProfileAttachmentParams struct {
+	NamespaceID string
+	ID          string
+	Version     int64
+}
+
+func (q *Queries) DeleteProfileAttachment(ctx context.Context, arg DeleteProfileAttachmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteProfileAttachment, arg.NamespaceID, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteProfileAttachmentsOfObject = `-- name: DeleteProfileAttachmentsOfObject :many
+DELETE FROM profile_attachments
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+    AND object_kind = $2 AND object_id = $3
+RETURNING id
+`
+
+type DeleteProfileAttachmentsOfObjectParams struct {
+	Namespace  string
+	ObjectKind string
+	ObjectID   string
+}
+
+// Removes the attachments that a unit or a collection of the namespace holds,
+// when the object goes for good.
+func (q *Queries) DeleteProfileAttachmentsOfObject(ctx context.Context, arg DeleteProfileAttachmentsOfObjectParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteProfileAttachmentsOfObject, arg.Namespace, arg.ObjectKind, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteProfileAttachmentsOfProfile = `-- name: DeleteProfileAttachmentsOfProfile :many
+DELETE FROM profile_attachments
+WHERE namespace_id = $1 AND profile_id = $2
+RETURNING id
+`
+
+type DeleteProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// Removes the attachments of a deleted profile before its purge.
+func (q *Queries) DeleteProfileAttachmentsOfProfile(ctx context.Context, arg DeleteProfileAttachmentsOfProfileParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteProfileLabels = `-- name: DeleteProfileLabels :exec
@@ -8607,7 +8733,7 @@ func (q *Queries) GetAuditChainState(ctx context.Context) (GetAuditChainStateRow
 const getAuditEntry = `-- name: GetAuditEntry :one
 SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
        at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-       fence_version, reason, principal_kind, job_id
+       fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
 FROM audit_entries
 WHERE namespace = $1 AND sequence = $2
 `
@@ -8655,6 +8781,8 @@ func (q *Queries) GetAuditEntry(ctx context.Context, arg GetAuditEntryParams) (A
 		&i.Reason,
 		&i.PrincipalKind,
 		&i.JobID,
+		&i.SubjectName,
+		&i.SubjectNamespace,
 	)
 	return i, err
 }
@@ -8676,6 +8804,31 @@ func (q *Queries) GetAuditSinkCursor(ctx context.Context, arg GetAuditSinkCursor
 	var sequence int64
 	err := row.Scan(&sequence)
 	return sequence, err
+}
+
+const getAuditSubjectName = `-- name: GetAuditSubjectName :one
+SELECT CAST(p.name AS TEXT) AS name, n.name AS namespace
+FROM principals p JOIN namespaces n ON n.id = p.namespace_id
+WHERE p.id = $1 AND p.subject = $2 AND p.name IS NOT NULL
+`
+
+type GetAuditSubjectNameParams struct {
+	ID      string
+	Subject string
+}
+
+type GetAuditSubjectNameRow struct {
+	Name      string
+	Namespace string
+}
+
+// The short name and the namespace of a service principal of a namespace, for
+// the audit entry of its action. A deleted principal keeps its name.
+func (q *Queries) GetAuditSubjectName(ctx context.Context, arg GetAuditSubjectNameParams) (GetAuditSubjectNameRow, error) {
+	row := q.db.QueryRow(ctx, getAuditSubjectName, arg.ID, arg.Subject)
+	var i GetAuditSubjectNameRow
+	err := row.Scan(&i.Name, &i.Namespace)
+	return i, err
 }
 
 const getBackup = `-- name: GetBackup :one
@@ -10611,6 +10764,78 @@ func (q *Queries) GetItemKey(ctx context.Context, arg GetItemKeyParams) (GetItem
 	return i, err
 }
 
+const getItemKeyNow = `-- name: GetItemKeyNow :one
+SELECT
+    FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms,
+    COALESCE(k.id, '')::text AS id,
+    COALESCE(k.scope_id, '')::text AS scope_id,
+    COALESCE(k.kind, '')::text AS kind,
+    COALESCE(k.item, '')::text AS item,
+    COALESCE(k.wrapper_id, '')::text AS wrapper_id,
+    COALESCE(k.created_at_ms, 0)::bigint AS created_at_ms,
+    COALESCE(k.shredded_at_ms, 0)::bigint AS shredded_at_ms,
+    COALESCE(k.blob_version, 0)::bigint AS blob_version,
+    COALESCE(k.blob_size, 0)::bigint AS blob_size,
+    COALESCE(k.blob_md5, '')::bytea AS blob_md5,
+    COALESCE(k.blob_attempt, '')::text AS blob_attempt
+FROM (SELECT 1 AS one) AS always
+LEFT JOIN item_keys AS k
+    ON k.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+    AND k.scope_id = $2 AND k.kind = $3 AND k.item = $4
+`
+
+type GetItemKeyNowParams struct {
+	Namespace string
+	ScopeID   string
+	Kind      string
+	Item      string
+}
+
+type GetItemKeyNowRow struct {
+	NowMs        int64
+	ID           string
+	ScopeID      string
+	Kind         string
+	Item         string
+	WrapperID    string
+	CreatedAtMs  int64
+	ShreddedAtMs int64
+	BlobVersion  int64
+	BlobSize     int64
+	BlobMd5      []byte
+	BlobAttempt  string
+}
+
+// The clock of the database, and the record of the item with it. There is always one
+// row: without a record its id is empty. One statement reads both, so a writer
+// gets the start of its attempt with no second round trip.
+// The time is clock_timestamp(), the time of the read. now() is the start of the
+// transaction, which can be earlier.
+func (q *Queries) GetItemKeyNow(ctx context.Context, arg GetItemKeyNowParams) (GetItemKeyNowRow, error) {
+	row := q.db.QueryRow(ctx, getItemKeyNow,
+		arg.Namespace,
+		arg.ScopeID,
+		arg.Kind,
+		arg.Item,
+	)
+	var i GetItemKeyNowRow
+	err := row.Scan(
+		&i.NowMs,
+		&i.ID,
+		&i.ScopeID,
+		&i.Kind,
+		&i.Item,
+		&i.WrapperID,
+		&i.CreatedAtMs,
+		&i.ShreddedAtMs,
+		&i.BlobVersion,
+		&i.BlobSize,
+		&i.BlobMd5,
+		&i.BlobAttempt,
+	)
+	return i, err
+}
+
 const getJob = `-- name: GetJob :one
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -12503,7 +12728,7 @@ func (q *Queries) GetPlacementRule(ctx context.Context, arg GetPlacementRulePara
 
 const getPrincipal = `-- name: GetPrincipal :one
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = $1 AND p.deleted_at_ms IS NULL
 `
@@ -12519,6 +12744,7 @@ type GetPrincipalRow struct {
 	DisabledAtMs pgtype.Int8
 	Namespace    string
 	BreakGlass   bool
+	Name         string
 	GroupCount   int64
 }
 
@@ -12536,16 +12762,18 @@ func (q *Queries) GetPrincipal(ctx context.Context, id string) (GetPrincipalRow,
 		&i.DisabledAtMs,
 		&i.Namespace,
 		&i.BreakGlass,
+		&i.Name,
 		&i.GroupCount,
 	)
 	return i, err
 }
 
-const getPrincipalBySubject = `-- name: GetPrincipalBySubject :one
+const getPrincipalBySubject = `-- name: GetPrincipalBySubject :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject COLLATE "C" = $1::text AND p.deleted_at_ms IS NULL
+LIMIT 2
 `
 
 type GetPrincipalBySubjectRow struct {
@@ -12559,26 +12787,42 @@ type GetPrincipalBySubjectRow struct {
 	DisabledAtMs pgtype.Int8
 	Namespace    string
 	BreakGlass   bool
+	Name         string
 	GroupCount   int64
 }
 
-func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) (GetPrincipalBySubjectRow, error) {
-	row := q.db.QueryRow(ctx, getPrincipalBySubject, subject)
-	var i GetPrincipalBySubjectRow
-	err := row.Scan(
-		&i.ID,
-		&i.Subject,
-		&i.DisplayName,
-		&i.Kind,
-		&i.Source,
-		&i.CreatedAtMs,
-		&i.UpdatedAtMs,
-		&i.DisabledAtMs,
-		&i.Namespace,
-		&i.BreakGlass,
-		&i.GroupCount,
-	)
-	return i, err
+// Reads two rows at most, so that the adapter refuses a subject of two principals.
+func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) ([]GetPrincipalBySubjectRow, error) {
+	rows, err := q.db.Query(ctx, getPrincipalBySubject, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetPrincipalBySubjectRow
+	for rows.Next() {
+		var i GetPrincipalBySubjectRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.DisplayName,
+			&i.Kind,
+			&i.Source,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DisabledAtMs,
+			&i.Namespace,
+			&i.BreakGlass,
+			&i.Name,
+			&i.GroupCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getPrincipalDisableTarget = `-- name: GetPrincipalDisableTarget :one
@@ -12680,6 +12924,98 @@ func (q *Queries) GetPrincipalState(ctx context.Context, id string) (GetPrincipa
 		&i.PrincipalGeneration,
 	)
 	return i, err
+}
+
+const getProfileAttachment = `-- name: GetProfileAttachment :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    COALESCE(u.tool, d.tool, '')::text AS unit_tool,
+    COALESCE(u.name, d.name, '')::text AS unit_name,
+    COALESCE(c.name, '')::text AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = $1 AND a.id = $2
+`
+
+type GetProfileAttachmentParams struct {
+	NamespaceID string
+	ID          string
+}
+
+type GetProfileAttachmentRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// One attachment. The names are the names that the stable ID of its object has
+// now. A deleted unit keeps its name until its purge.
+// Two units with one ID give two rows, and the caller refuses them.
+func (q *Queries) GetProfileAttachment(ctx context.Context, arg GetProfileAttachmentParams) ([]GetProfileAttachmentRow, error) {
+	rows, err := q.db.Query(ctx, getProfileAttachment, arg.NamespaceID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetProfileAttachmentRow
+	for rows.Next() {
+		var i GetProfileAttachmentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getProfileAttachmentVersion = `-- name: GetProfileAttachmentVersion :one
+SELECT version
+FROM profile_attachments
+WHERE namespace_id = $1 AND id = $2
+`
+
+type GetProfileAttachmentVersionParams struct {
+	NamespaceID string
+	ID          string
+}
+
+// The version of one attachment, with no other column: a detach reads it from a
+// row that does not decode.
+func (q *Queries) GetProfileAttachmentVersion(ctx context.Context, arg GetProfileAttachmentVersionParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getProfileAttachmentVersion, arg.NamespaceID, arg.ID)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
 }
 
 const getProfileOpenSession = `-- name: GetProfileOpenSession :one
@@ -14941,30 +15277,45 @@ func (q *Queries) GetTempAdmin(ctx context.Context, principalID string) (TempAdm
 	return i, err
 }
 
-const getTempAdminBySubject = `-- name: GetTempAdminBySubject :one
+const getTempAdminBySubject = `-- name: GetTempAdminBySubject :many
 SELECT t.principal_id, t.subject, t.expires_at_ms, t.created_at_ms, t.created_by, t.reason, t.ended_at_ms, t.review_opened_at_ms
 FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
 WHERE p.subject = $1 AND p.deleted_at_ms IS NULL
+LIMIT 2
 `
 
 // Answers the record of the live principal with the subject. A record of a
 // deleted principal never answers, so a new person with a reused subject
-// is not the old temporary administrator.
-func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) (TempAdmin, error) {
-	row := q.db.QueryRow(ctx, getTempAdminBySubject, subject)
-	var i TempAdmin
-	err := row.Scan(
-		&i.PrincipalID,
-		&i.Subject,
-		&i.ExpiresAtMs,
-		&i.CreatedAtMs,
-		&i.CreatedBy,
-		&i.Reason,
-		&i.EndedAtMs,
-		&i.ReviewOpenedAtMs,
-	)
-	return i, err
+// is not the old temporary administrator. Reads two rows at most, so that the
+// adapter refuses a subject of two principals.
+func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) ([]TempAdmin, error) {
+	rows, err := q.db.Query(ctx, getTempAdminBySubject, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TempAdmin
+	for rows.Next() {
+		var i TempAdmin
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.Subject,
+			&i.ExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.CreatedBy,
+			&i.Reason,
+			&i.EndedAtMs,
+			&i.ReviewOpenedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getTrigger = `-- name: GetTrigger :one
@@ -15841,27 +16192,39 @@ func (q *Queries) GitHostNamespaceID(ctx context.Context, namespace string) (str
 	return id, err
 }
 
-const grantIDsOnTarget = `-- name: GrantIDsOnTarget :many
-SELECT id FROM grants
+const grantRefsOnTarget = `-- name: GrantRefsOnTarget :many
+SELECT id, subject, role, object FROM grants
 WHERE target = $1 AND revoked_at_ms IS NULL
 ORDER BY id
 `
 
-// The IDs of the current grants on one target, in order. A deleted collection
-// revokes each of them, so that none outlives it.
-func (q *Queries) GrantIDsOnTarget(ctx context.Context, target string) ([]string, error) {
-	rows, err := q.db.Query(ctx, grantIDsOnTarget, target)
+type GrantRefsOnTargetRow struct {
+	ID      string
+	Subject string
+	Role    string
+	Object  string
+}
+
+// The parts of the audit object of each current grant on one target, in order.
+// A deleted collection revokes each of them, so that none outlives it.
+func (q *Queries) GrantRefsOnTarget(ctx context.Context, target string) ([]GrantRefsOnTargetRow, error) {
+	rows, err := q.db.Query(ctx, grantRefsOnTarget, target)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []GrantRefsOnTargetRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i GrantRefsOnTargetRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.Role,
+			&i.Object,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -16300,43 +16663,45 @@ const insertAuditEntry = `-- name: InsertAuditEntry :exec
 INSERT INTO audit_entries (
     namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
     at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-    fence_version, reason, principal_kind, job_id
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+    fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
 `
 
 type InsertAuditEntryParams struct {
-	Namespace     string
-	Sequence      int64
-	Subject       string
-	IdpSubject    string
-	TokenID       string
-	Action        string
-	Object        string
-	Version       string
-	ValuePath     string
-	AtMs          int64
-	SourceIp      string
-	UserAgent     string
-	Channel       string
-	AgentRun      string
-	AgentSession  string
-	ArgsDigest    string
-	BreakGlass    bool
-	DelegationID  string
-	SecretStage   string
-	Tool          string
-	Kind          string
-	Outcome       string
-	RequestID     string
-	PrevHash      string
-	Hash          string
-	ValueCount    pgtype.Int8
-	Changes       pgtype.Text
-	ObjectID      string
-	FenceVersion  int64
-	Reason        string
-	PrincipalKind string
-	JobID         string
+	Namespace        string
+	Sequence         int64
+	Subject          string
+	IdpSubject       string
+	TokenID          string
+	Action           string
+	Object           string
+	Version          string
+	ValuePath        string
+	AtMs             int64
+	SourceIp         string
+	UserAgent        string
+	Channel          string
+	AgentRun         string
+	AgentSession     string
+	ArgsDigest       string
+	BreakGlass       bool
+	DelegationID     string
+	SecretStage      string
+	Tool             string
+	Kind             string
+	Outcome          string
+	RequestID        string
+	PrevHash         string
+	Hash             string
+	ValueCount       pgtype.Int8
+	Changes          pgtype.Text
+	ObjectID         string
+	FenceVersion     int64
+	Reason           string
+	PrincipalKind    string
+	JobID            string
+	SubjectName      string
+	SubjectNamespace string
 }
 
 func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryParams) error {
@@ -16373,6 +16738,8 @@ func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryPara
 		arg.Reason,
 		arg.PrincipalKind,
 		arg.JobID,
+		arg.SubjectName,
+		arg.SubjectNamespace,
 	)
 	return err
 }
@@ -17529,7 +17896,7 @@ func (q *Queries) InsertIssuerKey(ctx context.Context, arg InsertIssuerKeyParams
 	return err
 }
 
-const insertItemKey = `-- name: InsertItemKey :execrows
+const insertItemKey = `-- name: InsertItemKey :one
 INSERT INTO item_keys (
     id, namespace_id, scope_id, kind, item, wrapper_id, created_at_ms, shredded_at_ms, blob_version, blob_size, blob_md5,
     blob_attempt
@@ -17540,6 +17907,7 @@ VALUES (
     $8, $9, $10, $11
 )
 ON CONFLICT (namespace_id, scope_id, kind, item) DO NOTHING
+RETURNING FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 `
 
 type InsertItemKeyParams struct {
@@ -17557,9 +17925,13 @@ type InsertItemKeyParams struct {
 }
 
 // The caller checks the fence in the same transaction. A record for the same
-// item is not written: the caller reads the stored record.
+// item is not written, and the statement returns no row: the caller reads the
+// stored record. The row holds the clock of the database, which the caller
+// compares with the start of the attempt. It is clock_timestamp() and not now():
+// now() is the start of the transaction, so a transaction that waited for a lock
+// would look younger than it is.
 func (q *Queries) InsertItemKey(ctx context.Context, arg InsertItemKeyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertItemKey,
+	row := q.db.QueryRow(ctx, insertItemKey,
 		arg.ID,
 		arg.Namespace,
 		arg.ScopeID,
@@ -17572,10 +17944,9 @@ func (q *Queries) InsertItemKey(ctx context.Context, arg InsertItemKeyParams) (i
 		arg.BlobMd5,
 		arg.BlobAttempt,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var now_ms int64
+	err := row.Scan(&now_ms)
+	return now_ms, err
 }
 
 const insertJob = `-- name: InsertJob :exec
@@ -18267,6 +18638,48 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) er
 		arg.CreatedBy,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertProfileAttachment = `-- name: InsertProfileAttachment :exec
+INSERT INTO profile_attachments (
+    namespace_id, id, profile_id, object_kind, object_id, tag, "position", authority_id, created_by, created_at_ms,
+    version
+) VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10,
+    $11
+)
+`
+
+type InsertProfileAttachmentParams struct {
+	NamespaceID string
+	ID          string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	Tag         string
+	Position    int64
+	AuthorityID string
+	CreatedBy   string
+	CreatedAtMs int64
+	Version     int64
+}
+
+func (q *Queries) InsertProfileAttachment(ctx context.Context, arg InsertProfileAttachmentParams) error {
+	_, err := q.db.Exec(ctx, insertProfileAttachment,
+		arg.NamespaceID,
+		arg.ID,
+		arg.ProfileID,
+		arg.ObjectKind,
+		arg.ObjectID,
+		arg.Tag,
+		arg.Position,
+		arg.AuthorityID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.Version,
 	)
 	return err
 }
@@ -20043,7 +20456,7 @@ func (q *Queries) LastAuditChainStartSequence(ctx context.Context, namespace str
 const lastAuditEntry = `-- name: LastAuditEntry :one
 SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
        at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-       fence_version, reason, principal_kind, job_id
+       fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
 FROM audit_entries
 WHERE namespace = $1
 ORDER BY sequence DESC
@@ -20088,6 +20501,8 @@ func (q *Queries) LastAuditEntry(ctx context.Context, namespace string) (AuditEn
 		&i.Reason,
 		&i.PrincipalKind,
 		&i.JobID,
+		&i.SubjectName,
+		&i.SubjectNamespace,
 	)
 	return i, err
 }
@@ -20095,7 +20510,7 @@ func (q *Queries) LastAuditEntry(ctx context.Context, namespace string) (AuditEn
 const lastAuditEntryOfAction = `-- name: LastAuditEntryOfAction :one
 SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
        at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-       fence_version, reason, principal_kind, job_id
+       fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
 FROM audit_entries
 WHERE namespace = $1 AND action = $2
 ORDER BY sequence DESC
@@ -20145,6 +20560,8 @@ func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntry
 		&i.Reason,
 		&i.PrincipalKind,
 		&i.JobID,
+		&i.SubjectName,
+		&i.SubjectNamespace,
 	)
 	return i, err
 }
@@ -20571,7 +20988,7 @@ func (q *Queries) ListAuditChainMarks(ctx context.Context) ([]AuditChainMark, er
 const listAuditChainPage = `-- name: ListAuditChainPage :many
 SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
        at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-       fence_version, reason, principal_kind, job_id
+       fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
 FROM audit_entries
 WHERE namespace = $1 AND sequence > $2
 ORDER BY sequence ASC
@@ -20630,6 +21047,8 @@ func (q *Queries) ListAuditChainPage(ctx context.Context, arg ListAuditChainPage
 			&i.Reason,
 			&i.PrincipalKind,
 			&i.JobID,
+			&i.SubjectName,
+			&i.SubjectNamespace,
 		); err != nil {
 			return nil, err
 		}
@@ -20644,7 +21063,7 @@ func (q *Queries) ListAuditChainPage(ctx context.Context, arg ListAuditChainPage
 const listAuditEntriesBefore = `-- name: ListAuditEntriesBefore :many
 SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
        at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-       fence_version, reason, principal_kind, job_id
+       fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
 FROM audit_entries
 WHERE namespace = $1 AND sequence < $2
 ORDER BY sequence DESC
@@ -20702,6 +21121,8 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 			&i.Reason,
 			&i.PrincipalKind,
 			&i.JobID,
+			&i.SubjectName,
+			&i.SubjectNamespace,
 		); err != nil {
 			return nil, err
 		}
@@ -20716,7 +21137,7 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 const listAuditEntriesOfObjectBefore = `-- name: ListAuditEntriesOfObjectBefore :many
 SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
        at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
-       fence_version, reason, principal_kind, job_id
+       fence_version, reason, principal_kind, job_id, subject_name, subject_namespace
 FROM audit_entries
 WHERE namespace = $1 AND object_id = $2 AND sequence < $3
 ORDER BY sequence DESC
@@ -20780,6 +21201,8 @@ func (q *Queries) ListAuditEntriesOfObjectBefore(ctx context.Context, arg ListAu
 			&i.Reason,
 			&i.PrincipalKind,
 			&i.JobID,
+			&i.SubjectName,
+			&i.SubjectNamespace,
 		); err != nil {
 			return nil, err
 		}
@@ -22898,7 +23321,7 @@ func (q *Queries) ListGroupMappings(ctx context.Context, arg ListGroupMappingsPa
 
 const listGroupMembers = `-- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
   m.suspended_at_ms AS member_suspended_at_ms, m.pinned AS member_pinned
@@ -22930,6 +23353,7 @@ type ListGroupMembersRow struct {
 	DisabledAtMs        pgtype.Int8
 	Namespace           string
 	BreakGlass          bool
+	Name                string
 	GroupCount          int64
 	AddedAtMs           int64
 	MemberSource        string
@@ -22965,6 +23389,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersPara
 			&i.DisabledAtMs,
 			&i.Namespace,
 			&i.BreakGlass,
+			&i.Name,
 			&i.GroupCount,
 			&i.AddedAtMs,
 			&i.MemberSource,
@@ -24552,6 +24977,85 @@ func (q *Queries) ListNameLocks(ctx context.Context, arg ListNameLocksParams) ([
 	return items, nil
 }
 
+const listNamespacePrincipals = `-- name: ListNamespacePrincipals :many
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
+FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) COLLATE "C" > $1::text
+  AND COALESCE(p.name, p.subject) COLLATE "C" >= $2::text
+  AND ($3::text = '' OR COALESCE(p.name, p.subject) COLLATE "C" < $3::text)
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = $4::text)
+ORDER BY COALESCE(p.name, p.subject) COLLATE "C"
+LIMIT $5
+`
+
+type ListNamespacePrincipalsParams struct {
+	After     string
+	Low       string
+	High      string
+	Namespace string
+	RowLimit  int32
+}
+
+type ListNamespacePrincipalsRow struct {
+	ID           string
+	Subject      string
+	DisplayName  string
+	Kind         string
+	Source       string
+	CreatedAtMs  int64
+	UpdatedAtMs  int64
+	DisabledAtMs pgtype.Int8
+	Namespace    string
+	BreakGlass   bool
+	Name         string
+	GroupCount   int64
+}
+
+// The key of the list is the name, and the subject for a principal with no
+// name. The index principals_namespace_name makes the key unique in the
+// namespace, so a cursor never skips a principal.
+func (q *Queries) ListNamespacePrincipals(ctx context.Context, arg ListNamespacePrincipalsParams) ([]ListNamespacePrincipalsRow, error) {
+	rows, err := q.db.Query(ctx, listNamespacePrincipals,
+		arg.After,
+		arg.Low,
+		arg.High,
+		arg.Namespace,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNamespacePrincipalsRow
+	for rows.Next() {
+		var i ListNamespacePrincipalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.DisplayName,
+			&i.Kind,
+			&i.Source,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DisabledAtMs,
+			&i.Namespace,
+			&i.BreakGlass,
+			&i.Name,
+			&i.GroupCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNamespaces = `-- name: ListNamespaces :many
 SELECT name, primary_installation, failover_version, created_at_ms, allow_forced_writes, allow_unlocked_writes, id
 FROM namespaces
@@ -25795,7 +26299,7 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 
 const listPrincipals = `-- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
-  p.break_glass,
+  p.break_glass, COALESCE(p.name, '')::text AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
 WHERE p.deleted_at_ms IS NULL
@@ -25803,11 +26307,10 @@ WHERE p.deleted_at_ms IS NULL
   AND p.subject COLLATE "C" >= $2::text
   AND ($3::text = '' OR p.subject COLLATE "C" < $3::text)
   AND ($4::text = '' OR p.kind = $4::text)
-  AND ($5::text = '' OR p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = $5::text))
-  AND ($6::boolean = false OR p.namespace_id IS NULL)
-  AND ($7::text = '' OR p.source = $7::text)
+  AND ($5::boolean = false OR p.namespace_id IS NULL)
+  AND ($6::text = '' OR p.source = $6::text)
 ORDER BY p.subject COLLATE "C"
-LIMIT $8
+LIMIT $7
 `
 
 type ListPrincipalsParams struct {
@@ -25815,7 +26318,6 @@ type ListPrincipalsParams struct {
 	Low              string
 	High             string
 	Kind             string
-	Namespace        string
 	InstallationOnly bool
 	Source           string
 	RowLimit         int32
@@ -25832,6 +26334,7 @@ type ListPrincipalsRow struct {
 	DisabledAtMs pgtype.Int8
 	Namespace    string
 	BreakGlass   bool
+	Name         string
 	GroupCount   int64
 }
 
@@ -25841,7 +26344,6 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 		arg.Low,
 		arg.High,
 		arg.Kind,
-		arg.Namespace,
 		arg.InstallationOnly,
 		arg.Source,
 		arg.RowLimit,
@@ -25864,7 +26366,291 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 			&i.DisabledAtMs,
 			&i.Namespace,
 			&i.BreakGlass,
+			&i.Name,
 			&i.GroupCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachmentSlots = `-- name: ListProfileAttachmentSlots :many
+SELECT profile_id, "position"
+FROM profile_attachments
+WHERE namespace_id = $1 AND object_kind = $2
+    AND object_id = $3
+ORDER BY "position"
+`
+
+type ListProfileAttachmentSlotsParams struct {
+	NamespaceID string
+	ObjectKind  string
+	ObjectID    string
+}
+
+type ListProfileAttachmentSlotsRow struct {
+	ProfileID string
+	Position  int64
+}
+
+// The profile and the position of each attachment that one object holds.
+func (q *Queries) ListProfileAttachmentSlots(ctx context.Context, arg ListProfileAttachmentSlotsParams) ([]ListProfileAttachmentSlotsRow, error) {
+	rows, err := q.db.Query(ctx, listProfileAttachmentSlots, arg.NamespaceID, arg.ObjectKind, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentSlotsRow
+	for rows.Next() {
+		var i ListProfileAttachmentSlotsRow
+		if err := rows.Scan(&i.ProfileID, &i.Position); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachments = `-- name: ListProfileAttachments :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    COALESCE(u.tool, d.tool, '')::text AS unit_tool,
+    COALESCE(u.name, d.name, '')::text AS unit_name,
+    COALESCE(c.name, '')::text AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = $1 AND a.id COLLATE "C" > $2
+    AND ($3::text = '' OR a.profile_id = $3)
+    AND ($4::text = ''
+        OR (a.object_kind = $4 AND a.object_id = $5))
+ORDER BY a.id COLLATE "C"
+LIMIT $6::bigint
+`
+
+type ListProfileAttachmentsParams struct {
+	NamespaceID string
+	AfterID     string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	PageLimit   int64
+}
+
+type ListProfileAttachmentsRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// One page of the attachments of a namespace, ordered by ID. An empty
+// profile_id means each profile, and an empty object_kind means each object.
+func (q *Queries) ListProfileAttachments(ctx context.Context, arg ListProfileAttachmentsParams) ([]ListProfileAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, listProfileAttachments,
+		arg.NamespaceID,
+		arg.AfterID,
+		arg.ProfileID,
+		arg.ObjectKind,
+		arg.ObjectID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentsRow
+	for rows.Next() {
+		var i ListProfileAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachmentsForUnit = `-- name: ListProfileAttachmentsForUnit :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    COALESCE(u.tool, d.tool, '')::text AS unit_tool,
+    COALESCE(u.name, d.name, '')::text AS unit_name,
+    COALESCE(c.name, '')::text AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = $1
+    AND (a.object_kind = 'namespace'
+        OR (a.object_kind = 'unit' AND a.object_id = $2)
+        OR (a.object_kind = 'collection' AND a.object_id = (
+            SELECT mc.id
+            FROM collection_members AS m
+            JOIN collections AS mc ON mc.namespace = m.namespace AND mc.name_key = m.collection_key
+            WHERE m.unit_id = $2 AND m.namespace = n.name
+        )))
+ORDER BY CASE a.object_kind WHEN 'namespace' THEN 1 WHEN 'collection' THEN 2 ELSE 3 END, a."position"
+`
+
+type ListProfileAttachmentsForUnitParams struct {
+	NamespaceID string
+	UnitID      string
+}
+
+type ListProfileAttachmentsForUnitRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// The attachments that cover a unit, in merge order: the namespace, the
+// collection that holds the unit now, the unit, each by position.
+// Defense in depth: the ID of a collection is unique in the database, so the
+// join on c.id finds one row. The namespace in that join stays so that a schema
+// without the constraint gives no name of another namespace.
+func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListProfileAttachmentsForUnitParams) ([]ListProfileAttachmentsForUnitRow, error) {
+	rows, err := q.db.Query(ctx, listProfileAttachmentsForUnit, arg.NamespaceID, arg.UnitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentsForUnitRow
+	for rows.Next() {
+		var i ListProfileAttachmentsForUnitRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachmentsOfProfile = `-- name: ListProfileAttachmentsOfProfile :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a."position", a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    COALESCE(u.tool, d.tool, '')::text AS unit_tool,
+    COALESCE(u.name, d.name, '')::text AS unit_name,
+    COALESCE(c.name, '')::text AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = $1 AND a.profile_id = $2
+ORDER BY a.id COLLATE "C"
+LIMIT $3
+`
+
+type ListProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+	PageLimit   int32
+}
+
+type ListProfileAttachmentsOfProfileRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// The first attachments of one profile, ordered by ID.
+func (q *Queries) ListProfileAttachmentsOfProfile(ctx context.Context, arg ListProfileAttachmentsOfProfileParams) ([]ListProfileAttachmentsOfProfileRow, error) {
+	rows, err := q.db.Query(ctx, listProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentsOfProfileRow
+	for rows.Next() {
+		var i ListProfileAttachmentsOfProfileRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
 		); err != nil {
 			return nil, err
 		}
@@ -34164,6 +34950,32 @@ type SetPlacementRulePositionParams struct {
 func (q *Queries) SetPlacementRulePosition(ctx context.Context, arg SetPlacementRulePositionParams) error {
 	_, err := q.db.Exec(ctx, setPlacementRulePosition, arg.Position, arg.Namespace, arg.ID)
 	return err
+}
+
+const setProfileAttachmentAuthority = `-- name: SetProfileAttachmentAuthority :execrows
+UPDATE profile_attachments
+SET authority_id = $1, version = version + 1
+WHERE namespace_id = $2 AND id = $3 AND version = $4
+`
+
+type SetProfileAttachmentAuthorityParams struct {
+	AuthorityID string
+	NamespaceID string
+	ID          string
+	Version     int64
+}
+
+func (q *Queries) SetProfileAttachmentAuthority(ctx context.Context, arg SetProfileAttachmentAuthorityParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setProfileAttachmentAuthority,
+		arg.AuthorityID,
+		arg.NamespaceID,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setProfileSettings = `-- name: SetProfileSettings :execrows

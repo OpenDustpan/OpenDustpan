@@ -235,7 +235,7 @@ func testProviderRefusesInvalid(t *testing.T, s Store) {
 	}
 
 	for _, id := range []string{
-		session.DevProviderID, session.LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		session.DevProviderID, session.LocalProviderID, "housekeeping", "namespace-principal", "identity-provider", "scim-token", "sign-in",
 		"system", "token",
 	} {
 		if err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5))); !errors.Is(
