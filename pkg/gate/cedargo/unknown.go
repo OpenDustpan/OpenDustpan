@@ -190,7 +190,8 @@ func (cs *compiledSet) uncheckedOf(
 }
 
 // openGroups returns the groups of unknown on which a match of p still depends when each
-// other fact has its value in creq. It returns none when p cannot match.
+// other fact has its value in creq. It returns none when p cannot match, and all of
+// unknown when it cannot tell.
 func openGroups(
 	p *xast.Policy, creq *cedar.Request, entities types.EntityMap, unknown []gate.Group,
 ) []gate.Group {
@@ -207,6 +208,10 @@ func openGroups(
 		Entities: entities, Principal: creq.Principal, Action: creq.Action, Resource: creq.Resource,
 		Context: types.NewRecord(facts),
 	}, p)
+	if keep && rest == nil {
+		return unknown
+	}
+
 	if !keep || cannotMatch(rest) {
 		return nil
 	}
