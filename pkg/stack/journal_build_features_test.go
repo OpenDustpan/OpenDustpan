@@ -81,45 +81,81 @@ func TestJournalBuildRefusesABadDocument(t *testing.T) {
 
 // TestJournalBuildKeepsByteStringOfTheBase checks that a journaled update that
 // changes another resource keeps the feature byteString of the state, while it
-// runs and after its end. The entries of the update do not name the feature.
+// runs and after its end. The entries of the update do not name the feature. The
+// base is the save of the update before, or an older one when that update saved
+// nothing.
 func TestJournalBuildKeepsByteStringOfTheBase(t *testing.T) {
 	t.Parallel()
 
-	clk := newClock()
-	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
-	want := []string{"byteString"}
+	for name, before := range map[string]func(*testing.T, *buildFixture){
+		"after a save":                 func(*testing.T, *buildFixture) {},
+		"after an update with no save": endUpdateWithNoSave,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	_, err := f.svc.Import(t.Context(), f.ref, "", stack.CheckpointInput{
-		Features: want, Deployment: baseDeploymentBytes(), SchemaVersion: 4, Sequence: 0, Invalid: false,
-	})
+			clk := newClock()
+			f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
+
+			_, err := f.svc.Import(t.Context(), f.ref, "", stack.CheckpointInput{
+				Features: []string{"byteString"}, Deployment: baseDeploymentBytes(),
+				SchemaVersion: 4, Sequence: 0, Invalid: false,
+			})
+			if err != nil {
+				t.Fatalf("import: %v", err)
+			}
+
+			before(t, f)
+
+			s := f.startJournaled(t)
+
+			checkByteStringExport(t, f)
+
+			if _, err := f.svc.Complete(t.Context(), f.ref, s.Update.ID, s.Token, stack.StatusSucceeded); err != nil {
+				t.Fatalf("complete: %v", err)
+			}
+
+			checkByteStringExport(t, f)
+		})
+	}
+}
+
+// endUpdateWithNoSave runs an update that fails before it saves a checkpoint.
+func endUpdateWithNoSave(t *testing.T, f *buildFixture) {
+	t.Helper()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+
+	u, err := f.svc.Create(t.Context(), f.ref, plan)
 	if err != nil {
-		t.Fatalf("import: %v", err)
+		t.Fatalf("create the update with no save: %v", err)
 	}
 
-	check := func(when string) {
-		t.Helper()
-
-		cp, err := f.svc.Export(t.Context(), f.ref)
-		if err != nil {
-			t.Fatalf("export %s: %v", when, err)
-		}
-
-		if cp.SchemaVersion != 4 || !slices.Equal(cp.Features, want) {
-			t.Errorf("export %s has version %d with %q, want 4 with %q", when, cp.SchemaVersion, cp.Features, want)
-		}
-
-		if !strings.Contains(string(cp.Deployment), "::b") {
-			t.Errorf("export %s does not hold the new resource: %s", when, cp.Deployment)
-		}
+	s, err := f.svc.Start(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("start the update with no save: %v", err)
 	}
 
-	s := f.startJournaled(t)
+	if _, err := f.svc.Complete(t.Context(), f.ref, u.ID, s.Token, stack.StatusFailed); err != nil {
+		t.Fatalf("end the update with no save: %v", err)
+	}
+}
 
-	check("during the update")
+// checkByteStringExport fails when the export does not hold the new resource of
+// the journal and the feature byteString.
+func checkByteStringExport(t *testing.T, f *buildFixture) {
+	t.Helper()
 
-	if _, err := f.svc.Complete(t.Context(), f.ref, s.Update.ID, s.Token, stack.StatusSucceeded); err != nil {
-		t.Fatalf("complete: %v", err)
+	cp, err := f.svc.Export(t.Context(), f.ref)
+	if err != nil {
+		t.Fatalf("export: %v", err)
 	}
 
-	check("after the update")
+	if cp.SchemaVersion != 4 || !slices.Equal(cp.Features, []string{"byteString"}) {
+		t.Errorf("export has version %d with %q, want 4 with byteString", cp.SchemaVersion, cp.Features)
+	}
+
+	if !strings.Contains(string(cp.Deployment), "::b") {
+		t.Errorf("export does not hold the new resource: %s", cp.Deployment)
+	}
 }

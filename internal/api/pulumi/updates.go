@@ -101,32 +101,19 @@ type checkpointRequest struct {
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 }
 
-// errFeatureNull reports a list of features with a null entry.
-var errFeatureNull = errors.New("an entry of features is null")
-
-// featureList is the list of features of a full save or an import. A []string
-// takes a null entry as the empty name, or keeps the entry of an earlier list
-// with the same member name, so the server would store a name that the client
-// did not send. This type refuses a null entry.
+// featureList is the list of features of a full save or an import. It follows
+// the rules of the list in a sequenced save. A []string would take a null entry
+// as an empty name, and would hold a list of any length before a check.
 type featureList []string
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (l *featureList) UnmarshalJSON(data []byte) error {
-	var names []*string
-
-	if err := json.Unmarshal(data, &names); err != nil {
+	features, err := stack.ParseFeatures(data)
+	if err != nil {
 		return fmt.Errorf("read the features: %w", err)
 	}
 
-	*l = nil
-
-	for _, name := range names {
-		if name == nil {
-			return errFeatureNull
-		}
-
-		*l = append(*l, *name)
-	}
+	*l = features
 
 	return nil
 }

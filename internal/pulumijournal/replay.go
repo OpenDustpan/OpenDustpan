@@ -256,6 +256,9 @@ type replayState struct {
 	newRecords []stateRecord
 	hasRefresh bool
 	byteString bool
+	// baseByteString reports that base has the byteString feature. An entry that
+	// replaces the base sets it again.
+	baseByteString bool
 	// entryCount holds the entries applied so far. newStateBytes holds the
 	// bytes of the resource states they carry.
 	entryCount    int64
@@ -283,6 +286,7 @@ func newReplayState(base OpenBase, replayer *Replayer) *replayState {
 		newRecords:          nil,
 		hasRefresh:          false,
 		byteString:          false,
+		baseByteString:      replayer != nil && replayer.baseByteString,
 		entryCount:          0,
 		newStateBytes:       0,
 		secrets:             nil,
@@ -457,6 +461,8 @@ func (s *replayState) applyWrite(entry JournalEntry, name string) error {
 	}
 
 	s.base = snapshotOpener(entry.NewSnapshot)
+	// The entry names the byte strings of its snapshot itself.
+	s.baseByteString = false
 	s.secrets = nil
 	s.snippets = nil
 	s.snippetsSet = false
@@ -489,6 +495,7 @@ func (s *replayState) applyRebuild(ctx context.Context, name string) error {
 	}
 
 	s.base = snapshotOpener(deployment)
+	s.baseByteString = scan.features[byteStringFeature]
 	s.clearRecords()
 	s.extensions = make(map[string]jsontext.Value)
 
@@ -899,7 +906,7 @@ func (s *replayState) scanBaseResource(scan *baseScan, i int, raw jsontext.Value
 	}
 	if repl, ok := s.toReplaceInSnapshot[idx]; ok {
 		rec = repl
-	} else if s.replayer.baseByteString {
+	} else if s.baseByteString {
 		markByteString(scan.features)
 	}
 	s.addFeatures(scan.features, rec.view)
@@ -950,7 +957,7 @@ func (s *replayState) addBasePending(scan *baseScan, raw jsontext.Value) error {
 			continue
 		}
 		scan.pending = append(scan.pending, op)
-		if s.replayer.baseByteString {
+		if s.baseByteString {
 			markByteString(scan.features)
 		}
 		s.addFeatures(scan.features, view.Resource)
