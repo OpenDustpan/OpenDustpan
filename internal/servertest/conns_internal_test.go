@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -93,6 +94,10 @@ func TestCutForwardsNothing(t *testing.T) {
 	}
 
 	closeAtEnd(t, database)
+
+	if err := database.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set the limit of the reads: %v", err)
+	}
 
 	if _, err := server.Write([]byte("before")); err != nil {
 		t.Fatalf("write before the cut: %v", err)

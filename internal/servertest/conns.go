@@ -268,13 +268,13 @@ func (p *connProxy) forward(conn net.Conn) {
 	copies.Wait()
 }
 
-// errCut ends the copy of a connection that a kill cuts.
+// errCut ends the copy of a connection that the proxy cuts.
 var errCut = errors.New("the proxy cut the connection")
 
 // requestWriter is the database side of a forwarded connection. It forwards
 // nothing after a cut starts. A cut closes the connections one after the
 // other. So without this check, a server that sees its first closed connection
-// can still send a statement on another one, as no crashed process does.
+// can still send a statement on another one. A crashed process cannot do that.
 type requestWriter struct {
 	net.Conn
 
@@ -354,10 +354,11 @@ func (p *connProxy) resume() {
 // waits for the copies to end. A second close does nothing.
 func (p *connProxy) close() {
 	p.once.Do(func() {
+		// First, so that the server sends nothing after it sees a failed connect.
+		p.conns.closeAll()
 		p.cancel()
 		_ = p.ln.Close() //nolint:errcheck // A kill drops the listener.
 
-		p.conns.closeAll()
 		p.wg.Wait()
 	})
 }
