@@ -43,9 +43,10 @@ type damagedListed struct {
 
 // damagedUnit is the unit of a damaged row of a job list answer.
 type damagedUnit struct {
-	ID   string `json:"id"`
-	Tool string `json:"tool"`
-	Name string `json:"name"`
+	ID      string `json:"id"`
+	Tool    string `json:"tool"`
+	Name    string `json:"name"`
+	Deleted bool   `json:"deleted"`
 }
 
 // damagedIDs returns the job IDs of the damaged rows of a list answer.
@@ -399,7 +400,14 @@ func TestListJobsListsDamagedRows(t *testing.T) {
 	}
 
 	h := newWorkerHandler(t, newAuthorizer(readsUnits("unt-a")...), handlerDeps{
-		jobs: jobs, units: unitsOf("unt-a"), starter: nil, entries: nil, artifacts: nil, logs: nil, cursors: nil,
+		jobs:        jobs,
+		units:       unitsOf("unt-a"),
+		starter:     nil,
+		entries:     nil,
+		artifacts:   nil,
+		planReaders: nil,
+		logs:        nil,
+		cursors:     nil,
 	}, nil)
 
 	code, got := getList(t, h, "")
@@ -525,7 +533,14 @@ func TestListJobsDamagedRowsFollowTheReadableUnits(t *testing.T) {
 			}
 
 			h := newWorkerHandler(t, tc.authz, handlerDeps{
-				jobs: jobs, units: tc.units, starter: nil, entries: nil, artifacts: nil, logs: nil, cursors: nil,
+				jobs:        jobs,
+				units:       tc.units,
+				starter:     nil,
+				entries:     nil,
+				artifacts:   nil,
+				planReaders: nil,
+				logs:        nil,
+				cursors:     nil,
 			}, nil)
 
 			code, got := getList(t, h, "")

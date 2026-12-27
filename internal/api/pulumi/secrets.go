@@ -3,7 +3,6 @@ package pulumi
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,9 +10,12 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // channelHeader is the request header that declares where a request comes
@@ -39,52 +41,47 @@ func secretBodyLimit(secrets *secret.Service) int64 {
 	return int64(secrets.MaxBatchBytes())*4/3 + secretBodySlack
 }
 
-// errAuditAppend reports a failed audit append on a route that answers a
-// secret value. classify maps it to 500 without detail, so the route sends
-// no secret value when it cannot record the entry (ADR 41 decision 5).
-var errAuditAppend = errors.New("audit append failed")
-
 // secretsCall groups what one secrets route does with the request body:
 // how to decode it into values, how to crypt the values and how to answer.
 type secretsCall struct {
 	crypt  func(context.Context, secret.Scope, [][]byte) ([][]byte, error)
-	decode func(*json.Decoder) ([][]byte, error)
+	decode func(*bodyDecoder) ([][]byte, error)
 	answer func(in, out [][]byte) any
 	// none is the answer of a body with no value, or nil when such a body
 	// goes to crypt like any other body. A route with none answers it before
 	// it reads a key, and writes no audit entry: it opens no value.
 	none any
+	// audit writes the entry of a route that answers a secret value.
+	audit func(count int) error
 }
 
 // serveSecrets serves one encrypt or decrypt route: it resolves the scope of
 // the stack in the path, streams the body into values, crypts them, and
-// answers. The gate bounds concurrent large bodies; the decoder streams gzip
-// into values so only one copy is held. When auditDecrypt is set, the route
-// answers a secret value, so it writes one tool-operation entry with the
-// count of values before it answers: a failed append answers 500 with no
-// secret value. Encrypt routes pass nil: they answer no secret value.
+// answers. The gate bounds concurrent large bodies by the memory that they
+// need; the decoder streams gzip into values so only one copy is held. When
+// op.audit is set, the route answers a secret value, so it writes one
+// tool-operation entry with the count of values before it answers: a failed
+// append answers no secret value, with 503 when the store did not answer, else
+// 500. Encrypt routes set none: they answer no secret value.
 func (h *Handler) serveSecrets(
-	w http.ResponseWriter, r *http.Request, op secretsCall, auditDecrypt func(count int) error,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, op secretsCall,
 ) {
-	ctx := r.Context()
-
 	scope, ok := h.secretScope(w, r)
 	if !ok {
 		return
 	}
 
-	limit := secretBodyLimit(h.secrets)
-	releaseHold, ok := h.hold(w, r, limit)
-	if !ok {
-		return
-	}
+	serveBody(h, w, r, bodyRoute[[][]byte]{
+		owner: p.Subject, limit: secretBodyLimit(h.secrets), tooLarge: secret.ErrTooLarge, decode: op.decode,
+		use: func(w http.ResponseWriter, values [][]byte) { h.answerSecrets(w, r, scope, values, op) },
+	})
+}
 
-	defer releaseHold()
-
-	values, ok := h.decodeSecrets(w, r, limit, op.decode)
-	if !ok {
-		return
-	}
+// answerSecrets crypts values and answers.
+func (h *Handler) answerSecrets(
+	w http.ResponseWriter, r *http.Request, scope secret.Scope, values [][]byte, op secretsCall,
+) {
+	ctx := r.Context()
 
 	if op.none != nil && len(values) == 0 {
 		h.writeJSON(ctx, w, http.StatusOK, op.none)
@@ -99,63 +96,16 @@ func (h *Handler) serveSecrets(
 		return
 	}
 
-	if auditDecrypt != nil {
-		if err := auditDecrypt(len(values)); err != nil {
+	if op.audit != nil {
+		if err := op.audit(len(values)); err != nil {
 			h.failAudit(ctx)
-			h.writeError(ctx, w, errAuditAppend)
+			h.writeError(ctx, w, problem.AuditLost(err))
 
 			return
 		}
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, op.answer(values, out))
-}
-
-// decodeSecrets streams one secrets body into values. An oversized body
-// answers 413, invalid JSON or a missing field answers 400.
-func (h *Handler) decodeSecrets(
-	w http.ResponseWriter, r *http.Request, limit int64, decode func(*json.Decoder) ([][]byte, error),
-) ([][]byte, bool) {
-	ctx := r.Context()
-
-	counted, release, ok := h.largeReader(w, r, limit)
-	if !ok {
-		return nil, false
-	}
-
-	defer release()
-
-	dec := json.NewDecoder(counted)
-
-	values, err := decode(dec)
-	if err != nil {
-		switch {
-		case counted.n > limit:
-			h.writeTooLarge(w, r, limit)
-		case isMaxBytes(err):
-			h.writeTooLarge(w, r, limit)
-		default:
-			h.writeInvalidBody(ctx, w)
-		}
-
-		return nil, false
-	}
-
-	if counted.n > limit {
-		h.writeTooLarge(w, r, limit)
-
-		return nil, false
-	}
-
-	// The whole body must be one JSON value, as Unmarshal requires.
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); err != io.EOF {
-		h.writeInvalidBody(ctx, w)
-
-		return nil, false
-	}
-
-	return values, true
 }
 
 // isMaxBytes reports whether err wraps http.MaxBytesError.
@@ -167,15 +117,15 @@ func isMaxBytes(err error) bool {
 
 // decodeSingles returns a decoder for a body with one base64 value in field.
 // A body without the field answers 400 through writeInvalidBody.
-func decodeSingles(field string) func(*json.Decoder) ([][]byte, error) {
-	return func(dec *json.Decoder) ([][]byte, error) {
-		var doc map[string][]byte
-		if err := dec.Decode(&doc); err != nil {
+func decodeSingles(field string) func(*bodyDecoder) ([][]byte, error) {
+	return func(d *bodyDecoder) ([][]byte, error) {
+		var value []byte
+
+		if _, err := d.field(field, func() error { return d.json.Decode(&value) }); err != nil {
 			return nil, fmt.Errorf("decode secrets body: %w", err)
 		}
 
-		value, ok := doc[field]
-		if !ok || value == nil {
+		if value == nil {
 			return nil, fmt.Errorf("%w: missing %q", errInvalidBody, field)
 		}
 
@@ -186,9 +136,9 @@ func decodeSingles(field string) func(*json.Decoder) ([][]byte, error) {
 // decodeBatch returns a decoder for a body with base64 values in field. A
 // body without the field, or with null in it, answers 400 through
 // writeInvalidBody.
-func decodeBatch(field string) func(*json.Decoder) ([][]byte, error) {
-	return func(dec *json.Decoder) ([][]byte, error) {
-		values, err := readBatch(dec, field)
+func decodeBatch(field string) func(*bodyDecoder) ([][]byte, error) {
+	return func(d *bodyDecoder) ([][]byte, error) {
+		values, err := readBatch(d, field)
 		if err != nil {
 			return nil, err
 		}
@@ -204,9 +154,9 @@ func decodeBatch(field string) func(*json.Decoder) ([][]byte, error) {
 // decodeBatchOrNull returns a decoder like decodeBatch that reads null in
 // field as a list with no value: some versions of the Pulumi CLI send null for
 // a batch with no value. A body without the field answers 400.
-func decodeBatchOrNull(field string) func(*json.Decoder) ([][]byte, error) {
-	return func(dec *json.Decoder) ([][]byte, error) {
-		values, err := readBatch(dec, field)
+func decodeBatchOrNull(field string) func(*bodyDecoder) ([][]byte, error) {
+	return func(d *bodyDecoder) ([][]byte, error) {
+		values, err := readBatch(d, field)
 		if err != nil {
 			return nil, err
 		}
@@ -220,16 +170,24 @@ func decodeBatchOrNull(field string) func(*json.Decoder) ([][]byte, error) {
 }
 
 // readBatch decodes a body with base64 values in field. It returns nil values
-// for null in field, and an error that wraps errInvalidBody for a body without
-// the field.
-func readBatch(dec *json.Decoder, field string) ([][]byte, error) {
-	var doc map[string][][]byte
-	if err := dec.Decode(&doc); err != nil {
+// for null in field, an error that wraps errInvalidBody for a body without the
+// field, and one that wraps secret.ErrTooLarge for more than secret.MaxBatchValues
+// values.
+func readBatch(d *bodyDecoder, field string) ([][]byte, error) {
+	var values [][]byte
+
+	found, err := d.field(field, func() error {
+		var err error
+
+		values, err = readList[[]byte](d, secret.MaxBatchValues)
+
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("decode secrets body: %w", err)
 	}
 
-	values, ok := doc[field]
-	if !ok {
+	if !found {
 		return nil, fmt.Errorf("%w: missing %q", errInvalidBody, field)
 	}
 
@@ -269,46 +227,73 @@ func answerBatchDecrypt(in, out [][]byte) any {
 // encryptValue encrypts one value under the stack's data key, creating the
 // key on first use.
 func (h *Handler) encryptValue(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	h.serveSecrets(w, r, secretsCall{
-		crypt:  h.secrets.Encrypt,
+	h.serveSecrets(w, r, p, secretsCall{
+		crypt:  h.encryptFor(r, p, obj),
 		decode: decodeSingles("plaintext"),
 		answer: answerSingle("ciphertext"),
 		none:   nil,
-	}, nil)
+		audit:  nil,
+	})
+}
+
+// encryptFor returns the encryption for the request r of p on obj. It asks the update service
+// about the job of the request after the body and before the first value, and it writes a
+// denied entry when that service refuses the job.
+func (h *Handler) encryptFor(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) func(context.Context, secret.Scope, [][]byte) ([][]byte, error) {
+	return func(ctx context.Context, scope secret.Scope, values [][]byte) ([][]byte, error) {
+		err := h.updates.CheckEncrypt(ctx, stack.ID(scope.ID))
+		if errors.Is(err, stack.ErrJobWrite) {
+			h.guard.Record(ctx, r, p, refusal.Denial{
+				Action: identity.ActionUnitEncrypt, Object: obj,
+				Reason:       "the job may not encrypt a value for the stack, or it is canceled and no apply step runs",
+				ReasonWithin: nil, Window: 0,
+			})
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		return h.secrets.Encrypt(ctx, scope, values)
+	}
 }
 
 // batchEncrypt encrypts values in one call under the stack's data key. The
 // answer holds one ciphertext per plaintext, in order.
 func (h *Handler) batchEncrypt(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	h.serveSecrets(w, r, secretsCall{
-		crypt:  h.secrets.Encrypt,
+	h.serveSecrets(w, r, p, secretsCall{
+		crypt:  h.encryptFor(r, p, obj),
 		decode: decodeBatch("plaintexts"),
 		answer: answerBatch("ciphertexts"),
 		none:   nil,
-	}, nil)
+		audit:  nil,
+	})
 }
 
 // decryptValue opens one ciphertext made by encryptValue for the same stack.
 // It writes one audit entry of the kind tool-operation before it answers: a
-// failed append answers 500 with no secret value. Any decryption failure is
-// a 400 without detail.
+// failed append answers no secret value, with 503 when the store did not answer,
+// else 500. Any decryption failure is a 400 without detail.
 func (h *Handler) decryptValue(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	h.serveSecrets(
 		w,
 		r,
+		p,
 		secretsCall{
 			crypt:  h.secrets.Decrypt,
 			decode: decodeSingles("ciphertext"),
 			answer: answerSingle("plaintext"),
 			none:   nil,
+			audit:  func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 		},
-		func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 	)
 }
 
@@ -316,22 +301,23 @@ func (h *Handler) decryptValue(
 // The server always serves it: the CLI has no fallback. A batch with no
 // ciphertext (an empty list or null) answers no plaintext, before a key read
 // and with no audit entry. Any other batch writes one audit entry of the kind
-// tool-operation before it answers: a failed append answers 500 with no
-// secret value. Any failure fails the batch as a whole with a 400 without
-// detail.
+// tool-operation before it answers: a failed append answers no secret value,
+// with 503 when the store did not answer, else 500. Any failure of the
+// decryption fails the batch as a whole with a 400 without detail.
 func (h *Handler) batchDecrypt(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	h.serveSecrets(
 		w,
 		r,
+		p,
 		secretsCall{
 			crypt:  h.secrets.Decrypt,
 			decode: decodeBatchOrNull("ciphertexts"),
 			answer: answerBatchDecrypt,
 			none:   map[string]map[string][]byte{"plaintexts": {}},
+			audit:  func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 		},
-		func(count int) error { return h.appendToolOperationAudit(r, p, obj, count) },
 	)
 }
 
@@ -343,12 +329,7 @@ func (h *Handler) batchDecrypt(
 func (h *Handler) logDecryption(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	if !h.drainAuditBody(w, r) {
-		return
-	}
-
-	h.appendRevealAudit(r, p, obj)
-	w.WriteHeader(http.StatusNoContent)
+	h.serveAuditReport(w, r, p, obj)
 }
 
 // logBatchDecryption answers the audit route for a batch third-party
@@ -359,50 +340,27 @@ func (h *Handler) logDecryption(
 func (h *Handler) logBatchDecryption(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	if !h.drainAuditBody(w, r) {
-		return
-	}
-
-	h.appendRevealAudit(r, p, obj)
-	w.WriteHeader(http.StatusNoContent)
+	h.serveAuditReport(w, r, p, obj)
 }
 
-// drainAuditBody bounds and drains one decrypt audit report. The body is
-// advisory: any document within the limit is discarded and the route writes
-// its entry. An oversized body answers 413 and writes no entry, so a large
-// body cannot grow memory without bound.
-func (h *Handler) drainAuditBody(w http.ResponseWriter, r *http.Request) bool {
-	releaseHold, ok := h.hold(w, r, auditBodyLimit)
-	if !ok {
-		return false
-	}
+// serveAuditReport bounds and drains one decrypt audit report, then writes its
+// entry. The body is advisory: any document within the limit is discarded. An
+// oversized body answers 413 and writes no entry.
+func (h *Handler) serveAuditReport(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	serveBody(h, w, r, bodyRoute[struct{}]{
+		owner: p.Subject, limit: auditBodyLimit, tooLarge: secret.ErrTooLarge,
+		decode: func(d *bodyDecoder) (struct{}, error) {
+			if _, err := io.Copy(io.Discard, d.raw); err != nil {
+				return struct{}{}, fmt.Errorf("read the report: %w", err)
+			}
 
-	defer releaseHold()
-
-	counted, release, ok := h.largeReader(w, r, auditBodyLimit)
-	if !ok {
-		return false
-	}
-
-	defer release()
-
-	if _, err := io.Copy(io.Discard, counted); err != nil {
-		if isMaxBytes(err) {
-			h.writeTooLarge(w, r, auditBodyLimit)
-		} else {
-			h.writeInvalidBody(r.Context(), w)
-		}
-
-		return false
-	}
-
-	if counted.n > auditBodyLimit {
-		h.writeTooLarge(w, r, auditBodyLimit)
-
-		return false
-	}
-
-	return true
+			return struct{}{}, nil
+		},
+		use: func(w http.ResponseWriter, _ struct{}) {
+			h.appendRevealAudit(r, p, obj)
+			w.WriteHeader(http.StatusNoContent)
+		},
+	})
 }
 
 // appendRevealAudit writes one audit entry for a third-party decryption that
@@ -433,8 +391,7 @@ func (h *Handler) appendRevealAudit(r *http.Request, p identity.Principal, obj i
 // and the count of values in the value count field, so a reader never confuses it
 // with a person who asked to see a secret value. Version stays empty: it
 // names a state version. It returns the append error,
-// so the route answers 500 with no secret value when it cannot record the
-// entry.
+// so the route answers no secret value when it cannot record the entry.
 func (h *Handler) appendToolOperationAudit(
 	r *http.Request, p identity.Principal, obj identity.Object, count int,
 ) error {

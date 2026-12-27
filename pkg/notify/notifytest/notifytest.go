@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -31,10 +32,12 @@ import (
 
 // Harness is one fresh, empty database for one case. Objects and Units are
 // for RunFilterObjects only: Run does not read them, and they can be nil.
-// Units makes the units and the collections in the database of Objects.
+// Units makes the units and the collections in the database of Objects. Sinks
+// reads the sealed secret items of the sinks that Subscriptions writes.
 type Harness struct {
 	Outbox        notify.Outbox
 	Subscriptions notify.Subscriptions
+	Sinks         notify.SinkStore
 	Deliveries    notify.Deliveries
 	Domain        Domain
 	Objects       notify.FilterObjects
@@ -80,9 +83,23 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a second put on an older version is ErrConflict", testSubscriptionConflict},
 		{"a row of the server scope takes the zero fence only", testServerScope},
 		{"enqueue skips a delivery that exists", testEnqueueOnce},
+		{"enqueue refuses a delivery that was routed before a change", testEnqueueAfterChange},
+		{"enqueue stores a delivery that was routed before a rotation", testEnqueueAfterRotation},
+		{"enqueue stores the delivery of a deleted subscription", testEnqueueDeletedSubscription},
+		{"enqueue and a new URL at the same time leave nothing pending", testEnqueueDuringSinkChange},
 		{"claim takes due deliveries once until the lease passes", testClaim},
 		{"record after a later claim is ErrConflict", testRecordConflict},
+		{"the holder of a claim reads its sink", testReadClaim},
+		{"read claim refuses all but the live claim of the scope", testReadClaimRefuses},
+		{"a claim reads nothing when its subscription no longer sends it", testReadClaimStopped},
+		{"a claim whose sink is gone is ErrPermanent", testReadClaimNoSink},
+		{"the stored delivery names the sink of a claim", testReadClaimStoredSink},
+		{"a new URL skips a delivery whose subscription moved away and back", testSinkChangeSkipsMoved},
+		{"a recorded delivery has no claim to read", testReadClaimAfterRecord},
+		{"a claim from before a new URL reads nothing", testReadClaimAfterSinkChange},
+		{"a read of a claim during a rotation has one version", testReadClaimDuringRotation},
 		{"redeliver makes a delivery pending again", testRedeliver},
+		{"redeliver takes the sink of the audit entry from the store", testRedeliverEntry},
 		{"redeliver waits after a delivery stops", testRedeliverWait},
 		{"redeliver waits after a delivery is abandoned", testRedeliverWaitAbandoned},
 		{"record refuses a stopped delivery with no delivered time", testRecordNeedsDeliveredAt},
@@ -103,6 +120,10 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a change of the target or the secrets of a sink suspends its subscriptions", testSinkChangeSuspends},
 		{"a put of a subscription read before a sink change does not undo the suspend", testSinkChangeRace},
 		{"a sink change skips the pending deliveries of its subscriptions", testSinkChangeSkipsPending},
+		{"a rotation of the signing keys keeps the subscriptions and their deliveries", testKeyRotationKeepsSending},
+		{"a change of a signing key tells the administrators", testSigningKeyNotice},
+		{"a new URL and a new signing key together suspend and skip", testKeyAndURLChangeSuspends},
+		{"a new access token of a chat sink suspends and skips", testChatTokenChangeSuspends},
 		{"redeliver refuses a delivery that its subscription no longer sends", testRedeliverAfterSinkChange},
 		{"a sink change appends one notice for each subscription it suspends", testSinkChangeNotices},
 		{"a ref of a sink names one value for good", testSinkSecretRefs},
@@ -110,6 +131,9 @@ func Run(t *testing.T, newHarness Factory) {
 		{"concurrent appends make one gap-free sequence", testConcurrentAppend},
 		{"concurrent token warnings have one sequence", testConcurrentWarning},
 		{"concurrent moves of one cursor have one winner", testConcurrentCursor},
+		{"concurrent writes with an audit entry all succeed", testConcurrentEntries},
+		{"refused writes next to writes with an entry lose nothing", testConcurrentRefusals},
+		{"an audited write in a missing namespace is not found", testEntryOfMissingNamespace},
 		{"concurrent claims never take one delivery twice", testConcurrentClaim},
 		{"concurrent redelivers at the last redelivery: exactly one wins", testConcurrentRedeliver},
 		{"enqueue refuses a delivery that names a row of another scope", testEnqueueReferences},
@@ -304,10 +328,26 @@ func subscribe(t *testing.T, h Harness, fence namespace.Fence) {
 	}
 }
 
+// routedFor returns the stored subscriptions of scope, as a route reads them.
+func routedFor(t *testing.T, h Harness, scope notify.Scope) []notify.Subscription {
+	t.Helper()
+
+	subs, err := h.Subscriptions.Subscriptions(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("Subscriptions: %v", err)
+	}
+
+	return subs
+}
+
 func enqueue(t *testing.T, h Harness, fence namespace.Fence, ds ...notify.Delivery) {
 	t.Helper()
 
-	if err := h.Deliveries.Enqueue(t.Context(), fence, ds); err != nil {
+	if len(ds) == 0 {
+		t.Fatal("enqueue needs a delivery")
+	}
+
+	if err := h.Deliveries.Enqueue(t.Context(), fence, ds, routedFor(t, h, ds[0].Scope)); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
 }
@@ -643,7 +683,7 @@ func testEnqueueOnce(t *testing.T, h Harness) {
 	stray.Scope = scopeOfOther()
 
 	mixed := []notify.Delivery{delivery("dlv-4", "ntf-3", now()), stray}
-	if err := h.Deliveries.Enqueue(t.Context(), fence, mixed); !errors.Is(err, notify.ErrInvalid) {
+	if err := h.Deliveries.Enqueue(t.Context(), fence, mixed, nil); !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("Enqueue of two scopes: err = %v, want ErrInvalid", err)
 	}
 }
@@ -748,6 +788,37 @@ func abandon(t *testing.T, h Harness, fence namespace.Fence, scope namespace.Nam
 	}
 }
 
+// checkRedelivery checks that got is the stored delivery, pending again, and that sink
+// is its stored sink.
+func checkRedelivery(t *testing.T, h Harness, got notify.Delivery, sink notify.Sink) {
+	t.Helper()
+
+	want := mustDelivery(t, h, got.ID)
+	if want.State != notify.DeliveryPending || want.Attempts != 0 || want.Redeliveries != 1 {
+		t.Fatalf("the stored delivery after Redeliver = %+v, want pending, with one manual redelivery", want)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Redeliver returned the delivery %+v, want the stored one %+v", got, want)
+	}
+
+	sinks, err := h.Sinks.Sinks(t.Context(), scopeFor(shop))
+	if err != nil {
+		t.Fatalf("Sinks: %v", err)
+	}
+
+	for i := range sinks {
+		if sinks[i].ID == want.Sink && reflect.DeepEqual(sink, sinks[i]) {
+			return
+		}
+	}
+
+	t.Fatalf("Redeliver returned the sink %+v, want %s of %+v", sink, want.Sink, sinks)
+}
+
+// redeliverErr returns the error of a redelivery, for a case that needs no result.
+func redeliverErr(_ notify.Delivery, _ notify.Sink, err error) error { return err }
+
 func testRedeliver(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -756,9 +827,20 @@ func testRedeliver(t *testing.T, h Harness) {
 	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 	abandon(t, h, fence, shop)
 
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", now().Add(notify.RetryWait(1)), fence, manage())
+	stored, sink, err := h.Deliveries.Redeliver(
+		t.Context(), "dlv-1", now().Add(notify.RetryWait(1)), fence, manage(),
+	)
 	if err != nil {
 		t.Fatalf("Redeliver: %v", err)
+	}
+
+	checkRedelivery(t, h, stored, sink)
+
+	entries := entriesOf(t, h)
+	last := entries[len(entries)-1]
+
+	if len(last.Changes) != 1 || last.Changes[0].Key != "sink" || last.Changes[0].New != "snk-1" {
+		t.Fatalf("changes of the entry of Redeliver = %+v, want the sink snk-1", last.Changes)
 	}
 
 	got := claim(t, h, fence, now().Add(time.Minute), 10)
@@ -766,9 +848,52 @@ func testRedeliver(t *testing.T, h Harness) {
 		t.Fatalf("Claim after Redeliver = %+v, want one pending with no attempts", got)
 	}
 
-	err = h.Deliveries.Redeliver(t.Context(), "dlv-none", now(), fence, manage())
+	err = redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-none", now(), fence, manage()))
 	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("Redeliver unknown: err = %v, want ErrNotFound", err)
+	}
+}
+
+// testRedeliverEntry checks that a caller cannot name the sink in the audit
+// entry of a redelivery, and that the other changes of the caller stay.
+func testRedeliverEntry(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
+	abandon(t, h, fence, shop)
+
+	change := func(key, value string) audit.Change {
+		return audit.Change{Key: key, Old: nil, New: value, Layer: "", TakesEffect: ""}
+	}
+
+	at, before := now().Add(notify.RetryWait(1)), len(entriesOf(t, h))
+
+	forged := manage()
+	forged.Changes = []audit.Change{change("cause", "test"), change("sink", "snk-forged")}
+
+	err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, forged))
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("Redeliver with a forged sink: err = %v, want ErrInvalid", err)
+	}
+
+	if got := len(entriesOf(t, h)); got != before || mustDelivery(t, h, "dlv-1").State != notify.DeliveryAbandoned {
+		t.Fatalf("a refused Redeliver changed the store: %d entries, want %d", got, before)
+	}
+
+	e := manage()
+	e.Changes = []audit.Change{change("cause", "test")}
+
+	if err = redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, e)); err != nil {
+		t.Fatalf("Redeliver: %v", err)
+	}
+
+	entries := entriesOf(t, h)
+
+	got := entries[len(entries)-1].Changes
+	if len(got) != 2 || got[0] != change("cause", "test") || got[1] != change("sink", "snk-1") {
+		t.Fatalf("changes = %+v, want the cause of the caller and the sink snk-1", got)
 	}
 }
 
@@ -877,7 +1002,7 @@ func checkRedeliverTooSoon(t *testing.T, h Harness, fence namespace.Fence, id st
 
 	before := mustDelivery(t, h, id)
 	entries := entriesOf(t, h)
-	checkTooSoonWait(t, h.Deliveries.Redeliver(t.Context(), id, at, fence, manage()))
+	checkTooSoonWait(t, redeliverErr(h.Deliveries.Redeliver(t.Context(), id, at, fence, manage())))
 	checkDeliveryUnchanged(t, mustDelivery(t, h, id), before)
 
 	if got := len(entriesOf(t, h)); got != len(entries) {
@@ -890,7 +1015,7 @@ func checkRedeliverTooSoon(t *testing.T, h Harness, fence namespace.Fence, id st
 func checkRedeliverAccepted(t *testing.T, h Harness, fence namespace.Fence, id string, at time.Time) {
 	t.Helper()
 
-	if err := h.Deliveries.Redeliver(t.Context(), id, at, fence, manage()); err != nil {
+	if err := redeliverErr(h.Deliveries.Redeliver(t.Context(), id, at, fence, manage())); err != nil {
 		t.Fatalf("Redeliver = %v, want no error", err)
 	}
 
@@ -979,7 +1104,7 @@ func testRedeliverLimit(t *testing.T, h Harness) {
 	entries := entriesOf(t, h)
 
 	// The delivery is also too soon for a redelivery: the limit comes first.
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", stopAt, fence, manage())
+	err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", stopAt, fence, manage()))
 	if !errors.Is(err, notify.ErrRedeliverLimit) {
 		t.Fatalf("Redeliver at the limit: err = %v, want ErrRedeliverLimit", err)
 	}
@@ -1187,6 +1312,7 @@ func testEnqueueID(t *testing.T, h Harness) {
 		t.Context(),
 		otherFence,
 		[]notify.Delivery{theirs},
+		nil,
 	)
 	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("Enqueue of an ID of another scope: err = %v, want ErrNotFound", err)
@@ -1194,7 +1320,12 @@ func testEnqueueID(t *testing.T, h Harness) {
 
 	bad := invalidDeliveries()
 	for i := range bad {
-		err := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{bad[i].d, delivery("dlv-8", "ntf-8", now())})
+		err := h.Deliveries.Enqueue(
+			t.Context(),
+			fence,
+			[]notify.Delivery{bad[i].d, delivery("dlv-8", "ntf-8", now())},
+			nil,
+		)
 		if !errors.Is(err, notify.ErrInvalid) {
 			t.Fatalf("Enqueue of %s: err = %v, want ErrInvalid", bad[i].name, err)
 		}
@@ -1504,7 +1635,7 @@ func testRedeliverPending(t *testing.T, h Harness) {
 	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 	claim(t, h, fence, now(), 1)
 
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", now(), fence, manage())
+	err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", now(), fence, manage()))
 	if !errors.Is(err, notify.ErrConflict) {
 		t.Fatalf("Redeliver of a pending delivery: err = %v, want ErrConflict", err)
 	}
@@ -1635,6 +1766,7 @@ func enqueueIn(t *testing.T, h Harness, fence namespace.Fence, scope namespace.N
 		t.Context(),
 		fence,
 		[]notify.Delivery{deliveryIn(scope, "dlv-1", "ntf-1", now())},
+		routedFor(t, h, scopeFor(scope)),
 	)
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
@@ -1749,7 +1881,7 @@ func writes() []write {
 			notify.ErrNotFound,
 		},
 		{"Enqueue", none, func(ctx context.Context, h Harness, f namespace.Fence, s namespace.Name) error {
-			return h.Deliveries.Enqueue(ctx, f, []notify.Delivery{deliveryIn(s, "dlv-1", "ntf-1", now())})
+			return h.Deliveries.Enqueue(ctx, f, []notify.Delivery{deliveryIn(s, "dlv-1", "ntf-1", now())}, nil)
 		}, checkNoDelivery, notify.ErrInvalid},
 		{"Claim", enqueueIn, func(ctx context.Context, h Harness, f namespace.Fence, s namespace.Name) error {
 			_, err := h.Deliveries.Claim(ctx, f, claimIn(s, now(), 1))
@@ -1763,7 +1895,7 @@ func writes() []write {
 			return h.Deliveries.Record(ctx, f, attempt(d, now()))
 		}, checkDelivery(notify.DeliveryPending, owner), notify.ErrNotFound},
 		{"Redeliver", abandonedIn, func(ctx context.Context, h Harness, f namespace.Fence, s namespace.Name) error {
-			return h.Deliveries.Redeliver(ctx, "dlv-1", now().Add(notify.RetryWait(1)), f, entry(s))
+			return redeliverErr(h.Deliveries.Redeliver(ctx, "dlv-1", now().Add(notify.RetryWait(1)), f, entry(s)))
 		}, checkDelivery(notify.DeliveryAbandoned, ""), notify.ErrNotFound},
 	}
 }
@@ -2127,10 +2259,7 @@ func testNamespaceMadeAgain(t *testing.T, h Harness) {
 
 	appendOne(t, h, fence, sample("ntf-1", shop))
 
-	enqueueErr := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{delivery("dlv-1", "ntf-1", now())})
-	if enqueueErr != nil {
-		t.Fatalf("Enqueue: %v", enqueueErr)
-	}
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 
 	remade, err := h.Domain.RemakeNamespace(t.Context(), shop)
 	if err != nil {
@@ -2209,7 +2338,7 @@ func testRemadeNamespaceHasNoSinkRefs(t *testing.T, h Harness) {
 	// The rows of the old namespace are found by its ID, whatever name the
 	// caller holds. A store that keys them by the name finds none.
 	oldIDWithOtherName := notify.NewNamespaceScope(scopeOfShop().ID(), other)
-	got, err := h.Subscriptions.SinkSecrets(t.Context(), oldIDWithOtherName, old.ID)
+	got, err := h.Sinks.SinkSecrets(t.Context(), oldIDWithOtherName, old.ID)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("SinkSecrets with the old ID and another name = %d items (%v), want 2", len(got), err)
 	}

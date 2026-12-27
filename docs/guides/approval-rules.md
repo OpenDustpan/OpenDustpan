@@ -150,7 +150,9 @@ none. The answer has an `ETag` header with the version.
 
 A `PUT` with no `If-Match` header replaces the stored default, or creates it. A
 `PUT` with `If-Match: "<version>"` replaces that version only. If another
-request changed the default, the server answers 409 and changes nothing.
+request changed the default, the server answers 409 and changes nothing. A `PUT`
+with `If-None-Match: *` only creates the default. If one exists, the server
+answers 412 with the code `gate.object-exists` and changes nothing.
 
 `DELETE` on the same path removes the default and answers 204. It answers 204
 also when the namespace sets no default. After that, the namespace needs no
@@ -173,7 +175,7 @@ recent sign-in. The body is:
 An access token can read a rule:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/approval-rules/platform-review"
 ```
 
@@ -215,7 +217,7 @@ percent-encoding: the stack `web/prod` is `web%2Fprod`. The default and the
 rules of a unit stay with the unit, also after a rename. A new unit that has the
 name of a removed unit starts with none.
 
-The routes need the same actions, the same body, the same `If-Match` rules and
+The routes need the same actions, the same body, the same `If-Match` and `If-None-Match` rules and
 the same sign-in as the routes of the namespace. The installation has approval
 rules and no approval default. Its routes need `installation:read-gates` and
 `installation:manage-gates` (see [Roles and actions](#roles-and-actions)).
@@ -244,8 +246,8 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   -d '{"count":2,"approvers":{"groups":["platform"]}}' \
   "$SCOPE/approval-default"
 
-curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"
-curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SCOPE/approval-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -i -H @- "$SCOPE/approval-default"
 ```
 
 A `DELETE` of `$SCOPE/approval-default` resets the scope to no default. It answers
@@ -307,7 +309,7 @@ The rules:
   plan, the old approvals do not count, and the job waits again.
 - The approval of a `destroy` job needs a fresh MFA step only when the setting
   `freshAuthEnabled` is on (see "The setting freshAuthEnabled"). With the setting
-  on, sign in with a passkey or a password and a second factor. A missing
+  on, sign in with a passkey. A missing
   or stale step gives 403 and `mfa.fresh-step-required`. A rejection needs
   no step. With the setting off, a person can use an access token that holds
   the required grants.
@@ -316,15 +318,16 @@ The rules:
   administrator can add the grant after they check the grant list:
 
   ```sh
-  curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
     "https://dustpan.example/api/server/namespaces/acme/grants"
   ```
 
   If the person holds `job:approve` but not `job:cancel`, the answer is 403 with
   the code `access.denied` and it names `job:cancel`.
 
-When the last approval arrives, the job goes to `queued`, and the server dispatches
-the apply phase when no freeze, lock or other change holds the unit. If the state of
+When the last approval or confirmation arrives, the job goes to `queued`, and the server dispatches
+the apply phase at once when no freeze, lock or other change holds the unit. If one of
+them holds the unit, the server tries again each minute. If the state of
 the unit changed after the plan, the dispatch refuses the approvals, and the job plans
 again.
 
@@ -335,7 +338,7 @@ the defaults, the job stays `queued` with the wait reason `approval-defaults`, a
 audit log gets a denied entry for each check. Read the job to see the wait reason:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/dustpan/v1/namespaces/acme/jobs/$JOB_ID"
 ```
 
@@ -389,11 +392,11 @@ the value and its source with `GET /api/dustpan/v1/settings`. The entry
 The `ETag` already has its quotes, so send it as it is:
 
 ```sh
-ETAG=$(curl -sI -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/settings" \
+ETAG=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sI -H @- "$SERVER/api/dustpan/v1/settings" \
   | tr -d '\r' | awk 'tolower($1) == "etag:" {print $2}')
 
-curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H @- \
   -H "Content-Type: application/merge-patch+json" \
   -H "If-Match: $ETAG" \
   -H "Idempotency-Key: $(uuidgen)" \
@@ -448,7 +451,11 @@ With the setting `freshAuthEnabled` on, an access token, a job token, a trust
 token or an agent cannot give the fresh step for a destroy approval. A break-glass session does not bypass this check.
 The refusal changes no approval and writes an approval denial to the audit log.
 
-The refusal names `/api/server/sign-in/{provider}?fresh=1` for a new sign-in.
+For a console session, the refusal holds the path of the sign-in that helps in the field `reauthenticate`. For
+the approval of a destroy, it is the sign-in with a passkey, `/api/dustpan/v1/sign-in/passkey/begin`. For a job
+confirmation, it is the sign-in at the identity provider of the session, for example
+`/api/server/sign-in/corp?fresh=1`, when the provider uses OpenID Connect. For each other session, for example of
+a local user, an LDAP provider or a plain OAuth 2.0 provider, it is the sign-in with a passkey.
 A person with no factor must first open the factor enrollment page. The first
 factor needs an email code, a key that the Git host lists, or an enrollment
 code from an administrator. A session alone is not proof of an enrolled factor.
@@ -457,8 +464,8 @@ Use the same console session for the sign-in and the approval. Send both
 cookies and the CSRF header. Omit the Authorization header. The server
 uses the time of the step in the access cookie. A password alone or an SSO
 sign-in alone cannot approve a destroy. The refusal starts with
-“Destroy approval needs a fresh step.” Sign in with a passkey or a password
-and a second factor, then check the plan again before you approve.
+“Destroy approval needs a fresh step.” Sign in with a passkey,
+then check the plan again before you approve.
 
 For a job confirmation, the requester can also use a recent SSO authentication.
 A confirmation still needs a step when the setting is off. Only the original
@@ -503,11 +510,13 @@ log. A read works with an access token.
 | --- | --- |
 | 400 | The body is not one JSON object, holds an unknown field, or is larger than 64 KiB. The error code is `request.body-invalid`. |
 | 400 | The `If-Match` value is not one version in quotes, for example `abc` or `"0"`. The error code is `request.if-match-invalid`. |
+| 400 | The `If-None-Match` value is not `*`, or the request has `If-Match` too. The error code is `request.if-none-match-invalid`. |
 | 401 | The request has no valid credential. |
 | 403 | The caller lacks the action on this namespace or on the installation. |
 | 403 | `freshAuthEnabled` is on, and a change came with an access token or an old sign-in. |
 | 404 | The namespace, the default or the rule does not exist. |
 | 409 | The stored version changed, or (rule PUT) a wider scope holds a rule with this ID. |
+| 412 | The `PUT` has `If-None-Match: *` and the default or the rule exists. The error code is `gate.object-exists`. |
 | 422 | A field is outside its bounds, the ID is not valid, or a stored gate names the rule. The approvers cannot be met, for example a group that does not exist or a count above the people who can approve. |
 
 ## The audit log

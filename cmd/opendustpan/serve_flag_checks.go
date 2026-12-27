@@ -25,12 +25,10 @@ var (
 	)
 	errOIDCIssuer     = errors.New("invalid --oidc-issuer (DUSTPAN_OIDC_ISSUER)")
 	errOIDCReservedID = errors.New(
-		"invalid --oidc-provider (DUSTPAN_OIDC_PROVIDER): the ID is reserved for the dev and local sign-in: " +
-			"use another ID",
+		"invalid --oidc-provider (DUSTPAN_OIDC_PROVIDER): the ID is reserved: use another ID",
 	)
 	errLDAPReservedID = errors.New(
-		"invalid --ldap-provider (DUSTPAN_LDAP_PROVIDER): the ID is reserved for the dev and local sign-in: " +
-			"use another ID",
+		"invalid --ldap-provider (DUSTPAN_LDAP_PROVIDER): the ID is reserved: use another ID",
 	)
 	errLDAPProviderID = errors.New(
 		"invalid --ldap-provider (DUSTPAN_LDAP_PROVIDER): use 1 to 32 lower-case letters, digits and '-', " +
@@ -84,7 +82,7 @@ func (f *serveFlags) checkLDAPFlags() error {
 		return fmt.Errorf("%w: %q", errLDAPProviderID, f.ldap.providerID)
 	}
 
-	if reservedProviderID(f.ldap.providerID) {
+	if session.ReservedProviderID(f.ldap.providerID) {
 		return fmt.Errorf("%w: %q", errLDAPReservedID, f.ldap.providerID)
 	}
 
@@ -109,7 +107,7 @@ func (f *serveFlags) checkOIDCFlags() error {
 		return fmt.Errorf("%w: %q", errOIDCProviderID, f.oidcProvider)
 	}
 
-	if reservedProviderID(f.oidcProvider) {
+	if session.ReservedProviderID(f.oidcProvider) {
 		return fmt.Errorf("%w: %q", errOIDCReservedID, f.oidcProvider)
 	}
 
@@ -125,12 +123,6 @@ func (f *serveFlags) checkOIDCFlags() error {
 	}
 
 	return nil
-}
-
-// reservedProviderID reports whether id is an ID that the server keeps for the
-// dev sign-in or for the local users.
-func reservedProviderID(id string) bool {
-	return id == session.DevProviderID || id == session.LocalProviderID
 }
 
 // checkOriginFlags refuses an --allowed-origins item that the server refuses.

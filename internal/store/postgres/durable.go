@@ -213,7 +213,8 @@ func (d *DurableOperations) CountClaimable(ctx context.Context, req durable.Clai
 	err = d.store.inMinimumTx(ctx, func(q *db.Queries) error {
 		var readErr error
 		n, readErr = q.CountClaimableDurableOperations(ctx, db.CountClaimableDurableOperationsParams{
-			Kinds: kinds, MaxVersions: limits, TakeCanceled: req.TakeCanceled, Labels: labels, MaxCount: int64(limit),
+			Kinds: kinds, MaxVersions: limits, TakeCanceled: req.TakeCanceled, Labels: labels, Owner: req.Owner,
+			MaxCount: int64(limit),
 		})
 		return readErr
 	})
@@ -490,6 +491,20 @@ func (d *DurableOperations) Release(ctx context.Context, c durable.Claim) error 
 	return nil
 }
 
+// ReleaseAvoiding implements durable.Store.
+func (d *DurableOperations) ReleaseAvoiding(ctx context.Context, c durable.Claim, a durable.Avoidance) error {
+	rule, err := avoidingReleaseEnd(a)
+	if err != nil {
+		return err
+	}
+
+	if err := d.end(ctx, c, rule, d.store.inControlTx); err != nil {
+		return fmt.Errorf("release durable operation %s to another owner: %w", c.Operation, err)
+	}
+
+	return nil
+}
+
 // ReleaseAtDeadline implements durable.Store.
 func (d *DurableOperations) ReleaseAtDeadline(ctx context.Context, c durable.Claim) error {
 	err := d.end(ctx, c, deadlineReleaseEnd, d.store.inControlTx)
@@ -609,6 +624,46 @@ func cancelDurable(ctx context.Context, q *db.Queries, id durable.ID) error {
 	return nil
 }
 
+// restartDurable makes the succeeded operation id pending again in the
+// transaction of q, and returns its kind and whether it did. The count of its
+// claims and its token stay, so that no earlier claim is live again. It
+// changes nothing for an operation that is pending or runs.
+func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.Kind, bool, error) {
+	row, err := q.LockDurableOperation(ctx, string(id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, durable.ErrNotFound
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("lock operation: %w", err)
+	}
+
+	switch durable.State(row.State) {
+	case durable.StatePending, durable.StateRunning:
+		return "", false, nil
+	case durable.StateSucceeded:
+	case durable.StateFailed, durable.StateCanceled:
+		return "", false, durable.ErrFinished
+	default:
+		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, row.State)
+	}
+
+	if err = q.DeleteDurableSteps(ctx, row.ID); err != nil {
+		return "", false, fmt.Errorf("delete the steps of the operation: %w", err)
+	}
+
+	now, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the database clock: %w", err)
+	}
+
+	if err := q.RestartDurableOperation(ctx, db.RestartDurableOperationParams{NowMs: now, ID: row.ID}); err != nil {
+		return "", false, fmt.Errorf("restart operation: %w", err)
+	}
+
+	return durable.Kind(row.Kind), true, nil
+}
+
 // end checks that c is the live claim of its operation and ends the claim
 // with the params that next returns. When next returns an error, end
 // changes nothing. run is the transaction: Complete and Fail pass the one that
@@ -685,6 +740,45 @@ func releaseEnd(row db.DurableOperation, now int64) (db.EndDurableClaimParams, e
 	return endParams(row, durable.StatePending, row.LastError, now, now), nil
 }
 
+// delayedReleaseEnd returns the rule of durable.Store.Release that lets no
+// claim take the operation before d passed.
+func delayedReleaseEnd(d time.Duration) endRule {
+	return func(row db.DurableOperation, now int64) (db.EndDurableClaimParams, error) {
+		out, err := releaseEnd(row, now)
+		if out.State == string(durable.StatePending) {
+			// Round up: no claim takes the operation before d passed.
+			out.NotBeforeMs += int64((d + time.Millisecond - 1) / time.Millisecond)
+		}
+
+		return out, err
+	}
+}
+
+// avoidingReleaseEnd returns the rule of durable.Store.ReleaseAvoiding with a:
+// the end of Release, with the owners of a.
+func avoidingReleaseEnd(a durable.Avoidance) (endRule, error) {
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+
+	owners, err := json.Marshal(append([]string{}, a.Owners...))
+	if err != nil {
+		return nil, fmt.Errorf("encode avoided owners: %w", err)
+	}
+
+	return func(row db.DurableOperation, now int64) (db.EndDurableClaimParams, error) {
+		p, err := releaseEnd(row, now)
+		if err != nil {
+			return p, err
+		}
+
+		p.AvoidOwners = string(owners)
+		p.AvoidUntilMs = now + a.For.Milliseconds()
+
+		return p, nil
+	}, nil
+}
+
 // deadlineReleaseEnd is the rule of durable.Store.ReleaseAtDeadline: the end
 // of Release, with one more deadline release in a row when the operation
 // returns to pending. Every other end of a claim sets the count to 0. A
@@ -712,13 +806,14 @@ func giveBackEnd(row db.DurableOperation, now int64) (db.EndDurableClaimParams, 
 }
 
 // endParams returns the end of the claim of row with the next state, the
-// last error and the earliest next claim, at now. It adds no failure.
+// last error and the earliest next claim, at now. It adds no failure, and
+// keeps the owners that the operation avoids.
 func endParams(
 	row db.DurableOperation, state durable.State, lastError string, notBeforeMs, now int64,
 ) db.EndDurableClaimParams {
 	return db.EndDurableClaimParams{
 		State: string(state), LastError: lastError, AddFailures: 0, DeadlineReleases: 0,
-		NotBeforeMs: notBeforeMs, NowMs: now, ID: row.ID,
+		NotBeforeMs: notBeforeMs, NowMs: now, ID: row.ID, AvoidOwners: row.AvoidOwners, AvoidUntilMs: row.AvoidUntilMs,
 	}
 }
 

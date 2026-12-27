@@ -612,7 +612,8 @@ func Valid(string) bool { return true }
 		t.Fatalf("CodedNames: %v", err)
 	}
 
-	if want := []string{"AccessDenied", "Forbidden", "New", "ServerInternal"}; !slices.Equal(got, want) {
+	want := []string{"AccessDenied", "Forbidden", "New", "ServerInternal", "Unauthenticated"}
+	if !slices.Equal(got, want) {
 		t.Fatalf("names = %q, want %q", got, want)
 	}
 }
@@ -627,8 +628,8 @@ func TestCodedNamesOfTheCatalog(t *testing.T) {
 		t.Fatalf("CodedNames: %v", err)
 	}
 
-	// New and Forbidden, and one constant for each code.
-	if got, want := len(names), len(errcode.Catalog())+2; got != want {
+	// New, Forbidden and Unauthenticated, and one constant for each code.
+	if got, want := len(names), len(errcode.Catalog())+3; got != want {
 		t.Fatalf("%d coded names, want %d: %q", got, want, names)
 	}
 }

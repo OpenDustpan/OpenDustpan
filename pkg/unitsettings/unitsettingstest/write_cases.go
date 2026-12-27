@@ -139,7 +139,14 @@ func testPutRootDirectory(t *testing.T, h Harness) {
 		t.Fatalf("Get = %+v, %v; want the empty directory", read, err)
 	}
 
-	defaults := unitsettings.NamespaceDefaults{Namespace: "acme", Pool: "", Version: 0, UpdatedAt: time.Time{}}
+	defaults := unitsettings.NamespaceDefaults{
+		Namespace:            "acme",
+		Pool:                 "",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
+	}
 	e := unitsettings.Resolve(&read, defaults,
 		unitsettings.Context{DefaultConnection: "", HasJobPool: false, DefaultFiles: nil})
 	if e.Directory.Value != unitsettings.RootDirectory || e.Directory.Origin != unitsettings.OriginBuiltIn {

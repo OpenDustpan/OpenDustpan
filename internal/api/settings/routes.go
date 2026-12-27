@@ -7,7 +7,6 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
-	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -187,17 +186,15 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, session, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
 			return
 		}
 
-		if session {
-			ctx = sessionauth.WithSession(ctx)
-			r = r.WithContext(ctx)
-		}
+		ctx = route.WithCaller(ctx, caller)
+		r = r.WithContext(ctx)
 
 		// A route that does not take the key answers 400: the server never
 		// ignores the key without an error.
@@ -207,7 +204,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		// reaches this check today. It stays so that a new row for a write that
 		// forgets the key still refuses the header, and it relies on neither the
 		// route table nor the method of the mux pattern.
-		if !rt.Keyed && r.Method != http.MethodGet && idempotent.Present(r) {
+		if !rt.Keyed && route.Mutating(r) && idempotent.Present(r) {
 			h.writeError(ctx, w, errKeyUnsupported)
 
 			return

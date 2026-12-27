@@ -37,7 +37,7 @@ func jobKey(p identity.Principal, jobNamespace namespace.Name) denylimit.Key {
 		Principal: p.JobTokenID(),
 		Action:    string(identity.ActionUnitReadOutputs),
 		Kind:      "job",
-		Scope:     jobNamespace.String(),
+		Scope:     jobNamespace,
 	}
 }
 
@@ -103,8 +103,9 @@ func (c *Checker) writeLimited(
 // that no entry carries yet. A failed write is logged; the count is lost only
 // then, and the log says so.
 func (c *Checker) flushPending(ctx context.Context, pending []denylimit.Pending) {
-	for _, p := range pending {
-		scope := namespace.Name(p.Key.Scope)
+	for i := range pending {
+		p := &pending[i]
+		scope := p.Key.Scope
 		if p.Overflow || scope == "" || p.Key.Scope == denylimit.AggregateMark {
 			scope = audit.ServerScope
 		}
@@ -113,6 +114,7 @@ func (c *Checker) flushPending(ctx context.Context, pending []denylimit.Pending)
 			"%d further refusals of %s in the last window were not recorded one by one",
 			p.Suppressed, ident.Echo(p.Key.Principal),
 		))
+		e.JobID = p.Key.Job()
 
 		err := c.appendEntry(ctx, e)
 		if errors.Is(err, namespace.ErrNotFound) {

@@ -2,6 +2,7 @@ package gate_test
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -136,6 +137,7 @@ func TestNoAnswerToOneCheckKeepsTheOtherGates(t *testing.T) {
 		// The gates of this store were last checked with another engine
 		// version, so the service checks each one again.
 		e := newBreakGlassSWEnv(t, swSetup{
+			log: slog.New(slog.DiscardHandler),
 			units: swUnits{
 				collections: nil,
 				labels:      nil,
@@ -201,5 +203,34 @@ func TestBadAnswerAboutAnotherGateStops(t *testing.T) {
 
 	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); !errors.Is(err, gate.ErrUnavailable) {
 		t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+	}
+
+	if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
+		t.Errorf("result of the record = %s, want %s", rec.Result, gate.ResultError)
+	}
+}
+
+// TestBadAnswerAboutAnotherUnitStops has a bad answer about the unit other,
+// which has only a gate in evaluate mode. An engine that gives one is not
+// trusted for the enforced gate of the unit web either, in each order.
+func TestBadAnswerAboutAnotherUnitStops(t *testing.T) {
+	t.Parallel()
+
+	for _, units := range [][]string{{"web", "other"}, {"other", "web"}} {
+		t.Run(units[0]+" first", func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, unitErrorsError{"other": badAnswer()}, changeProducer(), planProducer(1))
+			e.putPlannedGate(t, newSWGate(atOtherUnit, "a", destroys, gate.OutcomeDeny, "").inEvaluate())
+			e.putPlannedGate(t, newSWGate(atUnit, "b", destroys, gate.OutcomeWarn, "").skippingErrors())
+
+			if _, err := e.svc.Evaluate(t.Context(), e.change(t, units...)); !errors.Is(err, gate.ErrUnavailable) {
+				t.Fatalf("Evaluate() = %v, want ErrUnavailable", err)
+			}
+
+			if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
+				t.Errorf("result of the record = %s, want %s", rec.Result, gate.ResultError)
+			}
+		})
 	}
 }

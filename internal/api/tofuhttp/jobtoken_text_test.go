@@ -53,16 +53,47 @@ func (otherUnitAuthz) ListObjects(ctx context.Context, p identity.Principal, act
 	return userAuthz{}.ListObjects(ctx, p, action)
 }
 
+// planPhaseToken is a job token whose phase did not pass the apply decision.
+const planPhaseToken = "bind-job-a"
+
+// textAuth answers planPhaseToken as bindingAuth does, and every other token as
+// endedAuth does.
+type textAuth struct{}
+
+func (textAuth) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	if token == planPhaseToken {
+		return bindingAuth{}.AuthenticateToken(ctx, token)
+	}
+
+	return endedAuth{}.AuthenticateToken(ctx, token)
+}
+
+// textAuthz refuses the job token of planPhaseToken for its phase, and asks
+// otherUnitAuthz for every other principal.
+type textAuthz struct{ otherUnitAuthz }
+
+func (a textAuthz) Authorize(ctx context.Context, p identity.Principal, action identity.Action,
+	obj identity.Object,
+) error {
+	if p.JobID == "job-a" {
+		return fmt.Errorf("%w: %w", identity.ErrJobTokenPhase,
+			&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj})
+	}
+
+	return a.otherUnitAuthz.Authorize(ctx, p, action, obj)
+}
+
 // TestJobTokenAnswerTexts proves that the state routes answer a job token
 // that ended with 401 and the text of a token that ended, and a job token of
-// another unit with 403 and the text of a token for one unit. Each answer
-// holds the fixed text only: no subject, no job, no unit and no reason.
+// another unit with 403 and the text of a token for one unit, and a job token
+// whose phase may not do the action with 403 and the text of the phase. Each answer
+// holds the fixed text and the action only: no subject, no job, no unit and no reason.
 func TestJobTokenAnswerTexts(t *testing.T) {
 	t.Parallel()
 
 	h, err := tofuhttp.NewHandler(tofuhttp.Config{
 		AddressGate:   nil,
-		Authenticator: endedAuth{}, Authorizer: otherUnitAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Authenticator: textAuth{}, Authorizer: textAuthz{otherUnitAuthz{}}, Logger: slog.New(slog.DiscardHandler),
 		Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: newTestAudit(), Gate: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, StateGuard: stategate.Off("the test keeps no gates"),
 		Placer: testPlacer(),
@@ -79,6 +110,10 @@ func TestJobTokenAnswerTexts(t *testing.T) {
 	}{
 		{"ended job token", endedJobToken, http.StatusUnauthorized, identity.JobTokenEndedText},
 		{"job token of another unit", jobToken, http.StatusForbidden, identity.JobTokenOtherUnitText},
+		{
+			"job token of a plan phase", planPhaseToken, http.StatusForbidden,
+			"job token may not do the action unit:read " + identity.JobTokenPhaseText,
+		},
 		{"unknown access token", "nope", http.StatusUnauthorized, "unauthenticated"},
 	} {
 		rec := do(h, http.MethodGet, unitPath, "", bearer(tc.token))

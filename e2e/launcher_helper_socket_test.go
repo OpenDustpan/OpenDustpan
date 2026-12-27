@@ -22,8 +22,7 @@ import (
 // helperShim asks the credentials helper of OpenTofu for the host of the
 // server and for another host, and prints each answer after its label. It uses
 // the configuration and the link that the launcher made.
-const helperShim = `#!/bin/sh
-host="${DUSTPAN_SERVER_URL#*://}"
+const helperShim = "#!/bin/sh\n" + answerShow + `host="${DUSTPAN_SERVER_URL#*://}"
 helper="$HOME/.terraform.d/plugins/terraform-credentials-dustpan"
 grep -q 'credentials_helper "dustpan"' "$TF_CLI_CONFIG_FILE" || exit 1
 echo "own:"
@@ -31,7 +30,7 @@ echo "own:"
 echo "other:"
 "$helper" get other.example.invalid
 echo "socket:${DUSTPAN_HELPER_SOCKET:+set}"
-`
+` + writePlan
 
 // TestLauncherHelperSocket drives the real launcher binary on a job of the
 // server: a tool step runs the credentials helper of OpenTofu. The helper gets
@@ -68,6 +67,8 @@ func TestLauncherHelperSocket(t *testing.T) {
 			if code != int(launcher.ExitOK) {
 				t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 			}
+
+			readsThePhase(t, env, c.job)
 
 			if env.InProcess() {
 				// The stored log is read from the binary server.
@@ -107,8 +108,15 @@ func checkHelperLog(t *testing.T, log string) {
 	}
 }
 
-// linkAs links the executable src to a new file named name in dir. The
-// launcher binary starts as a helper under the name of the file.
+// linkHelper links the launcher binary src to a new file in dir with the name of
+// the OpenTofu helper. The launcher binary starts as a helper under that name.
+func linkHelper(t *testing.T, src, dir string) string {
+	t.Helper()
+
+	return linkAs(t, src, dir, launcher.HelperOpenTofu)
+}
+
+// linkAs links the launcher binary src to a new file named name in dir.
 func linkAs(t *testing.T, src, dir, name string) string {
 	t.Helper()
 
@@ -130,15 +138,14 @@ const otherUserID = 4000
 // stepUserOnlyShim runs as the step user. It tells the test the path of the
 // socket, copies the capability lines of its parent (the launcher), asks the
 // helper for the token, and then waits for the test to end the step.
-const stepUserOnlyShim = `#!/bin/sh
-sync=%[1]s
+const stepUserOnlyShim = "#!/bin/sh\n" + answerShow + `sync=%[1]s
 host="${DUSTPAN_SERVER_URL#*://}"
 grep -E '^(CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$PPID/status > "$sync/status"
 "$HOME/.terraform.d/plugins/terraform-credentials-dustpan" get "$host" > "$sync/own"
 echo "$DUSTPAN_HELPER_SOCKET" > "$sync/sock.tmp"
 mv "$sync/sock.tmp" "$sync/sock"
 while [ ! -e "$sync/done" ]; do sleep 0.1; done
-`
+` + writePlan
 
 // launcherCaps is the value of CapPrm and CapEff of a launcher that holds
 // CAP_SETUID (7) and CAP_SETGID (6) and nothing else.
@@ -204,7 +211,7 @@ func helperPathStepUserOnly(t *testing.T, env *e2e.Env) {
 		t.Fatalf("chmod the sync directory: %v", err)
 	}
 
-	helper := linkAs(t, dirs.launcher, dirs.tools, launcher.HelperOpenTofu)
+	helper := linkHelper(t, dirs.launcher, dirs.tools)
 
 	writeShim(t, dirs.tools, strings.ReplaceAll(stepUserOnlyShim, "%[1]s", sync))
 

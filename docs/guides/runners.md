@@ -9,8 +9,8 @@ to `PUT /runner/v1/session/sweep-report`.
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
-namespace `acme`. The token needs the actions `namespace:read-runners` and
-`namespace:manage-runners` on the namespace. The
+namespace `acme`. The token needs the actions `namespace:read`,
+`namespace:read-runners` and `namespace:manage-runners` on the namespace. The
 [runner API reference](../reference/runner-api.md) has the fields and the
 limits.
 
@@ -20,8 +20,8 @@ A sweep runs on a runner pool of the namespace with the purpose `sweeps`.
 List the pools and pick one with that purpose:
 
 ```sh
-curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
+  -H @-
 ```
 
 The answer lists each pool with its `name`, `id` and `purpose`. Use a pool
@@ -57,8 +57,8 @@ writes the report encrypted and deletes it when the report is refused. Use
 this command to read the pools when a refusal names the pool:
 
 ```sh
-curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
+  -H @-
 ```
 
 | What went wrong | Status and code | What to do |
@@ -181,15 +181,15 @@ To see the value in effect, read the pool. The field `podCheck` is always
 in the answer:
 
 ```sh
-curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/build \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/build \
+  -H @-
 ```
 
 To refuse each part that the cluster adds, set `strict`:
 
 ```sh
-curl -sS -X PATCH https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/build \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PATCH https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/build \
+  -H @- \
   -d '{"podCheck":"strict"}'
 ```
 
