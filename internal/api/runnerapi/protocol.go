@@ -41,9 +41,11 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req, joining, hash := parsed.request, parsed.joining, parsed.hash
 
-	tok, pool, err := h.members.LookupJoin(ctx, hash)
+	now := h.now()
+
+	tok, pool, err := h.usableJoin(r, hash, now)
 	if err != nil {
-		h.writeError(ctx, w, h.refuseJoin(r, joinStoreReason(err), "", err))
+		h.writeError(ctx, w, err)
 
 		return
 	}
@@ -70,7 +72,9 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	now := h.now()
+	// Defense in depth: Join checks the use and the expiry of the token again, in the
+	// transaction that marks it used. That check does not rely on usableJoin, which
+	// two joins at the same time can both pass.
 	joined, err := h.members.Join(ctx, runner.Joining{TokenSHA256: hash, Request: joining, At: now}, ns.Fence(),
 		func(j *runner.Joined) []audit.Entry { return []audit.Entry{h.joinEntry(r, &tok, &pool, j, now)} })
 	if err != nil {
@@ -86,6 +90,29 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 		Lease:       protocol.FromStd(pool.EffectiveLease()),
 		Concurrency: pool.EffectiveConcurrency(),
 	})
+}
+
+// usableJoin returns the join token with the hash and its pool, when the token can
+// register a runner at now, and marks the caller as verified. A used, revoked or
+// expired token proves nothing, so its refusal comes before the mark.
+func (h *Handler) usableJoin(r *http.Request, hash string, now time.Time) (runner.JoinToken, runner.Pool, error) {
+	var (
+		noToken runner.JoinToken
+		noPool  runner.Pool
+	)
+
+	tok, pool, err := h.members.LookupJoin(r.Context(), hash)
+	if err != nil {
+		return noToken, noPool, h.refuseJoin(r, joinStoreReason(err), "", err)
+	}
+
+	if err = tok.CheckUse(now); err != nil {
+		return noToken, noPool, h.refuseJoin(r, joinStoreReason(err), tok.ID, fmt.Errorf("check join token: %w", err))
+	}
+
+	markVerified(r.Context())
+
+	return tok, pool, nil
 }
 
 // parsedJoin is a checked join: the request, the request as the domain
@@ -115,9 +142,9 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 	// Defense in depth: checkProtocol parses the same header for each route;
 	// this check stays so that a caller that skips checkProtocol cannot store a
 	// runner with no release.
-	rel, err := runner.ParseRelease(r.Header.Get(protocol.HeaderRelease))
+	rel, err := h.clientRelease(protocol.HeaderRelease+" header", r.Header.Get(protocol.HeaderRelease))
 	if err != nil {
-		return none, h.refuseJoin(r, requestRefusedRelease, "", fmt.Errorf("parse release: %w", err))
+		return none, h.refuseJoin(r, requestRefusedRelease, "", err)
 	}
 
 	joining := runner.JoinRequest{
@@ -704,10 +731,26 @@ func (h *Handler) handoff(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, kind runner.SessionKind) {
 	ctx := r.Context()
 
-	claim, _, err := h.liveClaim(r, &c.runner)
+	claim, op, err := h.liveClaim(r, &c.runner)
 	if err != nil {
 		h.recordHandoffClaimRefusal(ctx, r, err, &c.runner)
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A canceled job gets no job proxy. Its launcher session can still open: the
+	// launcher reports the end of the phase, and it gets no step and no
+	// credential.
+	//
+	// Defense in depth: the proxy session service refuses the rules and the
+	// credential of a canceled job too. This check stays so that no token for
+	// them exists. It does not rely on that service.
+	if kind == runner.SessionKindProxy && op.CancelRequested {
+		h.recordHandoffRefusal(ctx, r, &runner.HandoffRefusal{
+			Reason: runner.HandoffCanceled, Runner: c.runner.ID, Verified: true,
+		}, c.runner.Namespace)
+		h.writeError(ctx, w, fmt.Errorf("%w: a canceled job gets no job proxy", job.ErrCanceled))
 
 		return
 	}
