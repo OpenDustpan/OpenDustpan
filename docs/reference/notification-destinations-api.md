@@ -102,7 +102,9 @@ change. A `version` that is not the stored version answers 409 `sink.conflict`.
 ## Signing keys
 
 A `webhook` has one or two signing keys. With two keys, each request has one
-signature of each key, so a receiver that knows one of them accepts it.
+signature of each key, so a receiver that knows one of them accepts it. A
+request that started before the second key can arrive up to 10 seconds later
+with only the signature of the first key.
 
 `POST /sinks/{sink_id}/signing-keys` takes no body and makes the second key. The
 answer has the `id` of the key and `signingKey`, 64 hex digits. No other answer
