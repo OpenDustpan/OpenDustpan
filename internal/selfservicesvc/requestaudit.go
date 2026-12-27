@@ -2,6 +2,7 @@ package selfservicesvc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,10 +35,16 @@ type requestCall struct {
 }
 
 // call returns the call of the submit. Its requirements are empty when
-// selfservice.Requirements refuses the target, and authorize then denies.
+// selfservice.Requirements refuses the target, and authorize then denies. Until
+// the operation is known, the object is the blueprint of the document.
 func (w *submit) call() *requestCall {
+	op := w.op
+	if op == "" {
+		op = selfservice.OperationCreate
+	}
+
 	target := selfservice.Target{
-		Unit: w.stored.Unit, Namespace: w.doc.Namespace, Blueprint: w.doc.Blueprint.Name, Operation: w.op,
+		Unit: w.stored.Unit, Namespace: w.doc.Namespace, Blueprint: w.doc.Blueprint.Name, Operation: op,
 		BreakGlass: w.req.BreakGlass != nil,
 	}
 
@@ -121,7 +128,9 @@ func (c *requestCall) record(ctx context.Context, outcome audit.Outcome, reason 
 
 	entry, err := c.entry(ctx, outcome)
 	if err != nil {
-		return err
+		// The entry cannot hold the reference of the agent, and a refusal still
+		// needs an entry.
+		reason += "; the agent reference is not valid"
 	}
 
 	entry.Reason = reason
@@ -188,7 +197,8 @@ func failureCodes(failures []selfservice.Failure) string {
 }
 
 // entry returns the audit entry of the call. The reason is the one of the
-// submit, or the one of its break-glass.
+// submit, or the one of its break-glass. With an error, which is about the agent
+// reference only, the entry has no agent block.
 func (c *requestCall) entry(ctx context.Context, outcome audit.Outcome) (audit.Entry, error) {
 	action, object, objectID := selfservice.ActionSelfServiceRequest, c.ns.String(), ""
 
@@ -214,10 +224,7 @@ func (c *requestCall) entry(ctx context.Context, outcome audit.Outcome) (audit.E
 		channel = audit.ChannelFrom(ctx)
 	}
 
-	origin, err := c.origin(channel)
-	if err != nil {
-		return audit.Entry{}, fmt.Errorf("%w: agent of the call: %w", selfservice.ErrInvalid, err)
-	}
+	origin, err := originOf(c.actor.Agent, channel, c.breakGlass != nil)
 
 	p := &c.actor.Principal
 
@@ -248,14 +255,15 @@ func (c *requestCall) entry(ctx context.Context, outcome audit.Outcome) (audit.E
 		JobID:         p.JobID,
 		Reason:        reason,
 		Origin:        origin,
-	}, nil
+	}, err
 }
 
-// origin returns the agent block of the entry, or nil for a person with no
+// originOf returns the agent block of an entry, or nil for a person with no
 // break-glass. An outside agent has a session only, as in the entry of a job
-// start.
-func (c *requestCall) origin(channel audit.Channel) (*audit.Origin, error) {
-	session := string(c.actor.Agent)
+// start. It returns selfservice.ErrInvalid for a reference that an entry cannot
+// hold.
+func originOf(agent job.AgentRef, channel audit.Channel, breakGlass bool) (*audit.Origin, error) {
+	session := string(agent)
 	run := session
 
 	if channel == audit.ChannelMCP || channel == audit.ChannelMCPProxy {
@@ -263,11 +271,11 @@ func (c *requestCall) origin(channel audit.Channel) (*audit.Origin, error) {
 	}
 
 	origin, err := audit.NewOrigin(audit.OriginArgs{
-		Run: run, Session: session, Tool: "", ArgsDigest: "", BreakGlass: c.breakGlass != nil, SecretStage: "",
+		Run: run, Session: session, Tool: "", ArgsDigest: "", BreakGlass: breakGlass, SecretStage: "",
 		DelegationID: "",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("agent block of the audit entry: %w", err)
+		return nil, fmt.Errorf("%w: agent of the call: %w", selfservice.ErrInvalid, err)
 	}
 
 	return origin, nil
@@ -291,8 +299,17 @@ func objectText(o *selfservice.Object) string {
 func (w *submit) changes() []audit.Change {
 	out := []audit.Change{
 		textChange("request", w.doc.Name),
-		textChange("operation", string(w.op)),
 		textChange("blueprint-version", strconv.Itoa(w.doc.Blueprint.Version)),
+	}
+
+	if w.op != "" {
+		out = append(out, textChange("operation", string(w.op)))
+	} else {
+		out = append(out, textChange("ensure", string(cmp.Or(w.doc.Ensure, selfservice.EnsurePresent))))
+	}
+
+	if w.compared {
+		out = append(out, w.changedInputs()...)
 	}
 
 	if w.stored.ID != "" {

@@ -65,12 +65,20 @@ If a change freeze of the namespace is active and the submit has no break-glass,
 If a caller has no action for a request, then the server SHALL answer a read as for a missing request and a submit with one denial text. The answer SHALL NOT tell whether the request exists.
 
 #### Scenario: Read with no action
-- **WHEN** a caller with no `self-service:read` reads a request by its ID
+- **WHEN** a caller with no `self-service:read` on the unit of a request reads the request by its ID
 - **THEN** the server answers with the text of a missing request, and writes the denial to the audit log
+
+#### Scenario: Read before the unit exists
+- **WHEN** a caller reads a request that has no unit yet
+- **THEN** the server needs `self-service:request` on the blueprint, and answers with the text of a missing request without it
+
+#### Scenario: List with no action
+- **WHEN** a caller with no action lists the requests of a namespace
+- **THEN** the server gives an empty list that says that it can lack requests, with and without requests in the namespace, and writes one denial to the audit log
 
 #### Scenario: List with some requests that the caller cannot read
 - **WHEN** a caller lists requests and can read only some of them
-- **THEN** the server returns only these, and says that it removed requests
+- **THEN** the server returns only these, says that the list can lack requests, and names no removed request
 
 #### Scenario: Request of another namespace
 - **WHEN** a caller reads the ID of a request through another namespace

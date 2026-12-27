@@ -177,7 +177,7 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote: "the header `Idempotency-Key` makes a retry safe."
 - Quote: "`409` for `catalog.ErrInFlight`, `422` with every failure of the checks"
 - Quote: "A failure of the checks is a list of `{input, code, message}`, so a form can show each failure next to its input."
-- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409. A list checks the action for each request and says when it removed one. The entry of a submit names the agent, the request, the revision and the changed inputs, with no answer.
+- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409. A list checks the action for each request and says when it can lack requests, which includes each time that it removed one. The entry of an accepted submit names the agent, the request, the revision and the changed inputs, with no answer. A refused submit has no revision, so its entry names none (design.md, decision 15).
 - Conflict: none.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged by the rule of `openspec/project.md`).

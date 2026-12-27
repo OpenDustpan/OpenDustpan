@@ -115,7 +115,16 @@ func (p *requestPorts) ListRequests(
 ) ([]selfservice.Request, error) {
 	p.listed = append(p.listed, f)
 
-	return append([]selfservice.Request{p.request}, p.others...), nil
+	var out []selfservice.Request
+
+	all := append([]selfservice.Request{p.request}, p.others...)
+	for i := range all {
+		if all[i].ID > f.After && all[i].ID != "" && len(out) < f.Limit {
+			out = append(out, all[i])
+		}
+	}
+
+	return out, nil
 }
 
 func (p *requestPorts) Submit(
@@ -400,7 +409,7 @@ func checkCreateEntry(t *testing.T, e *audit.Entry, reason string) {
 	t.Helper()
 
 	if e.Action != string(selfservice.ActionSelfServiceRequest) || e.Object != "payments/postgres" ||
-		e.Subject != "alice" || e.Kind != audit.KindChange || e.Reason != reason {
+		e.Subject != "alice" || e.Kind != audit.KindChange || e.Reason != reason || e.Version != "1" {
 		t.Fatalf("audit entry = %+v", e)
 	}
 
@@ -590,6 +599,25 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		{"job token with no job", func(_ *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest) {
 			a.Principal.Credential = identity.CredentialJobToken
 		}, identity.ErrDenied, audit.OutcomeDenied},
+		{"job token of an agent with a hidden character", func(_ *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest) {
+			a.Principal.JobID, a.Agent = "job-1", "agent\n1"
+		}, identity.ErrDenied, audit.OutcomeDenied},
+		{"agent with a hidden character, before the read", func(
+			p *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest,
+		) {
+			a.Agent, p.storeErr = "agent\n1", errPort
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
+		{"damaged row", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.storeErr = fmt.Errorf("damaged row: %w", selfservice.ErrInvalid)
+		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
+		{"request that names no revision", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.request.ID, p.request.Last = "req-1", 1
+			p.request.Ref = selfservice.RequestRef{Namespace: "payments", Blueprint: "postgres", Name: "orders-db"}
+		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
+		{"no action, with a damaged row", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.storeErr = fmt.Errorf("damaged row: %w", selfservice.ErrInvalid)
+			p.denied = []identity.Action{selfservice.ActionSelfServiceRequest}
+		}, identity.ErrDenied, audit.OutcomeDenied},
 		{"no action", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.denied = []identity.Action{selfservice.ActionSelfServiceRequest}
 		}, identity.ErrDenied, audit.OutcomeDenied},
@@ -622,7 +650,7 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		}, selfservice.ErrNotFound, audit.OutcomeDenied},
 		{"agent with a hidden character", func(_ *requestPorts, a *job.Actor, _ *selfservice.SubmitRequest) {
 			a.Agent = "agent\n1"
-		}, selfservice.ErrInvalid, ""},
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"blueprint of another namespace", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.version.Namespace = "other"
 		}, selfservice.ErrNotFound, audit.OutcomeDenied},
@@ -898,6 +926,86 @@ func checkAgentEntry(t *testing.T, e *audit.Entry, wantRun string) {
 		!strings.Contains(changes, `"key":"request","new":"orders-db"`) ||
 		!strings.Contains(changes, `"key":"request-id","new":"req-1"`) {
 		t.Fatalf("entry on the unit %q with %s", e.ObjectID, changes)
+	}
+}
+
+// TestRequestsSubmitStoreRefusals proves the outcome and the reason of the entry
+// for each refusal of the store.
+func TestRequestsSubmitStoreRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err     error
+		want    error
+		outcome audit.Outcome
+		reason  string
+	}{
+		{
+			selfservice.ErrConflict, selfservice.ErrConflict, audit.OutcomeDenied,
+			"the request changed during the submit",
+		},
+		{selfservice.ErrLimit, selfservice.ErrLimit, audit.OutcomeDenied, "the submit is above a limit"},
+		{selfservice.ErrInvalid, selfservicesvc.ErrStoreFault, audit.OutcomeFailure, "the server could not do the call"},
+		{errPort, errPort, audit.OutcomeFailure, "the server could not do the call"},
+	} {
+		p := newRequestPorts(t)
+		p.submitErr = fmt.Errorf("store: %w", tc.err)
+
+		_, err := p.runSubmit(t, person(), submitOf(document("3")))
+		if !errors.Is(err, tc.want) || (!errors.Is(tc.want, tc.err) && errors.Is(err, tc.err)) {
+			t.Fatalf("Submit() = %v, want %v", err, tc.want)
+		}
+
+		if len(p.entries) != 1 || p.entries[0].Outcome != tc.outcome || p.entries[0].Reason != tc.reason {
+			t.Fatalf("entries = %+v, want %s with %q", p.entries, tc.outcome, tc.reason)
+		}
+	}
+}
+
+// TestRequestsSubmitEntryOfARefusal proves that the entry says only what the
+// service knows: the state that the caller asked for before the read, and the
+// operation and the changed inputs after it.
+func TestRequestsSubmitEntryOfARefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		agent job.AgentRef
+		size  string
+		want  string
+	}{
+		{
+			"before the read", "agent-1", "3",
+			`{"key":"blueprint-version","new":"1"},{"key":"ensure","new":"absent"},{"key":"request","new":"orders-db"}`,
+		},
+		{
+			"failed check", "", `"big"`,
+			`{"key":"blueprint-version","new":"1"},{"key":"changed-inputs","new":"size"},` +
+				`{"key":"operation","new":"destroy"},{"key":"request","new":"orders-db"},` +
+				`{"key":"request-id","new":"req-1"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p, a := newRequestPorts(t), person()
+			p.withApplied(t)
+
+			req := submitOf(document(tc.size))
+			req.Document.Ensure, a.Agent = selfservice.EnsureAbsent, tc.agent
+
+			if tc.agent != "" {
+				req.BreakGlass = &job.BreakGlass{Reason: "outage", Freeze: ""}
+			}
+
+			if _, err := p.runSubmit(t, a, req); err == nil || len(p.entries) != 1 {
+				t.Fatalf("Submit() = %v with %d entries, want a refusal", err, len(p.entries))
+			}
+
+			if got := audit.EncodeChanges(p.entries[0].Changes); got != "["+tc.want+"]" {
+				t.Fatalf("changes = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1183,28 +1291,25 @@ func TestRequestsReadNeedsANamespace(t *testing.T) {
 }
 
 // TestRequestsList proves that a list has only the requests that the caller can
-// read, and says when it removed one.
+// read, that a removed request takes no place, and that no cursor names one.
 func TestRequestsList(t *testing.T) {
 	t.Parallel()
+
+	request, read := selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead
 
 	for _, tc := range []struct {
 		name    string
 		denied  []identity.Action
+		limit   int
 		want    []selfservice.RequestID
-		removed bool
+		next    selfservice.RequestID
+		partial bool
 	}{
-		{"all", nil, []selfservice.RequestID{"req-1", "req-2"}, true},
-		{
-			"units only",
-			[]identity.Action{selfservice.ActionSelfServiceRequest},
-			[]selfservice.RequestID{"req-1"},
-			true,
-		},
-		{
-			"nothing",
-			[]identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead},
-			nil, true,
-		},
+		{"first page", nil, 1, []selfservice.RequestID{"req-1"}, "req-1", false},
+		{"full last page", nil, 3, []selfservice.RequestID{"req-1", "req-2", "req-4"}, "", true},
+		{"short last page", nil, 9, []selfservice.RequestID{"req-1", "req-2", "req-4"}, "", true},
+		{"units only", []identity.Action{request}, 1, []selfservice.RequestID{"req-1"}, "req-1", true},
+		{"creates only", []identity.Action{read}, 9, []selfservice.RequestID{"req-2"}, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1213,12 +1318,8 @@ func TestRequestsList(t *testing.T) {
 			p.withApplied(t)
 			p.denied, p.others = tc.denied, otherRequests(p.request)
 
-			f := selfservice.ListFilter{
-				Namespace: "payments", Blueprint: "", UnitID: "", States: nil, After: "", Limit: 3,
-			}
-
-			got, err := p.service(t).List(t.Context(), person(), f)
-			if err != nil || got.Removed != tc.removed || got.Next != "req-3" {
+			got, err := p.service(t).List(t.Context(), person(), listOf(tc.limit))
+			if err != nil || got.Partial != tc.partial || got.Next != tc.next {
 				t.Fatalf("List() = %+v, %v", got, err)
 			}
 
@@ -1227,25 +1328,58 @@ func TestRequestsList(t *testing.T) {
 				ids = append(ids, got.Requests[i].ID)
 			}
 
-			if !slices.Equal(ids, tc.want) {
-				t.Fatalf("List() = %v, want %v", ids, tc.want)
-			}
-
-			if (len(p.entries) == 1) != (len(tc.want) == 0) {
-				t.Fatalf("entries = %+v, want one only for an empty page", p.entries)
+			if !slices.Equal(ids, tc.want) || len(p.entries) != 0 {
+				t.Fatalf("List() = %v with the entries %+v, want %v and none", ids, p.entries, tc.want)
 			}
 		})
 	}
 }
 
-// otherRequests returns a request with no unit, and a request of another
-// namespace, which only a store with a fault gives.
+func listOf(limit int) selfservice.ListFilter {
+	return selfservice.ListFilter{
+		Namespace: "payments",
+		Blueprint: "",
+		UnitID:    "",
+		States:    nil,
+		After:     "",
+		Limit:     limit,
+	}
+}
+
+// otherRequests returns a request with no unit, a request of another namespace,
+// which only a store with a fault gives, and a second request with a unit.
 func otherRequests(first selfservice.Request) []selfservice.Request {
-	second, third := first, first
+	second, third, fourth := first, first, first
 	second.ID, second.Unit = "req-2", identity.Object{}
 	third.ID, third.Ref.Namespace = "req-3", "other"
+	fourth.ID = "req-4"
 
-	return []selfservice.Request{second, third}
+	return []selfservice.Request{second, third, fourth}
+}
+
+// TestRequestsListIsNoOracle proves that a caller with no action gets one answer
+// and leaves one entry, with and without requests in the namespace.
+func TestRequestsListIsNoOracle(t *testing.T) {
+	t.Parallel()
+
+	for _, stored := range []bool{false, true} {
+		p := newRequestPorts(t)
+		p.denied = []identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead}
+
+		if stored {
+			p.withApplied(t)
+			p.others = otherRequests(p.request)
+		}
+
+		got, err := p.service(t).List(t.Context(), person(), listOf(1))
+		if err != nil || !got.Partial || got.Next != "" || len(got.Requests) != 0 {
+			t.Fatalf("List(stored %v) = %+v, %v, want an empty partial page", stored, got, err)
+		}
+
+		if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied || p.entries[0].Object != "payments" {
+			t.Fatalf("entries = %+v, want one denial", p.entries)
+		}
+	}
 }
 
 // TestRequestsListFails proves that an authorizer that fails gives no page.
