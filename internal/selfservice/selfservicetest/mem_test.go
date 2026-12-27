@@ -172,7 +172,7 @@ func (m *memDB) CreateUnit(_ context.Context, fence namespace.Fence, tool, name 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	o = o.WithUnitID("ws-" + name)
+	o = o.WithUnitID("ws-" + strings.ReplaceAll(name, "/", "-"))
 	m.units[unitKey(fence.Namespace, tool, name)] = ownedUnit{unit: o, request: ""}
 
 	return o, nil
@@ -424,8 +424,8 @@ func (tx *memQuotaTx) Record(_ context.Context, at time.Time, checks []quota.Che
 		return &quota.ExceededError{Exceeded: x}
 	}
 
-	for _, c := range checks {
-		tx.state.requests[c.Key] = append(tx.state.requests[c.Key], at)
+	for _, key := range quota.KeysOf(checks) {
+		tx.state.requests[key] = append(tx.state.requests[key], at)
 	}
 
 	return nil
@@ -485,6 +485,22 @@ func (m *memDB) Get(_ context.Context, ref selfservice.RequestRef) (selfservice.
 	}
 
 	return req, nil
+}
+
+// GetByID implements selfservice.Store.
+func (m *memDB) GetByID(
+	_ context.Context, ns namespace.Name, id selfservice.RequestID,
+) (selfservice.Request, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for ref := range m.requests {
+		if ref.Namespace == ns && m.requests[ref].ID == id {
+			return m.requests[ref], nil
+		}
+	}
+
+	return selfservice.Request{}, fmt.Errorf("%w: %s", selfservice.ErrNotFound, id)
 }
 
 // Revision implements selfservice.Store.

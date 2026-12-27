@@ -159,7 +159,7 @@ def main(argv):
     seconds = sum(times.get(p, 0) for p in selected)
     print(
         f"go-test-shard: shard {shard}/{count}: {len(selected)} of {len(packages)} items, "
-        f"{seconds:.0f} s of measured test time",
+        f"total weight {seconds:.0f}",
         file=sys.stderr,
     )
     print("\n".join(selected))

@@ -468,7 +468,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		if proven.Succeeded {
 			return phaseEnd{
 				event:    ev,
-				reason:   "",
+				reason:   proven.Message,
 				delivery: delivery,
 				entries:  nil,
 				operation: OperationEnd{
