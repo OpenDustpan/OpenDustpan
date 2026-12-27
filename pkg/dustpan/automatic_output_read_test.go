@@ -330,7 +330,7 @@ func setupAutomaticReadWith(
 		j.Spec.Operation = job.OperationPlan
 		j.Phases[0].Operation = "op-1"
 	})
-	e.startAs(t, followsServiceID, followsService, identity.KindService)
+	e.startAs(t, p.ID, p.Subject, identity.KindService)
 
 	return e, sourceID
 }
