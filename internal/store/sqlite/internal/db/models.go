@@ -1819,13 +1819,14 @@ type UnitSetting struct {
 }
 
 type UnitState struct {
-	UnitID         string
-	NamespaceID    string
-	VersionID      string
-	FinalVersionID string
-	FinalCommit    string
-	FinalJob       string
-	FinalAtMs      int64
+	UnitID            string
+	NamespaceID       string
+	VersionID         string
+	RestoredVersionID string
+	FinalVersionID    string
+	FinalCommit       string
+	FinalJob          string
+	FinalAtMs         int64
 }
 
 type UnmanagedScan struct {

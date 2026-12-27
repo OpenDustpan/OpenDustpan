@@ -35,7 +35,7 @@ func (s *Store) DisableBreakGlassWithNotice(
 		return err
 	}
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
-	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		if err := checkDisableActor(ctx, q, e, n); err != nil {
 			return err
 		}
