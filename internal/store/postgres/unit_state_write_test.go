@@ -270,7 +270,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
-		StartedByID: "",
+		StartedByID: "", Restored: nil,
 		StartedWith: "",
 	}
 

@@ -99,8 +99,8 @@ func recordJob() *job.Job {
 			emptyPhase(job.PhaseDeliver),
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
-		StartedWith:    "",
+		StartedByID:    "", Restored: nil,
+		StartedWith: "",
 	}
 }
 

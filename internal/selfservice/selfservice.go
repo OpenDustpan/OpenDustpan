@@ -58,6 +58,11 @@ var (
 	// ErrTransition reports a change of the state of a revision that the
 	// rules do not allow.
 	ErrTransition = errors.New("revision state does not allow this change")
+	// ErrStateWritten reports an apply with no state write (AppliedFacts.NoWrite)
+	// whose job wrote the last final state of the unit. The caller applies the
+	// revision with NewUnrecorded, the cause ApplyCauseConflict and the job, so
+	// the revision does not stay in flight.
+	ErrStateWritten = errors.New("the job wrote the final state of the unit")
 	// ErrPathMismatch reports a request file whose path in git names another
 	// namespace, blueprint or name than its document.
 	ErrPathMismatch = errors.New("request file path does not match its document")
@@ -173,8 +178,9 @@ type RequestID string
 const RequestIDPrefix = "req-"
 
 // RevisionKey returns the key of revision n of request id:
-// <request ID>/<n>. It is the idempotency key of the job of the revision,
-// the start key of its durable operations and the ID of its reservation.
+// <request ID>/<n>. It is the ID of the reservation of the revision. The
+// reservations come back with the requests of a backup, so this key needs no
+// random part. A start key needs one (Revision.Key).
 func RevisionKey(id RequestID, n int) string {
 	return fmt.Sprintf("%s/%d", id, n)
 }
