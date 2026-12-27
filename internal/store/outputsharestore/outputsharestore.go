@@ -258,26 +258,20 @@ func insertOutputs(ctx context.Context, tx outputWriter, k Key, id outputshare.I
 	return write(s.Secret(), true)
 }
 
-// CheckReplace runs the checks of Replace that need no transaction. It returns
-// the key of the producer.
-func CheckReplace(c outputshare.Change, fence namespace.Fence, e audit.Entry) (Key, error) {
-	key, err := ProducerKey(c.Producer)
+// CheckDelete runs the checks of Delete that need no transaction. It returns the
+// key of the producer.
+func CheckDelete(r outputshare.Removal, fence namespace.Fence) (Key, error) {
+	key, err := ProducerKey(r.Producer)
 	if err != nil {
 		return Key{}, err
 	}
 
-	if idErr := CheckKeyID(c.ID); idErr != nil {
+	if idErr := CheckKeyID(r.ID); idErr != nil {
 		return Key{}, idErr
 	}
 
-	if c.Version < 1 {
+	if r.Version < 1 {
 		return Key{}, fmt.Errorf("%w: the version is not 1 or more", outputshare.ErrInvalid)
-	}
-
-	// Defense in depth: the service checks the selection too. This check stays
-	// so that a new caller of the store cannot write a rule that shares nothing.
-	if sErr := c.Shares.Validate(); sErr != nil {
-		return Key{}, fmt.Errorf("replace sharing rule: %w", sErr)
 	}
 
 	// Defense in depth: the fence check of the transaction compares the
@@ -286,6 +280,34 @@ func CheckReplace(c outputshare.Change, fence namespace.Fence, e audit.Entry) (K
 	if fence.Namespace != key.Namespace {
 		return Key{}, fmt.Errorf("%w: the rule names %q, the fence names %q",
 			namespace.ErrFenced, key.Namespace, fence.Namespace)
+	}
+
+	return key, nil
+}
+
+// NotDeleted says why a delete at a version removed no rule: ErrConflict when the
+// producer has the rule at another version, and ErrNotFound when it has no such
+// rule.
+func NotDeleted(ctx context.Context, tx Replacer, key Key, id outputshare.ID) error {
+	if _, err := tx.Rule(ctx, key, id); err != nil {
+		return err
+	}
+
+	return outputshare.ErrConflict
+}
+
+// CheckReplace runs the checks of Replace that need no transaction. It returns
+// the key of the producer.
+func CheckReplace(c outputshare.Change, fence namespace.Fence, e audit.Entry) (Key, error) {
+	key, err := CheckDelete(outputshare.Removal{Producer: c.Producer, ID: c.ID, Version: c.Version}, fence)
+	if err != nil {
+		return Key{}, err
+	}
+
+	// Defense in depth: the service checks the selection too. This check stays
+	// so that a new caller of the store cannot write a rule that shares nothing.
+	if sErr := c.Shares.Validate(); sErr != nil {
+		return Key{}, fmt.Errorf("replace sharing rule: %w", sErr)
 	}
 
 	if e.At.IsZero() {
