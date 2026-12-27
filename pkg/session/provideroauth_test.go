@@ -246,9 +246,8 @@ func checkOAuthRefusals(t *testing.T, f adminFixture) {
 		"mode":          {change: func(c *session.ProviderChange) { c.Mode = &oidc }, want: session.ErrInvalidProvider},
 		"user-info URL": {change: func(c *session.ProviderChange) { c.OAuth.UserinfoURL = &userinfo }, want: session.ErrIssuerChanged},
 	} {
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "hub", oauthChange(1, tc.change), allowReach); !errors.Is(
-			err, tc.want,
-		) {
+		_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "hub", oauthChange(1, tc.change), allowReach)
+		if !errors.Is(err, tc.want) {
 			t.Errorf("change of the %s = %v, want %v", name, err, tc.want)
 		}
 	}

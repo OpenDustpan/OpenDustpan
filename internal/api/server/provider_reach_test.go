@@ -80,8 +80,14 @@ func (e providerEnv) makeMappedGroup(t *testing.T, id string) {
 
 	at := e.clock.Now()
 	g := principal.Group{
-		CreatedAt: at, UpdatedAt: at, ID: "grp-victims", Name: "victims", Description: "", Source: principal.SourceLocal,
-		MemberCount: 0, ClosedToIdentityProvider: false,
+		CreatedAt:                at,
+		UpdatedAt:                at,
+		ID:                       "grp-victims",
+		Name:                     "victims",
+		Description:              "",
+		Source:                   principal.SourceLocal,
+		MemberCount:              0,
+		ClosedToIdentityProvider: false,
 	}
 
 	if err := e.store.CreateGroup(t.Context(), g, storetest.ServerChange(at, principal.GroupRef(g.ID))); err != nil {
@@ -90,8 +96,14 @@ func (e providerEnv) makeMappedGroup(t *testing.T, id string) {
 
 	obj := identity.ServerObject()
 	grt := access.Grant{
-		ExpiresAt: nil, CreatedAt: at, Condition: nil, Object: obj, ID: "grt-victims", Role: access.RoleInstallationOperator,
-		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectGroup, ID: g.ID},
+		ExpiresAt: nil,
+		CreatedAt: at,
+		Condition: nil,
+		Object:    obj,
+		ID:        "grt-victims",
+		Role:      access.RoleInstallationOperator,
+		CreatedBy: "admin",
+		Subject:   access.Subject{Kind: access.SubjectGroup, ID: g.ID},
 	}
 
 	fence, entry := storetest.GrantWrite(t, e.store, obj, at, "grant:"+grt.ID)
@@ -103,7 +115,9 @@ func (e providerEnv) makeMappedGroup(t *testing.T, id string) {
 		CreatedAt: at, Source: principal.MembershipSourceClaim, SourceID: id, ClaimValue: "ops",
 		GroupID: g.ID, CreatedBy: "admin",
 	}
-	if err := e.store.PutGroupMapping(t.Context(), m, storetest.ServerChange(at, principal.GroupRef(g.ID))); err != nil {
+
+	err := e.store.PutGroupMapping(t.Context(), m, storetest.ServerChange(at, principal.GroupRef(g.ID)))
+	if err != nil {
 		t.Fatalf("map the group: %v", err)
 	}
 }
@@ -113,7 +127,10 @@ func (e providerEnv) makeMappedGroup(t *testing.T, id string) {
 func (e providerEnv) providerEntries(t *testing.T, id string) []audit.Entry {
 	t.Helper()
 
-	return slices.DeleteFunc(e.serverEntries(t), func(a audit.Entry) bool { return a.Object != session.ProviderRef(id) })
+	return slices.DeleteFunc(
+		e.serverEntries(t),
+		func(a audit.Entry) bool { return a.Object != session.ProviderRef(id) },
+	)
 }
 
 // wantReachRefused checks that the answer is a 403 that has the next step and
@@ -148,36 +165,35 @@ func (e providerEnv) providerKinds() map[string]providerKind {
 	}
 }
 
-// TestProviderCreateNeedsTheReach proves for each kind of provider that a
-// caller with only server:manage-sign-in cannot create a provider whose ID has
-// people or groups with more actions, and that nothing is stored. The same
-// caller can create a provider for an ID with no people.
-func TestProviderCreateNeedsTheReach(t *testing.T) {
-	t.Parallel()
+// reachCase is one state of the people of a provider ID at its create.
+type reachCase struct {
+	seed    func(t *testing.T, e providerEnv, k providerKind)
+	admin   bool
+	refused bool
+}
 
-	nothing := func(*testing.T, providerEnv, providerKind) {}
+// reachCases returns the states by name.
+func reachCases() map[string]reachCase {
+	operator := func(t *testing.T, e providerEnv, k providerKind) {
+		t.Helper()
+		e.makeVictim(t, k.id, access.RoleInstallationOperator)
+	}
 
-	for name, tc := range map[string]struct {
-		seed    func(t *testing.T, e providerEnv, k providerKind)
-		admin   bool
-		refused bool
-	}{
-		"no people": {seed: nothing, admin: false, refused: false},
-		"a person with no role": {admin: false, refused: false, seed: func(t *testing.T, e providerEnv, k providerKind) {
-			t.Helper()
-			e.makeVictim(t, k.id, "")
-		}},
-		"a person and no record": {admin: false, refused: true, seed: func(t *testing.T, e providerEnv, k providerKind) {
-			t.Helper()
-			e.makeVictim(t, k.id, access.RoleInstallationOperator)
-		}},
-		"a site administrator": {admin: true, refused: false, seed: func(t *testing.T, e providerEnv, k providerKind) {
-			t.Helper()
-			e.makeVictim(t, k.id, access.RoleInstallationOperator)
-		}},
+	return map[string]reachCase{
+		"no people": {admin: false, refused: false, seed: func(*testing.T, providerEnv, providerKind) {}},
+		"a person with no role": {
+			admin:   false,
+			refused: false,
+			seed: func(t *testing.T, e providerEnv, k providerKind) {
+				t.Helper()
+				e.makeVictim(t, k.id, "")
+			},
+		},
+		"a site administrator":   {admin: true, refused: false, seed: operator},
+		"a person and no record": {admin: false, refused: true, seed: operator},
 		"a disabled person": {admin: false, refused: true, seed: func(t *testing.T, e providerEnv, k providerKind) {
 			t.Helper()
-			e.makeVictim(t, k.id, access.RoleInstallationOperator)
+			operator(t, e, k)
 
 			change := storetest.ServerChange(e.clock.Now(), principal.Ref("prn-victim"))
 			if err := e.store.DisablePrincipal(t.Context(), "prn-victim", change); err != nil {
@@ -186,48 +202,64 @@ func TestProviderCreateNeedsTheReach(t *testing.T) {
 		}},
 		"the same record": {admin: false, refused: true, seed: func(t *testing.T, e providerEnv, k providerKind) {
 			t.Helper()
-			e.makeVictim(t, k.id, access.RoleInstallationOperator)
+			operator(t, e, k)
 
 			if _, err := e.store.BindProvider(t.Context(), k.id, k.record, e.clock.Now()); err != nil {
 				t.Fatalf("record the provider: %v", err)
 			}
 		}},
-		"a mapped group and no people": {admin: false, refused: true, seed: func(t *testing.T, e providerEnv, k providerKind) {
+		"a mapped group": {admin: false, refused: true, seed: func(t *testing.T, e providerEnv, k providerKind) {
 			t.Helper()
 			e.makeMappedGroup(t, k.id)
 		}},
-	} {
+	}
+}
+
+// TestProviderCreateNeedsTheReach proves for each kind of provider that a
+// caller with only server:manage-sign-in cannot create a provider whose ID has
+// people or groups with more actions, and that nothing is stored. The same
+// caller can create a provider for an ID with no people.
+func TestProviderCreateNeedsTheReach(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range reachCases() {
 		for _, kind := range []string{"OpenID", "OAuth"} {
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				t.Parallel()
-
-				e := newProviderEnv(t)
-				k := e.providerKinds()[kind]
-
-				if tc.admin {
-					e.makeSiteAdministrator(t)
-				} else {
-					e.makeProviderManager(t)
-				}
-
-				tc.seed(t, e, k)
-
-				rec := e.adminDo(t, http.MethodPost, providersPath, k.body)
-				if !tc.refused {
-					if rec.Code != http.StatusCreated {
-						t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
-					}
-
-					return
-				}
-
-				e.wantReachRefused(t, k.id, rec.Code, rec.Body.String())
-
-				if _, err := e.store.GetProviderConfig(t.Context(), k.id); !errors.Is(err, session.ErrProviderNotFound) {
-					t.Errorf("read after the refusal = %v, want ErrProviderNotFound", err)
-				}
+				checkProviderCreate(t, kind, tc)
 			})
 		}
+	}
+}
+
+// checkProviderCreate runs the case tc of TestProviderCreateNeedsTheReach.
+func checkProviderCreate(t *testing.T, kind string, tc reachCase) {
+	t.Helper()
+
+	e := newProviderEnv(t)
+	k := e.providerKinds()[kind]
+
+	if tc.admin {
+		e.makeSiteAdministrator(t)
+	} else {
+		e.makeProviderManager(t)
+	}
+
+	tc.seed(t, e, k)
+
+	rec := e.adminDo(t, http.MethodPost, providersPath, k.body)
+	if !tc.refused {
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
+		}
+
+		return
+	}
+
+	e.wantReachRefused(t, k.id, rec.Code, rec.Body.String())
+
+	if _, err := e.store.GetProviderConfig(t.Context(), k.id); !errors.Is(err, session.ErrProviderNotFound) {
+		t.Errorf("read after the refusal = %v, want ErrProviderNotFound", err)
 	}
 }
 
@@ -259,7 +291,7 @@ func TestProviderChangeNeedsTheReach(t *testing.T) {
 			for _, body := range []string{
 				`{"version":1,"displayName":"Another name"}`, `{"version":2,"enabled":false}`,
 			} {
-				if rec := e.adminDo(t, http.MethodPatch, path, body); rec.Code != http.StatusOK {
+				if rec = e.adminDo(t, http.MethodPatch, path, body); rec.Code != http.StatusOK {
 					t.Fatalf("change %s = %d %s, want 200", body, rec.Code, rec.Body.String())
 				}
 			}

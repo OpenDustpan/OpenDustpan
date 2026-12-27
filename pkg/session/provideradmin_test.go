@@ -307,14 +307,16 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 	other.ID = "beta"
 	f.binder.issuers["beta"] = "https://old.example"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), other, allowReach); !errors.Is(err, session.ErrIssuerChanged) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), other, allowReach)
+	if !errors.Is(err, session.ErrIssuerChanged) {
 		t.Fatalf("create of an ID with another bound issuer = %v, want ErrIssuerChanged", err)
 	}
 
 	bad := corpInput()
 	bad.ID, bad.ClientSecret = "gamma", ""
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with no secret = %v, want ErrInvalidProvider", err)
 	}
 
@@ -322,14 +324,16 @@ func TestProviderAdminCreateRefusals(t *testing.T) {
 	bad = corpInput()
 	bad.ID = session.DevProviderID
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with the reserved ID = %v, want ErrInvalidProvider", err)
 	}
 
 	bad = corpInput()
 	bad.ID, bad.Issuer = "delta", "not a url"
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach); !errors.Is(err, session.ErrInvalidProvider) {
+	_, err = f.admin.Create(t.Context(), sessionCallerEntry(), bad, allowReach)
+	if !errors.Is(err, session.ErrInvalidProvider) {
 		t.Fatalf("create with a bad issuer = %v, want ErrInvalidProvider", err)
 	}
 
@@ -368,7 +372,8 @@ func TestProviderAdminUpdate(t *testing.T) {
 		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
 		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: 1,
 	}
-	if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", stale, allowReach); !errors.Is(err, session.ErrProviderChanged) {
+	_, err = f.admin.Update(ctx, sessionCallerEntry(), "corp", stale, allowReach)
+	if !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
 	}
 
@@ -758,7 +763,8 @@ func TestProviderChangeAlert(t *testing.T) {
 
 	f.store.fail = true
 
-	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach); !errors.Is(err, errAuditWrite) {
+	_, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput(), allowReach)
+	if !errors.Is(err, errAuditWrite) {
 		t.Fatalf("create with a failed audit write = %v, want the error of the write", err)
 	}
 
@@ -798,7 +804,8 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 		c.Version = before.Version
 		f.store.fail = true
 
-		if _, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach); !errors.Is(err, errAuditWrite) {
+		_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c, allowReach)
+		if !errors.Is(err, errAuditWrite) {
 			t.Fatalf("change with a failed audit write = %v, want the error of the write", err)
 		}
 

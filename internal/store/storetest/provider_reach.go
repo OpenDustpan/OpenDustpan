@@ -43,6 +43,38 @@ type ProviderReachHarness struct {
 // reachID is the provider ID of the cases.
 const reachID = "corp"
 
+// Principals of the cases: grantedID holds a grant, disabledID holds a grant and
+// is disabled, foreignID belongs to another provider, and lateID comes after the
+// request began.
+const (
+	grantedID  = "prn-2"
+	disabledID = "prn-3"
+	foreignID  = "prn-foreign"
+	lateID     = "prn-late"
+)
+
+// Groups of the cases, without the prefix of their IDs.
+const (
+	foreignGroup = "foreign"
+	lateGroup    = "late"
+)
+
+// Versions of the stored provider.
+const (
+	firstVersion   = 1
+	changedVersion = 2
+)
+
+// movedClient is the client ID of a change.
+const movedClient = "dustpan-moved"
+
+// lateWrites counts the writes that testReachWriteDuring starts.
+const lateWrites = 2
+
+// errLateWrite reports a write that ended between the check and the write of the
+// provider.
+var errLateWrite = errors.New("a write of a person or a mapping ended between the check and the write")
+
 // RunProviderReach proves that the create and the change of a sign-in provider
 // run the check of the caller in their transaction, with each principal and
 // each group that gives the people of the provider their reach.
@@ -76,7 +108,7 @@ func RunProviderReach(t *testing.T, newHarness func(t *testing.T) ProviderReachH
 func reachProvider(mode session.ProviderMode) session.ProviderConfig {
 	p := session.ProviderConfig{
 		CreatedAt: caseTime(), UpdatedAt: caseTime(), ID: reachID, Mode: mode, Issuer: "https://idp.example",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
+		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"openid"},
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
 		},
@@ -84,10 +116,12 @@ func reachProvider(mode session.ProviderMode) session.ProviderConfig {
 	}
 
 	if mode == session.ModeOAuth {
+		const hub = "https://hub.example"
+
 		p.Issuer = ""
 		p.OAuth = session.OAuthSettings{
-			AuthorizationURL: "https://hub.example/authorize", TokenURL: "https://hub.example/token",
-			UserinfoURL: "https://hub.example/user", NameClaim: "name", UsernameClaim: "login", EmailClaim: "email",
+			AuthorizationURL: hub + "/authorize", TokenURL: hub + "/token", UserinfoURL: hub + "/user",
+			NameClaim: "name", UsernameClaim: "login", EmailClaim: "email",
 		}
 	}
 
@@ -115,20 +149,23 @@ func seedReachPeople(t *testing.T, h ProviderReachHarness) {
 	t.Helper()
 
 	for _, p := range [][2]string{
-		{"prn-1", "corp:one"}, {"prn-2", "corp:two"}, {"prn-3", "corp:three"}, {"prn-4", "corp:four"},
-		{"prn-other", "corp2:one"},
+		{"prn-1", "corp:one"},
+		{grantedID, "corp:two"},
+		{disabledID, "corp:three"},
+		{"prn-4", "corp:four"},
+		{foreignID, "corp2:one"},
 	} {
 		seedReachPerson(t, h, p[0], p[1])
 	}
 
-	for _, id := range []string{"prn-2", "prn-3", "prn-4", "prn-other"} {
+	for _, id := range []string{grantedID, disabledID, "prn-4", foreignID} {
 		seedReachGrant(t, h, id)
 	}
 
-	h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = 5 WHERE id = 'prn-3'`)
+	h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = 5 WHERE id = '`+disabledID+`'`)
 	h.ExecForTest(t, `UPDATE grants SET revoked_at_ms = 5 WHERE subject_id = 'prn-4'`)
 
-	for _, id := range []string{"active", "ended", "other", "suspended"} {
+	for _, id := range []string{"active", "ended", foreignGroup, "suspended"} {
 		seedReachGroup(t, h, id)
 	}
 
@@ -137,15 +174,15 @@ func seedReachPeople(t *testing.T, h ProviderReachHarness) {
 
 	h.ExecForTest(t, member+`('grp-active', 'prn-1', 1, NULL, 'active', 0)`)
 	h.ExecForTest(t, member+`('grp-ended', 'prn-1', 1, 2, 'active', 0)`)
-	h.ExecForTest(t, member+`('grp-other', 'prn-other', 1, NULL, 'active', 0)`)
+	h.ExecForTest(t, member+`('grp-foreign', 'prn-foreign', 1, NULL, 'active', 0)`)
 	h.ExecForTest(t, member+`('grp-suspended', 'prn-1', 1, NULL, 'suspended', 2)`)
 }
 
 func seedReachPerson(t *testing.T, h ProviderReachHarness, id, subject string) {
 	t.Helper()
 
-	if err := h.Store.CreatePrincipal(t.Context(), reachPerson(id, subject), storetest.ServerChange(
-		caseTime(), principal.Ref(id))); err != nil {
+	e := storetest.ServerChange(caseTime(), principal.Ref(id))
+	if err := h.Store.CreatePrincipal(t.Context(), reachPerson(id, subject), e); err != nil {
 		t.Fatalf("create the person %s: %v", id, err)
 	}
 }
@@ -183,33 +220,41 @@ func seedReachMapping(t *testing.T, h ProviderReachHarness, id, group string) {
 	t.Helper()
 
 	m := reachMapping(id, group)
-	if err := h.Store.PutGroupMapping(t.Context(), m, storetest.ServerChange(
-		caseTime(), principal.GroupRef(m.GroupID))); err != nil {
+
+	e := storetest.ServerChange(caseTime(), principal.GroupRef(m.GroupID))
+	if err := h.Store.PutGroupMapping(t.Context(), m, e); err != nil {
 		t.Fatalf("map the group %s: %v", group, err)
 	}
 }
 
-// reachPeople and reachGroups are the holders that seedReachPeople makes for
-// reachID.
-func reachPeople() []string { return []string{"prn-2", "prn-3"} }
-func reachGroups() []string { return []string{"grp-active", "grp-suspended"} }
+// reachHolders are the principals and the groups that a check gets.
+type reachHolders struct {
+	principals, groups []string
+}
+
+// seededHolders are the holders that seedReachPeople makes for reachID.
+func seededHolders() reachHolders {
+	return reachHolders{
+		principals: []string{grantedID, disabledID}, groups: []string{"grp-active", "grp-suspended"},
+	}
+}
 
 // wantRefusals runs write with a check that refuses and with no check. Both
 // must refuse, the check must get exactly the principals and the groups, and
 // the write must leave no audit entry.
-func wantRefusals(
-	t *testing.T, h ProviderReachHarness, what string, principals, groups []string, write func(reach reachCheck) error,
+func (h ProviderReachHarness) wantRefusals(
+	t *testing.T, what string, want reachHolders, write func(reach reachCheck) error,
 ) {
 	t.Helper()
 
 	before, calls := countReachEntries(t, h), 0
 
-	err := write(func(_ context.Context, r principal.GroupReads, gotPrincipals, gotGroups []string) error {
+	err := write(func(_ context.Context, r principal.GroupReads, principals, groups []string) error {
 		calls++
 
-		if r == nil || !slices.Equal(gotPrincipals, principals) || !slices.Equal(gotGroups, groups) {
-			t.Errorf("%s: the check got %v, %q and %q; want %q and %q", what, r, gotPrincipals, gotGroups, principals,
-				groups)
+		if r == nil || !slices.Equal(principals, want.principals) || !slices.Equal(groups, want.groups) {
+			t.Errorf("%s: the check got %v, %q and %q; want %q and %q", what, r, principals, groups,
+				want.principals, want.groups)
 		}
 
 		return errRefused
@@ -288,7 +333,7 @@ func wantReachVersion(t *testing.T, h ProviderReachHarness, version int64) {
 func testCreateNoRecord(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
 	t.Helper()
 	seedReachPeople(t, h)
-	wantRefusals(t, h, "create", reachPeople(), reachGroups(), h.create(t, p))
+	h.wantRefusals(t, "create", seededHolders(), h.create(t, p))
 	wantNoProvider(t, h)
 
 	probe, err := h.Store.BindProvider(t.Context(), reachID, "https://probe.example", caseTime())
@@ -305,7 +350,11 @@ func testCreateSameRecord(t *testing.T, h ProviderReachHarness, p session.Provid
 
 	// A create and a delete leave the record.
 	mustReachWrite(t, "create the first provider", h.create(t, p)(allowReach))
-	mustReachWrite(t, "delete the first provider", h.Store.DeleteProviderConfig(t.Context(), reachID, reachEntry(), nil))
+	mustReachWrite(
+		t,
+		"delete the first provider",
+		h.Store.DeleteProviderConfig(t.Context(), reachID, reachEntry(), nil),
+	)
 	seedReachPeople(t, h)
 
 	p.ClientID, p.SealedSecret = "another-client", []byte("another secret")
@@ -313,25 +362,25 @@ func testCreateSameRecord(t *testing.T, h ProviderReachHarness, p session.Provid
 		p.OAuth.AuthorizationURL, p.OAuth.TokenURL = "https://other.example/authorize", "https://other.example/token"
 	}
 
-	wantRefusals(t, h, "create", reachPeople(), reachGroups(), h.create(t, p))
+	h.wantRefusals(t, "create", seededHolders(), h.create(t, p))
 	wantNoProvider(t, h)
 
 	mustReachWrite(t, "create that the check allows", h.create(t, p)(allowReach))
-	wantReachVersion(t, h, 1)
+	wantReachVersion(t, h, firstVersion)
 }
 
 // testCreateNoPeople proves that an ID with no people and no mapped group has
 // no holder, also when another provider has both.
 func testCreateNoPeople(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
 	t.Helper()
-	seedReachPerson(t, h, "prn-other", "corp2:one")
-	seedReachGrant(t, h, "prn-other")
-	seedReachGroup(t, h, "other")
-	seedReachMapping(t, h, "corp2", "other")
+	seedReachPerson(t, h, foreignID, "corp2:one")
+	seedReachGrant(t, h, foreignID)
+	seedReachGroup(t, h, foreignGroup)
+	seedReachMapping(t, h, "corp2", foreignGroup)
 
-	wantRefusals(t, h, "create", nil, nil, h.create(t, p))
+	h.wantRefusals(t, "create", reachHolders{principals: nil, groups: nil}, h.create(t, p))
 	mustReachWrite(t, "create", h.create(t, p)(allowReach))
-	wantReachVersion(t, h, 1)
+	wantReachVersion(t, h, firstVersion)
 }
 
 // testCreateMappedGroup proves that a group that a mapping of the ID fills
@@ -340,7 +389,7 @@ func testCreateMappedGroup(t *testing.T, h ProviderReachHarness, p session.Provi
 	t.Helper()
 	seedReachGroup(t, h, "mapped")
 	seedReachMapping(t, h, reachID, "mapped")
-	wantRefusals(t, h, "create", nil, []string{"grp-mapped"}, h.create(t, p))
+	h.wantRefusals(t, "create", reachHolders{principals: nil, groups: []string{"grp-mapped"}}, h.create(t, p))
 	wantNoProvider(t, h)
 }
 
@@ -348,12 +397,12 @@ func testCreateMappedGroup(t *testing.T, h ProviderReachHarness, p session.Provi
 // provider in mode can have, by name.
 func guardedChanges(mode session.ProviderMode) map[string]func(p *session.ProviderConfig) {
 	out := map[string]func(p *session.ProviderConfig){
-		"client ID":   func(p *session.ProviderConfig) { p.ClientID = "other" },
-		"secret":      func(p *session.ProviderConfig) { p.SealedSecret = []byte("other") },
-		"scopes":      func(p *session.ProviderConfig) { p.Scopes = []string{"profile", "groups"} },
+		"client ID":   func(p *session.ProviderConfig) { p.ClientID = movedClient },
+		"secret":      func(p *session.ProviderConfig) { p.SealedSecret = []byte("sealed again") },
+		"scopes":      func(p *session.ProviderConfig) { p.Scopes = []string{"openid", "groups"} },
 		"auto create": func(p *session.ProviderConfig) { p.AutoCreate = true },
 		"a disable with another client": func(p *session.ProviderConfig) {
-			p.Enabled, p.ClientID = false, "other"
+			p.Enabled, p.ClientID = false, movedClient
 		},
 	}
 
@@ -378,13 +427,13 @@ func testChangeGuarded(t *testing.T, h ProviderReachHarness, p session.ProviderC
 	seedReachPeople(t, h)
 
 	for name, set := range guardedChanges(p.Mode) {
-		wantRefusals(t, h, name, reachPeople(), reachGroups(), h.update(t, next(p, set)))
-		wantReachVersion(t, h, 1)
+		h.wantRefusals(t, name, seededHolders(), h.update(t, next(p, set)))
+		wantReachVersion(t, h, firstVersion)
 	}
 
-	changed := next(p, func(p *session.ProviderConfig) { p.ClientID = "other" })
+	changed := next(p, func(p *session.ProviderConfig) { p.ClientID = movedClient })
 	mustReachWrite(t, "change that the check allows", h.update(t, changed)(allowReach))
-	wantReachVersion(t, h, 2)
+	wantReachVersion(t, h, changedVersion)
 }
 
 // testChangeHarmless proves that a caller with no reach can still change the
@@ -405,7 +454,7 @@ func testChangeHarmless(t *testing.T, h ProviderReachHarness, p session.Provider
 		}
 	})
 	mustReachWrite(t, "change of the names", h.update(t, changed)(refuse))
-	wantReachVersion(t, h, 2)
+	wantReachVersion(t, h, changedVersion)
 }
 
 // testChangeOldVersion proves that a change that read an old version gets
@@ -422,12 +471,12 @@ func testChangeOldVersion(t *testing.T, h ProviderReachHarness, p session.Provid
 		return errRefused
 	}
 
-	stale := next(p, func(p *session.ProviderConfig) { p.ClientID, p.Version = "other", 7 })
+	stale := next(p, func(p *session.ProviderConfig) { p.ClientID, p.Version = movedClient, 7 })
 	if err := h.update(t, stale)(refuse); !errors.Is(err, session.ErrProviderChanged) || calls != 0 {
 		t.Fatalf("change of an old version: err = %v after %d checks, want ErrProviderChanged after none", err, calls)
 	}
 
-	wantReachVersion(t, h, 1)
+	wantReachVersion(t, h, firstVersion)
 }
 
 // testEnable proves that the enable of a disabled provider runs the check. The
@@ -440,7 +489,7 @@ func testEnable(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) 
 	seedReachPeople(t, h)
 
 	enabled := next(p, func(p *session.ProviderConfig) { p.Enabled = true })
-	wantRefusals(t, h, "enable", reachPeople(), reachGroups(), h.update(t, enabled))
+	h.wantRefusals(t, "enable", seededHolders(), h.update(t, enabled))
 
 	got, err := h.Store.GetProviderConfig(t.Context(), reachID)
 	if err != nil || got.Enabled {
@@ -448,7 +497,7 @@ func testEnable(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) 
 	}
 
 	mustReachWrite(t, "enable that the check allows", h.update(t, enabled)(allowReach))
-	wantReachVersion(t, h, 2)
+	wantReachVersion(t, h, changedVersion)
 }
 
 // testReachWriteBefore proves that a person and a mapping that commit after the
@@ -458,12 +507,12 @@ func testReachWriteBefore(t *testing.T, h ProviderReachHarness, p session.Provid
 
 	write := h.create(t, p)
 
-	seedReachPerson(t, h, "prn-late", "corp:late")
-	seedReachGrant(t, h, "prn-late")
-	seedReachGroup(t, h, "late")
-	seedReachMapping(t, h, reachID, "late")
+	seedReachPerson(t, h, lateID, "corp:late")
+	seedReachGrant(t, h, lateID)
+	seedReachGroup(t, h, lateGroup)
+	seedReachMapping(t, h, reachID, lateGroup)
 
-	wantRefusals(t, h, "create", []string{"prn-late"}, []string{"grp-late"}, write)
+	h.wantRefusals(t, "create", reachHolders{principals: []string{lateID}, groups: []string{"grp-late"}}, write)
 	wantNoProvider(t, h)
 }
 
@@ -476,18 +525,18 @@ const writeWait = 300 * time.Millisecond
 // person and each mapping is visible to the check, or comes after the provider.
 func testReachWriteDuring(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
 	t.Helper()
-	seedReachGroup(t, h, "late")
+	seedReachGroup(t, h, lateGroup)
 
 	ctx := t.Context()
-	done := make(chan error, 2)
+	done := make(chan error, lateWrites)
 
 	err := h.create(t, p)(func(context.Context, principal.GroupReads, []string, []string) error {
 		go func() {
-			done <- h.Store.CreatePrincipal(ctx, reachPerson("prn-late", "corp:late"),
-				storetest.ServerChange(caseTime(), principal.Ref("prn-late")))
+			done <- h.Store.CreatePrincipal(ctx, reachPerson(lateID, "corp:late"),
+				storetest.ServerChange(caseTime(), principal.Ref(lateID)))
 		}()
 		go func() {
-			done <- h.Store.PutGroupMapping(ctx, reachMapping(reachID, "late"),
+			done <- h.Store.PutGroupMapping(ctx, reachMapping(reachID, lateGroup),
 				storetest.ServerChange(caseTime(), principal.GroupRef("grp-late")))
 		}()
 
@@ -495,7 +544,7 @@ func testReachWriteDuring(t *testing.T, h ProviderReachHarness, p session.Provid
 		case err := <-done:
 			done <- err
 
-			return errors.New("a write of a person or a mapping ended between the check and the write")
+			return errLateWrite
 		case <-time.After(writeWait):
 			return nil
 		}
@@ -504,11 +553,11 @@ func testReachWriteDuring(t *testing.T, h ProviderReachHarness, p session.Provid
 		t.Errorf("create: %v", err)
 	}
 
-	for range 2 {
+	for range lateWrites {
 		if err := <-done; err != nil {
 			t.Errorf("write after the create: %v", err)
 		}
 	}
 
-	wantReachVersion(t, h, 1)
+	wantReachVersion(t, h, firstVersion)
 }

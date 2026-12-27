@@ -84,7 +84,12 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 			EmailClaim: "",
 		}, Version: 1, AutoCreate: false, Enabled: false,
 	}
-	createErr := ports.configs.CreateProviderConfig(ctx, gamma, ServerChange(now(), "sign-in-provider:gamma"), allowReach)
+	createErr := ports.configs.CreateProviderConfig(
+		ctx,
+		gamma,
+		ServerChange(now(), "sign-in-provider:gamma"),
+		allowReach,
+	)
 	if createErr != nil {
 		t.Fatalf("create provider gamma: %v", createErr)
 	}

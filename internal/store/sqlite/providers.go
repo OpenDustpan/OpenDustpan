@@ -283,18 +283,7 @@ func (s *Store) UpdateProviderConfig(
 		if n == 0 {
 			return missingOrChanged(ctx, q, p.ID)
 		}
-
-		if bindErr := bindProvider(ctx, q, &p); bindErr != nil {
-			return bindErr
-		}
-
-		if !p.Enabled {
-			if err := endDisabledProvider(ctx, q, p.ID, guard, &e); err != nil {
-				return err
-			}
-		}
-
-		return appendProviderEntry(ctx, q, e)
+		return finishProviderUpdate(ctx, q, &p, guard, e)
 	})
 }
 
@@ -350,6 +339,24 @@ func runProviderReach(ctx context.Context, q *db.Queries, id string, reach provi
 	}
 
 	return reach(ctx, grantReads{q: q}, holders.principals, holders.groups)
+}
+
+// finishProviderUpdate checks the record of the updated provider p in the transaction
+// of q, ends the sessions of a disabled one, and appends e.
+func finishProviderUpdate(
+	ctx context.Context, q *db.Queries, p *session.ProviderConfig, guard setting.Guard, e audit.Entry,
+) error {
+	if err := bindProvider(ctx, q, p); err != nil {
+		return err
+	}
+
+	if !p.Enabled {
+		if err := endDisabledProvider(ctx, q, p.ID, guard, &e); err != nil {
+			return err
+		}
+	}
+
+	return appendProviderEntry(ctx, q, e)
 }
 
 // endDisabledProvider ends the sessions of the provider id, which an update

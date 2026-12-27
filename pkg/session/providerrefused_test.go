@@ -210,7 +210,13 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 		}
 	}
 
-	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(stored.Version, &off, &same), allowReach)
+	got, err := f.admin.Update(
+		t.Context(),
+		sessionCallerEntry(),
+		stored.ID,
+		change(stored.Version, &off, &same),
+		allowReach,
+	)
 	if err != nil || got.Enabled || f.store.disables != 1 {
 		t.Fatalf("disable with the same issuer = %v, enabled %v, narrowing writes %d, want ok, false, 1",
 			err, got.Enabled, f.store.disables)
@@ -218,7 +224,13 @@ func TestProviderAdminRefusedRowDisableSequence(t *testing.T) {
 
 	entries, row := len(f.store.entries), f.store.providers[stored.ID]
 
-	again, err := f.admin.Update(t.Context(), sessionCallerEntry(), stored.ID, change(got.Version, &off, nil), allowReach)
+	again, err := f.admin.Update(
+		t.Context(),
+		sessionCallerEntry(),
+		stored.ID,
+		change(got.Version, &off, nil),
+		allowReach,
+	)
 	if err != nil || again.Enabled || again.Version != got.Version {
 		t.Fatalf("disable of a disabled row = %v, enabled %v, version %d, want ok, false, %d",
 			err, again.Enabled, again.Version, got.Version)

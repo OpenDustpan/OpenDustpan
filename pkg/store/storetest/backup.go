@@ -1276,7 +1276,9 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 				EmailClaim: "",
 			}, Version: 1, AutoCreate: true, Enabled: false,
 		}
-		if err := pc.CreateProviderConfig(ctx, p, ServerChange(now(), "sign-in-provider:corp"), allowReach); err != nil {
+
+		e := ServerChange(now(), "sign-in-provider:corp")
+		if err := pc.CreateProviderConfig(ctx, p, e, allowReach); err != nil {
 			t.Fatalf("create sign-in provider: %v", err)
 		}
 
@@ -1290,7 +1292,9 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 				UsernameClaim: "login", EmailClaim: "email",
 			}, Version: 1, AutoCreate: false, Enabled: true,
 		}
-		if err := pc.CreateProviderConfig(ctx, plain, ServerChange(now(), "sign-in-provider:hub"), allowReach); err != nil {
+
+		e = ServerChange(now(), "sign-in-provider:hub")
+		if err := pc.CreateProviderConfig(ctx, plain, e, allowReach); err != nil {
 			t.Fatalf("create plain OAuth sign-in provider: %v", err)
 		}
 	}

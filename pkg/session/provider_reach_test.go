@@ -42,52 +42,75 @@ func (m *memProviderConfigs) reached(ctx context.Context, reach reachCheck) erro
 func TestProviderAdminPassesTheReachCheck(t *testing.T) {
 	t.Parallel()
 
-	client, on, off := "other", true, false
-
 	for name, in := range map[string]session.ProviderInput{"OpenID": corpInput(), "OAuth": hubInput()} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-
-			f := newAdminFixture(t)
-			ctx := t.Context()
-
-			change := func(version int64, clientID *string, enabled *bool) session.ProviderChange {
-				return oauthChange(version, func(c *session.ProviderChange) {
-					c.ClientID, c.Enabled = clientID, enabled
-				})
-			}
-
-			for want, check := range map[error]reachCheck{errNoReach: refuseReach, identity.ErrDenied: nil} {
-				if _, err := f.admin.Create(ctx, sessionCallerEntry(), in, check); !errors.Is(err, want) {
-					t.Fatalf("create: err = %v, want %v", err, want)
-				}
-			}
-
-			if list, err := f.admin.List(ctx); err != nil || len(list) != 0 {
-				t.Fatalf("list after the refusals = %+v, %v; want none", list, err)
-			}
-
-			if _, err := f.admin.Create(ctx, sessionCallerEntry(), in, allowReach); err != nil {
-				t.Fatalf("create: %v", err)
-			}
-
-			for want, check := range map[error]reachCheck{errNoReach: refuseReach, identity.ErrDenied: nil} {
-				_, err := f.admin.Update(ctx, sessionCallerEntry(), in.ID, change(1, &client, nil), check)
-				if !errors.Is(err, want) {
-					t.Fatalf("change of the client: err = %v, want %v", err, want)
-				}
-			}
-
-			// A disable narrows who can sign in, so it needs no check.
-			if _, err := f.admin.Update(ctx, sessionCallerEntry(), in.ID, change(1, nil, &off), nil); err != nil {
-				t.Fatalf("disable: %v", err)
-			}
-
-			_, err := f.admin.Update(ctx, sessionCallerEntry(), in.ID, change(2, nil, &on), refuseReach)
-			if !errors.Is(err, errNoReach) {
-				t.Fatalf("enable: err = %v, want the refusal of the check", err)
-			}
+			checkReachPassed(t, in)
 		})
+	}
+}
+
+// checkReachPassed runs the cases of TestProviderAdminPassesTheReachCheck for the
+// provider in.
+func checkReachPassed(t *testing.T, in session.ProviderInput) {
+	t.Helper()
+
+	f := newAdminFixture(t)
+	client, on, off := "other", true, false
+
+	create := func(check reachCheck) error {
+		_, err := f.admin.Create(t.Context(), sessionCallerEntry(), in, check)
+
+		return err
+	}
+	change := func(version int64, clientID *string, enabled *bool) func(check reachCheck) error {
+		return func(check reachCheck) error {
+			_, err := f.admin.Update(
+				t.Context(),
+				sessionCallerEntry(),
+				in.ID,
+				oauthChange(
+					version,
+					func(c *session.ProviderChange) { c.ClientID, c.Enabled = clientID, enabled },
+				),
+				check,
+			)
+
+			return err
+		}
+	}
+
+	wantReachRefusals(t, "create", create)
+
+	if list, err := f.admin.List(t.Context()); err != nil || len(list) != 0 {
+		t.Fatalf("list after the refusals = %+v, %v; want none", list, err)
+	}
+
+	if err := create(allowReach); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	wantReachRefusals(t, "change of the client", change(1, &client, nil))
+
+	// A disable narrows who can sign in, so it needs no check.
+	if err := change(1, nil, &off)(nil); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+
+	wantReachRefusals(t, "enable", change(2, nil, &on))
+}
+
+// wantReachRefusals checks that write returns the refusal of its check, and that
+// it refuses with no check.
+func wantReachRefusals(t *testing.T, what string, write func(check reachCheck) error) {
+	t.Helper()
+
+	if err := write(refuseReach); !errors.Is(err, errNoReach) {
+		t.Fatalf("%s: err = %v, want the refusal of the check", what, err)
+	}
+
+	if err := write(nil); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("%s with no check: err = %v, want ErrDenied", what, err)
 	}
 }
 
@@ -103,7 +126,13 @@ func guardedFields() []string {
 // harmlessFields are the fields whose change cannot let another person in.
 func harmlessFields() []string {
 	return []string{
-		"CreatedAt", "DisplayName", "OAuth.EmailClaim", "OAuth.NameClaim", "OAuth.UsernameClaim", "UpdatedAt", "Version",
+		"CreatedAt",
+		"DisplayName",
+		"OAuth.EmailClaim",
+		"OAuth.NameClaim",
+		"OAuth.UsernameClaim",
+		"UpdatedAt",
+		"Version",
 	}
 }
 

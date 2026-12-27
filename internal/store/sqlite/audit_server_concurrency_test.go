@@ -55,7 +55,12 @@ func TestServerAuditConcurrentWritersSQLite(t *testing.T) {
 				Enabled:    false,
 			}
 
-			errs[i] = s.CreateProviderConfig(t.Context(), p, storetest.ServerChange(at, "sign-in-provider:"+id), allowReach)
+			errs[i] = s.CreateProviderConfig(
+				t.Context(),
+				p,
+				storetest.ServerChange(at, "sign-in-provider:"+id),
+				allowReach,
+			)
 		})
 	}
 

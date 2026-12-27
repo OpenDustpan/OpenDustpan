@@ -190,9 +190,8 @@ func testProviderRefusesInvalid(t *testing.T, s Store) {
 		session.DevProviderID, session.LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
 		"system", "token",
 	} {
-		if err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5)), allowReach); !errors.Is(
-			err, session.ErrInvalidProvider,
-		) {
+		err := s.CreateProviderConfig(t.Context(), newProviderConfig(id), providerEntry(id, at(5)), allowReach)
+		if !errors.Is(err, session.ErrInvalidProvider) {
 			t.Errorf("create with the reserved ID %q = %v, want ErrInvalidProvider", id, err)
 		}
 	}
@@ -330,7 +329,12 @@ func testRefusedProviderCreateBindsNothing(t *testing.T, s Store) {
 	bad := providerEntry("corp", at(5))
 	bad.Action = ""
 
-	wantErr(t, "create with a refused entry", s.CreateProviderConfig(ctx, wrong, bad, allowReach), audit.ErrInvalidEntry)
+	wantErr(
+		t,
+		"create with a refused entry",
+		s.CreateProviderConfig(ctx, wrong, bad, allowReach),
+		audit.ErrInvalidEntry,
+	)
 	mustCreateProvider(t, s, newProviderConfig("corp"))
 
 	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(7)), nil); err != nil {
@@ -354,8 +358,17 @@ func testProviderWriteKeepsIssuer(t *testing.T, s Store) {
 		t.Fatalf("bind = %q, %v", recorded, err)
 	}
 
-	wantErr(t, "create with another issuer",
-		s.CreateProviderConfig(ctx, newProviderConfig("corp"), providerEntry("corp", at(5)), allowReach), session.ErrIssuerChanged)
+	wantErr(
+		t,
+		"create with another issuer",
+		s.CreateProviderConfig(
+			ctx,
+			newProviderConfig("corp"),
+			providerEntry("corp", at(5)),
+			allowReach,
+		),
+		session.ErrIssuerChanged,
+	)
 
 	_, err = s.GetProviderConfig(ctx, "corp")
 	wantErr(t, "provider of the refused create", err, session.ErrProviderNotFound)

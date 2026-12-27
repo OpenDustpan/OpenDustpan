@@ -135,25 +135,6 @@ func (p ProviderConfig) NeedsReach(old ProviderConfig) bool {
 	return !reflect.DeepEqual(p.guarded(), old.guarded())
 }
 
-// guarded returns p without the fields whose change cannot let another person
-// in: the times, the version, the display name of the provider and the claims
-// that only give the display name of a person. NeedsReach compares Enabled and
-// AutoCreate on its own, because only a change to true lets a person in. A new
-// field is guarded until it has a line here.
-func (p ProviderConfig) guarded() ProviderConfig {
-	p.CreatedAt, p.UpdatedAt, p.Version, p.DisplayName = time.Time{}, time.Time{}, 0, ""
-	p.OAuth.NameClaim, p.OAuth.UsernameClaim, p.OAuth.EmailClaim = "", "", ""
-	p.Enabled, p.AutoCreate = false, false
-
-	// A store can read an empty list as nil. The order of the scopes has no
-	// meaning, but a new order counts: the check is only an extra step then.
-	if len(p.Scopes) == 0 {
-		p.Scopes = nil
-	}
-
-	return p
-}
-
 // Validate returns ErrInvalidProvider for a provider that a store must
 // not keep.
 func (p ProviderConfig) Validate() error {
@@ -171,6 +152,25 @@ func (p ProviderConfig) Validate() error {
 	default:
 		return validScopes(p.Scopes)
 	}
+}
+
+// guarded returns p without the fields whose change cannot let another person
+// in: the times, the version, the display name of the provider and the claims
+// that only give the display name of a person. NeedsReach compares Enabled and
+// AutoCreate on its own, because only a change to true lets a person in. A new
+// field is guarded until it has a line here.
+func (p ProviderConfig) guarded() ProviderConfig {
+	p.CreatedAt, p.UpdatedAt, p.Version, p.DisplayName = time.Time{}, time.Time{}, 0, ""
+	p.OAuth.NameClaim, p.OAuth.UsernameClaim, p.OAuth.EmailClaim = "", "", ""
+	p.Enabled, p.AutoCreate = false, false
+
+	// A store can read an empty list as nil. The order of the scopes has no
+	// meaning, but a new order counts: the check is only an extra step then.
+	if len(p.Scopes) == 0 {
+		p.Scopes = nil
+	}
+
+	return p
 }
 
 // validateNames checks the ID, the mode with its issuer or OAuth
