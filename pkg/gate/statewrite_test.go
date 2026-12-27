@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	principalpkg "opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // withTestID returns unit with a stable ID that is the same for each reference with
@@ -1451,7 +1452,7 @@ func TestStateWriteGateStaysWithTheUnit(t *testing.T) {
 	ref := workspace.Ref{Namespace: "acme", Name: "web"}
 	del := inventory.Deletion{Entry: swEntry(), PurgeAfter: time.Now().Add(time.Hour)}
 
-	if err = e.store.DeleteWorkspace(t.Context(), ref, e.fence, del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), e.store, ref, e.fence, del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -1487,7 +1488,7 @@ func (e swEnv) deleteSWWeb(t *testing.T) {
 	ref := workspace.Ref{Namespace: "acme", Name: "web"}
 	del := inventory.Deletion{Entry: swEntry(), PurgeAfter: time.Now().Add(time.Hour)}
 
-	if err := e.store.DeleteWorkspace(t.Context(), ref, e.fence, del); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), e.store, ref, e.fence, del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 }

@@ -84,7 +84,8 @@ func newRefusalHandler(
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: newMemStore(replay), Fences: fences{}, Connections: connections{}, Pools: pools{},
-		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		PreMergeApply: false,
+		Now:           func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
