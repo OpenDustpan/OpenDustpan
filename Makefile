@@ -68,7 +68,7 @@ nolint-check: ## Fail when the lines added since BASE (default origin/main) carr
 ANALYSIS_TAGS := e2e,upgrade,soak,launcherpid1
 # A version before 2026-12-02 can drop an internal crash of nilaway without a
 # report, and the run then passes. Do not go back to one.
-NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261207123437-be94db5d41cc
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261213012403-661e0dd3a60c
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to
@@ -84,9 +84,13 @@ NILAWAY_MEM_INTERVAL ?= 30
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
 # With the default ./..., the target runs nilaway in NILAWAY_SHARDS groups, one
-# after the other, so that one run holds fewer packages in memory. The groups
-# are contiguous parts of the dependency order of the module (go list -deps):
-# each group imports only packages in its own group or in an earlier group.
+# after the other, so that one run holds fewer packages in memory. The memory
+# follows the test variants: for the external tests of a package, the go command
+# builds each package between the test and the package one more time. The weight
+# of a package is thus the number of the Go files of the package and of all its
+# test variants, and scripts/go-test-shard.py gives each group about the same
+# weight. A split by the dependency order put almost all of the variants into
+# the first group, and this group used all the memory of the CI runner.
 # The target prints each group before it runs it. The split should lose no
 # finding: nilaway passes its inference to the next package as an analysis
 # fact, so a run analyzes each dependency of its group from source too and
@@ -120,16 +124,19 @@ nilaway: ## Nil-panic analysis of our packages; dependencies are read but not re
 	fi; \
 	shards=$(NILAWAY_SHARDS); pkgs="$(NILAWAY_PKGS)"; \
 	if [ "$(NILAWAY_PKGS)" = "./..." ] && [ "$$shards" -gt 1 ]; then \
-		pkgs=$$(go list -tags $(ANALYSIS_TAGS) -deps -f '{{with .Module}}{{if eq .Path "opendustpan.org/opendustpan"}}{{$$.ImportPath}}{{end}}{{end}}' ./... | grep .) || exit 1; \
+		pkgs=$$(go list -tags $(ANALYSIS_TAGS) ./...) || exit 1; \
+		files=$$(go list -tags $(ANALYSIS_TAGS) -test -deps -f '{{with .Module}}{{if .Main}}{{or $$.ForTest $$.ImportPath}} {{len $$.GoFiles}}{{end}}{{end}}' ./...) || exit 1; \
+		weights="$(NILAWAY_BIN_DIR)/nilaway-weights.txt"; \
+		printf '%s\n' "$$files" | awk 'NF == 2 {w[$$1] += $$2} END {for (p in w) print p, w[p]}' > "$$weights" || exit 1; \
 	else \
 		shards=1; \
 	fi; \
-	n=$$(printf '%s\n' $$pkgs | wc -l); \
 	for i in $$(seq 1 $$shards); do \
-		first=$$(( (i - 1) * n / shards + 1 )); last=$$(( i * n / shards )); \
-		group=$$(printf '%s\n' $$pkgs | sed -n "$${first},$${last}p"); \
-		[ -n "$$group" ] || continue; \
-		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(( last - first + 1 )) entries:"; \
+		group="$$pkgs"; \
+		if [ "$$shards" -gt 1 ]; then \
+			group=$$(printf '%s\n' $$pkgs | python3 -I scripts/go-test-shard.py --times "$$weights" "$$i/$$shards") || exit 1; \
+		fi; \
+		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(printf '%s\n' $$group | wc -l) entries:"; \
 		printf '  %s\n' $$group; \
 		GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $$group || exit 1; \
 	done; \
@@ -369,7 +376,7 @@ RACE_TEST_FLAGS := -race
 test: ## Go tests; the PostgreSQL suite is skipped unless DUSTPAN_TEST_POSTGRES_URL is set. A package whose code, files and environment did not change gives its cached result.
 	go test $(RACE_TEST_FLAGS) -timeout $(TEST_TIMEOUT) ./...
 
-test-changed: ## Quick local check, not complete; CI runs all checks. go build ./..., the fast repository checks, golangci-lint and nilaway on the packages changed since the merge base with BASE (default origin/main), go vet of the packages with a build tag (such as e2e) that import a changed package, the tests that read the Go files of other packages, and go test without -race on them and on the packages whose tests import them. The store suites run only when pkg/store/ or internal/store/ changes.
+test-changed: ## Quick local check, not complete; CI runs all checks. go build ./..., the fast repository checks, golangci-lint and nilaway on the packages changed since the merge base with BASE (default origin/main), exhaustruct on the packages that import a package with a changed exported struct, go vet of the packages with a build tag (such as e2e) that import a changed package, the tests that read the Go files of other packages, the rules in .semgrep on the changed files, and go test without -race on them and on the packages whose tests import them. The store suites run only when pkg/store/ or internal/store/ changes.
 	python3 -I scripts/test-changed.py --base '$(BASE)' --timeout $(GO_TEST_TIMEOUT)
 
 test-nocache: ## Go tests as in test, but every package runs again. CI does the same on main every 2 hours, with test-ci-other and test-ci-store, to find flaky tests.

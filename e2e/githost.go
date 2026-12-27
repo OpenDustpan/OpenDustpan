@@ -57,6 +57,16 @@ func NewWritableGitHostFake(tb testing.TB) *GitHostFake {
 	return fake
 }
 
+// NewGitHostFakeInRealTime is NewGitHostFake with the real time, so that the
+// server and git accept the expiry of its tokens.
+func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	return startGitHostFake(tb, nil, time.Now)
+}
+
+// startGitHostFake starts the fake with the permissions and the clock now. Nil
+// permissions are the ones of a read-only app. Nil means the clock of the fake.
 func startGitHostFake(tb testing.TB, permissions map[string]string, now func() time.Time) *GitHostFake {
 	tb.Helper()
 
