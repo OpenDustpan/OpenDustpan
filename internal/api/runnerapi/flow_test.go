@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -707,15 +708,13 @@ func TestRefusedClaimReadDeniedWhenTheJobIsGone(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	first := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	// The refusal is stored before the block, and the block of a job that
-	// does not exist fails.
-	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-4"),
-		registerBody(w, "job-4", "aws_instance.a"))
-	if status == http.StatusConflict || status == http.StatusCreated {
-		t.Fatalf("claim of a job that does not exist = %d %s, want an error", status, raw)
+	// The handler refuses the claim of a job that does not exist, so the refused
+	// claim goes to the registry.
+	if err := w.registerDirect(t, "job-4", "aws_instance.a"); !errors.Is(err, workspace.ErrClaimOverlap) {
+		t.Fatalf("claim of a job that does not exist = %v, want an overlap", err)
 	}
 
-	status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
 	if status != http.StatusNotFound {
 		t.Fatalf("list with the refused claim of a missing job = %d %s, want 404", status, raw)
 	}

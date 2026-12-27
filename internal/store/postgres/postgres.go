@@ -69,8 +69,9 @@ type Store struct {
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
 	// signInFacts are the values of the configuration that decide who can sign
-	// in (see SetSignInFacts).
-	signInFacts signinpath.Facts
+	// in (see SetSignInFacts). No value is a configuration with no provider and
+	// no static value. Read them with facts.
+	signInFacts atomic.Pointer[signinpath.Facts]
 	// stagingMu guards stagingSchema: one staged restore at a time.
 	stagingMu     sync.Mutex
 	stagingSchema string
@@ -315,7 +316,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		stateLockWait:       0,
 		binaryVersion:       "",
 		gate:                nil,
-		signInFacts:         signinpath.NewFacts(nil, nil),
+		signInFacts:         atomic.Pointer[signinpath.Facts]{},
 		kind:                "",
 		noMigrate:           false,
 		logger:              slog.New(slog.DiscardHandler),

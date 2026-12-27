@@ -13,6 +13,18 @@
         "after_sensitive": {"login": true, "token": true},
         "after_unknown": {"login": {"id": true}, "token": true}
       }
+    },
+    {
+      "address": "example_server.main",
+      "type": "example_server",
+      "change": {
+        "actions": ["update"],
+        "before": {"disk": "small"},
+        "before_sensitive": {},
+        "after": {"disk": {"size": 20}},
+        "after_sensitive": {"disk": {}},
+        "after_unknown": {"disk": {"id": true}}
+      }
     }
   ]
 }
