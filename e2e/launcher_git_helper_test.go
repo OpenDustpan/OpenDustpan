@@ -86,15 +86,18 @@ func gitHelperSteps(t *testing.T, store e2e.Store, bin string) {
 	t.Helper()
 
 	ctx := t.Context()
-	fake := e2e.NewGitHostFakeInRealTime(t)
+	fake := e2e.NewGitHostFakeWithWorker(t)
 	env := e2e.NewEnvWithGitHost(ctx, t, store, fake)
 
 	checkReady(ctx, t, env)
 
-	for _, repo := range []string{"acme-org/infra", "acme-org/other"} {
-		if _, err := fake.Events().AddRepo(repo, map[string][]byte{"net/main.tf": []byte("# net\n")}); err != nil {
-			t.Fatalf("add the repository %s: %v", repo, err)
-		}
+	// The launcher waits for the code of the job, so the fake serves its repository to
+	// the worker of the server.
+	fake.Events().AddGitRepo(t, "acme-org/infra").Commit(t, map[string]string{"net/main.tf": "# net\n"})
+
+	if _, err := fake.Events().
+		AddRepo("acme-org/other", map[string][]byte{"net/main.tf": []byte("# net\n")}); err != nil {
+		t.Fatalf("add the other repository: %v", err)
 	}
 
 	s := &hostScenario{
