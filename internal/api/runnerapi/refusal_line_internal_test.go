@@ -99,7 +99,7 @@ func refusals() []refusalRow {
 func overlapAt(address string) error {
 	var refused workspace.Claim
 
-	return &workspace.OverlapError{Blocker: "claim-1", Address: address, Refused: refused}
+	return &workspace.OverlapError{Blocker: "claim-1", Address: address, Refused: refused, Case: ""}
 }
 
 // TestEachRefusalWritesOneLine checks that each refusal writes one log line with
