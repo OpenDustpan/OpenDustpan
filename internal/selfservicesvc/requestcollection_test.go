@@ -49,6 +49,11 @@ func checkCollectionEntry(t *testing.T, e *audit.Entry) {
 	}
 }
 
+// hiddenCollection is the answer to a requester who cannot read the collection, or
+// whose blueprint names one that the namespace does not have.
+const hiddenCollection = "the namespace does not have the collection of the blueprint," +
+	" or the requester needs the action collection:create-unit on it"
+
 // TestRequestsSubmitCollectionDenied proves that a requester with the action on
 // the blueprint only is refused, that the refusal names the action, and that it
 // names the collection only to a requester who can read it.
@@ -67,7 +72,7 @@ func TestRequestsSubmitCollectionDenied(t *testing.T) {
 		},
 		{
 			"a requester who cannot read it",
-			"the requester needs the action collection:create-unit on the collection of the blueprint",
+			hiddenCollection,
 			[]identity.Action{identity.ActionCollectionCreateUnit, identity.ActionCollectionRead},
 		},
 	} {
@@ -111,52 +116,70 @@ func checkDeniedCollection(t *testing.T, p *requestPorts) {
 	checkCollectionEntry(t, e)
 }
 
-// TestRequestsSubmitNoCollection proves that a create with no usable collection is
-// refused, with a text that says what is wrong.
+// TestRequestsSubmitNoCollection proves that a create from a blueprint with no
+// collection is refused, with a text that says what is wrong.
 func TestRequestsSubmitNoCollection(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.version.Blueprint.CollectionID = ""
+	checkFailedCheck(t, p, document("3"), string(selfservice.FailureCollection))
+
+	_, err := p.runSubmit(t, person(), submitOf(document("3")))
+
+	failed, ok := errors.AsType[*selfservice.CheckError](err)
+	if !ok || !strings.HasPrefix(failed.Failures[0].Message, "The blueprint names no collection") {
+		t.Errorf("Submit() = %v, want a text about the missing collection", err)
+	}
+
+	if len(p.collectAsked) != 0 {
+		t.Errorf("CollectionName(%v), want no read", p.collectAsked)
+	}
+}
+
+// TestRequestsSubmitHidesTheCollection proves that a collection that the namespace
+// does not have gives the answer of one that the requester cannot read. Only the
+// audit entry tells them apart.
+func TestRequestsSubmitHidesTheCollection(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		change func(p *requestPorts)
 		name   string
-		text   string
 		reads  int
 	}{
-		{
-			func(p *requestPorts) { p.version.Blueprint.CollectionID = "" },
-			"a blueprint with no collection", "The blueprint names no collection", 0,
-		},
-		{
-			func(p *requestPorts) { p.version.Blueprint.CollectionID = "col-gone" },
-			"a deleted collection", "The namespace does not have the collection", 1,
-		},
-		{
-			func(p *requestPorts) { p.collectionNS = "billing" },
-			"a collection of another namespace", "The namespace does not have the collection", 1,
-		},
-		{
-			func(p *requestPorts) { p.version.Blueprint.CollectionID = "../databases" },
-			"an ID that is not valid", "The namespace does not have the collection", 0,
-		},
+		{func(p *requestPorts) { p.version.Blueprint.CollectionID = "col-gone" }, "a deleted collection", 1},
+		{func(p *requestPorts) { p.collectionNS = "billing" }, "a collection of another namespace", 1},
+		{func(p *requestPorts) { p.version.Blueprint.CollectionID = "../databases" }, "an ID that is not valid", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			p := newRequestPorts(t)
 			tc.change(p)
-			checkFailedCheck(t, p, document("3"), string(selfservice.FailureCollection))
 
 			_, err := p.runSubmit(t, person(), submitOf(document("3")))
+			checkHiddenCollection(t, err)
 
-			failed, ok := errors.AsType[*selfservice.CheckError](err)
-			if !ok || !strings.HasPrefix(failed.Failures[0].Message, tc.text) {
-				t.Errorf("Submit() = %v, want the text %q", err, tc.text)
+			if len(p.collectAsked) != tc.reads || len(p.submitted) != 0 || len(p.entries) != 1 {
+				t.Fatalf("%d reads, %d writes and %d entries, want %d, none and 1",
+					len(p.collectAsked), len(p.submitted), len(p.entries), tc.reads)
 			}
 
-			if len(p.collectAsked) != 2*tc.reads {
-				t.Errorf("CollectionName(%v), want %d reads for each submit", p.collectAsked, tc.reads)
+			if e := &p.entries[0]; e.Outcome != audit.OutcomeDenied ||
+				e.Reason != "the namespace does not have the collection of the blueprint" {
+				t.Errorf("entry = %s, %q", e.Outcome, e.Reason)
 			}
 		})
+	}
+}
+
+func checkHiddenCollection(t *testing.T, err error) {
+	t.Helper()
+
+	denied, ok := errors.AsType[*selfservicesvc.CollectionDeniedError](err)
+	if !ok || denied.Collection != "" || !errors.Is(err, identity.ErrDenied) || err.Error() != hiddenCollection {
+		t.Fatalf("Submit() = %v, want %q", err, hiddenCollection)
 	}
 }
 

@@ -40,7 +40,7 @@ Evidence for the claims above:
 - NEW adapter of `selfservice.UnitRemover` for each tool, in the internal wiring. The port replaces `UnitProvisioner`, whose method `Provision` the change of the store replaces
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
 - NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
-- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, and `tool` for a version of another tool than the one of the unit
+- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, `tool` for a version of another tool than the one of the unit, and `collection` for a create from a blueprint that names no collection
 - NEW field `collectionID` of the blueprint document: the stable ID of the collection that gets each new unit. A publish checks it, and refuses with the NEW error code `self-service.blueprint-collection-not-found`. The description of a version shows the collection, and warns when there is none
 - The quota counter counts two rules with one key one time each
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
@@ -140,7 +140,7 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 5): "The API and blueprints name the collection directly."
 - Quote (decision 5): "Rules and TFE projects apply only to units that a CLI makes."
 - Effect: The collection of a request comes from its blueprint, never from a placement rule. The requester needs `collection:create-unit` on it, next to `self-service:request` on the blueprint. The text of decision 4 is about a unit that a CLI makes. Decision 5 and ADR 51 lead a blueprint to the same check.
-- Difference on purpose, with the error of decision 4: the refusal names the collection only to a requester who can read it. A requester of a blueprint often has no grant on the collection, and with the name the answer would tell that the collection exists. The audit entry always has the ID and the name. The person who runs a CLI gave the project or the stack name, so the name of the collection tells them less.
+- Difference on purpose, with the error of decision 4: the refusal names the collection only to a requester who can read it. A requester of a blueprint often has no grant on the collection, and with the name the answer would tell that the collection exists. For the same reason, a requester who cannot read the collection gets the same answer when the collection is gone. The audit entry always has the ID and the name. The person who runs a CLI gave the project or the stack name, so the name of the collection tells them less.
 - Conflict: none.
 
 **ADR 362: Owner decisions of 8 November 2026** (owner-tagged, decision 1).
