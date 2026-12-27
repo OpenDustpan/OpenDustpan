@@ -78,7 +78,7 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 	default:
 		leaf.value = f.value
 		if f.value == writeSecret {
-			leaf.secret, leaf.reach = true, reachOf(AccessWrite)
+			leaf.secret, leaf.never, leaf.reach = true, true, reachOf(AccessWrite)
 		}
 
 		own = treeOf(t, leaf)
@@ -89,7 +89,7 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 	}
 
 	w := treeLeaf("w.s", "", true, reachOf(AccessWrite))
-	w.value = secret
+	w.value, w.never = secret, true
 
 	if _, err := tree.set(w); err != nil {
 		t.Fatalf("set: %v", err)
@@ -99,6 +99,7 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 		return failedOpen(t, err)
 	}
 
+	// The document removes its secret, so that an open of each path does not ask it.
 	delete(tree.root.children, "w")
 
 	return tree
@@ -116,7 +117,8 @@ func failedOpen(t *testing.T, err error) *profileTree {
 }
 
 // planView is what a plan sees of tree: each value that it can get, and all the values
-// together when an expression that reads them can reach a plan. It is nil for no tree.
+// together when an expression that reads them can reach a plan. It also has the answer of
+// an open that asks each path, and of the opens that ask one path. It is nil for no tree.
 func planView(tree *profileTree) map[string]any {
 	if tree == nil {
 		return nil
@@ -135,7 +137,30 @@ func planView(tree *profileTree) map[string]any {
 		out["all the values"] = value
 	}
 
+	out["open"] = openAnswer(tree, nil)
+	for _, key := range []string{"m", "m.x", "m.x.y", "m.x.z"} {
+		out["open "+key] = openAnswer(tree, map[string][]string{key: strings.Split(key, ".")})
+	}
+
 	return out
+}
+
+// openAnswer is the answer of an open of tree that asks the paths asked: the values, or
+// the text of the refusal.
+func openAnswer(tree *profileTree, asked map[string][]string) any {
+	var (
+		p Profile
+		r openResolver
+	)
+
+	r.asked = asked
+
+	leaves, err := r.selectPaths(tree, p)
+	if err != nil {
+		return err.Error()
+	}
+
+	return leaves
 }
 
 // openBeside opens the last of forms, which imports all the others.
@@ -177,8 +202,9 @@ func openMixed(t *testing.T, forms []nullForm, secret any) map[string]any {
 }
 
 // TestAPlanSeesNothingOfAWriteSecret opens each combination of four documents three
-// times. The write secret gives a null, a text and a map. A plan must see the same
-// values each time.
+// times. The secret is a write secret and a never-store secret. It gives a null, a text
+// and a map. A plan must see the same values each time, and each open must give the same
+// answer.
 func TestAPlanSeesNothingOfAWriteSecret(t *testing.T) {
 	t.Parallel()
 
@@ -239,20 +265,18 @@ func TestAPlainValueForgetsANull(t *testing.T) {
 	}
 }
 
-// TestAReplacedNullJoinsTheMarks puts a write secret under a key whose expression read a
-// read secret and gave a null. The key without the write secret has the marks of both.
+// TestAReplacedNullJoinsTheMarks computes a value from a write secret under a key whose
+// expression read a read secret and gave a null. The key without that value has the marks of both.
 func TestAReplacedNullJoinsTheMarks(t *testing.T) {
 	t.Parallel()
 
-	null := treeLeaf("m.x", "", true, reachOf(AccessRead))
-	null.value = nil
-
+	null := varyingLeaf("m.x", nil, reachOf(AccessRead))
 	gone := treeLeaf("m.x.y", "", false, everyJob())
 	gone.value = nil
 
 	tree := treeOf(t)
 
-	for _, leaf := range []*mergeLeaf{null, treeLeaf("m.x.y", "1", true, reachOf(AccessWrite)), gone} {
+	for _, leaf := range []*mergeLeaf{null, varyingLeaf("m.x.y", "1", reachOf(AccessWrite)), gone} {
 		var p Profile
 		if err := tree.mergeLeaf(leaf, p); err != nil {
 			t.Fatalf("mergeLeaf: %v", err)
@@ -281,12 +305,12 @@ func mergeInOrder(t *testing.T, leaves ...*mergeLeaf) *profileTree {
 }
 
 // TestAMarkedValueKeepsTheRecordsUnderIt replaces a map that depends on a read secret by
-// a write secret. A read of the map above has the marks of both.
+// a value that depends on a write secret. A read of the map above has the marks of both.
 func TestAMarkedValueKeepsTheRecordsUnderIt(t *testing.T) {
 	t.Parallel()
 
-	tree := mergeInOrder(t, treeLeaf("m.x.y", "1", true, reachOf(AccessRead)),
-		treeLeaf("m.x", "2", true, reachOf(AccessWrite)))
+	tree := mergeInOrder(t, varyingLeaf("m.x.y", "1", reachOf(AccessRead)),
+		varyingLeaf("m.x", "2", reachOf(AccessWrite)))
 
 	if m := marksAt(tree, "m"); m.reach.access(m.secret) != AccessNone {
 		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessNone)
@@ -297,17 +321,14 @@ func TestAMarkedValueKeepsTheRecordsUnderIt(t *testing.T) {
 	}
 }
 
-// TestARecordAboveJoinsTheMarks puts a write secret at a path under a value that a read
-// secret replaced. A read of the path between them has the marks of both.
+// TestARecordAboveJoinsTheMarks computes a value from a write secret at a path under a
+// value that a read secret replaced. A read of the path between them has the marks of both.
 func TestARecordAboveJoinsTheMarks(t *testing.T) {
 	t.Parallel()
 
-	null := treeLeaf("m.x", "", true, reachOf(AccessRead))
-	null.value = nil
-
-	// The plain value removes the null, so that m.x has a record and no leaf.
-	tree := mergeInOrder(t, null, treeLeaf("m.x.v", "3", false, everyJob()),
-		treeLeaf("m.x.y.z", "1", true, reachOf(AccessWrite)))
+	// The second value removes the null, so that m.x has a record and no leaf.
+	tree := mergeInOrder(t, varyingLeaf("m.x", nil, reachOf(AccessRead)),
+		varyingLeaf("m.x.v", "3", reachOf(AccessRead)), varyingLeaf("m.x.y.z", "1", reachOf(AccessWrite)))
 
 	if m := marksAt(tree, "m", "x", "y"); m.reach.access(m.secret) != AccessNone {
 		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessNone)
@@ -317,6 +338,47 @@ func TestARecordAboveJoinsTheMarks(t *testing.T) {
 		if len(rec.segments) == 2 && rec.marks.reach.access(rec.marks.secret) != AccessNone {
 			t.Errorf("record of m.x: access %q, want %q", rec.marks.reach.access(rec.marks.secret), AccessNone)
 		}
+	}
+}
+
+// TestANeverStoreRecordCountsUnderItsPath asks paths at and under a record of a
+// never-store value. A path with no value there can have one for another secret.
+func TestANeverStoreRecordCountsUnderItsPath(t *testing.T) {
+	t.Parallel()
+
+	tree := treeOf(t, treeLeaf("k", "1", false, everyJob()), treeLeaf("m.v", "1", false, everyJob()))
+
+	for path, marks := range map[string]leafMarks{
+		"m":     {secret: true, never: true, reach: everyJob()},
+		"m.x.y": {secret: true, never: false, reach: everyJob()},
+	} {
+		if err := tree.record(strings.Split(path, "."), marks); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+
+	for path, want := range map[string]bool{
+		"k": false, "none": false, "m": true, "m.none": true, "m.x": true, "m.x.y": true, "m.v": false,
+	} {
+		if got := tree.neverStoreAt(strings.Split(path, ".")); got != want {
+			t.Errorf("never-store at %s = %t, want %t", path, got, want)
+		}
+	}
+}
+
+// TestATouchMarksTheRecordsUnderIt marks a path above a record that has no leaf.
+func TestATouchMarksTheRecordsUnderIt(t *testing.T) {
+	t.Parallel()
+
+	tree, read := treeOf(t), leafMarks{secret: true, never: false, reach: reachOf(AccessRead)}
+	if err := tree.record([]string{"m", "x"}, read); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	tree.touch([]string{"m"}, leafMarks{secret: true, never: true, reach: reachOf(AccessWrite)})
+
+	if m := marksAt(tree, "m"); !m.never || m.reach.access(m.secret) != AccessNone {
+		t.Errorf("marks %+v, want the marks of both", m)
 	}
 }
 

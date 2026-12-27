@@ -70,7 +70,11 @@ type mergeLeaf struct {
 	never    bool
 	// reach says which jobs can get the value. A leaf has no flag: a flag counts
 	// only in the document that holds it.
-	reach    reach
+	reach reach
+	// varies says that the secrets decide if the leaf has a value, or if it is there.
+	// It is false for a literal value of a document, also for a secret: such a value is
+	// there for each value of each secret.
+	varies   bool
 	final    bool
 	from     ID
 	fromRev  int
@@ -615,8 +619,8 @@ func (r *openResolver) ownLeaves(
 
 		leaf := mergeLeaf{
 			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
-			never: l.entry.NeverStore, reach: reachOf(l.entry.Access), final: l.entry.Final,
-			from: p.ID, fromRev: rev, fromName: p.Name,
+			never: l.entry.NeverStore, reach: reachOf(l.entry.Access), varies: false,
+			final: l.entry.Final, from: p.ID, fromRev: rev, fromName: p.Name,
 		}
 
 		if l.entry.Secret {

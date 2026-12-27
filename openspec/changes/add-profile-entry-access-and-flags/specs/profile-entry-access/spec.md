@@ -88,6 +88,14 @@ The server SHALL give a value of an expression only to an access that each secre
 - **WHEN** a profile puts a plain value at a key where an expression of its import computed null
 - **THEN** the value has no access, because it tells nothing about the expression
 
+#### Scenario: Never-store value decides if a path has a value
+- **WHEN** an expression of an import reads a never-store value, and its result decides if a path of the merged tree has a value
+- **THEN** an open that asks this path, or all paths, answers 422 with `profile.never-store` and the same text for each result
+
+#### Scenario: Literal secret of an import that the profile replaces
+- **WHEN** a profile replaces a literal secret of an import with a plain value or a map
+- **THEN** the other values of the profile get no mark of that secret, and an open gives them
+
 #### Scenario: Expression reads both
 - **WHEN** an expression reads a read secret and a write secret
 - **THEN** the profile API shows the access `none`

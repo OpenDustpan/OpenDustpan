@@ -25,7 +25,7 @@ type profileTree struct {
 // only the paths under it.
 type treeNode struct {
 	leaf *mergeLeaf
-	// record holds the marks of the leaves whose value decides if the path has a value.
+	// record holds the marks of the leaves whose value decides if the path has a leaf.
 	// An expression can see that a path is not there, so the marks count for a read of
 	// the path and of each map above it. A record stays when its path has no leaf. It is
 	// nil for a path that depends on no marked leaf.
@@ -258,12 +258,12 @@ func (t *profileTree) mergeLeaf(leaf *mergeLeaf, current Profile) error {
 // replace stores leaf in the place of the leaves at, under and above it, and updates the
 // records.
 func (t *profileTree) replace(leaf *mergeLeaf) error {
-	// A leaf with no mark is there whatever the secrets are, and it hides each value at
-	// and under its path. A leaf with marks can be a null for another value of its
-	// secret, and a null can be a value. Other values are there then, so both leave the
-	// same record.
-	marked := leaf.marks() != noMarks()
-	if marked {
+	// A leaf that does not vary is there whatever the secrets are, and it hides each
+	// value at and under its path. A leaf that varies can be a null for another value of
+	// its secret, and a null can be a value. Other values are there then, so both leave
+	// the same record.
+	varies := leaf.varies && leaf.marks() != noMarks()
+	if varies {
 		t.touch(leaf.segments, leaf.marks())
 	}
 
@@ -273,12 +273,17 @@ func (t *profileTree) replace(leaf *mergeLeaf) error {
 		t.clearAbove(leaf.segments)
 	}
 
+	// The leaf is there for each value of the secrets, so each path above it is a map.
+	if leaf.value != nil && !varies {
+		t.clearRecordsAbove(leaf.segments)
+	}
+
 	n, err := t.set(leaf)
 	if err != nil {
 		return err
 	}
 
-	if !marked {
+	if !varies {
 		n.children, n.record = nil, nil
 
 		return nil
@@ -342,9 +347,10 @@ func (n *treeNode) addRecord(marks leafMarks) {
 	n.record = &marks
 }
 
-// touch adds marks to each leaf at, under and above segments, and to each record above
-// it. A leaf with these marks at segments removes those leaves for one value of its
-// secret and not for another one. So their presence tells something about the secret.
+// touch adds marks to each leaf and record at, under and above segments, and gives each
+// of these leaves a record. A leaf with these marks at segments removes those leaves for
+// one value of its secret and not for another one. So their presence tells something
+// about the secret, and the record stays when the leaf is gone.
 func (t *profileTree) touch(segments []string, marks leafMarks) {
 	at := t.root
 
@@ -366,8 +372,58 @@ func (t *profileTree) touch(segments []string, marks leafMarks) {
 		}
 	}
 
-	for _, n := range at.appendLeaves(nil) {
+	at.touchUnder(marks)
+}
+
+// touchUnder adds marks to each leaf and record at and under n.
+func (n *treeNode) touchUnder(marks leafMarks) {
+	if n.record != nil {
+		n.addRecord(marks)
+	}
+
+	if n.leaf != nil {
 		n.leaf = n.leaf.with(marks)
+		n.addRecord(n.leaf.marks())
+	}
+
+	for _, child := range n.children {
+		child.touchUnder(marks)
+	}
+}
+
+// neverStoreAt reports whether the value at segments is a never-store value, or whether
+// a never-store value decides if there is a value.
+func (t *profileTree) neverStoreAt(segments []string) bool {
+	at, above := t.root, false
+
+	for _, seg := range segments {
+		above = above || at.neverStore()
+
+		at = at.children[seg]
+		if at == nil {
+			return above
+		}
+	}
+
+	return at.neverStore() || (at.leaf == nil && above)
+}
+
+// neverStore reports whether the leaf or the record of n has the never-store mark.
+func (n *treeNode) neverStore() bool {
+	return n.leaf != nil && n.leaf.never || n.record != nil && n.record.never
+}
+
+// clearRecordsAbove removes each record above segments.
+func (t *profileTree) clearRecordsAbove(segments []string) {
+	at := t.root
+
+	for _, seg := range segments {
+		at.record = nil
+
+		at = at.children[seg]
+		if at == nil {
+			return
+		}
 	}
 }
 
@@ -434,7 +490,7 @@ func (l *mergeLeaf) marks() leafMarks {
 // it is.
 func (l *mergeLeaf) with(m leafMarks) *mergeLeaf {
 	both, out := l.marks().and(m), *l
-	out.secret, out.never, out.reach = both.secret, both.never, both.reach
+	out.secret, out.never, out.reach, out.varies = both.secret, both.never, both.reach, true
 
 	return &out
 }

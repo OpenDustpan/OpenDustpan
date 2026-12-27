@@ -49,8 +49,17 @@ func (e pathEvaluator) Eval(_ context.Context, source string, values map[string]
 func treeLeaf(key, value string, isSecret bool, r reach) *mergeLeaf {
 	return &mergeLeaf{
 		segments: strings.Split(key, "."), key: key, value: value, secret: isSecret, never: false,
-		reach: r, final: false, from: "", fromRev: 0, fromName: "",
+		reach: r, varies: false, final: false, from: "", fromRev: 0, fromName: "",
 	}
+}
+
+// varyingLeaf returns a leaf at the dotted path key whose secret decides if it has a
+// value, as for an expression.
+func varyingLeaf(key string, value any, r reach) *mergeLeaf {
+	leaf := treeLeaf(key, "", true, r)
+	leaf.value, leaf.varies = value, true
+
+	return leaf
 }
 
 // treeOf returns a tree with leaves.
@@ -162,8 +171,8 @@ func TestOpenKeepsTheMarksOfANull(t *testing.T) {
 		}
 	}
 
-	if records := merged.root.appendRecords(nil, nil); len(records) != 2 {
-		t.Errorf("%d records after two merges of one import, want g.x and w.none", len(records))
+	if records := merged.root.appendRecords(nil, nil); len(records) != 1 {
+		t.Errorf("%d records after two merges of one import, want g.x", len(records))
 	}
 
 	for _, ref := range [][]string{{}, {"g"}, {"g", "x"}} {
@@ -185,11 +194,8 @@ func TestTwoNullsOfOneKey(t *testing.T) {
 	tree := treeOf(t)
 
 	for _, access := range []string{AccessRead, AccessWrite} {
-		null := treeLeaf("g.x", "", true, reachOf(access))
-		null.value = nil
-
 		var p Profile
-		if err := tree.mergeLeaf(null, p); err != nil {
+		if err := tree.mergeLeaf(varyingLeaf("g.x", nil, reachOf(access)), p); err != nil {
 			t.Fatalf("mergeLeaf: %v", err)
 		}
 	}

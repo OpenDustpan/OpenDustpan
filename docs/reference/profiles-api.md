@@ -371,6 +371,12 @@ computes from one. An open that asks such a path answers 422 with the code
 `profile.never-store`, and the message names the paths. An open with no `paths` asks
 all paths, so it answers 422 too: list the paths that you want in `paths`.
 
+This also applies to a path when a never-store value decides if the path has a value.
+For example, an expression reads a never-store value and can give null, and an import
+has another value at the same path. The answer is then 422 for each result of the
+expression. A profile that puts a plain value at the path of the expression does not
+get this answer.
+
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of

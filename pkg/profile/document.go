@@ -818,6 +818,11 @@ func joinPath(parent, key string) string {
 	return parent + "." + escapeKey(key)
 }
 
+// joinPaths returns the path of an entry with these keys.
+func joinPaths(keys []string) string {
+	return strings.TrimPrefix(joinSegments(keys), ".")
+}
+
 func joinSegments(p []string) string {
 	var sb strings.Builder
 
