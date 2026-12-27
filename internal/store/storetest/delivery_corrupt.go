@@ -67,7 +67,7 @@ func (f DeliveryTerminal) CheckCorruption(t *testing.T) {
 	next.SourceUnitID = "next-source"
 	f.insert(next)
 	ended := bad
-	ended.TriggerID = "ended"
+	ended.TriggerID = endedName
 	ended.SourceUnitID = "ended-source"
 	ended.Outcome = expiredCandidate
 	f.insert(ended)
