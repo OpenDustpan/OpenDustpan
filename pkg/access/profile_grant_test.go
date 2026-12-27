@@ -394,6 +394,23 @@ func TestProfileGrantListObjects(t *testing.T) {
 	}
 }
 
+// coversTarget reports whether holder covers the target reach of id.
+func coversTarget(t *testing.T, cfg access.ReachConfig, holder access.Reach, id string) bool {
+	t.Helper()
+
+	target, err := access.TargetReachOf(t.Context(), cfg, id)
+	if err != nil {
+		t.Fatalf("target reach: %v", err)
+	}
+
+	covers, err := holder.Covers(t.Context(), target)
+	if err != nil {
+		t.Fatalf("cover of %s: %v", id, err)
+	}
+
+	return covers
+}
+
 // TestProfileGrantReach proves that the reach of a principal holds its grant
 // on a profile, follows the folder of the profile, and fails when no
 // profile port can tell whether the grant gives something.
@@ -422,14 +439,14 @@ func TestProfileGrantReach(t *testing.T) {
 		t.Fatalf("reach: %v", err)
 	}
 
-	covers, err := folder.Covers(t.Context(), one)
-	if err != nil || !covers {
-		t.Fatalf("folder covers one profile = %t, %v, want true", covers, err)
+	profiled := cfg.WithProfiles(f.profiles)
+
+	if !coversTarget(t, profiled, folder, "prn-oneprofile") {
+		t.Fatal("the folder does not cover one profile")
 	}
 
-	covers, err = one.Covers(t.Context(), folder)
-	if err != nil || covers {
-		t.Fatalf("one profile covers the folder = %t, %v, want false", covers, err)
+	if coversTarget(t, profiled, one, "prn-folderuser") {
+		t.Fatal("one profile covers the folder")
 	}
 
 	if _, err = access.ReachOf(t.Context(), cfg, "prn-oneprofile"); !errors.Is(err, access.ErrMissingDependency) {
