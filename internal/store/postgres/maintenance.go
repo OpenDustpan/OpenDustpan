@@ -167,6 +167,57 @@ func (s *Store) SetStateIf(ctx context.Context, expected, next maintenance.State
 	return s.setStateIfWithin(ctx, expected, next, nil)
 }
 
+// LeaveMaintenance implements maintenance.Store.
+func (s *Store) LeaveMaintenance(ctx context.Context) error {
+	return s.leaveWithin(ctx, nil)
+}
+
+// leaveWithin runs LeaveMaintenance, and runs within in its transaction as
+// setStateIfWithin does.
+func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) error) error {
+	return s.setStateIfWithin(
+		ctx, maintenance.StateMaintenance, maintenance.StateNormal, func(q *db.Queries) error {
+			if within != nil {
+				if err := within(q); err != nil {
+					return err
+				}
+			}
+
+			return checkNoChainWait(ctx, q)
+		},
+	)
+}
+
+// checkNoChainWait returns maintenance.ErrHeld while a change of the audit
+// chain waits. A record that it cannot read is maintenance.ErrUnavailable, so
+// a leave never ends the maintenance mode of a change that it does not know.
+//
+// It locks the row of the installation state before the record of the chain,
+// the order of the swap of a restore. The lock on the record lasts to the end
+// of the transaction. So a change that starts to wait at the same time either
+// commits first and this read sees it, or it waits for this leave and then
+// enters maintenance mode again.
+func checkNoChainWait(ctx context.Context, q *db.Queries) error {
+	if _, err := q.LockInstallationState(ctx); err != nil {
+		return fmt.Errorf(
+			"lock installation state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
+	}
+
+	pending, err := q.LockAuditChainWait(ctx)
+	if err != nil {
+		return fmt.Errorf(
+			"read audit chain state postgres database: %w", storeerr.Sentinel(maintenance.ErrUnavailable, translate(err)),
+		)
+	}
+
+	if pending {
+		return maintenance.ErrHeld
+	}
+
+	return nil
+}
+
 // withinError carries an error of the within function of setStateIfWithin
 // past the mapping to maintenance.ErrUnavailable.
 type withinError struct {
@@ -265,6 +316,19 @@ func (s *Store) setStateIn(
 	if err != nil {
 		return 0, fmt.Errorf(
 			"store installation state postgres database: %w",
+			storeerr.Sentinel(maintenance.ErrUnavailable, err),
+		)
+	}
+
+	if n == 0 || expected == next {
+		return n, nil
+	}
+
+	// The note is about one stay in maintenance mode, and this write starts or
+	// ends a stay. The chain sets the note after its own enter.
+	if err := q.ClearAuditChainMaintenanceNote(ctx); err != nil {
+		return 0, fmt.Errorf(
+			"clear the maintenance note of the audit chain postgres database: %w",
 			storeerr.Sentinel(maintenance.ErrUnavailable, err),
 		)
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -68,7 +69,7 @@ func TestStartWithEdits(t *testing.T) {
 		}
 
 		want := `{"delivery":"review-request","chosenBy":"` + chosenBy +
-			`","files":[{"path":"net.auto.tfvars.json","keys":["size","zone"]}]}`
+			`","files":[{"path":"net.auto.tfvars.json","keys":["size","zone"]}],"editsPath":"/api/dustpan/v1/namespaces/acme/jobs/` + string(testJob) + `/edits"}`
 		if string(got.WriteBack) != want || !strings.Contains(got.Notice, "plain text") {
 			t.Errorf("answer = %s", rec.Body.String())
 		}
@@ -223,6 +224,41 @@ func TestStartMapsTheGitHost(t *testing.T) {
 	}
 }
 
+// TestStartWithEditsGivesTheWait checks that the answer names the limit of the app
+// and gives the wait, at most one minute.
+func TestStartWithEditsGivesTheWait(t *testing.T) {
+	t.Parallel()
+
+	spent := func(wait time.Duration) error {
+		return fmt.Errorf("%w: %w", forge.ErrAppBudget, forge.Unavailable(wait, "hidden"))
+	}
+
+	for _, tt := range []struct {
+		err  error
+		code string
+		text string
+		wait string
+	}{
+		{spent(1500 * time.Millisecond), "git-host.app-budget-spent", "in 2 seconds", "2"},
+		{spent(time.Hour), "git-host.app-budget-spent", "in 60 seconds", "60"},
+		{spent(0), "git-host.app-budget-spent", "All namespaces of the app share the limit", ""},
+		{forge.ErrAppBudget, "git-host.app-budget-spent", "Retry the request later", ""},
+		{forge.Unavailable(7*time.Second, "hidden"), "job.git-host-unavailable", "did not answer", "7"},
+	} {
+		starter := editStarter(t, job.SourceAPI)
+		starter.err = tt.err
+
+		rec := post(t, newStartHandler(t, newAuthorizer(writesBack()...), newFakeJobs(), starter, nil), testToken,
+			editStart(goodEdit, ""))
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != tt.wait ||
+			strings.Contains(rec.Body.String(), "hidden") {
+			t.Errorf("%v: %d %s %v, want the wait %q", tt.err, rec.Code, rec.Body.String(), rec.Header(), tt.wait)
+		}
+
+		checkErrorBody(t, rec.Body.String(), tt.code, tt.text)
+	}
+}
+
 // TestStartWithEditsNamesItsActionInARefusal checks the audit entry of a refusal
 // that names no action, for example of the policy.
 func TestStartWithEditsNamesItsActionInARefusal(t *testing.T) {
@@ -305,5 +341,21 @@ func TestEditRefusalOfAnotherNamespace(t *testing.T) {
 	if len(entries.entries) != 1 || entries.entries[0].Object != "opentofu:acme/net" ||
 		entries.entries[0].Action != string(identity.ActionUnitWriteBack) {
 		t.Errorf("entries = %+v", entries.entries)
+	}
+}
+
+// TestEditRefusalRecordedOnce gives a refusal of the Git host whose entry the
+// service already wrote. The handler keeps the answer and writes no second entry.
+func TestEditRefusalRecordedOnce(t *testing.T) {
+	t.Parallel()
+
+	starter := editStarter(t, job.SourceAPI)
+	starter.err = &job.DenialRecordedError{Err: forge.ErrAuth}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+	rec := post(t, newStartHandler(t, newAuthorizer(writesBack()...), newFakeJobs(), starter, entries), testToken,
+		editStart(goodEdit, ""))
+	if rec.Code != http.StatusConflict || len(entries.entries) != 0 {
+		t.Errorf("status = %d, entries = %+v, want 409 and no entry", rec.Code, entries.entries)
 	}
 }

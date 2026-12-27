@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/auditbatch"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -44,10 +45,10 @@ func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry
 
 	var stored audit.Entry
 
-	txErr := s.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	txErr := s.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
 		var err error
 
-		stored, err = appendAuditEntry(ctx, q, e)
+		stored, err = appendAuditEntry(ctx, locked, e)
 
 		return err
 	})
@@ -68,8 +69,8 @@ func (s *Store) AppendAll(ctx context.Context, fence namespace.Fence, entries []
 	}
 
 	stored := slices.Clone(entries)
-	err := s.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		return auditbatch.Write(ctx, q, stored, appendAuditEntry)
+	err := s.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return auditbatch.Write(ctx, locked, stored, appendAuditEntry)
 	})
 
 	return auditbatch.Result(stored, err)
@@ -113,9 +114,9 @@ func (s *Store) AppendIfNewestDiffers(
 		appended bool
 	)
 
-	txErr := s.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	txErr := s.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
 		var err error
-		stored, appended, err = appendConditionalAuditEntry(ctx, q, audit.Conditional{Entry: e, Differs: differs})
+		stored, appended, err = appendConditionalAuditEntry(ctx, locked, audit.Conditional{Entry: e, Differs: differs})
 		return err
 	})
 	if txErr != nil {
@@ -162,6 +163,47 @@ type serverAuditTx struct {
 	q *db.Queries
 }
 
+// Queries implements lockedTx.
+func (t serverAuditTx) Queries() *db.Queries { return t.q }
+
+// Check implements lockedTx. The transaction orders the entries of the scope
+// @server only.
+func (t serverAuditTx) Check(scope namespace.Name) error {
+	if t.q == nil || scope != audit.ServerScope {
+		return fmt.Errorf("%w %q", auditlock.ErrNotLocked, scope)
+	}
+
+	return nil
+}
+
+// lockedTx is a transaction that holds the lock of the entries of one scope:
+// serverAuditTx for the scope @server, and auditlock.Tx for a namespace. Check
+// returns auditlock.ErrNotLocked for any other scope. Every insert of an entry
+// takes one, so a write that holds no lock cannot append.
+type lockedTx interface {
+	Queries() *db.Queries
+	Check(scope namespace.Name) error
+}
+
+// errNoServerAuditLock reports a connection with no search path. The lock of the
+// scope @server has no key there.
+var errNoServerAuditLock = errors.New("the connection has no search path, so the lock has no key")
+
+// takeServerAuditLock takes the advisory lock of the scope @server. It fails when
+// the statement took no lock, so no write continues without it.
+func takeServerAuditLock(ctx context.Context, q *db.Queries) error {
+	locks, err := q.LockServerAuditScope(ctx)
+	if err != nil {
+		return fmt.Errorf("lock server audit scope: %w", err)
+	}
+
+	if locks != 1 {
+		return fmt.Errorf("lock server audit scope: %w", errNoServerAuditLock)
+	}
+
+	return nil
+}
+
 // runServerAuditTx opens a transaction with run and, as its first statement,
 // takes the advisory lock of the scope @server, before fn runs and before
 // the transaction writes any other row. run opens a new transaction, for
@@ -173,8 +215,8 @@ type serverAuditTx struct {
 // compile.
 func runServerAuditTx(ctx context.Context, run txRunner, fn func(tx serverAuditTx) error) error {
 	return run(ctx, func(q *db.Queries) error {
-		if err := q.LockServerAuditScope(ctx); err != nil {
-			return fmt.Errorf("lock server audit scope: %w", err)
+		if err := takeServerAuditLock(ctx, q); err != nil {
+			return err
 		}
 
 		return fn(serverAuditTx{q: q})
@@ -195,8 +237,8 @@ func (s *Store) inServerAuditTxHandle(
 	ctx context.Context, fn func(tx pgx.Tx, stx serverAuditTx) error,
 ) error {
 	return s.runTxHandle(ctx, func(tx pgx.Tx, q *db.Queries) error {
-		if err := q.LockServerAuditScope(ctx); err != nil {
-			return fmt.Errorf("lock server audit scope: %w", err)
+		if err := takeServerAuditLock(ctx, q); err != nil {
+			return err
 		}
 
 		return fn(tx, serverAuditTx{q: q})
@@ -221,6 +263,17 @@ func (s *Store) inAuditedTx(ctx context.Context, e audit.Entry, fn func(q *db.Qu
 // with the locked transaction that fn can hand to a helper that appends more
 // than one entry of @server. It checks the entry again after fn.
 func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error) error {
+	return s.inAuditedTxThen(ctx, e, fn, noLastStep)
+}
+
+// noLastStep is the last step of a transaction that ends with its audit entry.
+func noLastStep(*db.Queries) error { return nil }
+
+// inAuditedTxThen is inAuditedTxOf with a last step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inAuditedTxThen(
+	ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error, last func(q *db.Queries) error,
+) error {
 	if err := validServerEntry(*e); err != nil {
 		return err
 	}
@@ -245,7 +298,7 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx se
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(tx.q)
 	})
 }
 
@@ -265,16 +318,24 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx se
 func (s *Store) inFencedAuditedTx(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
 ) error {
+	return s.inFencedAuditedTxWith(ctx, fence, e, func(locked auditlock.Tx) error { return fn(locked.Queries()) })
+}
+
+// inFencedAuditedTxWith is inFencedAuditedTx for an fn that appends more
+// entries: fn gets the transaction that holds the audit lock.
+func (s *Store) inFencedAuditedTxWith(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(locked auditlock.Tx) error,
+) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		if err := fn(q); err != nil {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		if err := fn(locked); err != nil {
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, q, *e); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, *e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
@@ -302,24 +363,51 @@ func (s *Store) inLockedFencedAuditedTx(
 func (s *Store) inLockedFencedAuditedTxOf(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
 ) error {
+	return s.inLockedFencedAuditedTxThen(ctx, fence, e, fn, noLastStep)
+}
+
+// inLockedFencedAuditedTxThen is inLockedFencedAuditedTxOf with a last
+// step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inLockedFencedAuditedTxThen(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn, last func(q *db.Queries) error,
+) error {
+	return s.inLockedAuditedTx(ctx, fence, e, func(locked auditlock.Tx) error { return fn(locked.Queries()) }, last)
+}
+
+// inLockedFencedAuditedTxWith is inLockedFencedAuditedTxOf for an fn that
+// appends more entries: fn gets the transaction that holds the audit lock.
+func (s *Store) inLockedFencedAuditedTxWith(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(locked auditlock.Tx) error,
+) error {
+	return s.inLockedAuditedTx(ctx, fence, e, fn, noLastStep)
+}
+
+// inLockedAuditedTx takes the locks of inLockedFencedAuditedTx. It runs fn, appends
+// the entry that e points to, and runs last.
+func (s *Store) inLockedAuditedTx(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry,
+	fn func(locked auditlock.Tx) error, last func(q *db.Queries) error,
+) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
 
 	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
-		if err := checkFenceForUpdate(ctx, tx.q, fence); err != nil {
+		locked, err := auditlock.Fence(ctx, tx.q, fence)
+		if err != nil {
 			return err
 		}
 
-		if err := fn(tx.q); err != nil {
+		if err := fn(locked); err != nil {
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, tx.q, *e); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, *e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(tx.q)
 	})
 }
 
@@ -360,7 +448,7 @@ func validServerEntry(e audit.Entry) error {
 // serverAuditTx is the first layer, because only a locked transaction has
 // one. This check stays so that a new caller that passes a *db.Queries
 // cannot skip the lock.
-func appendAuditEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry, error) {
+func appendAuditEntry(ctx context.Context, tx auditlock.Tx, e audit.Entry) (audit.Entry, error) {
 	if e.Namespace == audit.ServerScope {
 		return audit.Entry{}, fmt.Errorf(
 			"%w: an entry of the scope %q goes through appendServerEntry",
@@ -368,7 +456,7 @@ func appendAuditEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.
 		)
 	}
 
-	return appendEntry(ctx, q, e)
+	return appendEntry(ctx, tx, e)
 }
 
 // appendServerEntry appends an entry of the scope @server in the locked
@@ -379,20 +467,20 @@ func appendServerEntry(ctx context.Context, tx serverAuditTx, e audit.Entry) (au
 		return audit.Entry{}, err
 	}
 
-	return appendEntry(ctx, tx.q, e)
+	return appendEntry(ctx, tx, e)
 }
 
-// appendAnyEntry appends e in the transaction of q, which holds the lock of
-// the audit scope @server when srv is not nil. A caller that names the scope
-// of its entry only at run time passes that lock, or nil for an entry of a
-// namespace. A nil lock sends the entry to appendAuditEntry, which refuses an
-// entry of the scope @server, so an entry of that scope reaches the log only
-// through the locked transaction.
+// appendAnyEntry appends e in the transaction srv, which holds the lock of
+// the audit scope @server, or in locked when srv is nil. A caller that names
+// the scope of its entry only at run time passes the lock that it holds. A nil
+// srv sends the entry to appendAuditEntry, which refuses an entry of the scope
+// @server, so an entry of that scope reaches the log only through the locked
+// transaction.
 func appendAnyEntry(
-	ctx context.Context, q *db.Queries, srv *serverAuditTx, e audit.Entry,
+	ctx context.Context, locked auditlock.Tx, srv *serverAuditTx, e audit.Entry,
 ) (audit.Entry, error) {
 	if srv == nil {
-		return appendAuditEntry(ctx, q, e)
+		return appendAuditEntry(ctx, locked, e)
 	}
 
 	return appendServerEntry(ctx, *srv, e)
@@ -401,17 +489,22 @@ func appendAnyEntry(
 // appendEntry reads the stored chain state and the last entry of the scope
 // of e in the same transaction, then inserts e as the next one, with its
 // sequence, previous hash and hash. An entry with no ObjectID gets the
-// stable ID of the live unit that its Object names. The caller holds the
-// lock that orders the appends of the scope: the advisory lock of @server
-// for an entry of that scope, and the namespace row lock for an entry of a
-// namespace. An append computes the hash (hashLink) only when the chain of
-// its scope is open. The chain is open when the stored state is on. No row
-// also counts as on. The scope has no entries, or its last entry holds a
-// hash and is not an end entry (Action == audit.ActionEndChain). Otherwise
-// the append writes no hash (hashNone). An append in a scope whose chain is
-// closed stays unhashed until a start entry. The digest of the start entry
-// covers it.
-func appendEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry, error) {
+// stable ID of the live unit that its Object names. It returns
+// auditlock.ErrNotLocked when tx does not hold the lock of the scope.
+//
+// An append computes the hash (hashLink) only when the chain of its scope is
+// open. The chain is open when the stored state is on. No row also counts as
+// on. The scope has no entries, or its last entry holds a hash and is not an
+// end entry (Action == audit.ActionEndChain). Otherwise the append writes no
+// hash (hashNone). An append in a scope whose chain is closed stays unhashed
+// until a start entry. The digest of the start entry covers it.
+func appendEntry(ctx context.Context, tx lockedTx, e audit.Entry) (audit.Entry, error) {
+	if err := tx.Check(e.Namespace); err != nil {
+		return audit.Entry{}, fmt.Errorf("append audit entry: %w", err)
+	}
+
+	q := tx.Queries()
+
 	rec, err := readChainRecord(ctx, q)
 	if err != nil {
 		return audit.Entry{}, err
@@ -433,7 +526,13 @@ func appendEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry
 // appendConditionalAuditEntry reads the newest entry of rec.Entry.Action in
 // the scope and appends rec.Entry only when rec.Differs returns true. The
 // caller holds the audit lock of the scope in a transaction.
-func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.Conditional) (audit.Entry, bool, error) {
+func appendConditionalAuditEntry(
+	ctx context.Context,
+	locked auditlock.Tx,
+	rec audit.Conditional,
+) (audit.Entry, bool, error) {
+	q := locked.Queries()
+
 	var zero audit.Entry
 	// Defense in depth: AppendIfNewestDiffers returns early on a nil differs and
 	// does not rely on this check. This check stays because it is the only nil
@@ -466,7 +565,7 @@ func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.C
 		return zero, false, nil
 	}
 
-	stored, err := appendAuditEntry(ctx, q, rec.Entry)
+	stored, err := appendAuditEntry(ctx, locked, rec.Entry)
 	if err != nil {
 		return zero, false, err
 	}
@@ -552,10 +651,17 @@ func placeAuditEntry(ctx context.Context, q *db.Queries, e audit.Entry) (placedE
 }
 
 // insertAuditEntry inserts e as the next entry of its scope, hashed as mode
-// says.
+// says. It returns auditlock.ErrNotLocked when tx does not hold the lock of the
+// scope.
 func insertAuditEntry(
-	ctx context.Context, q *db.Queries, e audit.Entry, mode hashMode,
+	ctx context.Context, tx lockedTx, e audit.Entry, mode hashMode,
 ) error {
+	if err := tx.Check(e.Namespace); err != nil {
+		return fmt.Errorf("insert audit entry: %w", err)
+	}
+
+	q := tx.Queries()
+
 	placed, err := placeAuditEntry(ctx, q, e)
 	if err != nil {
 		return err
@@ -638,18 +744,20 @@ func insertPlacedEntry(
 // the namespace row FOR UPDATE for the whole transaction. Audit appends use
 // it instead of inFencedTx: FOR SHARE lets two appends read the same last
 // entry and collide on the sequence, while FOR UPDATE makes the second wait
-// until the first commits, so it reads the new last entry. A promotion (an
+// until the first commits, so it reads the new last entry. A write that must not
+// wait for the writes with no entry uses inSharedAppendTx. A promotion (an
 // UPDATE of the namespace row) still waits the same way, so the fence still
 // holds.
 func (s *Store) inFencedUpdateTx(
-	ctx context.Context, fence namespace.Fence, fn func(q *db.Queries) error,
+	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+		tx, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
-		return fn(q)
+		return fn(tx)
 	})
 }
 
@@ -657,14 +765,15 @@ func (s *Store) inFencedUpdateTx(
 // installation state check. The audit chain markers of a chain change use it:
 // the change holds maintenance mode while it runs.
 func (s *Store) inControlFencedUpdateTx(
-	ctx context.Context, fence namespace.Fence, fn func(q *db.Queries) error,
+	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
 	return s.inControlTx(ctx, func(q *db.Queries) error {
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+		tx, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
-		return fn(q)
+		return fn(tx)
 	})
 }
 
@@ -673,35 +782,16 @@ func (s *Store) inControlFencedUpdateTx(
 // does. The chain markers and the sink cursor of a namespace use it: they run
 // work, and an old binary must not run it.
 func (s *Store) inMinimumFencedUpdateTx(
-	ctx context.Context, fence namespace.Fence, fn func(q *db.Queries) error,
+	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
 	return s.inMinimumTx(ctx, func(q *db.Queries) error {
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+		tx, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
-		return fn(q)
+		return fn(tx)
 	})
-}
-
-// checkFenceForUpdate holds the namespace row of fence FOR UPDATE and
-// checks its failover version. It returns namespace.ErrNotFound for a
-// missing namespace and namespace.ErrFenced for a stale version.
-func checkFenceForUpdate(ctx context.Context, q *db.Queries, fence namespace.Fence) error {
-	version, err := q.GetFailoverVersionForUpdate(ctx, fence.Namespace.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return namespace.ErrNotFound
-	}
-
-	if err != nil {
-		return fmt.Errorf("read failover version: %w", err)
-	}
-
-	if version != fence.FailoverVersion {
-		return namespace.ErrFenced
-	}
-
-	return nil
 }
 
 // auditFenceVersion answers the failover version of the namespace scope in

@@ -51,7 +51,7 @@ A proxy session SHALL authenticate nothing after its claim is no longer live, af
 
 ### Requirement: Upstream credential only for a proxy session
 
-The server SHALL give the credential of the upstream proxy of a pool only to a live proxy session of a claim in that pool, and SHALL write one audit entry of the kind reveal for each answer.
+The server SHALL give the credential of the upstream proxy of a pool only to a live proxy session of a claim in that pool whose unit has proxy rules, and SHALL write one audit entry of the kind reveal for each answer.
 
 #### Scenario: Proxy session reads the credential
 - **WHEN** a live proxy session of a pool with an upstream credential asks for it
@@ -64,6 +64,26 @@ The server SHALL give the credential of the upstream proxy of a pool only to a l
 #### Scenario: Pool with no upstream proxy
 - **WHEN** a proxy session of a pool with no credential asks for it
 - **THEN** the server answers 404 with the reason `no-upstream`
+
+#### Scenario: Unit with no proxy rules
+- **WHEN** a proxy session of a claim asks for the credential, and neither the unit nor its namespace has a proxy rule
+- **THEN** the server answers 404 with the code `no-upstream`, returns no credential and writes a denied audit entry with the reason `no-proxy-rules`
+
+### Requirement: No proxy session for an isolation that cannot keep the rules
+
+When the unit of a claim or its namespace has a proxy rule, the server SHALL refuse the proxy handoff, the proxy session open and the upstream credential for a runner whose stored isolation is not `kubernetes`, `firecracker` or `gvisor`. Each path SHALL check this alone, and SHALL write one denied audit entry with the reason `isolation-refused`.
+
+#### Scenario: Process runner asks for a proxy path
+- **WHEN** a runner with the isolation `process` holds a claim of a unit with proxy rules and calls one of the three paths
+- **THEN** the server answers 403 with the code `isolation-refused` and returns no token, no session and no credential
+
+#### Scenario: Unknown isolation
+- **WHEN** the stored isolation of the runner is empty or not a known kind
+- **THEN** the server refuses as for `process`
+
+#### Scenario: Unit with no proxy rules on a process runner
+- **WHEN** a runner with the isolation `process` opens the proxy session of a claim with no proxy rules
+- **THEN** the server opens the session, and the session gets no upstream credential
 
 ### Requirement: Fixed error reasons
 

@@ -162,7 +162,7 @@ func TestMaintenanceReadsKeepTheGap(t *testing.T) {
 
 	for name, call := range map[string]func(ctx context.Context, tx pgx.Tx) error{
 		"leave at the end": func(ctx context.Context, tx pgx.Tx) error {
-			return leaveAtRestoreEnd(ctx, db.New(tx), backup.MintRestoreID())
+			return s.leaveAtRestoreEnd(ctx, db.New(tx), backup.MintRestoreID())
 		},
 		"minimum in a transaction": s.checkTxMinimum,
 	} {

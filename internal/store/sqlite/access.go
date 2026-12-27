@@ -382,7 +382,7 @@ func (s *Store) RevokeGrant(
 		fence,
 		e,
 		rev,
-		guardSiteAdministrator(ctx, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
+		guardSiteAdministrator(ctx, s.facts(), s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
 			if err := runCheck(ctx, q, check); err != nil {
 				return err
 			}
@@ -919,6 +919,17 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 	rows, err := s.queries.SubjectsOfCaller(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("select subjects of caller: %w", err)
+	}
+
+	return callerSubjects(rows), nil
+}
+
+// GrantTargetSubjects reads active memberships even for a disabled grant
+// target. SubjectsOf still requires an enabled caller.
+func (r grantReads) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
+	rows, err := r.q.SubjectsOfCaller(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("select grant target subjects: %w", err)
 	}
 
 	return callerSubjects(rows), nil

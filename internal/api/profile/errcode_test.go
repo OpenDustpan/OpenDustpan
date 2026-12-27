@@ -41,8 +41,12 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusUnauthorized, errcode.MFAFreshStepRequired,
 		},
 		{
-			"routing change", &profile.RoutingError{Changes: []string{"backend"}},
+			"routing change", &profile.RoutingError{Changes: []string{"backend"}, MissingIDs: nil},
 			http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen,
+		},
+		{
+			"flag change", fmt.Errorf("%w: %w", profile.ErrFlagChange, identity.ErrDenied),
+			http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage,
 		},
 		{"no permission", identity.ErrDenied, http.StatusForbidden, errcode.AccessDenied},
 		{
@@ -57,6 +61,10 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusServiceUnavailable, errcode.MaintenanceInMaintenance,
 		},
 		{"unknown profile", profile.ErrNotFound, http.StatusNotFound, errcode.ProfileNotFound},
+		{
+			"unknown source", profile.ErrUnknownObject,
+			http.StatusNotFound, errcode.ProfileObjectNotFound,
+		},
 		{"schema version", profile.ErrSchemaVersion, http.StatusUnprocessableEntity, errcode.ProfileSchemaVersion},
 		{"provider block", profile.ErrProvider, http.StatusUnprocessableEntity, errcode.ProfileProvider},
 		{
@@ -67,6 +75,10 @@ func TestErrorsHaveCodes(t *testing.T) {
 		{
 			"unknown expression name", profile.ErrReference,
 			http.StatusUnprocessableEntity, errcode.ProfileReference,
+		},
+		{
+			"unfinished expression", profile.ErrUnfinished,
+			http.StatusServiceUnavailable, errcode.ProfileUnfinished,
 		},
 		{
 			"import cycle", profile.ErrImportCycle,

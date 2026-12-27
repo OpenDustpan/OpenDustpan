@@ -2284,54 +2284,74 @@ func TestBulkLockServiceDenialRecorded(t *testing.T) {
 }
 
 // TestBulkLockServiceAuthorizerFails: an Authorizer that fails inside the lock
-// service, after the pre-check passed, gives 500 and one entry with the reason
+// service, after the pre-check passed, writes one entry. An outage gives 503 and
+// the reason refusal.ReasonStoreLost. Any other error gives 500 and the reason
 // refusal.ReasonFailed.
 func TestBulkLockServiceAuthorizerFails(t *testing.T) {
 	t.Parallel()
 
-	for _, c := range bulkCalls(1) {
-		unlock := c.unlock
-
-		var calls atomic.Int64
-
-		authz := failOnSecondLockAuthz{Authorizer: plainAuthz(), n: &calls}
-		lim := denylimit.New(denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil})
-		f := newBulkFixtureWith(t, authz, 1, bulkOptions{noRecords: false, wrap: nil, limiter: lim})
-
-		if unlock {
-			f.seedAliceLocks(t, 1)
-		}
-
-		got := bulkAnswerOf(t, f.post(t, "alice", c.path, c.body))
-
-		if got.Results[0].Error == nil || got.Results[0].Error.Code != http.StatusInternalServerError {
-			t.Fatalf("unlock=%v: result = %+v, want 500", unlock, got.Results[0])
-		}
-
-		denied := f.audit.denied()
-		if len(denied) != 1 || !strings.HasPrefix(denied[0].Reason, refusal.ReasonFailed) {
-			t.Fatalf("unlock=%v: denied audit entries = %+v, want one with reason %q",
-				unlock, denied, refusal.ReasonFailed)
-		}
-
-		if pending := lim.Drain(); len(pending) != 0 {
-			t.Fatalf("unlock=%v: the limiter holds %+v: more than one record", unlock, pending)
+	for _, fault := range []lockFault{
+		{errStoreDown, http.StatusInternalServerError, refusal.ReasonFailed},
+		{namespace.ErrUnavailable, http.StatusServiceUnavailable, refusal.ReasonStoreLost},
+	} {
+		for _, c := range bulkCalls(1) {
+			checkServiceLockFault(t, fault, c)
 		}
 	}
 }
 
-// failOnSecondLockAuthz fails the second unit:lock check with a plain error.
+// lockFault is an error of the Authorizer inside the lock service, with the
+// status of the item and the reason of the audit entry.
+type lockFault struct {
+	err    error
+	status int
+	reason string
+}
+
+// checkServiceLockFault sends the bulk call c with one unit, and checks the
+// answer and the one audit entry.
+func checkServiceLockFault(t *testing.T, fault lockFault, c bulkCall) {
+	t.Helper()
+
+	var calls atomic.Int64
+
+	authz := failOnSecondLockAuthz{Authorizer: plainAuthz(), n: &calls, err: fault.err}
+	lim := denylimit.New(denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil})
+	f := newBulkFixtureWith(t, authz, 1, bulkOptions{noRecords: false, wrap: nil, limiter: lim})
+
+	if c.unlock {
+		f.seedAliceLocks(t, 1)
+	}
+
+	got := bulkAnswerOf(t, f.post(t, "alice", c.path, c.body))
+
+	if got.Results[0].Error == nil || got.Results[0].Error.Code != fault.status {
+		t.Fatalf("unlock=%v: result = %+v, want %d", c.unlock, got.Results[0], fault.status)
+	}
+
+	denied := f.audit.denied()
+	if len(denied) != 1 || !strings.HasPrefix(denied[0].Reason, fault.reason) {
+		t.Fatalf("unlock=%v: denied audit entries = %+v, want one with reason %q", c.unlock, denied, fault.reason)
+	}
+
+	if pending := lim.Drain(); len(pending) != 0 {
+		t.Fatalf("unlock=%v: the limiter holds %+v: more than one record", c.unlock, pending)
+	}
+}
+
+// failOnSecondLockAuthz fails the second unit:lock check with err.
 type failOnSecondLockAuthz struct {
 	identity.Authorizer
 
-	n *atomic.Int64
+	n   *atomic.Int64
+	err error
 }
 
 func (a failOnSecondLockAuthz) Authorize(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
 	if action == identity.ActionUnitLock && a.n.Add(1) == 2 {
-		return errStoreDown
+		return a.err
 	}
 
 	return a.Authorizer.Authorize(ctx, p, action, obj)

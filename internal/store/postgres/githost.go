@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/githoststore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -207,15 +208,16 @@ func (g gitHost) DeleteConnection(
 }
 
 // checkDeletable returns ErrVersionConflict for another version than
-// ifVersion, and ErrDefaultConnection for the default connection while the
-// namespace has another one.
+// ifVersion, ErrDefaultConnection for the default connection while the
+// namespace has another one, and ErrConnectionInUse for a connection that a
+// unit or an open job names.
 func checkDeletable(ctx context.Context, q *db.Queries, current *forge.ConnectionRecord, ifVersion int64) error {
 	if ifVersion > 0 && current.Version != ifVersion {
 		return forge.ErrVersionConflict
 	}
 
 	if !current.Default {
-		return nil
+		return checkUnused(ctx, q, current)
 	}
 
 	count, err := q.CountGitHostConnections(ctx, current.Namespace.String())
@@ -225,6 +227,25 @@ func checkDeletable(ctx context.Context, q *db.Queries, current *forge.Connectio
 
 	if count > 1 {
 		return forge.ErrDefaultConnection
+	}
+
+	return checkUnused(ctx, q, current)
+}
+
+// checkUnused returns ErrConnectionInUse while the settings of a unit or a job
+// that is not terminal name the connection. A write of settings and a create of
+// a job take the same lock on the namespace, so none of them commits between
+// this read and the delete.
+func checkUnused(ctx context.Context, q *db.Queries, current *forge.ConnectionRecord) error {
+	uses, err := q.CountGitHostConnectionUses(ctx, db.CountGitHostConnectionUsesParams{
+		ID: current.ID, Namespace: current.Namespace.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("count the uses of the connection: %w", err)
+	}
+
+	if uses > 0 {
+		return forge.ErrConnectionInUse
 	}
 
 	return nil
@@ -252,8 +273,10 @@ func (g gitHost) MakeDefault(
 
 	// The audit append reads the last entry, so the namespace row is held FOR
 	// UPDATE: two make-default calls then run one after the other.
-	err := g.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		stored, err := moveDefault(ctx, q, defaultTarget{ns: ns, id: id, ifVersion: ifVersion}, &e)
+	err := g.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		stored, err := moveDefault(ctx, locked, defaultTarget{ns: ns, id: id, ifVersion: ifVersion}, &e)
 		if err != nil {
 			return err
 		}
@@ -296,8 +319,10 @@ type defaultTarget struct {
 // of q, and appends e. A connection that is the default already changes
 // nothing and appends nothing.
 func moveDefault(
-	ctx context.Context, q *db.Queries, target defaultTarget, e *audit.Entry,
+	ctx context.Context, locked auditlock.Tx, target defaultTarget, e *audit.Entry,
 ) (forge.ConnectionRecord, error) {
+	q := locked.Queries()
+
 	ns, id, ifVersion := target.ns, target.id, target.ifVersion
 
 	current, err := readConnection(ctx, q, ns, id)
@@ -346,7 +371,7 @@ func moveDefault(
 
 	e.ObjectID = id
 
-	if _, appendErr := appendAuditEntry(ctx, q, *e); appendErr != nil {
+	if _, appendErr := appendAuditEntry(ctx, locked, *e); appendErr != nil {
 		return forge.ConnectionRecord{}, fmt.Errorf("append audit entry: %w", appendErr)
 	}
 

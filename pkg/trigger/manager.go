@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/manualtarget"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -76,7 +78,10 @@ type SaveInput struct {
 	// SourceID is the unit that a follows trigger follows, and empty for any
 	// other kind.
 	SourceID string
-	Enabled  bool
+	// Paths is the filter of a review-request-push trigger. It is the zero
+	// value for a trigger with no filter of its own, and for any other kind.
+	Paths   Paths
+	Enabled bool
 }
 
 // ManagerConfig holds the ports of a Manager.
@@ -173,12 +178,16 @@ func (m *Manager) SaverOK(ctx context.Context, t *Trigger) bool {
 	return m.savers.CheckStart(ctx, *t) == nil
 }
 
-// CanRead reports whether caller holds unit:read on unit. A refusal, a unit
-// that is gone and a failed check all report false.
-func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) bool {
+// CanRead reports whether caller holds unit:read on unit. A refusal and a unit
+// that is gone report false with no error. A failed check reports false with its
+// error, so that the caller of CanRead can log it.
+func (m *Manager) CanRead(ctx context.Context, caller identity.Principal, unit graph.Unit) (bool, error) {
 	_, err := m.readable(ctx, caller, unit)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
 
-	return err == nil
+	return err == nil, err
 }
 
 // Replace saves the trigger id of the namespace in.Namespace again. The unit
@@ -346,9 +355,9 @@ func (m *Manager) Fire(
 		}
 	}
 
-	t, err := m.store.Get(ctx, ns, id)
+	t, err := readManual(ctx, m.store, ns, id)
 	if err != nil {
-		return "", fmt.Errorf("trigger %s: %w", quote(string(id)), err)
+		return "", err
 	}
 
 	obj, err := m.readable(ctx, caller, t.Unit)
@@ -365,6 +374,7 @@ func (m *Manager) Fire(
 
 	actor := job.Actor{Principal: caller, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
 
+	ctx = manualtarget.With(ctx, t.Unit, string(t.Kind))
 	jobID, err := m.dispatcher.Manual(ctx, actor, ManualRequest{
 		Namespace: ns, Trigger: id, Now: m.now(), Reason: reason, Location: in.Location,
 		IdempotencyKey: in.IdempotencyKey, Request: in.Request,
@@ -471,8 +481,9 @@ func (m *Manager) build(ctx context.Context, c *saveCall) (Trigger, identity.Obj
 
 	t := Trigger{
 		ID: c.id, Unit: unit, Kind: c.in.Kind, Frequency: c.in.Frequency,
-		Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Enabled: c.in.Enabled, LastSaver: c.caller.Subject,
-		RunAsID: c.in.RunAsID, LastSaverID: "",
+		Source: graph.Unit{Namespace: "", Tool: "", ID: ""}, Paths: c.in.Paths, Enabled: c.in.Enabled,
+		LastSaver: c.caller.Subject,
+		RunAsID:   c.in.RunAsID, LastSaverID: "",
 	}
 
 	if c.in.SourceID == "" {
@@ -683,6 +694,19 @@ func (m *Manager) entry(
 		}
 
 		changes = append(changes, audit.Change{Key: "frequency", Old: nil, New: expr, Layer: "", TakesEffect: ""})
+	}
+
+	// An empty value records that the trigger has no filter of its own. Each
+	// pattern is quoted, because a pattern can hold a comma.
+	if t.Kind == KindReviewRequestPush {
+		patterns := t.Paths.Patterns()
+		for i := range patterns {
+			patterns[i] = strconv.Quote(patterns[i])
+		}
+
+		changes = append(changes, audit.Change{
+			Key: "paths", Old: nil, New: strings.Join(patterns, ", "), Layer: "", TakesEffect: "",
+		})
 	}
 
 	if t.Kind == KindFollows {

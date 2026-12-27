@@ -19,6 +19,8 @@ const (
 	portColReason        = "reason"
 	portTableNamespaces  = "namespaces"
 	portTableManualLocks = "manual_locks"
+	portTableStacks      = "stacks"
+	portTableUpdates     = "updates"
 	portColVersion       = "version"
 	portColRuleID        = "rule_id"
 	portColSecret        = "secret"
@@ -51,6 +53,8 @@ const (
 	portColPosition      = "position"
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
+	portColUnitTool      = "unit_tool"
+	portColRequestID     = "request_id"
 	portColPrincipalID   = "principal_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
@@ -98,7 +102,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "stacks",
+			Table:   portTableStacks,
 			OrderBy: []string{portColNamespace, portColProject, portColName},
 			Columns: []Column{
 				{Name: portColNamespace, Kind: KindText},
@@ -122,7 +126,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "updates",
+			Table:   portTableUpdates,
 			OrderBy: []string{portColStackID, "id"},
 			Columns: []Column{
 				{Name: portColStackID, Kind: KindText},
@@ -487,6 +491,7 @@ func portableSpec() []PortableTable {
 				{Name: "lock_job_id", Kind: KindText},
 				{Name: "locked_at_ms", Kind: KindTime},
 				{Name: "current_state_version_id", Kind: KindText},
+				{Name: "state_generation", Kind: KindInteger},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColUpdatedAtMs, Kind: KindTime},
 				{Name: "allow_forced_writes", Kind: KindBool},
@@ -501,7 +506,7 @@ func portableSpec() []PortableTable {
 			},
 		},
 		{
-			Table:   "state_versions",
+			Table:   portTableStateVersions,
 			OrderBy: []string{"id"},
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
@@ -560,7 +565,7 @@ func portableSpec() []PortableTable {
 				{Name: "tool", Kind: KindText},
 				{Name: portColKind, Kind: KindText},
 				{Name: "outcome", Kind: KindText},
-				{Name: "request_id", Kind: KindText},
+				{Name: portColRequestID, Kind: KindText},
 				{Name: "prev_hash", Kind: KindText},
 				{Name: "hash", Kind: KindText},
 				{Name: "value_count", Kind: KindInteger},
@@ -704,6 +709,7 @@ func portableSpec() []PortableTable {
 				{Name: "auth_time_ms", Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 				{Name: "end_reason", Kind: KindText},
+				{Name: "sign_in_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
 				{Name: "generation", Kind: KindInteger},
@@ -761,7 +767,6 @@ func portableSpec() []PortableTable {
 				{Name: "authorization_url", Kind: KindText},
 				{Name: "token_url", Kind: KindText},
 				{Name: "userinfo_url", Kind: KindText},
-				{Name: "subject_claim", Kind: KindText},
 				{Name: "name_claim", Kind: KindText},
 				{Name: "username_claim", Kind: KindText},
 				{Name: "email_claim", Kind: KindText},
@@ -879,6 +884,7 @@ func portableSpec() []PortableTable {
 		portableRedactionTables(),
 		portableSettingTables(),
 		portableSelfServiceTables(),
+		portableSelfServiceRequestTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
 		portableAgentRecordTables(),

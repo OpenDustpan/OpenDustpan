@@ -12,10 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -57,7 +61,7 @@ func (f fixture) scope(t *testing.T, name namespace.Name) notify.Scope {
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -673,7 +677,7 @@ func checkPreflightHeaders(t *testing.T, h http.Header) {
 	}
 
 	allowHeaders := strings.Split(h.Get("Access-Control-Allow-Headers"), ", ")
-	for _, want := range []string{"Authorization", "Content-Type", "Dustpan-Channel", "Idempotency-Key", "If-Match", "X-Dustpan-CSRF"} {
+	for _, want := range []string{"Authorization", "Content-Type", "Dustpan-Channel", "Idempotency-Key", "If-Match", "If-None-Match", "X-Dustpan-CSRF"} {
 		if !slices.Contains(allowHeaders, want) {
 			t.Fatalf("Access-Control-Allow-Headers = %q, want %q", allowHeaders, want)
 		}
@@ -773,6 +777,47 @@ func TestNewServerRequiresPorts(t *testing.T) {
 
 			checkMissingOption(t, full, tc.drop, tc.name)
 		})
+	}
+}
+
+// countedFactsStore counts the calls of SetSignInFacts.
+type countedFactsStore struct {
+	*sqlite.Store
+
+	calls atomic.Int32
+}
+
+// SetSignInFacts counts the call and gives the facts to the store.
+func (s *countedFactsStore) SetSignInFacts(facts signinpath.Facts) {
+	s.calls.Add(1)
+	s.Store.SetSignInFacts(facts)
+}
+
+// TestRefusedServerSetsNoSignInFacts proves that a server that is refused does
+// not change the store, which another server can use, and that a server that
+// starts sets the facts one time.
+func TestRefusedServerSetsNoSignInFacts(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, authn := requireServerPorts(t)
+	counted := &countedFactsStore{Store: st, calls: atomic.Int32{}}
+	full := fullServerOptions(t, st, blobs, authn)
+	full[1] = dustpan.WithNamespaceStore(counted)
+
+	for drop := 2; drop <= 11; drop++ {
+		checkMissingOption(t, full, drop, strconv.Itoa(drop))
+	}
+
+	if got := counted.calls.Load(); got != 0 {
+		t.Fatalf("refused servers set the facts %d times, want 0", got)
+	}
+
+	if _, err := dustpan.NewServer(full...); err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	if got := counted.calls.Load(); got != 1 {
+		t.Fatalf("one server set the facts %d times, want 1", got)
 	}
 }
 
@@ -888,7 +933,7 @@ func TestNewServerRefusesShortRetention(t *testing.T) {
 func requireServerPorts(t *testing.T) (*sqlite.Store, *fs.Store, *identity.StaticToken) {
 	t.Helper()
 
-	return serverPortsAt(t, filepath.Join(t.TempDir(), "dustpan.db"))
+	return serverPortsAt(t, sqlitetest.Path(t))
 }
 
 func serverPortsAt(t *testing.T, path string) (*sqlite.Store, *fs.Store, *identity.StaticToken) {
@@ -1029,7 +1074,7 @@ func TestRunRefusesMismatchedKey(t *testing.T) {
 func seedRunCheckStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -1148,7 +1193,7 @@ func TestConsoleDir(t *testing.T) {
 		t.Fatalf("write index.html: %v", err)
 	}
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

@@ -96,10 +96,6 @@ var errPrincipalExists = errors.New("the principal exists")
 // errNotInInventory is the error for a unit that the inventory does not hold.
 var errNotInInventory = errors.New("the unit is not in the inventory")
 
-// errUnitBusyIndex is the error of the partial unique index on the unit
-// of the jobs that hold it, as a SQL adapter gets it from its driver.
-var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hold it")
-
 // memDB is the reference adapter of job.Store, job.FreezeStore and the
 // domain of the suite, in memory. One mutex stands for the transaction of
 // each write. It checks every rule before it changes anything, so a write
@@ -427,8 +423,12 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 		return copyJob(first), false, nil
 	}
 
-	if m.open(ns, j.Spec.Unit.UnitID()) >= job.MaxOpenPerUnit || m.open(ns, "") >= job.MaxOpenPerNamespace {
-		return job.Job{}, false, job.ErrLimit
+	if err := job.CheckUnitOpen(j.Spec.Unit.UnitID(), m.open(ns, j.Spec.Unit.UnitID())); err != nil {
+		return job.Job{}, false, err
+	}
+
+	if err := job.CheckNamespaceOpen(ns, m.open(ns, "")); err != nil {
+		return job.Job{}, false, err
 	}
 
 	now := time.Now().UTC()
@@ -438,7 +438,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	stored.StateChangedAt = now
 
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -661,7 +661,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, fmt.Errorf("%w: job %s", job.ErrDamaged, c.Job)
 	}
 
-	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+	if err := m.checkEntries(fence, e); err != nil {
 		return job.Job{}, err
 	}
 
@@ -750,7 +750,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 
 	next := copyJob(cur)
 	now := time.Now().UTC()
-	next.State, next.Wait, next.Version = job.StateCanceled, job.WaitNone, cur.Version+1
+	next.State, next.Wait, next.WaitsFor, next.Version = job.StateCanceled, job.WaitNone, "", cur.Version+1
 	next.UpdatedAt, next.StateChangedAt = now, now
 
 	m.jobs[id] = &next
@@ -764,14 +764,15 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
-	next.Wait = job.WaitNone
+	next.Wait, next.WaitsFor = job.WaitNone, ""
 	if to == job.StateQueued {
 		next.Wait = c.Wait
 	}
 
 	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	// job plans again while it stays queued. A dispatch ends each wait, so the
+	// reason of the wait goes.
+	if to.Terminal() || c.Event == job.EventReplan || c.Event == job.EventDispatch {
 		next.Reason = c.Reason
 	}
 }
@@ -1035,7 +1036,7 @@ func (m *memDB) RequireDefaults(
 	cur.Phases[cur.Current].Gates = gates
 	cur.State = job.StateAwaitingApproval
 	cur.Reason = job.ReasonApprovalDefault
-	cur.Wait = job.WaitNone
+	cur.Wait, cur.WaitsFor = job.WaitNone, ""
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	cur.StateChangedAt = cur.UpdatedAt
@@ -1043,8 +1044,10 @@ func (m *memDB) RequireDefaults(
 	return nil
 }
 
-func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
-	if !holdEntryOf(q, &e) {
+func (m *memDB) Hold(
+	_ context.Context, q *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
+) error {
+	if !holdEntryOf(q, &e) || h.Validate() != nil {
 		return job.ErrInvalid
 	}
 	if err := checkNamespace(f.Namespace, f, []audit.Entry{e}); err != nil {
@@ -1065,7 +1068,7 @@ func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e
 	if m.failAudit {
 		return errAuditAppend
 	}
-	cur.Wait = job.WaitApprovalDefaults
+	cur.Wait, cur.WaitsFor = h.Reason, h.For
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
@@ -1280,7 +1283,7 @@ func (m *memDB) checkManualLock(j *job.Job) error {
 func (m *memDB) checkUnit(j *job.Job) error {
 	for _, other := range m.jobs {
 		if other.ID != j.ID && other.Spec.Unit.UnitID() == j.Spec.Unit.UnitID() && holds(other) {
-			return fmt.Errorf("%w: %w", job.ErrUnitBusy, errUnitBusyIndex)
+			return &job.BusyError{Holder: other.ID, Unit: j.Spec.Unit}
 		}
 	}
 
@@ -1373,10 +1376,10 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
-// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -1384,7 +1387,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
@@ -1401,7 +1405,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 		return err
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
@@ -1415,6 +1419,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
 		next.Phases[next.Current].StateVersion = ""
+		next.Phases[next.Current].Plan = nil
 	}
 
 	if f, ok := changes[c.Event]; ok {
@@ -1605,7 +1610,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 
@@ -1650,6 +1655,15 @@ func copyJob(j *job.Job) job.Job {
 			if l := out.Phases[i].Steps[k].Log; l != nil {
 				c := *l
 				out.Phases[i].Steps[k].Log = &c
+			}
+		}
+
+		out.Phases[i].ProxyLogs = slices.Clone(out.Phases[i].ProxyLogs)
+
+		for k := range out.Phases[i].ProxyLogs {
+			if l := out.Phases[i].ProxyLogs[k].Log; l != nil {
+				c := *l
+				out.Phases[i].ProxyLogs[k].Log = &c
 			}
 		}
 
@@ -1764,7 +1778,11 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		err = m.durable.Release(ctx, c.End.Claim)
+		if c.End.Avoid != nil {
+			err = m.durable.ReleaseAvoiding(ctx, c.End.Claim, *c.End.Avoid)
+		} else {
+			err = m.durable.Release(ctx, c.End.Claim)
+		}
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}
@@ -1806,7 +1824,29 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		next.StateChangedAt = now
 	}
 
-	return m.afterChange(ctx, cur, next, c.Event)
+	if err := m.afterChange(ctx, cur, next, c.Event); err != nil {
+		return err
+	}
+
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
+		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,

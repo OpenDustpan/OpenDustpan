@@ -500,7 +500,7 @@ func IsDevSubject(s string) bool {
 
 // LocalSubjectPrefix starts the subject of each local user: "local:" and
 // the ID of the local user record, which never changes. Only
-// Service.CreateLocalPerson makes a principal with such a subject:
+// Service.NewLocalPerson builds a principal with such a subject:
 // ValidateSubject refuses each other subject that starts with it, so no
 // identity provider and no API call can take the principal of a local user.
 const LocalSubjectPrefix = "local:"
@@ -655,10 +655,10 @@ func (p Principal) Validate() error {
 	return p.validateFields()
 }
 
-// validateLocalPerson is Validate for the person of a local user: it
+// ValidateLocalPerson is Validate for the person of a local user: it
 // accepts only the subject LocalSubjectPrefix and the ID of the record, in
 // lowercase, for a person.
-func (p Principal) validateLocalPerson(userID string) error {
+func (p Principal) ValidateLocalPerson(userID string) error {
 	if userID == "" || p.Subject != LocalSubjectPrefix+userID {
 		return fmt.Errorf("%w: %q is not the subject of the local user %q", ErrReservedSubject, p.Subject, userID)
 	}
@@ -672,6 +672,31 @@ func (p Principal) validateLocalPerson(userID string) error {
 	}
 
 	return p.validateFields()
+}
+
+// validateStored is Validate for a record that the store holds already. It
+// accepts the person of a local user too, which Validate refuses because no
+// caller can make one. A subject of the dev sign-in stays refused.
+func (p Principal) validateStored() error {
+	if !IsLocalSubject(p.Subject) {
+		return p.Validate()
+	}
+
+	// Only the create of a local user makes such a person, with the source
+	// local. A row that another version or a restore wrote can hold another
+	// source.
+	if p.Source != SourceLocal {
+		return fmt.Errorf(
+			"%w: the person of a local user takes the source %q, not %q",
+			ErrInvalid,
+			SourceLocal,
+			p.Source,
+		)
+	}
+
+	// A prefix in another case stays in userID, so ValidateLocalPerson
+	// refuses it.
+	return p.ValidateLocalPerson(strings.TrimPrefix(p.Subject, LocalSubjectPrefix))
 }
 
 // validateDevAdministrator is Validate for the one principal that the dev

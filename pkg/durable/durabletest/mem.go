@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -75,8 +76,10 @@ func (m *Mem) Restart(id durable.ID) error {
 
 	now := m.db.clock(0)
 	op.State, op.Steps, op.NotBefore, op.UpdatedAt = durable.StatePending, nil, now, now
-	op.Failures, op.Expiries, op.DeadlineReleases = 0, 0, 0
+	op.Failures, op.Expiries, op.LivingExpiries, op.DeadlineReleases = 0, 0, 0, 0
 	op.LastError, op.CancelRequested = "", false
+	delete(m.db.avoided, op)
+	delete(m.db.expired, op)
 
 	return nil
 }
@@ -199,13 +202,24 @@ const (
 	breakRecheckLiving = "recheck-living"
 	// breakMaxVersions ignores the version limits of a claim.
 	breakMaxVersions = "max-versions"
+	// breakAvoid lets an owner claim an operation that it must leave to
+	// another owner.
+	breakAvoid = "avoid"
 	// breakTickBacklog moves the next run of a schedule by one interval
 	// from the tick it claims, so missed ticks run one by one.
 	breakTickBacklog = "tick-backlog"
 	// breakNoScheduleOnNoWork answers a tick that is not due with no
 	// schedule, so a caller sees a wait of 0.
 	breakNoScheduleOnNoWork = "noschedule-on-nowork"
+	// breakSilentInterval changes the interval of a schedule with no entry.
+	breakSilentInterval = "silent-interval"
 )
+
+// memAvoid is the avoidance of one operation, with the time of its end.
+type memAvoid struct {
+	owners []string
+	until  time.Time
+}
 
 // memDB is a reference store in memory. Its lock makes each method one
 // transaction. A method that fails returns before it changes anything, which
@@ -218,9 +232,14 @@ type memDB struct {
 	// back, cannot give the labels of a rolled-back operation to another one.
 	labels map[*durable.Operation]map[string]string
 	// expired holds the expired claims that Expiries of each operation counts.
-	expired   map[*durable.Operation][]durable.Claim
+	expired map[*durable.Operation][]durable.Claim
+	// avoided holds the owners that must leave an operation to another owner,
+	// with the key of labels.
+	avoided   map[*durable.Operation]memAvoid
 	schedules map[string]*memSchedule
 	beats     map[string]memBeat
+	// entries holds the audit entries of the installation scope, oldest first.
+	entries   []audit.Entry
 	fences    map[namespace.Name]int64
 	values    []string
 	broken    string
@@ -237,8 +256,10 @@ func newMemDB(broken string) *memDB {
 		byKey:     map[string]durable.ID{},
 		labels:    map[*durable.Operation]map[string]string{},
 		expired:   map[*durable.Operation][]durable.Claim{},
+		avoided:   map[*durable.Operation]memAvoid{},
 		schedules: map[string]*memSchedule{},
 		beats:     map[string]memBeat{},
+		entries:   nil,
 		fences:    map[namespace.Name]int64{},
 		values:    nil,
 		broken:    broken,
@@ -484,7 +505,8 @@ func (s memStore) CountClaimable(_ context.Context, req durable.ClaimRequest, li
 	var n int64
 	for _, op := range s.db.sorted() {
 		due := s.db.due(op, now)
-		if due != notDue && s.db.allows(req, op) && (due != dueTakeover || !op.CancelRequested || req.TakeCanceled) {
+		if due != notDue && s.db.allows(req, op) && !s.db.avoids(req, op, now) &&
+			(due != dueTakeover || !op.CancelRequested || req.TakeCanceled) {
 			n++
 		}
 		if n == int64(limit) {
@@ -505,7 +527,7 @@ func (s memStore) Claim(_ context.Context, req durable.ClaimRequest) (durable.Op
 	now := s.db.clock(s.skew)
 
 	for _, op := range s.db.sorted() {
-		if !s.db.allows(req, op) {
+		if !s.db.allows(req, op) || s.db.avoids(req, op, now) {
 			continue
 		}
 
@@ -611,6 +633,13 @@ func (m *memDB) allows(req durable.ClaimRequest, op *durable.Operation) bool {
 	return req.Allows(op.Kind, op.Version)
 }
 
+// avoids reports whether op waits for another owner than the one of req at now.
+func (m *memDB) avoids(req durable.ClaimRequest, op *durable.Operation, now time.Time) bool {
+	a, ok := m.avoided[op]
+
+	return ok && m.broken != breakAvoid && now.Before(a.until) && slices.Contains(a.owners, req.Owner)
+}
+
 // due reports whether a claim can take op at now.
 func (m *memDB) due(op *durable.Operation, now time.Time) dueKind {
 	switch {
@@ -713,6 +742,19 @@ func (s memStore) Release(_ context.Context, c durable.Claim) error {
 		op.State = durable.StatePending
 		op.NotBefore = now
 		op.DeadlineReleases = 0
+	})
+}
+
+func (s memStore) ReleaseAvoiding(_ context.Context, c durable.Claim, a durable.Avoidance) error {
+	if err := a.Validate(); err != nil {
+		return err
+	}
+
+	return s.end(c, endOnCancel, func(op *durable.Operation, now time.Time) {
+		op.State = durable.StatePending
+		op.NotBefore = now
+		op.DeadlineReleases = 0
+		s.db.avoided[op] = memAvoid{owners: slices.Clone(a.Owners), until: now.Add(a.For)}
 	})
 }
 
@@ -968,12 +1010,20 @@ func (m *Mem) ScheduleHarness() ScheduleHarness {
 func (m *memDB) scheduleHarness() ScheduleHarness {
 	return ScheduleHarness{
 		Open: func(_ *testing.T, skew time.Duration) ScheduledStore { return memStore{db: m, skew: skew} },
+		ServerEntries: func(*testing.T) []audit.Entry {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+
+			return slices.Clone(m.entries)
+		},
 	}
 }
 
-func (s memStore) EnsureSchedule(_ context.Context, spec durable.ScheduleSpec) (durable.Schedule, error) {
-	if err := spec.Validate(); err != nil {
-		return durable.Schedule{}, err
+func (s memStore) EnsureSchedule(
+	_ context.Context, spec durable.ScheduleSpec, by string,
+) (durable.EnsuredSchedule, error) {
+	if err := spec.ValidateEnsure(by); err != nil {
+		return durable.EnsuredSchedule{}, err
 	}
 
 	s.db.mu.Lock()
@@ -981,18 +1031,31 @@ func (s memStore) EnsureSchedule(_ context.Context, spec durable.ScheduleSpec) (
 
 	now := s.db.clock(s.skew)
 
+	// The port compares and keeps whole milliseconds, rounded up.
+	interval := (spec.Interval + time.Millisecond - 1).Truncate(time.Millisecond)
+
 	sc := s.db.schedules[spec.Name]
 	if sc == nil {
-		sc = &memSchedule{interval: spec.Interval, next: now, last: time.Time{}}
+		sc = &memSchedule{interval: interval, next: now, last: time.Time{}}
 		s.db.schedules[spec.Name] = sc
 	}
 
-	sc.interval = spec.Interval
-	if soonest := now.Add(spec.Interval); soonest.Before(sc.next) {
+	var replaced time.Duration
+	if sc.interval != interval {
+		replaced = sc.interval
+	}
+
+	sc.interval = interval
+	if soonest := now.Add(interval); soonest.Before(sc.next) {
 		sc.next = soonest
 	}
 
-	return s.db.schedule(spec.Name, sc, now), nil
+	ensured := durable.EnsuredSchedule{Schedule: s.db.schedule(spec.Name, sc, now), Replaced: replaced}
+	if replaced != 0 && s.db.broken != breakSilentInterval {
+		s.db.entries = append(s.db.entries, audit.ScheduleIntervalEntry(ensured, by))
+	}
+
+	return ensured, nil
 }
 
 func (s memStore) GetSchedule(_ context.Context, name string) (durable.Schedule, error) {

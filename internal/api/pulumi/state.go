@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -450,7 +451,7 @@ func (h *Handler) listStateAtResources(
 		Version:     found.Version,
 		EndedAt:     found.EndedAt.UnixMilli(),
 		Running:     found.Running,
-		RequestedBy: found.CreatedBy,
+		RequestedBy: holdername.Name(ctx, found.CreatedBy, ""),
 		Incomplete:  page.Incomplete,
 		NameAtTime:  found.Names.AtTime,
 		CurrentName: found.Names.Current,

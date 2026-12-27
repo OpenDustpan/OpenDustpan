@@ -254,7 +254,29 @@ func userByID(ctx context.Context, tx Tx, id string) (User, error) {
 	return u, nil
 }
 
-// CreateUser stores u with no password. The caller checked u with Validate.
+// CheckCreate checks the new person p and its local user u before a write.
+//
+// Defense in depth: the service builds both values and checks them. These
+// checks stay so that a new caller cannot store a user for another person, or
+// a principal that is not the person of a local user.
+func CheckCreate(p principal.Principal, u localuser.User) error {
+	if err := u.Validate(); err != nil {
+		return fmt.Errorf("create a local user: %w", err)
+	}
+
+	if u.PrincipalID != p.ID {
+		return fmt.Errorf("%w: the local user names another principal than its person", localuser.ErrInvalid)
+	}
+
+	if err := p.ValidateLocalPerson(u.ID); err != nil {
+		return fmt.Errorf("create the person of a local user: %w", err)
+	}
+
+	return nil
+}
+
+// CreateUser stores u with no password. The caller checked u with CheckCreate
+// and stored its person in the same transaction.
 func CreateUser(ctx context.Context, tx Tx, u localuser.User) error {
 	// Defense in depth: the service creates no demo record; only the demo
 	// seed does. This check stays so that a new caller cannot.
@@ -262,6 +284,10 @@ func CreateUser(ctx context.Context, tx Tx, u localuser.User) error {
 		return fmt.Errorf("%w: only the demo seed makes the demo user", localuser.ErrInvalid)
 	}
 
+	// Defense in depth: CheckCreate refuses a principal that is not a person,
+	// and the adapter stores the person first. This read relies on neither,
+	// and stays so that no user gets a principal that is missing or of
+	// another kind.
 	if _, err := person(ctx, tx, u.PrincipalID); err != nil {
 		return err
 	}

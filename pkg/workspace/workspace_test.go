@@ -61,6 +61,9 @@ type memStore struct {
 	removed  map[workspace.ID]workspace.Workspace
 	versions map[workspace.StateVersionID]workspace.StateVersion
 	current  map[workspace.ID]workspace.StateVersionID
+	// trusting skips the check of the count in DeleteWorkspace, so that a test
+	// sees the checks of the service alone.
+	trusting bool
 	entries  map[memInventoryKey]inventory.Entry
 	mu       sync.Mutex
 	// lastLockPass is the lock pass that the last CreateWorkspace got in its context.
@@ -71,6 +74,8 @@ type memStore struct {
 	// failFinalize makes the next finalize report err without writing, as a
 	// store failure with an unknown outcome would.
 	failFinalize error
+	// failCurrent makes each read of a current state version report err.
+	failCurrent error
 	// failReferenced makes ReferencedContentKeys report err, as a store would
 	// for a workspace whose row is gone.
 	failReferenced error
@@ -125,10 +130,12 @@ func newMemStore() *memStore {
 		removed:        map[workspace.ID]workspace.Workspace{},
 		versions:       map[workspace.StateVersionID]workspace.StateVersion{},
 		current:        map[workspace.ID]workspace.StateVersionID{},
+		trusting:       false,
 		entries:        map[memInventoryKey]inventory.Entry{},
 		mu:             sync.Mutex{},
 		lostAck:        false,
 		failFinalize:   nil,
+		failCurrent:    nil,
 		failReferenced: nil,
 		released:       nil,
 		restores:       nil,
@@ -153,6 +160,35 @@ func (m *memStore) CreateNamespace(_ context.Context, ns namespace.Namespace) er
 	return nil
 }
 
+// CreateNamespaceRecording implements audit.NamespaceRecorder for the switch
+// cases of the suite. The fake lists no entries, so it keeps none.
+func (m *memStore) CreateNamespaceRecording(
+	ctx context.Context, ns namespace.Namespace, _ audit.Conditional,
+) error {
+	return m.CreateNamespace(ctx, ns)
+}
+
+// SetOverridesRecording implements audit.NamespaceRecorder. It checks the entry
+// and the fence like the adapters.
+func (m *memStore) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return audit.ErrInvalidEntry
+	}
+
+	if name != fence.Namespace {
+		return namespace.ErrFenced
+	}
+
+	return m.SetOverrides(ctx, name, ov, fence)
+}
+
+// SetOverrides replaces the switches of the namespace with no entry.
 func (m *memStore) SetOverrides(
 	_ context.Context,
 	name namespace.Name,
@@ -462,6 +498,7 @@ func (m *memStore) SaveWorkspace(_ context.Context, w workspace.Workspace, fence
 func (m *memStore) DeleteWorkspace(
 	_ context.Context,
 	ref workspace.Ref,
+	guard workspace.DeleteGuard,
 	fence namespace.Fence,
 	d inventory.Deletion,
 ) error {
@@ -484,6 +521,10 @@ func (m *memStore) DeleteWorkspace(
 
 	id, err := deletableWorkspace(m, ref)
 	if err != nil {
+		return err
+	}
+
+	if err := guard.Allow(e.Action, id, m.current[id]); err != nil && !m.trusting {
 		return err
 	}
 
@@ -1082,6 +1123,10 @@ func (m *memStore) CurrentStateVersion(_ context.Context, id workspace.ID) (work
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.failCurrent != nil {
+		return workspace.StateVersion{}, m.failCurrent
+	}
+
 	cur, ok := m.current[id]
 	if !ok {
 		return workspace.StateVersion{}, workspace.ErrNoState
@@ -1326,6 +1371,17 @@ type fixture struct {
 	sealKeyID  string
 }
 
+// setNamespaceOverrides sets the override switches of the namespace of the
+// fixture in its store, as the SQL adapters do for the namespace API.
+func (f fixture) setNamespaceOverrides(ctx context.Context, ov namespace.Overrides) error {
+	ns, err := f.namespaces.Get(ctx, f.ws.Ref.Namespace)
+	if err != nil {
+		return fmt.Errorf("namespace of the switches: %w", err)
+	}
+
+	return f.store.SetOverrides(ctx, ns.Name, ov, ns.Fence())
+}
+
 // stateDir returns the blob directory of the state of the workspace ws in the
 // namespace "acme": namespaces/<namespace ID>/tofu/<workspace ID>/.
 func (f fixture) stateDir(t *testing.T, ws workspace.ID) string {
@@ -1546,7 +1602,7 @@ func TestDeleteRecordsRetention(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	if err = svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); err != nil {
+	if err = workspacetest.CheckedDelete(t.Context(), svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 
@@ -1580,13 +1636,19 @@ func TestDeleteSweepsExpiredPending(t *testing.T) {
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); !errors.Is(err, workspace.ErrPendingState) {
-		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", err)
+	deleteErr := workspacetest.CheckedDelete(
+		ctx,
+		f.svc,
+		f.ws.Ref,
+		retentionEntry(),
+	)
+	if !errors.Is(deleteErr, workspace.ErrPendingState) {
+		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", deleteErr)
 	}
 
 	*f.now = f.now.Add(workspace.UploadWindow + workspace.SweepGracePeriod + time.Second)
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(ctx, f.svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete after expiry: %v", err)
 	}
 
@@ -1663,7 +1725,7 @@ func TestDeleteSweepTreatsGoneRowAsDone(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	if err := svc.Delete(ctx, f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(ctx, svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete with a gone pending row: %v", err)
 	}
 
@@ -1869,13 +1931,19 @@ func assertDeleteSweepsStuckPending(
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); !errors.Is(err, workspace.ErrPendingState) {
-		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", err)
+	deleteErr := workspacetest.CheckedDelete(
+		ctx,
+		f.svc,
+		f.ws.Ref,
+		retentionEntry(),
+	)
+	if !errors.Is(deleteErr, workspace.ErrPendingState) {
+		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", deleteErr)
 	}
 
 	*f.now = f.now.Add(workspace.UploadWindow + workspace.SweepGracePeriod + time.Second)
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(ctx, f.svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete after expiry: %v", err)
 	}
 
@@ -3787,7 +3855,19 @@ func newSecondService(t *testing.T, f fixture, blobs blob.Store) *workspace.Serv
 func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort) *workspace.Service {
 	t.Helper()
 
-	second, err := workspace.NewService(workspace.Config{
+	second, err := workspace.NewService(configWithJobs(t, f, blobs, jobs))
+	if err != nil {
+		t.Fatalf("second service: %v", err)
+	}
+
+	return second
+}
+
+// configWithJobs is the configuration of newServiceWithJobs.
+func configWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort) workspace.Config {
+	t.Helper()
+
+	return workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
@@ -3804,12 +3884,7 @@ func newServiceWithJobs(t *testing.T, f fixture, blobs blob.Store, jobs jobPort)
 		MaxPendingVersions: 0,
 		Retention:          0,
 		OnDeleteWait:       nil,
-	})
-	if err != nil {
-		t.Fatalf("second service: %v", err)
 	}
-
-	return second
 }
 
 // assertOneUploadWins uploads one version from two services at once and
@@ -5726,12 +5801,12 @@ func (m *memStore) ReleaseUnfenced(
 		)
 	}
 
-	return m.SaveReleased(ctx, w, fence, e)
+	return m.SaveWorkspaceRecording(ctx, w, fence, e)
 }
 
-// SaveReleased saves a released unit like SaveWorkspace and keeps the audit
+// SaveWorkspaceRecording saves a released unit like SaveWorkspace and keeps the audit
 // entry of the release, as the adapters append it in the same transaction.
-func (m *memStore) SaveReleased(
+func (m *memStore) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	m.mu.Lock()
@@ -5797,12 +5872,18 @@ func (m *memStore) keepReleaseEntry(fence namespace.Fence, e audit.Entry) error 
 	return nil
 }
 
-// releaseEntries returns the audit entries of the releases written so far.
+// releaseEntries returns the audit entries of the releases written so far. The
+// entries of the override switches, which a setup writes, are not releases.
 func (m *memStore) releaseEntries() []audit.Entry {
+	return m.entriesWhere(func(e audit.Entry) bool { return e.Action != unitSwitchAction })
+}
+
+// entriesWhere returns the entries written so far that keep accepts.
+func (m *memStore) entriesWhere(keep func(audit.Entry) bool) []audit.Entry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return slices.Clone(m.released)
+	return slices.DeleteFunc(slices.Clone(m.released), func(e audit.Entry) bool { return !keep(e) })
 }
 
 // checkFence rejects a write to an unknown namespace or a stale failover
@@ -5881,11 +5962,11 @@ func (m *memStore) checkForcedSwitches(w workspace.Workspace) error {
 func enableForced(t *testing.T, f fixture) {
 	t.Helper()
 
-	if _, err := f.namespaces.SetOverrides(t.Context(), f.ws.Ref.Namespace, forcedOnly()); err != nil {
+	if err := f.setNamespaceOverrides(t.Context(), forcedOnly()); err != nil {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, forcedOnly()); err != nil {
+	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, forcedOnly(), switchEntry()); err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 }

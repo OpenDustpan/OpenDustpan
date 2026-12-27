@@ -167,6 +167,7 @@ func TestScheduleSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakTickBacklog, "missed_ticks_collapse_into_one_run"},
 		{durabletest.BreakClock, "an_instance_clock_ahead_cannot_claim_a_tick_early"},
 		{durabletest.BreakNoSchedule, "an_instance_clock_ahead_cannot_claim_a_tick_early"},
+		{durabletest.BreakSilent, "a_changed_interval_gives_one_entry_with_both_intervals"},
 		{durabletest.BreakNoSchedule, "a_new_schedule_is_due_at_once_and_ensure_keeps_its_next_run"},
 	}
 
@@ -221,6 +222,7 @@ func TestSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakLivingDead, "a_stopped_holder_does_not_change_the_living_expiries"},
 		{durabletest.BreakRecheckLiving, "a_second_check_adds_a_living_expiry_of_the_open_step_only"},
 		{durabletest.BreakMaxVersions, "a_claim_skips_a_version_above_its_limit"},
+		{durabletest.BreakAvoid, "an_avoided_owner_does_not_get_the_operation,_and_another_owner_does"},
 	}
 
 	for _, tc := range cases {

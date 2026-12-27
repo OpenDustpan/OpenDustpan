@@ -12,6 +12,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -33,6 +34,10 @@ func TestWriteErrorCodes(t *testing.T) {
 
 	tests := []writeErrorRow{
 		{"unauthenticated", identity.ErrUnauthenticated, http.StatusUnauthorized, errcode.AuthUnauthenticated, nil, ""},
+		{
+			"session ended by time", sessionauth.ErrEndedByTime, http.StatusUnauthorized, errcode.SessionEndedByTime,
+			nil, "unauthenticated",
+		},
 		{"denied", identity.ErrDenied, http.StatusForbidden, errcode.AccessDenied, nil, ""},
 		{
 			"collection over the cap",
@@ -106,6 +111,15 @@ func TestWriteErrorCodes(t *testing.T) {
 			"removal alert unrecorded", signinsvc.ErrRemovalAlertUnrecorded, http.StatusServiceUnavailable,
 			errcode.PrincipalRemovalAlertUnrecorded, nil,
 			"the removal alert and its audit entry could not be written",
+		},
+		{
+			"audit chain changed first", audit.ErrChainRecordChanged, http.StatusConflict,
+			errcode.AuditChainChanged, nil, audit.ErrChainRecordChanged.Error(),
+		},
+		{
+			"audit chain changed first and the mode stays",
+			errors.Join(audit.ErrChainRecordChanged, maintenance.ErrUnavailable), http.StatusConflict,
+			errcode.AuditChainChanged, nil, "",
 		},
 		{"unclassified", errUnclassified, http.StatusInternalServerError, errcode.ServerInternal, nil, ""},
 	}

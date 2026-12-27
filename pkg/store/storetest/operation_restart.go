@@ -77,9 +77,19 @@ func RunOperationRestart(t *testing.T, newWorld func(t *testing.T) RestartWorld)
 		checkNextClaim(t, newWorld(t))
 	})
 
+	t.Run("a runner that refused", func(t *testing.T) {
+		t.Parallel()
+		checkRestartAvoidance(t, newWorld(t))
+	})
+
 	t.Run("the counters and the signal", func(t *testing.T) {
 		t.Parallel()
 		checkRestartCounters(t, newWorld(t))
+	})
+
+	t.Run("the expiries of the run before", func(t *testing.T) {
+		t.Parallel()
+		checkRestartExpiries(t, newWorld(t))
 	})
 
 	t.Run("an unknown operation", func(t *testing.T) {
@@ -109,6 +119,36 @@ func checkNextClaim(t *testing.T, w RestartWorld) {
 
 	if err := w.Durable.Complete(t.Context(), first); !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("Complete with the claim before the restart = %v, want ErrClaimLost", err)
+	}
+}
+
+// checkRestartAvoidance proves that a runner that refused the run before can claim
+// the next run at once.
+func checkRestartAvoidance(t *testing.T, w RestartWorld) {
+	t.Helper()
+
+	c := restartClaim(t, w)
+	avoid := durable.Avoidance{Owners: []string{c.Owner}, For: time.Hour}
+
+	if err := w.Durable.ReleaseAvoiding(t.Context(), c, avoid); err != nil {
+		t.Fatalf("ReleaseAvoiding = %v", err)
+	}
+
+	other, err := w.Durable.Claim(t.Context(), durable.ClaimRequest{
+		Owner: "runner-2", Kinds: []durable.Kind{restartKind}, MaxVersions: nil, Lease: time.Hour,
+		TakeCanceled: false,
+	})
+	if err != nil {
+		t.Fatalf("Claim of the other runner = %v", err)
+	}
+
+	err = errors.Join(w.Durable.Complete(t.Context(), other.Claim), w.Restart(t.Context(), c.Operation))
+	if err != nil {
+		t.Fatalf("complete and restart = %v", err)
+	}
+
+	if next := claimRestartKind(t, w); next.Operation != c.Operation {
+		t.Fatalf("claim after the restart = %+v, want the operation %s", next, c.Operation)
 	}
 }
 
@@ -146,6 +186,92 @@ func checkRestartCounters(t *testing.T, w RestartWorld) {
 	if err != nil || op.Failures != 0 || op.LastError != "" || op.CancelRequested {
 		t.Fatalf("operation = %+v, %v; want no failure and no cancel request", op, err)
 	}
+}
+
+// restartLease is the lease of a claim whose expiry a case waits for.
+const restartLease = 20 * time.Millisecond
+
+// checkRestartExpiries proves that the expiries of the run before do not count for the
+// next run, also when an owner of that run writes its heartbeat only later. The
+// check of the expiries then finds none, so the counts never go below 0.
+func checkRestartExpiries(t *testing.T, w RestartWorld) {
+	t.Helper()
+
+	beats, ok := w.Durable.(durable.HeartbeatStore)
+	if !ok {
+		t.Fatalf("store %T does not implement durable.HeartbeatStore", w.Durable)
+	}
+
+	req := durable.StartRequest{Key: "restart/expiries", Kind: restartKind, Version: 1, Input: nil}
+	if _, _, err := w.Durable.Start(t.Context(), req); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	claim := func(owner string, lease time.Duration) durable.Operation {
+		op, err := w.Durable.Claim(t.Context(), durable.ClaimRequest{
+			Owner: owner, Kinds: []durable.Kind{restartKind}, MaxVersions: nil, Lease: lease, TakeCanceled: false,
+		})
+		if err != nil {
+			t.Fatalf("Claim of %s = %v", owner, err)
+		}
+
+		return op
+	}
+
+	// The claim of runner-1 expires with no heartbeat, and the claim of
+	// runner-2 with a later one.
+	waitForExpiry(t, beats, claim("runner-1", restartLease).Claim)
+	waitForExpiry(t, beats, claim("runner-2", restartLease).Claim)
+
+	if err := beats.Beat(t.Context(), "runner-2", time.Hour); err != nil {
+		t.Fatalf("Beat of runner-2 = %v", err)
+	}
+
+	last := claim("runner-3", time.Hour)
+	if last.Expiries != 1 || last.LivingExpiries != 1 {
+		t.Fatalf("claim of runner-3 = %+v, want 1 expiry and 1 living expiry", last)
+	}
+
+	err := errors.Join(w.Durable.Complete(t.Context(), last.Claim), w.Restart(t.Context(), last.ID),
+		beats.Beat(t.Context(), "runner-1", time.Hour))
+	if err != nil {
+		t.Fatalf("complete, restart and beat of runner-1 = %v", err)
+	}
+
+	none := durable.ExpiryCounts{Expiries: 0, Living: 0}
+
+	next := claim("runner-3", time.Hour)
+	if got := (durable.ExpiryCounts{Expiries: next.Expiries, Living: next.LivingExpiries}); got != none {
+		t.Fatalf("expiries after the restart = %+v, want none", got)
+	}
+
+	if got, err := w.Durable.RecheckExpiries(t.Context(), next.Claim); err != nil || got != none {
+		t.Fatalf("RecheckExpiries after the restart = %+v, %v; want none", got, err)
+	}
+}
+
+// waitForExpiry waits until the clock of the store passes the expiry of c.
+func waitForExpiry(t *testing.T, beats durable.HeartbeatStore, c durable.Claim) {
+	t.Helper()
+
+	for range int(startClaimExpiryWait / startClaimPoll) {
+		beat, err := beats.LastBeat(t.Context())
+		if err != nil {
+			t.Fatalf("LastBeat = %v", err)
+		}
+
+		if beat.Now.After(c.ExpiresAt) {
+			return
+		}
+
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("wait for the expiry of the claim: %v", t.Context().Err())
+		case <-time.After(startClaimPoll):
+		}
+	}
+
+	t.Fatalf("the clock of the store did not pass the expiry of the claim within %v", startClaimExpiryWait)
 }
 
 // restartClaim starts the operation of the cases, or reads it, claims it and

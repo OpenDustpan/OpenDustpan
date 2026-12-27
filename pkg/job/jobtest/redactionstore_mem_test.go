@@ -202,6 +202,26 @@ func (m *memRedactionStore) SeedJob(t *testing.T, ns namespace.Name, id job.ID, 
 	m.jobNS[id] = ns
 }
 
+// SeedProxyLog implements jobtest.RedactionStoreFixture.
+func (m *memRedactionStore) SeedProxyLog(t *testing.T, ns namespace.Name, id job.ID, version job.LogRef) {
+	t.Helper()
+
+	m.SeedJob(t, ns, id, []job.LogRef{version})
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	j := m.jobs[id]
+	j.Phases[0].Steps = nil
+	j.Phases[0].ProxyLogs = []job.ProxyLog{jobtest.SeededProxyLog(version)}
+	m.jobs[id] = j
+}
+
+// isProxyLog reports whether the log version id is a proxy log of j.
+func isProxyLog(j *job.Job, id string) bool {
+	return stepOf(j) == nil && job.LogVersionOf(j, id) != nil
+}
+
 // Job implements jobtest.RedactionStoreFixture.
 func (m *memRedactionStore) Job(t *testing.T, id job.ID) job.Job {
 	t.Helper()
@@ -297,6 +317,10 @@ func stepOf(j *job.Job) *job.StepRecord {
 func replaceableCurrent(j *job.Job, from string) (job.LogRef, bool, error) {
 	var none job.LogRef
 
+	if isProxyLog(j, from) {
+		return none, false, fmt.Errorf("%w: log version %s is a proxy log", job.ErrInvalid, from)
+	}
+
 	step := stepOf(j)
 	if step == nil {
 		return none, false, job.ErrNotFound
@@ -340,6 +364,10 @@ func checkCommitShape(c *job.LogVersionCommit) error {
 	for i := range c.Chunks {
 		if !c.Chunks[i].Confirmed || !strings.HasPrefix(c.Chunks[i].BlobKey, prefix) {
 			return fmt.Errorf("%w: chunk %d", job.ErrInvalid, i)
+		}
+
+		if len(c.Stored) != len(c.Chunks) || c.Stored[i].Size <= 0 || c.Stored[i].MD5 == [16]byte{} {
+			return fmt.Errorf("%w: stored bytes of chunk %d", job.ErrInvalid, i)
 		}
 	}
 
@@ -396,6 +424,10 @@ func (m *memRedactionStore) CommitLogVersion(_ context.Context, c job.LogVersion
 	if c.Next.Replaces != c.From || !strings.HasPrefix(c.Next.ID, job.LogVersionIDPrefix) {
 		return job.LogRef{}, fmt.Errorf("%w: next version %q replaces %q, not %q", job.ErrInvalid, c.Next.ID,
 			c.Next.Replaces, c.From)
+	}
+
+	if isProxyLog(&j, c.From) {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is a proxy log", job.ErrInvalid, c.From)
 	}
 
 	step := stepOf(&j)

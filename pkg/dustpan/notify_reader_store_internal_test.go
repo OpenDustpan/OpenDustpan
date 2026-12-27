@@ -2,10 +2,10 @@ package dustpan
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -27,7 +27,7 @@ func TestReaderReadsThePrincipalByItsStableID(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
 
-		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 		if err != nil {
 			t.Fatalf("open the SQLite store: %v", err)
 		}
@@ -103,6 +103,7 @@ func checkReaderByStableID(t *testing.T, st stubStores) {
 		authz: stubAuthz{allow: map[string]bool{
 			subject + "|" + notify.ActionRead + "|" + "acme":                                true,
 			subject + "|" + string(identity.ActionUnitRead) + "|" + "opentofu:acme/network": true,
+			subject + "|" + string(identity.ActionJobRead) + "|" + "opentofu:acme/network":  true,
 		}, err: nil},
 		denials: denials,
 	}

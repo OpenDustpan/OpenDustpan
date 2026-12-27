@@ -27,6 +27,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Workers:        nil,
 		Jobs:           struct{ job.Store }{nil},
 		Units:          nil,
+		Edits:          struct{ jobsapi.EditViewer }{nil},
 		Artifacts:      struct{ job.ArtifactReader }{nil},
 		PlanReaders:    []plansummary.PlanReader{tofuplan.SummaryReader{}},
 		PlanRevealers:  []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}},
@@ -59,6 +60,16 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 	}
 
 	return out
+}
+
+// jobProxyAllowEntry covers the route that reads the records of the job proxy.
+func jobProxyAllowEntry() AllowEntry {
+	return AllowEntry{
+		Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records",
+		CoveringTest: "TestJobProxyRecords",
+		Reason: "Console and client route: no CLI calls it. The steps of TestJobProxyRecords call it " +
+			"through the API after a phase with a proxy session.",
+	}
 }
 
 // jobAllowEntries covers the routes that start, list and read a job, record the
@@ -96,6 +107,7 @@ func jobAllowEntries() []AllowEntry {
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}",
 			CoveringTest: test, Reason: why,
 		},
+		jobProxyAllowEntry(),
 		{
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}",
 			CoveringTest: test, Reason: why,
@@ -107,6 +119,10 @@ func jobAllowEntries() []AllowEntry {
 		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal",
 			CoveringTest: test, Reason: why,
+		},
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/edits",
+			CoveringTest: test, Reason: why + " Their job has no edits.",
 		},
 		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel",

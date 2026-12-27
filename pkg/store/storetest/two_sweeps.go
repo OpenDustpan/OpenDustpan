@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // sweeps is the number of sweeps that run at the same time.
@@ -202,8 +203,8 @@ func (r *blobDeleteRig) seedDeletedUnits(t *testing.T, n int) []blob.Key {
 
 	w, keys := r.seedWorkspace(t)
 
-	err := r.workspaces.Delete(t.Context(), w.Ref, r.blobDeleteEntry("unit:manage", "opentofu:acme/network"))
-	if err != nil {
+	entry := r.blobDeleteEntry("unit:manage", "opentofu:acme/network")
+	if err := workspacetest.CheckedDelete(t.Context(), r.workspaces, w.Ref, entry); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -80,13 +81,16 @@ func classifyConnect(err *pgconn.ConnectError) storeerr.Class {
 }
 
 // connectionLost reports whether err is a failure of the network connection
-// to the database.
+// to the database. The driver answers ErrConnClosed when the server closes the
+// connection while a statement runs, and for each later use of that connection.
+// It answers the same after the caller ended its own context: translateFor
+// tells the two apart.
 func connectionLost(err error) bool {
 	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr != nil {
 		return true
 	}
 
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+	return errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNREFUSED)
 }
@@ -221,7 +225,7 @@ func shouldPing(ctx context.Context, params pgxpool.ShouldPingParams) bool {
 
 // report translates err of a round trip whose bounded context cause reads,
 // and tells the watch about a read-only error.
-func (rt roundTrip) report(cause func() error, err error) error {
+func (rt roundTrip) report(cause callEnd, err error) error {
 	out := translateIn(cause, err)
 
 	var unavailable *storeerr.Error
@@ -238,38 +242,64 @@ func (rt roundTrip) report(cause func() error, err error) error {
 	return out
 }
 
-// causeOf returns a function that reads the cause of ctx, so a wrapper can
-// keep the cause of its bounded context without the context itself. The
-// statement deadline is errSlotDeadline when the pool never gave a connection
-// to the round trip and all connections of the pool are in use.
-func causeOf(ctx context.Context) func() error {
-	return func() error {
-		wait := slotWaitOf(ctx)
-		if errors.Is(context.Cause(ctx), errStatementDeadline) && wait != nil && !wait.over.Load() && wait.full() {
+// callEnd tells why a guarded round trip ended, so a wrapper can keep it
+// without the contexts themselves.
+type callEnd struct {
+	// bounded reads the cause of the context with the statement deadline. A
+	// wrapper cancels that context itself when the round trip is over. The
+	// statement deadline is errSlotDeadline when the pool never gave a connection
+	// to the round trip and all connections of the pool are in use.
+	bounded func() error
+	// caller reads the error of the context of the caller.
+	caller func() error
+}
+
+// causeOf returns the callEnd of a round trip that runs under bounded, which
+// roundTrip.bound made from ctx.
+func causeOf(ctx, bounded context.Context) callEnd {
+	read := func() error {
+		wait := slotWaitOf(bounded)
+		if errors.Is(context.Cause(bounded), errStatementDeadline) && wait != nil && !wait.over.Load() && wait.full() {
 			return errSlotDeadline
 		}
 
-		return context.Cause(ctx)
+		return context.Cause(bounded)
 	}
+
+	return callEnd{bounded: read, caller: ctx.Err}
 }
 
 // translateIn is translate for an error of a round trip that ran under a
-// bounded context. The function cause reads the cause of that context. The end of the statement deadline
-// is a lost connection: pgx closed the connection at the deadline. In the wait
-// for a connection of a full pool, it is a full pool. A deadline of the caller
-// stays the error of the caller.
-func translateIn(cause func() error, err error) error {
+// bounded context. The end of the statement deadline is a lost connection: pgx
+// closed the connection at the deadline. In the wait for a connection of a full
+// pool, it is a full pool. A deadline of the caller stays the error of the
+// caller.
+func translateIn(end callEnd, err error) error {
 	if err == nil || storeerr.Is(err) {
 		return err
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) {
-		switch ended := cause(); {
+		switch ended := end.bounded(); {
 		case errors.Is(ended, errStatementDeadline):
 			return storeerr.New(storeerr.ConnectionFailed, err)
 		case errors.Is(ended, errSlotDeadline):
 			return storeerr.New(storeerr.Capacity, err)
 		}
+	}
+
+	return translateFor(end.caller(), err)
+}
+
+// translateFor is translate for an error of a call whose context has the error
+// ended, or nil while the context runs. pgx closes the connection when that
+// context ends in a statement, and each later use of the connection, for
+// example the rollback, gets ErrConnClosed. The caller closed the connection
+// then, so the database is not lost. The error then also wraps ended, so a later
+// translate of it gives the same answer.
+func translateFor(ended, err error) error {
+	if ended != nil && errors.Is(err, pgconn.ErrConnClosed) && !storeerr.Is(err) {
+		return fmt.Errorf("%w: %w", ended, err)
 	}
 
 	return translate(err)
@@ -315,7 +345,7 @@ func (g guardedDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 
 	tag, err := forwardExec(bounded, g.inner, sql, args)
 
-	return tag, g.rt.report(causeOf(bounded), err)
+	return tag, g.rt.report(causeOf(ctx, bounded), err)
 }
 
 func (g guardedDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -325,10 +355,10 @@ func (g guardedDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 	if err != nil {
 		cancel()
 
-		return rows, g.rt.report(causeOf(bounded), err)
+		return rows, g.rt.report(causeOf(ctx, bounded), err)
 	}
 
-	return guardedRows{Rows: rows, cause: causeOf(bounded), cancel: cancel, rt: g.rt}, nil
+	return guardedRows{Rows: rows, cause: causeOf(ctx, bounded), cancel: cancel, rt: g.rt}, nil
 }
 
 func (g guardedDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -336,7 +366,7 @@ func (g guardedDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 
 	return guardedRow{
 		Row:    forwardQueryRow(bounded, g.inner, sql, args),
-		cause:  causeOf(bounded),
+		cause:  causeOf(ctx, bounded),
 		cancel: cancel,
 		rt:     g.rt,
 	}
@@ -348,7 +378,7 @@ func (g guardedDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 type guardedRows struct {
 	pgx.Rows
 
-	cause  func() error
+	cause  callEnd
 	cancel context.CancelFunc
 	rt     roundTrip
 }
@@ -375,7 +405,7 @@ func (r guardedRows) Err() error { return r.rt.report(r.cause, r.Rows.Err()) }
 type guardedRow struct {
 	pgx.Row
 
-	cause  func() error
+	cause  callEnd
 	cancel context.CancelFunc
 	rt     roundTrip
 }
@@ -403,7 +433,7 @@ func (g guardedPool) Begin(ctx context.Context) (pgx.Tx, error) {
 
 	tx, err := g.pool.Begin(bounded)
 	if err != nil {
-		return nil, g.rt.report(causeOf(bounded), err)
+		return nil, g.rt.report(causeOf(ctx, bounded), err)
 	}
 
 	rt := g.rt
@@ -418,7 +448,7 @@ func (g guardedPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, e
 
 	tx, err := g.pool.BeginTx(bounded, opts)
 	if err != nil {
-		return nil, g.rt.report(causeOf(bounded), err)
+		return nil, g.rt.report(causeOf(ctx, bounded), err)
 	}
 
 	rt := g.rt
@@ -443,7 +473,7 @@ func (t guardedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 
 	nested, err := t.Tx.Begin(bounded)
 	if err != nil {
-		return nil, t.rt.report(causeOf(bounded), err)
+		return nil, t.rt.report(causeOf(ctx, bounded), err)
 	}
 
 	return guardedTx{Tx: nested, rt: t.rt}, nil
@@ -453,14 +483,14 @@ func (t guardedTx) Commit(ctx context.Context) error {
 	bounded, cancel := t.rt.bound(ctx)
 	defer cancel()
 
-	return t.rt.report(causeOf(bounded), t.Tx.Commit(bounded))
+	return t.rt.report(causeOf(ctx, bounded), t.Tx.Commit(bounded))
 }
 
 func (t guardedTx) Rollback(ctx context.Context) error {
 	bounded, cancel := t.rt.bound(ctx)
 	defer cancel()
 
-	return t.rt.report(causeOf(bounded), t.Tx.Rollback(bounded))
+	return t.rt.report(causeOf(ctx, bounded), t.Tx.Rollback(bounded))
 }
 
 func (t guardedTx) CopyFrom(
@@ -471,7 +501,7 @@ func (t guardedTx) CopyFrom(
 
 	n, err := forwardCopyFrom(bounded, t.Tx, table, columns, src)
 
-	return n, t.rt.report(causeOf(bounded), err)
+	return n, t.rt.report(causeOf(ctx, bounded), err)
 }
 
 func (t guardedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
@@ -480,7 +510,7 @@ func (t guardedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.State
 
 	desc, err := forwardPrepare(bounded, t.Tx, name, sql)
 
-	return desc, t.rt.report(causeOf(bounded), err)
+	return desc, t.rt.report(causeOf(ctx, bounded), err)
 }
 
 func (t guardedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
@@ -488,7 +518,7 @@ func (t guardedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 
 	return guardedBatch{
 		BatchResults: sendBatch(bounded, t.Tx, b),
-		cause:        causeOf(bounded),
+		cause:        causeOf(ctx, bounded),
 		cancel:       cancel,
 		rt:           t.rt,
 	}
@@ -514,7 +544,7 @@ func (t guardedTx) inner() guardedDB { return guardedDB{inner: t.Tx, rt: t.rt} }
 type guardedBatch struct {
 	pgx.BatchResults
 
-	cause  func() error
+	cause  callEnd
 	cancel context.CancelFunc
 	rt     roundTrip
 }

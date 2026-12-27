@@ -3,12 +3,14 @@ package jobs_test
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -66,10 +68,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 		FailoverVersion:     1,
 		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}, nil
-}
-
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
 
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
@@ -377,6 +375,16 @@ func newLoggedWorkerHandler(
 ) testHandler {
 	t.Helper()
 
+	cfg := handlerConfig(t, authz, deps)
+	cfg.Workers, cfg.Logger = workers, logger
+
+	return serveConfig(t, cfg)
+}
+
+// handlerConfig returns the configuration of a handler over deps. It logs nothing.
+func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jobsapi.Config {
+	t.Helper()
+
 	// The handler needs an audit store; a test that reads the entries passes its own.
 	entries := deps.entries
 	if entries == nil {
@@ -390,20 +398,21 @@ func newLoggedWorkerHandler(
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: nil,
-		Principals:  requesterIDs{},
-		Namespaces:  namespaces,
-		Jobs:        deps.jobs,
-		Units:       deps.units,
-		Artifacts:   deps.artifacts,
-		PlanReaders: deps.planReaders, PlanRevealers: nil,
+	return jobsapi.Config{
+		AddressGate:    nil,
+		Edits:          nil,
+		Principals:     requesterIDs{},
+		Namespaces:     namespaces,
+		Jobs:           deps.jobs,
+		Units:          deps.units,
+		Artifacts:      deps.artifacts,
+		PlanReaders:    deps.planReaders,
 		Logs:           deps.logs,
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
 		Freezes:        nil,
-		Workers:        workers,
+		Workers:        nil,
 		Pools:          nil,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
@@ -412,10 +421,17 @@ func newLoggedWorkerHandler(
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
-		Logger:         logger,
+		Logger:         slog.New(slog.DiscardHandler),
 		Now:            nil,
 		FreshPolicy:    nil,
-	})
+		PlanRevealers:  nil,
+	}
+}
+
+func serveConfig(t *testing.T, cfg jobsapi.Config) testHandler {
+	t.Helper()
+
+	handler, err := jobsapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
@@ -482,8 +498,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State:          job.StateRunning,
-		Wait:           job.WaitNone,
+		State: job.StateRunning,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Current:        1,
 		StartedBy:      "ada",
@@ -504,7 +520,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		UpdatedAt:      at.Add(time.Minute),
 		Phases: []job.Phase{
 			{
-				Kind: job.PhasePlan, Operation: "dop-internal-operation", Claims: 1, Executor: "runner-1",
+				ProxyLogs: nil,
+				Kind:      job.PhasePlan, Operation: "dop-internal-operation", Claims: 1, Executor: "runner-1",
 				Steps: []job.StepRecord{{
 					Name: "plan", Token: 1, ExitCode: 0, StartedAt: at, FinishedAt: at.Add(time.Second),
 					Log: &job.LogRef{
@@ -553,10 +570,21 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
-				Refusals: 0,
+				Refusals: []job.Refusal{
+					{
+						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
+						At:               time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+						OthersFirstUntil: time.Date(2026, 12, 22, 12, 2, 0, 0, time.UTC),
+					},
+					{
+						Runner: "run-2", Reason: job.ReleaseLauncherExit,
+						At: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), OthersFirstUntil: time.Time{},
+					},
+				},
 			},
 			{
-				Kind: job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
+				ProxyLogs: nil,
+				Kind:      job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
 				StateVersion: "", Plan: nil, Gates: nil,
 				Approvals: []job.Approval{
 					{
@@ -573,7 +601,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0,
+				Refusals: nil,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -840,6 +868,9 @@ func TestJobDocument(t *testing.T) {
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
 		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
+		`"refusals":[{"runner":"run-1","reason":"image-pull-failed","at":"2026-12-22T12:00:00Z",` +
+			`"othersFirstUntil":"2026-12-22T12:02:00Z"},` +
+			`{"runner":"run-2","reason":"launcher-exit","at":"2026-12-22T12:00:00Z"}]`, `"refusals":[]`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)
@@ -860,6 +891,26 @@ func TestJobDocument(t *testing.T) {
 
 	if strings.Contains(body, "0001-01-01") {
 		t.Errorf("body holds a zero time: %s", body)
+	}
+}
+
+// TestJobDocumentShowsTheHolder proves that the document of a waiting job names
+// what holds it, and that the member is absent for a job that waits for nothing.
+func TestJobDocumentShowsTheHolder(t *testing.T) {
+	t.Parallel()
+
+	waiting := runningJob(t, testJob)
+	waiting.State, waiting.Wait, waiting.WaitsFor = job.StateQueued, job.WaitUnitBusy, "job-9"
+
+	for want, j := range map[string]job.Job{`"waitsFor":"job-9"`: waiting, "": runningJob(t, testJob)} {
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) ||
+			want == "" && strings.Contains(body, "waitsFor") {
+			t.Errorf("answer = %d %s, want %q", rec.Code, body, want)
+		}
 	}
 }
 
@@ -954,6 +1005,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		Edits:       nil,
 		AddressGate: nil,
 		Principals:  requesterIDs{},
 		Namespaces:  nil,
@@ -1204,6 +1256,58 @@ func TestJobShowsOnlyAKnownCleanupMode(t *testing.T) {
 
 			if tt.want == "" && strings.Contains(doc, "cleanupMode") {
 				t.Fatalf("job document = %s, want no cleanupMode key", doc)
+			}
+		})
+	}
+}
+
+// TestJobShowsOnlyTheIDAndTheReasonOfARefusal reads the refusals of a phase as a person who
+// can read the runners of the namespace, and as one who cannot. Both get the same answer:
+// the ID of the runner, as in the executor of the phase, and a known reason. A reason that
+// is a text of a runner does not reach the answer.
+//
+// Removal test: return the stored reason as it is, and the answer shows the text.
+func TestJobShowsOnlyTheIDAndTheReasonOfARefusal(t *testing.T) {
+	t.Parallel()
+
+	const hostText = "/srv/keys on build-host-7"
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Executor = "run-1"
+	j.Phases[0].Refusals[1].Reason = hostText
+
+	readRunners := string(identity.ActionNamespaceReadRunners) + " acme"
+
+	for name, holds := range map[string][]string{
+		"with namespace:read-runners":    append(holdsBoth(), readRunners),
+		"without namespace:read-runners": holdsBoth(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := newHandler(t, newAuthorizer(holds...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), hostText) {
+				t.Fatalf("answer = %d %s, want 200 without the text of the runner", rec.Code, rec.Body.String())
+			}
+
+			var doc struct {
+				Phases []map[string]any `json:"phases"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			want := []any{
+				map[string]any{
+					"runner": "run-1", "reason": "image-pull-failed", "at": "2026-12-22T12:00:00Z",
+					"othersFirstUntil": "2026-12-22T12:02:00Z",
+				},
+				map[string]any{"runner": "run-2", "reason": "", "at": "2026-12-22T12:00:00Z"},
+			}
+			if got := doc.Phases[0]; got["executor"] != "run-1" || !reflect.DeepEqual(got["refusals"], want) {
+				t.Fatalf("executor %v, refusals %v; want run-1 and %v", got["executor"], got["refusals"], want)
 			}
 		})
 	}

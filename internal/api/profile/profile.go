@@ -196,6 +196,7 @@ func profileErrorTable() []profileErrorRow {
 		{sentinel: profile.ErrNeverStore, status: http.StatusUnprocessableEntity, code: errcode.ProfileNeverStore},
 		{sentinel: profile.ErrFinal, status: http.StatusUnprocessableEntity, code: errcode.ProfileFinal},
 		{sentinel: profile.ErrReference, status: http.StatusUnprocessableEntity, code: errcode.ProfileReference},
+		{sentinel: profile.ErrUnfinished, status: http.StatusServiceUnavailable, code: errcode.ProfileUnfinished},
 		{sentinel: profile.ErrImportCycle, status: http.StatusUnprocessableEntity, code: errcode.ProfileImportCycle},
 		{sentinel: profile.ErrInUse, status: http.StatusConflict, code: errcode.ProfileInUse},
 		{
@@ -203,6 +204,7 @@ func profileErrorTable() []profileErrorRow {
 			status:   http.StatusConflict,
 			code:     errcode.ProfileDeletionProtected,
 		},
+		{sentinel: profile.ErrUnknownObject, status: http.StatusNotFound, code: errcode.ProfileObjectNotFound},
 		{sentinel: profile.ErrNotFound, status: http.StatusNotFound, code: errcode.ProfileNotFound},
 		{
 			sentinel: profile.ErrSchemaVersion,
@@ -231,9 +233,22 @@ func profileErrors(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// keepDenied answers the one class of the profile API that wraps a denial and
-// keeps its own code: a refused change of the routing of a profile.
+// keepDenied answers the classes of the profile API that wrap a denial and have
+// their own answer: a refused change of a flag, a refused change of the routing
+// of a profile, and a source that the caller cannot read. The answer for a source
+// has its place in the document and never the name of the stack or workspace,
+// which can be another one now.
 func keepDenied(err error) (problem.Problem, bool) {
+	// First, because the text of the whole error can name the source.
+	if source, ok := errors.AsType[*profile.SourceError](err); ok {
+		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
+			" on this stack or workspace")
+	}
+
+	if errors.Is(err, profile.ErrFlagChange) {
+		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, err.Error()), true
+	}
+
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
 	}

@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // CoverConcurrentStore is what the cover concurrent suite wires: the
@@ -71,6 +72,34 @@ func RunCoverConcurrent(t *testing.T, newStore CoverConcurrentFactory) {
 		test func(t *testing.T, c *coverConcurrent)
 		name string
 	}{
+		{
+			name: "disabled target gains an uncovered grant",
+			test: testDisabledTargetGainsGrant,
+		},
+		{
+			name: "disabled target gains an uncovered role through a group",
+			test: testDisabledTargetGainsGroupReach,
+		},
+		{
+			name: "a covered grant on a disabled target is stored",
+			test: testDisabledTargetCovered,
+		},
+		{
+			name: "a member add counts the reach of a disabled target",
+			test: testMemberAddDisabledTarget,
+		},
+		{
+			name: "the write of a member add alone counts the reach of a disabled target",
+			test: testMemberWriteDisabledTarget,
+		},
+		{
+			name: "the write alone counts a disabled principal in a chain",
+			test: testWriteDisabledChain,
+		},
+		{
+			name: "disabled granter loses authority",
+			test: testDisabledGranter,
+		},
 		{
 			name: "a concurrent revoke removes cover from a grant",
 			test: testGrantCoverChangeBetweenChecksDirect,
@@ -581,7 +610,7 @@ func (c *coverConcurrent) setupLockWait(t *testing.T) lockWaitState {
 		t.Fatalf("create workspace: %v", err)
 	}
 
-	err = c.st.DeleteWorkspace(ctx, s.goneSpace.Ref, fence, inventory.Deletion{
+	err = workspacetest.ForceDelete(ctx, c.st, s.goneSpace.Ref, fence, inventory.Deletion{
 		Entry: workspaceDeleteEntry(c.ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -1036,7 +1065,7 @@ func testRestoreWorkspaceAuditEntryPreserved(t *testing.T, c *coverConcurrent) {
 		t.Fatalf("create workspace: %v", err)
 	}
 
-	err := c.st.DeleteWorkspace(ctx, w.Ref, fence, inventory.Deletion{
+	err := workspacetest.ForceDelete(ctx, c.st, w.Ref, fence, inventory.Deletion{
 		Entry: workspaceDeleteEntry(c.ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -1076,7 +1105,7 @@ func testPurgeUnitAuditEntryPreserved(t *testing.T, c *coverConcurrent) {
 	c.putReadPathSet(t)
 	putGateAt(t, c.st, unit, fence)
 
-	err = c.st.DeleteWorkspace(ctx, w.Ref, fence, inventory.Deletion{
+	err = workspacetest.ForceDelete(ctx, c.st, w.Ref, fence, inventory.Deletion{
 		Entry: workspaceDeleteEntry(c.ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -1093,4 +1122,185 @@ func testPurgeUnitAuditEntryPreserved(t *testing.T, c *coverConcurrent) {
 	if e.ObjectID != w.ID.String() || len(got) != 1 || got[0] != "removed:gate:cost-cap" {
 		t.Fatalf("purge entry = ID %s, changes %v; want ID %s, changes [removed:gate:cost-cap]", e.ObjectID, got, w.ID)
 	}
+}
+
+func testDisabledTargetGainsGrant(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	checkDisabledGrantRace(t, c, func(_, svc principal.Principal) {
+		c.mustGrant(t, c.bootstrap(), svc, access.RoleInstallationOperator, identity.ServerObject())
+	})
+}
+
+func testDisabledTargetGainsGroupReach(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	ops := c.groupOf(t, "ops")
+	c.mustGrantToGroup(t, c.bootstrap(), ops, access.RoleInstallationOperator, identity.ServerObject())
+	checkDisabledGrantRace(t, c, func(_, svc principal.Principal) {
+		c.mustAddMember(t, ops, svc)
+	})
+}
+
+func (c *coverConcurrent) mustAddMember(t *testing.T, g principal.Group, p principal.Principal) {
+	t.Helper()
+	_, err := c.principals.AddMember(t.Context(), ServerChange(now(), "group:"+g.ID), c.bootstrap(), g.ID, p.ID)
+	if err != nil {
+		t.Fatalf("add %s to %s: %v", p.ID, g.ID, err)
+	}
+}
+
+// testDisabledTargetCovered proves that a disabled target does not refuse a
+// grant that the granter covers, also through a group of the target.
+func testDisabledTargetCovered(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	bob := c.personOf(t, "bob@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	viewers := c.groupOf(t, "viewers")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	c.mustGrantToGroup(t, c.bootstrap(), viewers, access.RoleViewer, identity.ServerObject())
+	c.mustAddMember(t, viewers, svc)
+	disableForGrant(t, c, svc)
+	c.mustGrant(t, c.signedIn(acct), bob, access.RoleTokenManager, identity.PrincipalObject(svc.ID))
+}
+
+func testMemberAddDisabledTarget(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	dave := c.personOf(t, "dave@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	viewer := c.mustGrant(t, c.bootstrap(), svc, access.RoleViewer, identity.ServerObject())
+	holders := c.groupOf(t, "holders")
+	c.mustGrantToGroup(t, c.bootstrap(), holders, access.RoleTokenManager, identity.PrincipalObject(svc.ID))
+	disableForGrant(t, c, svc)
+
+	_, racing := c.racing(t, c.upgradeRace(t, svc, viewer))
+	_, err := racing.AddMember(
+		t.Context(), ServerChange(now(), "group:"+holders.ID), c.signedIn(acct), holders.ID, dave.ID,
+	)
+	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, dave.ID) {
+		t.Fatalf("member add with a disabled target: err = %v, want ErrEscalation and no membership", err)
+	}
+}
+
+// testMemberWriteDisabledTarget runs the check of the write alone, without the
+// check of the service before it.
+func testMemberWriteDisabledTarget(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	dave := c.personOf(t, "dave@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	c.mustGrant(t, c.bootstrap(), svc, access.RoleInstallationOperator, identity.ServerObject())
+	holders := c.groupOf(t, "holders")
+	c.mustGrantToGroup(t, c.bootstrap(), holders, access.RoleTokenManager, identity.PrincipalObject(svc.ID))
+	disableForGrant(t, c, svc)
+
+	m := principal.Membership{
+		AddedAt: now(), SuspendedAt: time.Time{}, GroupID: holders.ID, PrincipalID: dave.ID,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	}
+	check := c.access.GroupReachCheck(t.Context(), c.signedIn(dave), holders.ID)
+	err := c.st.AddMember(t.Context(), m, ServerChange(now(), "group:"+holders.ID), check, nil)
+	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, dave.ID) {
+		t.Fatalf("add with a disabled target: err = %v, want ErrEscalation and no membership", err)
+	}
+}
+
+// testWriteDisabledChain runs the checks of the writes alone. The target "svc-a"
+// acts as "svc-b", which is disabled and is an operator. Neither a grant on
+// svc-a nor a member add to a group that acts as svc-a passes. A caller that
+// acts as svc-a gains nothing through svc-b.
+func testWriteDisabledChain(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	bob := c.personOf(t, "bob@example.com")
+	a := c.servicePrincipalOf(t, "svc-a")
+	b := c.servicePrincipalOf(t, "svc-b")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleTokenManager, identity.PrincipalObject(a.ID))
+	c.mustGrant(t, c.bootstrap(), a, access.RoleTokenManager, identity.PrincipalObject(b.ID))
+	holders := c.groupOf(t, "holders")
+	c.mustGrantToGroup(t, c.bootstrap(), holders, access.RoleTokenManager, identity.PrincipalObject(a.ID))
+
+	// The service check passes before the race. Only the transaction sees that
+	// svc-b is an operator and is disabled.
+	racing, _ := c.racing(t, func() {
+		c.mustGrant(t, c.bootstrap(), b, access.RoleInstallationOperator, identity.ServerObject())
+		disableForGrant(t, c, b)
+	})
+	in := access.GrantInput{
+		ExpiresAt: nil, Object: identity.PrincipalObject(a.ID), Role: access.RoleTokenManager,
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: bob.ID},
+	}
+	_, err := racing.Grant(t.Context(), ServerChange(time.Unix(6, 0), in.Object.String()), c.signedIn(acct), in)
+	if !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("grant with a disabled principal in the chain: err = %v, want ErrEscalation", err)
+	}
+	c.assertNoGrantOn(t, in.Subject, in.Object)
+
+	m := principal.Membership{
+		AddedAt: now(), SuspendedAt: time.Time{}, GroupID: holders.ID, PrincipalID: bob.ID,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	}
+	check := c.access.GroupReachCheck(t.Context(), c.signedIn(acct), holders.ID)
+	err = c.st.AddMember(t.Context(), m, ServerChange(now(), "group:"+holders.ID), check, nil)
+	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, bob.ID) {
+		t.Fatalf("member add with a disabled principal in the chain: err = %v, want ErrEscalation", err)
+	}
+}
+
+func testDisabledGranter(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	checkDisabledGrantRace(t, c, func(acct, _ principal.Principal) {
+		disableForGrant(t, c, acct)
+	})
+}
+
+func disableForGrant(t *testing.T, c *coverConcurrent, p principal.Principal) {
+	t.Helper()
+	if err := c.st.DisablePrincipal(t.Context(), p.ID, ServerChange(time.Unix(5, 0), principal.Ref(p.ID))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the transaction sees the change. Count audit entries after the racing
+// write so that an extra entry for the refused grant cannot hide in it.
+func checkDisabledGrantRace(t *testing.T, c *coverConcurrent, change func(principal.Principal, principal.Principal)) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	bob := c.personOf(t, "bob@example.com")
+	svc := c.servicePrincipalOf(t, "svc-disabled")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	c.mustGrant(t, c.bootstrap(), svc, access.RoleViewer, identity.ServerObject())
+	disableForGrant(t, c, svc)
+
+	count := func() int {
+		t.Helper()
+		page, err := c.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(page.Entries)
+	}
+	before := -1
+	racing, _ := c.racing(t, func() {
+		change(acct, svc)
+		before = count()
+	})
+	in := access.GrantInput{
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject(svc.ID),
+		Role:      access.RoleTokenManager,
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: bob.ID},
+	}
+	g, err := racing.Grant(t.Context(), ServerChange(time.Unix(6, 0), in.Object.String()), c.signedIn(acct), in)
+	if before < 0 || !errors.Is(err, access.ErrEscalation) || g.ID != "" || count() != before {
+		t.Fatalf(
+			"grant ID %q, error %v, server entries %d to %d, want transaction refusal without a write",
+			g.ID,
+			err,
+			before,
+			count(),
+		)
+	}
+	c.assertNoGrantOn(t, in.Subject, in.Object)
 }

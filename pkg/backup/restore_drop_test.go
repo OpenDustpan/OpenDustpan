@@ -3,8 +3,10 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -118,6 +120,93 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 
 	if got := setup.live.counts().applied; got != 1 {
 		t.Fatalf("applied %d times, want one swap", got)
+	}
+}
+
+// TestRestoreFailedAfterItsSwapReportsTheRunners proves that a restore that
+// fails after its swap reports the runners and the join tokens that came back
+// active, with the warning: its data is live, so an operator must check them.
+func TestRestoreFailedAfterItsSwapReportsTheRunners(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	want := backup.RunnerChanges{
+		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0,
+		ActiveRunners: 2, OpenJoinTokens: 1,
+	}
+	setup.live.dev.runners = want
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
+		t.Fatalf("last tick: %v, want the end of the restore", err)
+	}
+
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore: state %q, error %v, want failed", row.State, err)
+	}
+
+	if row.DevReport == nil || row.DevReport.Runners == nil || *row.DevReport.Runners != want {
+		t.Fatalf("report of the failed restore = %+v, want the runners %+v", row.DevReport, want)
+	}
+
+	if !slices.Contains(row.DevReport.Warnings, backup.WarnRunnersActive) {
+		t.Errorf("warnings = %q, want %q", row.DevReport.Warnings, backup.WarnRunnersActive)
+	}
+}
+
+// TestStoppedRestoreReportsTheRunners proves that a restore whose operation
+// ended after its swap with no end write reports the runners that the swap
+// changed too. A swap record that does not decode keeps the report of the live
+// data.
+func TestStoppedRestoreReportsTheRunners(t *testing.T) {
+	t.Parallel()
+
+	want := backup.RunnerChanges{
+		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0,
+		ActiveRunners: 2, OpenJoinTokens: 1,
+	}
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, Runners: want}
+
+	for name, tc := range map[string]struct {
+		result []byte
+		want   *backup.RunnerChanges
+	}{
+		"a swap record":                {backup.EncodeRestoreSwap(kept, backup.PlainSwap(true)), &want},
+		"a record that does not parse": {[]byte(`{"runners":"x"`), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var op durable.Operation
+
+			op.State = durable.StateFailed
+			op.Steps = []durable.StepRecord{{Name: backup.RestoreStepSwap, Result: tc.result, DoneAt: time.Time{}}}
+
+			text, report := backup.StoppedRestoreEnd(op)
+			if text != backup.ErrRestoreDataNotChecked.Error() || report == nil {
+				t.Fatalf("end = %q, %+v; want the text of the live data and a report", text, report)
+			}
+
+			if report.ErrorCode != backup.CodeDataNotChecked {
+				t.Errorf("error code = %q, want %q", report.ErrorCode, backup.CodeDataNotChecked)
+			}
+
+			if (report.Runners == nil) != (tc.want == nil) || (tc.want != nil && *report.Runners != *tc.want) {
+				t.Errorf("runners = %+v, want %+v", report.Runners, tc.want)
+			}
+
+			if got := slices.Contains(report.Warnings, backup.WarnRunnersActive); got != (tc.want != nil) {
+				t.Errorf("warning of the active runners = %t, want %t", got, tc.want != nil)
+			}
+		})
 	}
 }
 

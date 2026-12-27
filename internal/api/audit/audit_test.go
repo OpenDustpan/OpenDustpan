@@ -658,16 +658,6 @@ func TestCheckChainFindsAChangedEntry(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (*memNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
-// SetOverrides is not used by this fake.
-func (homedNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func TestMergedAuditEntry(t *testing.T) {
 	t.Parallel()
 	h, store := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})

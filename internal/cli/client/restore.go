@@ -92,8 +92,11 @@ const restoreResumeHelp = "the server resumes restore %s on its own and it needs
 // restoreDamagedHelp names the one command that helps after a restore that
 // stopped at live blobs whose bytes do not match their records or do not
 // open: the server text names the keys, and the operator puts their good
-// bytes back first.
-const restoreDamagedHelp = "put the good bytes back at the keys above from a copy of the blob store, then " +
+// bytes back first. To copy them has no bound. To move the wrong files away
+// has the bound on missing live blobs.
+const restoreDamagedHelp = "keep each wrong file under another name, then put the good bytes back at the keys " +
+	"above: copy them from blobs/<key> in the backup target when the backup holds the file, " +
+	"or from another copy of the blob store, then " +
 	restoreRerunHelp
 
 // restoreMissingHelp names the one command that helps after a restore that
@@ -175,6 +178,17 @@ type RestoreDevData struct {
 	Classes    map[string]int64 `json:"classes"`
 }
 
+// RestoredRunners counts what a restore did with the runners and the join
+// tokens of the backup.
+type RestoredRunners struct {
+	RetiredRunners  int64 `json:"retiredRunners"`
+	KeptRunnerKeys  int64 `json:"keptRunnerKeys"`
+	DrainingRunners int64 `json:"drainingRunners"`
+	EndedJoinTokens int64 `json:"endedJoinTokens"`
+	ActiveRunners   int64 `json:"activeRunners"`
+	OpenJoinTokens  int64 `json:"openJoinTokens"`
+}
+
 // RestoreManifest holds the manifest fields the command prints: the SQL
 // size of the restored backup.
 type RestoreManifest struct {
@@ -193,6 +207,11 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	Runners     *RestoredRunners `json:"runners"`
+	// PreBackupFound is what the backup before the restore found at the live
+	// files, and NotHeld is what the restored backup holds no copy of.
+	PreBackupFound *LiveFindings `json:"preBackupFound"`
+	NotHeld        *LiveFindings `json:"notHeld"`
 }
 
 // devBackupKind is the value of installationKind in the manifest of a backup
@@ -224,7 +243,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	id := run.backupID
 	f := run.flags
 
-	token, err := restoreToken(server, id)
+	token, err := restoreToken(ctx, server, id)
 	if err != nil {
 		return err
 	}
@@ -342,8 +361,8 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 // the file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func restoreToken(server, id string) (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+func restoreToken(ctx context.Context, server, id string) (string, error) {
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}
@@ -704,6 +723,35 @@ func writeRestoreReport(stdout io.Writer, doc RestoreStatusResponse, checkOnly b
 		}
 	}
 
+	return writeRestoredRunners(stdout, doc.Runners)
+}
+
+// writeRestoredRunners prints what the restore did with the runners and the
+// join tokens of the backup, and the next step. It prints nothing for a
+// restore that did nothing with them.
+func writeRestoredRunners(stdout io.Writer, runners *RestoredRunners) error {
+	if runners == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf(
+		"not brought back from the backup: %d runners (retired), %d runner keys (the key from before stays), "+
+			"%d runners (still drained), %d join tokens (used or revoked)\n",
+		runners.RetiredRunners, runners.KeptRunnerKeys, runners.DrainingRunners, runners.EndedJoinTokens,
+	)
+
+	if runners.ActiveRunners > 0 || runners.OpenJoinTokens > 0 {
+		text = fmt.Sprintf(
+			"active again from the backup: %d runners, %d open join tokens\n"+
+				"Retire the runners and revoke the join tokens that ended after the backup now.\n",
+			runners.ActiveRunners, runners.OpenJoinTokens,
+		)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
 	return nil
 }
 
@@ -768,6 +816,15 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 		if _, err := fmt.Fprintf(stdout, "warning: %s\n", w.Text); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
+	}
+
+	preBackup := heldBy(doc.PreBackupID, "the backup before this restore")
+	if err := writeLiveFindings(stdout, preBackup, doc.PreBackupFound); err != nil {
+		return err
+	}
+
+	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
+		return err
 	}
 
 	if doc.DevData == nil {

@@ -64,6 +64,11 @@ const (
 	// of the pool (UpstreamCredentialResponse). It has no body. Each call is
 	// one reveal in the audit log.
 	PathProxyUpstreamCredential = Prefix + "/proxy/session/upstream-credential"
+	// PathProxyRecords stores one batch of the records of the job proxy
+	// (ProxyRecordsRequest), at most MaxProxyRecordsBody bytes. Path parameter:
+	// {seq}, the number of the batch from 0. A retry with the same number and
+	// the same records changes nothing.
+	PathProxyRecords = Prefix + "/proxy/session/records/{seq}"
 )
 
 // Paths of the launcher: requests with the proof of the session key.
@@ -80,7 +85,8 @@ const (
 	// PathSessionSource streams the source snapshot of the job: the raw
 	// git pack, with the headers HeaderCommit and HeaderPackSHA256. The
 	// answer is 409 with ErrorSourceNotReady and a Retry-After while the
-	// server still gets the pack from the forge.
+	// server still gets the pack from the forge, and 409 with
+	// ErrorSourceFailed when the pack never comes.
 	PathSessionSource = Prefix + "/session/source"
 	// PathSessionSourceObject streams one large file object of the
 	// snapshot (Git LFS). Path parameter: {oid}.
@@ -164,6 +170,16 @@ const (
 	// the steps of one phase or sweep.
 	MaxLogChunksPerPhase = 100_000
 	MaxLogBytesPerPhase  = 1 << 30
+	// MaxProxyRecords is the largest number of records in one batch of the job
+	// proxy, and MaxProxyRecordsBody the largest body of a batch, in bytes.
+	MaxProxyRecords     = 1000
+	MaxProxyRecordsBody = 1 << 20
+	// MaxProxyRecordBatches and MaxProxyRecordBytes bound the proxy log of one
+	// claim. At one batch each second, the first one is more than 13 hours,
+	// which is longer than the lifetime of the CA of a job proxy. A step that opens
+	// connections to the server all the time gets to it in more than 3 hours.
+	MaxProxyRecordBatches = 50_000
+	MaxProxyRecordBytes   = 256 << 20
 	// MaxPlanParts bounds the parts of a plan that a session stages. The
 	// server deletes the staged parts of a session that ends with no
 	// commit.
@@ -200,6 +216,7 @@ type Error struct {
 // The codes of Error, and the HTTP status of each.
 const (
 	ErrorInvalid            = "invalid"             // 400
+	ErrorRequestAfterEnd    = "request-after-end"   // 400: send the records before that request in a smaller batch
 	ErrorBadProof           = "bad-proof"           // 401
 	ErrorKeyExpired         = "key-expired"         // 401: join again
 	ErrorRetired            = "retired"             // 403
@@ -211,6 +228,7 @@ const (
 	ErrorCanceled           = "canceled"            // 409: stop the step with the grace period
 	ErrorConflict           = "conflict"            // 409
 	ErrorSourceNotReady     = "source-not-ready"    // 409 with Retry-After
+	ErrorSourceFailed       = "source-failed"       // 409: the code of the job never comes, and the message says why
 	ErrorPlanStale          = "plan-stale"          // 409: the phase failed
 	ErrorVersionUnsupported = "version-unsupported" // 426
 	ErrorVersionAhead       = "version-ahead"       // 426: retry with backoff
@@ -222,6 +240,7 @@ const (
 // each.
 const (
 	ErrorWrongSessionKind   = "wrong-session-kind"   // 403: a session of the other kind
+	ErrorIsolationRefused   = "isolation-refused"    // 403: the isolation cannot keep the proxy rules
 	ErrorRulesNotRenderable = "rules-not-renderable" // 422: the proxy does not start
 	ErrorNoUpstream         = "no-upstream"          // 404: the pool has no upstream credential
 )
@@ -343,6 +362,9 @@ type HandoffResponse struct {
 // RenewResponse is the answer to a renewal of a claim.
 type RenewResponse struct {
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Lease is the lease that the renewal started. It is absent when the
+	// server did not renew the claim.
+	Lease Duration `json:"lease,omitempty"`
 	// Canceled is true when a cancel stops the work. The launcher sends
 	// SIGINT to the step, waits for its grace period, sends SIGKILL, and
 	// finishes the phase.
@@ -355,8 +377,8 @@ type RenewResponse struct {
 	SessionOpen bool `json:"sessionOpen,omitempty"`
 }
 
-// The reasons of a release that the server checks and records. Any other
-// reason is for people: the claim is released and no audit entry is written.
+// The reasons of a release that count as a refusal of the phase: the third one
+// fails the phase. Any other reason is for people, and does not count.
 const (
 	// ReleaseReasonStepUserRefused is a claim whose step user the coordinator
 	// refused. It has no exit code.
@@ -368,9 +390,19 @@ const (
 	// coordinator refused, before the create or before the handoff. It needs
 	// Refusal, and has no exit code.
 	ReleaseReasonOperationPodRefused = "operation-pod-refused"
+	// ReleaseReasonImagePullFailed is a claim whose image the coordinator could
+	// not get. It has no exit code.
+	ReleaseReasonImagePullFailed = "image-pull-failed"
+	// ReleaseReasonSandboxStartFailed is a claim whose sandbox did not start, so no
+	// launcher ran. It has no exit code.
+	ReleaseReasonSandboxStartFailed = "sandbox-start-failed"
+	// ReleaseReasonWorkRefused is a claim whose work the coordinator does not
+	// accept, for example an image that its host does not permit. It has no exit
+	// code.
+	ReleaseReasonWorkRefused = "work-refused"
 )
 
-// ReleaseRequest gives back a claim. Reason is for people, except the three
+// ReleaseRequest gives back a claim. Reason is for people, except the
 // values above. ExitCode is the exit code of the launcher, and only
 // ReleaseReasonLauncherExit takes it. Refusal is the refusal code of the pod
 // of an operation, and only ReleaseReasonOperationPodRefused takes it.
@@ -476,7 +508,11 @@ type Step struct {
 // Output is one file that a step leaves.
 type Output struct {
 	Kind string `json:"kind"`
+	// Path is the file of the output, or empty when Args names a program.
 	Path string `json:"path"`
+	// Args is the argument list of the program that writes the output to its
+	// standard output, or empty when Path names a file.
+	Args []string `json:"args,omitempty"`
 	// Needed is true when a later phase of the job reads the output.
 	Needed bool `json:"needed,omitempty"`
 }
@@ -569,7 +605,8 @@ type ProxyAssignment struct {
 	Rules []ProxyRule `json:"rules"`
 	// RulesDigest is "sha256:" and the hex SHA-256 of the rendered rules.
 	RulesDigest string `json:"rulesDigest"`
-	// ServerHost is the host of the server, for the tunnel to the server.
+	// ServerHost is the host of the server, for the tunnel to the server. It has a
+	// port, as in "dustpan.example.com:8443", when that is not 443.
 	ServerHost string `json:"serverHost"`
 	// AllowedRanges are the private ranges of the pool that the proxy may
 	// open.
@@ -592,6 +629,51 @@ type ProxyRule struct {
 	Credential        string   `json:"credential,omitempty"`
 	ClientCertificate string   `json:"clientCertificate,omitempty"`
 	ServerTrust       string   `json:"serverTrust"`
+}
+
+// ProxyRecordsRequest is one batch of the records of the job proxy: 1 to
+// MaxProxyRecords records, in the order in which the job proxy made them. The
+// server refuses the whole batch when one record is not valid.
+//
+// With Last, the request is the end mark of the log: it has no records, and its number
+// is the number of the batches before it. No batch comes after it. The server takes the
+// last batches and the end mark for 30 seconds after the end of the phase.
+type ProxyRecordsRequest struct {
+	Records []ProxyRecord     `json:"records"`
+	Last    *ProxyRecordsLast `json:"last,omitempty"`
+}
+
+// ProxyRecordsLast is the end mark of the records of a job proxy.
+type ProxyRecordsLast struct {
+	// Missing is the number of the records that the job proxy could not send. The
+	// server refuses an end mark without it.
+	Missing *int64 `json:"missing"`
+}
+
+// ProxyRecord is one part of the record of one request. It has no field for a
+// header, a body, a query, a credential or the text of an error.
+type ProxyRecord struct {
+	// ID counts the requests of one job proxy from 1. The start and the end of
+	// a request have the same ID.
+	ID int64 `json:"id"`
+	// Part is "start" or "end" for an allowed request, and "refused" for a
+	// refused one.
+	Part      string    `json:"part"`
+	Time      time.Time `json:"time"`
+	Operation string    `json:"operation"`
+	// Mode is the mode of the proxy rule, or empty when no proxy rule names
+	// the host.
+	Mode   string `json:"mode"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	// Path is the canonical path, or empty.
+	Path string `json:"path"`
+	// Rule is the ID of the proxy rule, or empty.
+	Rule string `json:"rule"`
+	// Reason is one of the fixed reasons of the job proxy, or empty.
+	Reason string `json:"reason"`
+	Status int    `json:"status"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // UpstreamCredentialResponse holds the credential of the upstream proxy of

@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // actionRaceDelete is the audit action of the delete in the race case. It keeps
@@ -68,7 +69,7 @@ func makeWorkspace(t *testing.T, f *fixture, name string) deletable {
 	return deletable{
 		unit: unit,
 		remove: func(ctx context.Context, e audit.Entry) error {
-			return f.s.DeleteWorkspace(ctx, ref, f.ns.Fence(), deletionOf(e))
+			return workspacetest.ForceDelete(ctx, f.s, ref, f.ns.Fence(), deletionOf(e))
 		},
 		live: func(ctx context.Context) bool {
 			_, getErr := f.s.GetWorkspace(ctx, ref)

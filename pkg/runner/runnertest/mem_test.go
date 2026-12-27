@@ -12,6 +12,8 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/runnertest"
@@ -27,6 +29,7 @@ func TestReferenceStore(t *testing.T) {
 
 		return runnertest.Harness{
 			Pools: m, Members: m, Sessions: m, Domain: m, Canceler: m, Sweeps: m, SweepStarter: m,
+			Records: m.records,
 		}
 	})
 }
@@ -69,9 +72,11 @@ type mem struct {
 	launches  map[string]runner.HandoffToken
 	sessions  map[string]runner.Session
 	ops       map[durable.ID]op
+	ended     map[durable.ID]op
 	entries   map[namespace.Name][]audit.Entry
 	sessionOf map[sessionSlot]string
 	nonces    map[nonceKey]time.Time
+	records   *idempotencytest.Memory
 }
 
 func newMem() *mem {
@@ -79,8 +84,9 @@ func newMem() *mem {
 		mu: sync.Mutex{}, seq: 0, fences: map[namespace.Name]int64{}, pools: map[string]runner.Pool{},
 		inUse: map[string]bool{}, tokens: map[string]runner.JoinToken{}, runners: map[string]runner.Runner{},
 		launches: map[string]runner.HandoffToken{}, sessions: map[string]runner.Session{}, ops: map[durable.ID]op{},
+		ended:   map[durable.ID]op{},
 		entries: map[namespace.Name][]audit.Entry{}, sessionOf: map[sessionSlot]string{},
-		nonces: map[nonceKey]time.Time{},
+		nonces: map[nonceKey]time.Time{}, records: idempotencytest.NewMemory(),
 	}
 }
 
@@ -233,6 +239,7 @@ func (m *mem) End(_ context.Context, c durable.Claim) error {
 		return durable.ErrClaimLost
 	}
 
+	m.ended[c.Operation] = m.ops[c.Operation]
 	delete(m.ops, c.Operation)
 
 	return nil
@@ -688,7 +695,25 @@ func (m *mem) RotateKey(
 	return r, nil
 }
 
-func (m *mem) SetDraining(_ context.Context, id string, draining bool, fence namespace.Fence, e []audit.Entry) error {
+// finish stores the answer of the request in ctx, when it carries one. It runs
+// before the write is applied, so an error leaves the write undone.
+func finish(ctx context.Context, m *mem) error {
+	c, ok := idempotency.CompletionFrom(ctx)
+	if !ok {
+		return nil
+	}
+
+	err := c.Finish(nil, func(token string, a idempotency.Answer) error {
+		return m.records.Complete(ctx, c.Ref, token, a)
+	})
+	if err != nil {
+		return fmt.Errorf("store the answer: %w", err)
+	}
+
+	return nil
+}
+
+func (m *mem) SetDraining(ctx context.Context, id string, draining bool, fence namespace.Fence, e []audit.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -705,6 +730,10 @@ func (m *mem) SetDraining(_ context.Context, id string, draining bool, fence nam
 		return runner.ErrRetired
 	}
 
+	if err := finish(ctx, m); err != nil {
+		return err
+	}
+
 	r.Draining = draining
 	m.runners[id] = r
 	appendAudit(m, fence, e)
@@ -712,7 +741,7 @@ func (m *mem) SetDraining(_ context.Context, id string, draining bool, fence nam
 	return nil
 }
 
-func (m *mem) Retire(_ context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error {
+func (m *mem) Retire(ctx context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -725,8 +754,10 @@ func (m *mem) Retire(_ context.Context, id string, now time.Time, fence namespac
 	switch {
 	case !ok, r.Namespace != fence.Namespace:
 		return runner.ErrNotFound
-	case !r.RetiredAt.IsZero():
-		return nil
+	}
+
+	if err := finish(ctx, m); err != nil || !r.RetiredAt.IsZero() {
+		return err
 	}
 
 	r.RetiredAt = now
@@ -1202,6 +1233,31 @@ func (m *mem) Session(_ context.Context, id string) (runner.Session, error) {
 	s.StepUser = copyStepUser(s.StepUser)
 
 	return s, nil
+}
+
+func (m *mem) LateProxySession(_ context.Context, id string) (runner.LateSession, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sessions[id]
+	if !ok {
+		return runner.LateSession{}, runner.ErrNotFound
+	}
+
+	if s.Kind != runner.SessionKindProxy {
+		return runner.LateSession{}, runner.ErrClaimLost
+	}
+
+	if rn, found := m.runners[s.Runner]; !found || !rn.RetiredAt.IsZero() {
+		return runner.LateSession{}, runner.ErrRetired
+	}
+
+	o, ok := m.ended[durable.ID(s.Operation)]
+	if !ok || o.token != s.Token {
+		return runner.LateSession{}, runner.ErrClaimLost
+	}
+
+	return runner.LateSession{Session: s, Job: o.job, Phase: o.phase}, nil
 }
 
 func (m *mem) UseNonce(_ context.Context, subject, nonce string, expires, now time.Time) error {

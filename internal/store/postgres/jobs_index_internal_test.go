@@ -86,7 +86,7 @@ func TestUpdateJobClearsKeyOnly(t *testing.T) {
 	r.MarkClearKey()
 	r.Version, r.UpdatedMs = row.Version+1, row.UpdatedAtMs+1
 
-	ok, err := updateJobRow(t.Context(), s.queries, r, row.Version)
+	ok, err := updateJobRow(t.Context(), lockedForTest(t, s, "acme"), r, row.Version)
 	if err != nil || !ok {
 		t.Fatalf("update with the clear signal = %t, %v; want a written row", ok, err)
 	}
@@ -126,7 +126,7 @@ func TestUpdateJobKeepsStoredKey(t *testing.T) {
 		r.Key = key
 		r.Version, r.UpdatedMs = row.Version+1, row.UpdatedAtMs+1
 
-		ok, updateErr := updateJobRow(t.Context(), s.queries, r, row.Version)
+		ok, updateErr := updateJobRow(t.Context(), lockedForTest(t, s, "acme"), r, row.Version)
 		if updateErr != nil || !ok {
 			t.Fatalf("update with key %q = %t, %v; want a written row", key, ok, updateErr)
 		}
@@ -160,7 +160,7 @@ func TestUpdateJobNeverSetsKey(t *testing.T) {
 	r.Key = "key-2"
 	r.Version, r.UpdatedMs = row.Version+1, row.UpdatedAtMs+1
 
-	ok, err := updateJobRow(t.Context(), s.queries, r, row.Version)
+	ok, err := updateJobRow(t.Context(), lockedForTest(t, s, "acme"), r, row.Version)
 	if err != nil || !ok {
 		t.Fatalf("update with a key on a job without a key = %t, %v; want a written row", ok, err)
 	}

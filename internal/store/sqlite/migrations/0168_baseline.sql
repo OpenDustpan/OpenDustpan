@@ -102,6 +102,10 @@ CREATE TABLE workspaces (
     lock_job_id              TEXT    NOT NULL DEFAULT '',
     locked_at_ms             INTEGER NOT NULL DEFAULT 0,
     current_state_version_id TEXT    NOT NULL DEFAULT '',
+    state_generation INTEGER NOT NULL DEFAULT 0 CHECK (
+        (current_state_version_id = '' AND state_generation = 0) OR
+        (current_state_version_id <> '' AND state_generation > 0)
+    ),
     created_at_ms            INTEGER NOT NULL,
     updated_at_ms            INTEGER NOT NULL, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, deleted_at_ms INTEGER, deleted_name TEXT, last_release_lock_id TEXT NOT NULL DEFAULT '', last_release_holder TEXT NOT NULL DEFAULT '', last_release_by TEXT NOT NULL DEFAULT '', last_release_kind TEXT NOT NULL DEFAULT ''
     CHECK (last_release_kind IN ('', 'normal', 'forced')), last_release_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -391,6 +395,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0)
+) STRICT;
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -533,6 +542,7 @@ CREATE TABLE sessions (
     auth_time_ms    INTEGER NOT NULL,
     ended_at_ms     INTEGER,
     end_reason      TEXT    NOT NULL DEFAULT '',
+    sign_in_reason  TEXT    NOT NULL DEFAULT '' CHECK (length(sign_in_reason) <= 500),
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
@@ -646,7 +656,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -673,7 +683,11 @@ CREATE TABLE durable_operations (
     updated_at_ms       INTEGER NOT NULL,
     -- The labels that a claim must hold, as a JSON object of strings.
     required_labels     TEXT    NOT NULL DEFAULT '{}'
-        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object')
+        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object'),
+    -- The owners that a claim refuses before avoid_until_ms, as a JSON array.
+    avoid_owners        TEXT    NOT NULL DEFAULT '[]'
+        CHECK (json_valid(avoid_owners) AND json_type(avoid_owners) = 'array'),
+    avoid_until_ms      INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 -- The expired claims that durable_operations.expiries counts, so that a later
@@ -1002,6 +1016,20 @@ CREATE TABLE profile_retractions (
     CHECK (replacement <> number AND reason <> '' AND retracted_by <> '')
 ) STRICT;
 
+CREATE TABLE profile_revision_units (
+    namespace_id TEXT    NOT NULL,
+    profile_id   TEXT    NOT NULL,
+    number       INTEGER NOT NULL,
+    block        TEXT    NOT NULL,
+    unit_key     TEXT    NOT NULL,
+    tool         TEXT    NOT NULL,
+    unit_id      TEXT    NOT NULL,
+    unit_name    TEXT    NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number, block, unit_key),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (block <> '' AND unit_key <> '' AND tool <> '' AND unit_id <> '' AND unit_name <> '')
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,
@@ -1318,6 +1346,7 @@ CREATE TABLE unit_state (
     unit_id          TEXT    NOT NULL PRIMARY KEY,
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     version_id       TEXT    NOT NULL DEFAULT '',
+    restored_version_id TEXT NOT NULL DEFAULT '',
     final_version_id TEXT    NOT NULL DEFAULT '',
     final_commit     TEXT    NOT NULL DEFAULT '',
     final_job        TEXT    NOT NULL DEFAULT '',
@@ -1337,6 +1366,19 @@ CREATE TABLE person_preferences (
     principal_id  TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
     document      TEXT    NOT NULL CHECK (json_valid(document) AND json_type(document) = 'object' AND length(document) <= 4096),
     updated_at_ms INTEGER NOT NULL
+) STRICT;
+
+-- The holds on the content blobs of the registry. A publish holds the blobs that
+-- its release names, and a delete of the registry sweep holds the blob that it
+-- deletes. A live hold of one kind refuses the other. A backup leaves the table
+-- out and a restore empties it: a publish from before the restore then fails.
+CREATE TABLE registry_blob_holds (
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    sha256        TEXT    NOT NULL,
+    holder        TEXT    NOT NULL,
+    purpose       TEXT    NOT NULL CHECK (purpose IN ('publish', 'delete')),
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, sha256, holder)
 ) STRICT;
 
 CREATE TABLE registry_releases (
@@ -1521,6 +1563,9 @@ CREATE TABLE triggers (
     source_namespace   TEXT    NOT NULL,
     source_tool        TEXT    NOT NULL,
     source_unit_id     TEXT    NOT NULL,
+    -- The paths filter of a review-request-push trigger, one pattern on each line.
+    -- It is empty for a trigger with no filter of its own.
+    paths              TEXT    NOT NULL,
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,
@@ -1548,6 +1593,29 @@ CREATE TABLE "maintenance_revocations" (
     object     TEXT    NOT NULL,
     at_ms      INTEGER NOT NULL
 );
+
+CREATE TABLE audit_signing_keys (
+    key_id         TEXT    NOT NULL PRIMARY KEY CHECK (length(key_id) = 16),
+    public_key     TEXT    NOT NULL UNIQUE CHECK (length(public_key) = 44),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
+CREATE TABLE bootstrap_token_hashing (
+    id          INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    salt        BLOB    NOT NULL CHECK (length(salt) BETWEEN 16 AND 64),
+    memory_kib  INTEGER NOT NULL CHECK (memory_kib BETWEEN 1 AND 4294967295),
+    iterations  INTEGER NOT NULL CHECK (iterations BETWEEN 1 AND 4294967295),
+    parallelism INTEGER NOT NULL CHECK (parallelism BETWEEN 1 AND 255)
+) STRICT;
+
+CREATE TABLE bootstrap_tokens (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 64),
+    position       INTEGER NOT NULL CHECK (position BETWEEN 1 AND 32),
+    verifier       TEXT    NOT NULL UNIQUE CHECK (length(verifier) BETWEEN 1 AND 256),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
 
 CREATE TABLE instance_versions (
     id             TEXT    PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
@@ -1591,6 +1659,33 @@ CREATE TABLE trust_rules (
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
 ) STRICT;
 
+-- The source snapshots: the code of one commit for the jobs that run it. The
+-- pack is a blob, and the row names it. A backup leaves both tables out and a
+-- restore empties them, so the next job fetches its commit again.
+CREATE TABLE source_snapshots (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB 'src-?*'),
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
+    request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
+    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed', 'deleting')),
+    pack_blob     TEXT    NOT NULL,
+    pack_sha256   TEXT    NOT NULL,
+    pack_size     INTEGER NOT NULL,
+    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) <= 1024),
+    created_at_ms INTEGER NOT NULL,
+    ended_at_ms   INTEGER NOT NULL,
+    CHECK ((state = 'ready') = (pack_blob <> '' AND length(pack_sha256) = 64 AND pack_size > 0)),
+    CHECK (state = 'ready' OR (pack_blob = '' AND pack_sha256 = '' AND pack_size = 0)),
+    CHECK ((state = 'failed') = (reason <> ''))
+) STRICT;
+
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id  TEXT    NOT NULL REFERENCES source_snapshots (id),
+    job_id       TEXT    NOT NULL CHECK (job_id <> ''),
+    linked_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id, job_id)
+) STRICT;
+
 CREATE TABLE self_service_blueprints (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     name             TEXT    NOT NULL,
@@ -1612,6 +1707,52 @@ CREATE TABLE self_service_blueprint_versions (
     retired         INTEGER NOT NULL CHECK (retired IN (0, 1)),
     PRIMARY KEY (namespace_id, name, number),
     FOREIGN KEY (namespace_id, name) REFERENCES self_service_blueprints (namespace_id, name)
+) STRICT;
+
+CREATE TABLE self_service_requests (
+    id                TEXT    NOT NULL PRIMARY KEY,
+    namespace_id      TEXT    NOT NULL REFERENCES namespaces (id),
+    blueprint         TEXT    NOT NULL,
+    name              TEXT    NOT NULL,
+    home_json         TEXT    NOT NULL,
+    ensure            TEXT    NOT NULL CHECK (ensure IN ('', 'present', 'absent')),
+    unit_name         TEXT    NOT NULL,
+    unit_tool         TEXT    NOT NULL,
+    unit_id           TEXT    NOT NULL,
+    quota_scopes_json TEXT    NOT NULL,
+    last_revision     INTEGER NOT NULL CHECK (last_revision >= 1),
+    applied_revision  INTEGER NOT NULL CHECK (applied_revision >= 0 AND applied_revision <= last_revision),
+    version           INTEGER NOT NULL CHECK (version >= 1),
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    UNIQUE (namespace_id, blueprint, name),
+    CHECK ((unit_tool = '') = (unit_id = ''))
+) STRICT;
+
+CREATE TABLE self_service_revisions (
+    request_id        TEXT    NOT NULL REFERENCES self_service_requests (id),
+    number            INTEGER NOT NULL CHECK (number >= 1),
+    origin            TEXT    NOT NULL CHECK (origin IN ('api', 'git')),
+    state             TEXT    NOT NULL CHECK (state IN (
+        'accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state',
+        'applied', 'failed', 'rejected', 'canceled', 'expired', 'superseded'
+    )),
+    operation         TEXT    NOT NULL CHECK (operation IN ('create', 'update', 'destroy', 'none')),
+    blueprint_version INTEGER NOT NULL CHECK (blueprint_version >= 1),
+    git_commit        TEXT    NOT NULL,
+    job_id            TEXT    NOT NULL,
+    job_version       INTEGER NOT NULL CHECK (job_version >= 0),
+    submitted_by      TEXT    NOT NULL,
+    agent             TEXT    NOT NULL,
+    reason            TEXT    NOT NULL,
+    reservation_id    TEXT    NOT NULL,
+    key_id            TEXT    NOT NULL CHECK (key_id <> ''),
+    deadline_at_ms    INTEGER NOT NULL,
+    document_json     TEXT    NOT NULL,
+    record_json       TEXT    NOT NULL,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (request_id, number)
 ) STRICT;
 
 CREATE TABLE quota_keys (
@@ -1858,10 +1999,12 @@ CREATE TABLE unit_settings (
 ) STRICT;
 
 CREATE TABLE unit_defaults (
-    namespace_id  TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
-    pool          TEXT    NOT NULL,
-    version       INTEGER NOT NULL CHECK (version >= 1),
-    updated_at_ms INTEGER NOT NULL
+    namespace_id           TEXT    NOT NULL PRIMARY KEY REFERENCES namespaces (id),
+    pool                   TEXT    NOT NULL,
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE placement_rules (
@@ -1875,6 +2018,15 @@ CREATE TABLE placement_rules (
     created_by     TEXT    NOT NULL,
     created_at_ms  INTEGER NOT NULL,
     FOREIGN KEY (namespace, collection_id) REFERENCES collections (namespace, id)
+) STRICT;
+
+CREATE TABLE plan_upload_attempts (
+    attempt_id   TEXT NOT NULL PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    display_key  TEXT NOT NULL UNIQUE,
+    apply_key    TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0)
 ) STRICT;
 
 CREATE TABLE local_users (
@@ -2064,6 +2216,35 @@ CREATE TABLE first_administrator_codes (
     CHECK (expires_at_ms - created_at_ms = 600000)
 ) STRICT;
 
+-- A corrupt follower must not block publication. Check only fields the
+-- server supplies, never the IDs copied from the trigger.
+CREATE TABLE follows_deliveries (
+    namespace_id       TEXT NOT NULL,
+    trigger_id         TEXT NOT NULL,
+    source_unit_id     TEXT NOT NULL,
+    version_id         TEXT NOT NULL,
+    target_unit_id     TEXT NOT NULL,
+    run_as_id          TEXT NOT NULL,
+    outcome            TEXT NOT NULL,
+    reason             TEXT NOT NULL,
+    limit_name         TEXT NOT NULL,
+    limit_value        INTEGER NOT NULL,
+    job_id             TEXT NOT NULL,
+    started_by         TEXT NOT NULL,
+    newer_version_id   TEXT NOT NULL,
+    published_at_ms    INTEGER NOT NULL,
+    ended_at_ms        INTEGER NOT NULL,
+    attempt_count      INTEGER NOT NULL,
+    next_attempt_ms    INTEGER NOT NULL,
+    claim_id           TEXT NOT NULL,
+    outage_since_ms    INTEGER NOT NULL,
+    notified_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, trigger_id, version_id),
+    CHECK (outcome IN ('pending', 'started', 'refused', 'canceled', 'superseded', 'expired')),
+    CHECK ((outcome = 'started') = (job_id <> '')),
+    CHECK ((outcome = 'superseded') = (newer_version_id <> ''))
+) STRICT;
+
 -- Links from an account of a Git host to a principal, and the one-time requests
 -- that make them. A link and a request belong to the installation, not to a
 -- namespace: a person has one principal for every namespace. An account is
@@ -2176,6 +2357,11 @@ CREATE TABLE unmanaged_scans (
 ) STRICT;
 
 CREATE INDEX stack_tags_name_value ON stack_tags (name, value, stack_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key)
+    WHERE state IN ('fetching', 'ready');
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs (job_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks (id);
 
@@ -2350,6 +2536,13 @@ CREATE UNIQUE INDEX drift_results_job ON drift_results (job_id);
 
 CREATE INDEX drift_results_namespace ON drift_results (namespace_id);
 
+CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_attempt_ms) WHERE outcome = 'pending';
+
+CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
+    WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
+
 -- The links of one principal, for the list of a person.
 CREATE INDEX forge_account_links_principal ON forge_account_links (principal_id);
 
@@ -2389,6 +2582,14 @@ CREATE INDEX trust_rules_principal ON trust_rules (principal_id);
 CREATE INDEX trust_rules_spiffe ON trust_rules (namespace, bundle_id, spiffe_id_pattern);
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions (namespace_id, name, draft_version);
+
+CREATE INDEX self_service_requests_namespace_id ON self_service_requests (namespace_id, id);
+
+CREATE UNIQUE INDEX self_service_requests_unit ON self_service_requests (unit_id) WHERE (unit_id <> '');
+
+CREATE UNIQUE INDEX self_service_revisions_in_flight ON self_service_revisions (request_id) WHERE (state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state'));
+
+CREATE INDEX self_service_revisions_reservation ON self_service_revisions (reservation_id) WHERE (reservation_id <> '');
 
 CREATE UNIQUE INDEX store_checks_one_running ON store_checks ((state = 'running')) WHERE state = 'running';
 
