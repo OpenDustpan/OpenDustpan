@@ -278,6 +278,41 @@ func TestExchangeErrorsHoldNoRawAnswer(t *testing.T) {
 	}
 }
 
+// TestUserInfoErrorsHoldNoToken gives the plain client user-info answers that
+// echo the access token of its request.
+func TestUserInfoErrorsHoldNoToken(t *testing.T) {
+	t.Parallel()
+
+	const token = "acc3ss"
+
+	for name, raw := range map[string]string{
+		"first line": token + "\r\n\r\n",
+		"header":     "HTTP/1.1 200 OK\r\n" + token + "\r\n\r\n",
+		"location":   "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: https://other.example/%zz?" + token + "\r\n\r\n",
+		"redirect":   "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: ftp://other.example/" + token + "\r\n\r\n",
+		"body":       "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + token,
+		"media type": "HTTP/1.1 200 OK\r\nContent-Type: " + token + "\r\n\r\n{}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var c PlainClient
+
+			srv := rawServer(t, raw)
+			c.http, c.userinfo = srv.Client(), srv.URL
+
+			_, err := c.readUserinfo(t.Context(), token)
+			if err == nil {
+				t.Fatal("readUserinfo passed, want an error")
+			}
+
+			if strings.Contains(err.Error(), token) || strings.Contains(methodError(err).Error(), token) {
+				t.Error("the error holds the access token")
+			}
+		})
+	}
+}
+
 // rawServer returns a server that reads each request and writes raw as its
 // answer.
 func rawServer(t *testing.T, raw string) *httptest.Server {
@@ -350,6 +385,12 @@ func TestExchangeErrorKeepsTheClass(t *testing.T) {
 			&net.OpError{Op: "read", Net: "tcp", Source: nil, Addr: nil, Err: errQuoted},
 			session.ErrMethodUnavailable, "ended before the answer",
 		},
+		{
+			&net.OpError{Op: "proxyconnect", Net: "tcp", Source: nil, Addr: nil, Err: errQuoted},
+			session.ErrMethodUnavailable, "HTTP proxy",
+		},
+		{errDowngrade, session.ErrMethodAnswer, errDowngrade.Error()},
+		{errTooManyRedirects, session.ErrMethodAnswer, errTooManyRedirects.Error()},
 		{io.ErrUnexpectedEOF, session.ErrMethodUnavailable, "ended before the answer"},
 		{errQuoted, session.ErrMethodUnavailable, "is not valid"},
 	} {

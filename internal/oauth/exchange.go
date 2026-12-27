@@ -164,7 +164,7 @@ func knownErrorCode(code string) bool {
 func exchangeError(err error) error {
 	var re *oauth2.RetrieveError
 	if !errors.As(err, &re) || re.Response == nil {
-		return failedExchangeError{text: failureText(err), cause: err}
+		return newFailedRequest("code exchange", "token endpoint", err)
 	}
 
 	status := re.Response.StatusCode
@@ -189,49 +189,74 @@ func exchangeError(err error) error {
 	}
 }
 
-// failedExchangeError is a token request with no answer that the client can
-// use. Its text holds nothing of cause, which can hold text of the provider.
+// failedRequestError is a request to the provider with no answer that the client
+// can use. Its text holds nothing of cause, which can hold text of the provider.
 // Unwrap gives cause, so that the caller finds its class. Do not log cause.
-type failedExchangeError struct {
+type failedRequestError struct {
 	cause error
+	step  string
 	text  string
 }
 
-func (e failedExchangeError) Error() string {
-	return ErrProvider.Error() + ": code exchange: " + e.text
+// newFailedRequest returns the error of the request of step to endpoint that
+// failed with cause.
+func newFailedRequest(step, endpoint string, cause error) error {
+	return failedRequestError{step: step, text: failureText(endpoint, cause), cause: cause}
 }
 
-func (e failedExchangeError) Unwrap() []error { return []error{ErrProvider, e.cause} }
+func (e failedRequestError) Error() string {
+	return ErrProvider.Error() + ": " + e.step + ": " + e.text
+}
 
-// failureText returns the text for the class of err. An error of no known class
-// gets a text that holds nothing of it.
-func failureText(err error) string {
+func (e failedRequestError) Unwrap() []error { return []error{ErrProvider, e.cause} }
+
+// failureText returns the text for the class of err, a failed request to the
+// endpoint of the provider that endpoint names. An error of no known class gets
+// a text that holds nothing of it.
+func failureText(endpoint string, err error) string {
 	if text, ok := tlspolicy.RefusalText(err); ok {
 		return text
 	}
 
+	// These errors are of this client and hold a fixed text.
+	for _, own := range []error{errResponseTooLarge, errDowngrade, errTooManyRedirects} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+
 	var (
 		netErr  net.Error
-		opErr   *net.OpError
 		certErr *tls.CertificateVerificationError
 	)
 
 	switch {
-	case errors.Is(err, errResponseTooLarge):
-		return errResponseTooLarge.Error()
 	case errors.Is(err, context.Canceled):
 		return "the request was canceled"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
-		return "timeout: the token endpoint did not answer in time"
+		return "timeout: the " + endpoint + " did not answer in time"
 	case errors.As(err, &certErr):
-		return "the server does not trust the certificate of the token endpoint"
+		return "the server does not trust the certificate of the " + endpoint
+	default:
+		return connectionText(endpoint, err)
+	}
+}
+
+// connectionText returns the text for err, a failure of the connection to
+// endpoint, or the text for an answer that is not valid.
+func connectionText(endpoint string, err error) string {
+	var opErr *net.OpError
+
+	switch {
 	case errors.As(err, &opErr) && opErr.Op == "dial":
 		// A dial comes before the request. Its error holds the address and the
 		// error of the system.
 		return opErr.Error()
-	case errors.As(err, &opErr), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "the connection to the token endpoint ended before the answer"
+	case errors.As(err, &opErr) && opErr.Op == "proxyconnect":
+		return "the HTTP proxy of the server did not connect to the " + endpoint
+	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the connection to the " + endpoint + " ended before the answer"
 	default:
-		return "the answer of the token endpoint is not valid"
+		return "the answer of the " + endpoint + " is not valid"
 	}
 }

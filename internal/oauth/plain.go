@@ -234,7 +234,7 @@ func (c *PlainClient) readUserinfo(ctx context.Context, access string) (map[stri
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: user-info request: %w", ErrProvider, err)
+		return nil, newFailedRequest("user-info request", "user-info endpoint", err)
 	}
 
 	defer func() {

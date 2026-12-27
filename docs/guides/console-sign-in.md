@@ -115,6 +115,10 @@ there when the document names it. Else the sign-in fails, and the log line
 example `invalid_client`. The log leaves out an error code that OAuth 2.0 does
 not define, because it can hold a secret.
 
+The server follows no redirect of the token endpoint, because the request holds
+the code and the client secret. A provider that answers the token request with
+a redirect does not work, and the log line holds the status, for example 307.
+
 A provider whose document names no method, but that takes the client secret only
 in the body of the request, does not work.
 
