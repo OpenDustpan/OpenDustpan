@@ -315,3 +315,9 @@ func (j *Job) ApplyStepRuns() bool {
 		return s.Token == last && !s.StartedAt.IsZero() && s.FinishedAt.IsZero()
 	})
 }
+
+// HasApplyPhase reports whether j has an apply phase, in the past, now or later. A
+// job that only plans, for example a drift check, has none.
+func (j *Job) HasApplyPhase() bool {
+	return slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind == PhaseApply })
+}

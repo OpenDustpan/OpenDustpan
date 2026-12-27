@@ -172,7 +172,7 @@ type Claimer interface {
 	// one began: a release after a change never ends canceled.
 	//
 	// The reason tells why the runner gives the phase back. A reason that
-	// counts (ReleaseReason.Counts) adds 1 to Phase.Refusals in the same
+	// counts (ReleaseReason.Counts) adds a Refusal to Phase.Refusals in the same
 	// transaction, and the third one fails the phase with RefusedReason. An
 	// unknown reason returns ErrInvalid and releases nothing.
 	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
@@ -220,6 +220,22 @@ const (
 // MaxRefusals is the count of refusals of one phase that fails the phase.
 const MaxRefusals = 3
 
+// OthersFirst is the time that a refused phase waits for a runner that did not
+// refuse it, when one can take it. An idle runner asks for work more often, so
+// it gets the phase first. When every other runner stays busy, each runner can
+// take the phase after this time.
+const OthersFirst = 2 * time.Minute
+
+// otherRunners tells whether a phase that a runner refused can go to another
+// runner.
+type otherRunners interface {
+	// OtherRunner reports whether a runner of the pool of the runner id, other
+	// than each one of refused, can take a phase of spec at this time: it is
+	// online, and it holds each required label of spec. It reports false for
+	// an id that names no runner.
+	OtherRunner(ctx context.Context, id string, refused []string, spec *Spec) (bool, error)
+}
+
 // ReasonRefused is the start of the reason of a phase that the runner refused
 // MaxRefusals times. RefusedReason gives the whole reason.
 const ReasonRefused = "the runner refused this phase 3 times."
@@ -237,7 +253,7 @@ func RefusedReason(last ReleaseReason) string {
 	return ReasonRefused + " The last reason is " + string(last) + "."
 }
 
-// Counts reports whether the reason adds 1 to Phase.Refusals. It is false for
+// Counts reports whether the reason adds a Refusal to Phase.Refusals. It is false for
 // ReleaseGiveBack and for an unknown reason.
 func (r ReleaseReason) Counts() bool {
 	return slices.Contains([]ReleaseReason{
