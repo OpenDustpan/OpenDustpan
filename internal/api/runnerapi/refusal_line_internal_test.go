@@ -67,6 +67,8 @@ func refusals() []refusalRow {
 		{runner.ErrNotFound, protocol.ErrorNotFound, refusedLine, debug},
 		{errSweepStoreOff, protocol.ErrorNotFound, refusedLine, warn},
 		{runner.ErrClaimLost, protocol.ErrorClaimLost, refusedLine, warn},
+		{job.ErrRestored, protocol.ErrorClaimLost, refusedLine, warn},
+		{errJobGone, protocol.ErrorClaimLost, refusedLine, warn},
 		{job.ErrCanceled, protocol.ErrorCanceled, refusedLine, warn},
 		{runner.ErrConflict, protocol.ErrorConflict, refusedLine, warn},
 		{job.ErrPlanStale, protocol.ErrorPlanStale, refusedLine, warn},
