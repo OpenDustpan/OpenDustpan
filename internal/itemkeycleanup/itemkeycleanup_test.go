@@ -171,74 +171,92 @@ func TestCleanupNotHome(t *testing.T) {
 	}
 }
 
-// TestCleanupMovesBetweenBatches stops when another installation becomes the
-// primary, or when the fence gets stale, after the first batch.
+// TestCleanupMovesBetweenBatches stops when, after the first batch, another
+// installation becomes the primary, the failover version changes, or the store
+// refuses the fence.
 func TestCleanupMovesBetweenBatches(t *testing.T) {
 	t.Parallel()
 
-	for name, move := range map[string]func(r *rig, moved *bool){
-		"another primary installation": func(r *rig, moved *bool) {
+	for name, move := range map[string]func(r *rig){
+		"another primary installation": func(r *rig) {
 			r.cfg.Namespaces = testNamespaces(func(name namespace.Name) (namespace.Namespace, error) {
-				if *moved {
-					return testNamespace(acme, name), namespace.ErrNotHome
-				}
-
-				return testNamespaces(nil).find(name)
+				return testNamespace(acme, name), namespace.ErrNotHome
 			})
 		},
-		"a stale fence": func(r *rig, moved *bool) {
-			r.entries.fail = func(audit.Entry) error {
-				if *moved {
-					return namespace.ErrFenced
-				}
+		"another failover version": func(r *rig) {
+			r.cfg.Namespaces = testNamespaces(func(name namespace.Name) (namespace.Namespace, error) {
+				ns := testNamespace(acme, name)
+				ns.FailoverVersion++
 
-				return nil
-			}
+				return ns, nil
+			})
+		},
+		"a stale fence": func(r *rig) {
+			r.entries.fail = func(audit.Entry) error { return namespace.ErrFenced }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-
-			r := newRig(t)
-			for range 150 {
-				r.store.seed(acme, old)
-			}
-
-			deletes, moved := 0, false
-			r.store.onDelete = func() error {
-				deletes++
-				moved = deletes >= 100
-
-				return nil
-			}
-
-			move(r, &moved)
-
-			if res := r.run(t); res.Deleted != 100 || r.store.count(acme) != 50 {
-				t.Errorf("result = %+v, want a stop after 100 deletes", res)
-			}
+			checkMoveBetweenBatches(t, move)
 		})
 	}
 }
 
-// TestCleanupStopsWithItsLease ends a slow batch with the lease, 30 seconds after
-// its start. A restore that waits for the lease then sees no more deletes.
+// checkMoveBetweenBatches runs the cleanup over 150 orphans and calls move at the
+// last delete of the first batch.
+func checkMoveBetweenBatches(t *testing.T, move func(r *rig)) {
+	t.Helper()
+
+	r := newRig(t)
+	for range 150 {
+		r.store.seed(acme, old)
+	}
+
+	moved := newRig(t)
+	move(moved)
+
+	namespaces, deletes := r.cfg.Namespaces, 0
+
+	r.cfg.Namespaces = testNamespaces(func(name namespace.Name) (namespace.Namespace, error) {
+		if deletes >= 100 {
+			return moved.cfg.Namespaces.WritableHere(t.Context(), name)
+		}
+
+		return namespaces.WritableHere(t.Context(), name)
+	})
+	r.store.onDelete = func(context.Context) error {
+		deletes++
+		if deletes == 100 {
+			r.entries.fail = moved.entries.fail
+		}
+
+		return nil
+	}
+
+	if res := r.run(t); res.Deleted != 100 || r.store.count(acme) != 50 {
+		t.Errorf("result = %+v, want a stop after 100 deletes", res)
+	}
+}
+
+// TestCleanupStopsWithItsLease ends a slow batch with the context of the lease. A restore that waits for the lease then
+// sees no more deletes.
 func TestCleanupStopsWithItsLease(t *testing.T) {
 	t.Parallel()
 
+	// The third delete waits for the end of its context. With no end, the bubble
+	// has nothing to wait for, and the test fails.
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		for range 10 {
 			r.store.seed(acme, old)
 		}
 
-		start := time.Now()
-		r.store.onDelete = func() error {
-			if d := time.Since(start); d >= 30*time.Second {
-				t.Errorf("a delete starts %s after the start of the lease", d)
+		deletes := 0
+		r.store.onDelete = func(ctx context.Context) error {
+			deletes++
+			if deletes == 3 {
+				<-ctx.Done()
 			}
-
-			<-time.After(11 * time.Second)
 
 			return nil
 		}
@@ -298,7 +316,7 @@ func TestCleanupHeldBetweenBatches(t *testing.T) {
 	}
 
 	deletes := 0
-	r.store.onDelete = func() error {
+	r.store.onDelete = func(context.Context) error {
 		deletes++
 		if deletes == 100 {
 			r.leases.Start(blobguard.Work{Kind: blobguard.Backup, ID: "bkp-1"})
@@ -480,7 +498,7 @@ func TestCleanupGoesOn(t *testing.T) {
 	r.store.seed(other, old)
 
 	deletes := 0
-	r.store.onDelete = func() error {
+	r.store.onDelete = func(context.Context) error {
 		deletes++
 		if deletes == 2 {
 			return errDown
@@ -510,7 +528,7 @@ func TestCleanupEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	r.store.onDelete = func() error {
+	r.store.onDelete = func(context.Context) error {
 		cancel()
 
 		return nil
@@ -549,6 +567,39 @@ func TestCleanupEntryAnswerLost(t *testing.T) {
 	if got := r.entries.reasons(); !slices.Equal(got, []string{"item key cleanup stopped: 0 of 1 deleted"}) {
 		t.Errorf("entries = %q", got)
 	}
+}
+
+// TestCleanupCorrectionIsShort ends the entry that corrects a count on its own,
+// and releases the lease before it. So a slow audit store holds back no
+// shutdown and no restore.
+func TestCleanupCorrectionIsShort(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.store.seed(acme, old)
+		r.store.onDelete = func(context.Context) error { return errDown }
+
+		ended := false
+
+		r.entries.onEntry = func(ctx context.Context) {
+			if len(r.entries.entries) == 0 {
+				return
+			}
+
+			if live, err := r.leases.LiveLeases(ctx); err != nil || live != 0 {
+				t.Errorf("live leases at the correction = %d, %v, want 0", live, err)
+			}
+
+			<-ctx.Done()
+
+			ended = true
+		}
+
+		if res := r.run(t); res.Failed != 1 || !ended {
+			t.Errorf("result = %+v, ended = %t, want an end of the entry", res, ended)
+		}
+	})
 }
 
 // TestCleanupListFails returns the error of the namespaces, so that the run

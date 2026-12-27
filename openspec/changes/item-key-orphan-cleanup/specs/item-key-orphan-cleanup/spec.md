@@ -22,7 +22,7 @@ The schedule `secret.item-key-cleanup` SHALL run each 6 hours. In each namespace
 
 ### Requirement: The cleanup waits for a backup and a restore
 
-The cleanup SHALL hold the lease of the blob deletes around each batch of deletes, and SHALL read again under the lease which blobs have no record. It SHALL delete nothing while a backup runs or a restore checks or applies.
+The cleanup SHALL hold the lease of the blob deletes around each batch of deletes, and SHALL read again under the lease which blobs have no record. It SHALL delete no key blob while a backup runs or a restore checks or applies.
 
 #### Scenario: A backup runs
 - **WHEN** a backup runs and a key blob is an orphan

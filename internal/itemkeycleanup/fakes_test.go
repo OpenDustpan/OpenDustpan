@@ -40,7 +40,7 @@ func testNow() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) 
 type blobStore struct {
 	data     map[blob.Key][]byte
 	modified map[blob.Key]time.Time
-	onDelete func() error
+	onDelete func(ctx context.Context) error
 	clock    time.Time
 	mu       sync.Mutex
 }
@@ -71,12 +71,12 @@ func (s *blobStore) Get(_ context.Context, key blob.Key) (io.ReadCloser, error) 
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-func (s *blobStore) Delete(_ context.Context, key blob.Key) error {
+func (s *blobStore) Delete(ctx context.Context, key blob.Key) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.onDelete != nil && !strings.Contains(key.String(), "clock-probe") {
-		if err := s.onDelete(); err != nil {
+		if err := s.onDelete(ctx); err != nil {
 			return err
 		}
 	}
@@ -148,13 +148,19 @@ func noRecord(_ namespace.ID, blobs []secret.ItemKeyBlob) ([]secret.ItemKeyBlob,
 }
 
 // entryLog is the audit store of the tests. fail, when set, answers for an entry.
+// onEntry, when set, runs before each entry.
 type entryLog struct {
 	fail    func(audit.Entry) error
+	onEntry func(ctx context.Context)
 	entries []audit.Entry
 	fences  []namespace.Fence
 }
 
-func (l *entryLog) Append(_ context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+func (l *entryLog) Append(ctx context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if l.onEntry != nil {
+		l.onEntry(ctx)
+	}
+
 	if l.fail != nil {
 		if err := l.fail(e); err != nil {
 			return e, err
@@ -269,7 +275,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal("the purpose item-key-cleanup is missing")
 	}
 
-	entries := &entryLog{fail: nil, entries: nil, fences: nil}
+	entries := &entryLog{fail: nil, onEntry: nil, entries: nil, fences: nil}
 	leases := blobguardtest.NewLeases(testNow)
 	logs := &bytes.Buffer{}
 

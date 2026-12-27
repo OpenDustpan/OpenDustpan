@@ -29,6 +29,9 @@ const (
 	// maxPerNamespace bounds the blobs that one run deletes in one namespace. The
 	// next run goes on.
 	maxPerNamespace = 1000
+	// correctionTimeout bounds the entry that corrects a count. The entry also
+	// runs after the end of a run, so it must not hold back a shutdown.
+	correctionTimeout = 5 * time.Second
 )
 
 // ErrMissingDependency reports a Config with no value for a required field.
@@ -38,8 +41,9 @@ var ErrMissingDependency = errors.New("item key cleanup: missing dependency")
 // blob deletes cannot tell.
 var errHeld = errors.New("item key cleanup: a backup or a restore holds the blob deletes back")
 
-// errReplaced reports a namespace that was deleted and made again during a run.
-var errReplaced = errors.New("item key cleanup: the namespace has another ID now")
+// errChanged reports a namespace that was made again, restored or moved during a
+// run. What the run read before does not hold any more.
+var errChanged = fmt.Errorf("item key cleanup: the namespace changed during the run: %w", namespace.ErrFenced)
 
 // Namespaces reads the namespaces of the server. namespace.Service implements it.
 type Namespaces interface {
@@ -201,15 +205,14 @@ func (c *Cleaner) count(ctx context.Context, ns *namespace.Namespace, err error,
 		slog.Bool("fenced", errors.Is(err, namespace.ErrFenced)))
 }
 
-// clean deletes the orphans of the namespace listed.
-func (c *Cleaner) clean(ctx context.Context, listed *namespace.Namespace, res *Result) error {
-	ns, err := c.home(ctx, listed)
-	if err != nil {
+// clean deletes the orphans of the namespace ns.
+func (c *Cleaner) clean(ctx context.Context, ns *namespace.Namespace, res *Result) error {
+	if err := c.home(ctx, ns); err != nil {
 		return err
 	}
 
-	if authErr := c.authorize(ctx, &ns); authErr != nil {
-		return authErr
+	if err := c.authorize(ctx, ns); err != nil {
+		return err
 	}
 
 	garbage, err := c.cfg.Blobs.Garbage(ctx, ns.ID, c.cfg.Records, c.cfg.Now())
@@ -223,7 +226,7 @@ func (c *Cleaner) clean(ctx context.Context, listed *namespace.Namespace, res *R
 	}
 
 	for batch := range slices.Chunk(garbage, batchSize) {
-		n, batchErr := c.deleteBatch(ctx, listed, batch)
+		n, batchErr := c.deleteBatch(ctx, ns, batch)
 		res.Deleted += n
 
 		if batchErr != nil {
@@ -234,26 +237,27 @@ func (c *Cleaner) clean(ctx context.Context, listed *namespace.Namespace, res *R
 	return nil
 }
 
-// home reads the namespace listed again. It returns namespace.ErrNotHome when
-// another installation is its primary: the records here can be older than the
-// blobs, so a blob with no record here can have one there.
-func (c *Cleaner) home(ctx context.Context, listed *namespace.Namespace) (namespace.Namespace, error) {
-	ns, err := c.cfg.Namespaces.WritableHere(ctx, listed.Name)
+// home reads the namespace ns again. It returns namespace.ErrNotHome when another
+// installation is its primary: the records here can be older than the blobs, so a
+// blob with no record here can have one there. It returns errChanged when the ID
+// or the failover version is another one than that of ns.
+func (c *Cleaner) home(ctx context.Context, ns *namespace.Namespace) error {
+	now, err := c.cfg.Namespaces.WritableHere(ctx, ns.Name)
 	if err != nil {
-		return ns, fmt.Errorf("read the namespace: %w", err)
+		return fmt.Errorf("read the namespace: %w", err)
 	}
 
-	if ns.ID != listed.ID {
-		return ns, errReplaced
+	if now.ID != ns.ID || now.Fence() != ns.Fence() {
+		return errChanged
 	}
 
-	return ns, nil
+	return nil
 }
 
-// deleteBatch deletes batch under one lease of the blob deletes. Under the lease
-// it checks the primary installation again, and it appends the audit entry before
-// the first delete, so each batch also passes the fence of the namespace.
-func (c *Cleaner) deleteBatch(ctx context.Context, listed *namespace.Namespace, batch []blob.Key) (int, error) {
+// deleteBatch deletes batch under one lease of the blob deletes. After the
+// release, it corrects the audit entry of a batch that deleted fewer blobs, so
+// that a slow audit store holds no restore back.
+func (c *Cleaner) deleteBatch(ctx context.Context, ns *namespace.Namespace, batch []blob.Key) (int, error) {
 	leaseCtx, release, err := blobguard.HoldLease(ctx, c.cfg.Guard, ident.NewID("dlt-"), c.cfg.Now)
 	if err != nil {
 		c.cfg.OnDeleteWait.Count(err)
@@ -261,50 +265,65 @@ func (c *Cleaner) deleteBatch(ctx context.Context, listed *namespace.Namespace, 
 		return 0, fmt.Errorf("%w: %w", errHeld, err)
 	}
 
-	defer func() {
-		// The row of a lease ends on its own, so a failed release only holds a
-		// restore back for the rest of the lease time.
-		if releaseErr := release(context.WithoutCancel(ctx)); releaseErr != nil {
-			c.cfg.Logger.WarnContext(ctx, "item key cleanup: blob delete lease not released",
-				slog.String("namespace", listed.Name.String()))
-		}
-	}()
+	n, correction, err := c.deleteLeased(leaseCtx, ns, batch)
 
+	// The row of a lease ends on its own, so a failed release only holds a
+	// restore back for the rest of the lease time.
+	if releaseErr := release(context.WithoutCancel(ctx)); releaseErr != nil {
+		c.cfg.Logger.WarnContext(ctx, "item key cleanup: blob delete lease not released",
+			slog.String("namespace", ns.Name.String()))
+	}
+
+	if correction != "" {
+		err = errors.Join(err, c.correct(ctx, ns, correction))
+	}
+
+	return n, err
+}
+
+// deleteLeased deletes batch. ctx is the context of the lease. It checks the
+// namespace again, and it appends the audit entry before the first delete. It
+// returns the number of deleted blobs, and the text that corrects the entry when
+// the entry says more.
+func (c *Cleaner) deleteLeased(
+	ctx context.Context, ns *namespace.Namespace, batch []blob.Key,
+) (int, string, error) {
 	// Defense in depth: clean checks this before the listing. This check stays
-	// because the primary can change between two batches. It does not rely on the
+	// because the namespace can change between two batches. It does not rely on the
 	// fence of the entry.
-	ns, err := c.home(leaseCtx, listed)
-	if err != nil {
-		return 0, err
+	if err := c.home(ctx, ns); err != nil {
+		return 0, "", err
 	}
 
 	reason := fmt.Sprintf("item key blobs with no record, older than %s: %d to delete",
 		secret.ItemKeyBlobGracePeriod, len(batch))
-	if entryErr := c.append(leaseCtx, &ns, audit.OutcomeSuccess, reason); entryErr != nil {
+	if err := c.append(ctx, ns, audit.OutcomeSuccess, reason); err != nil {
 		// The store can commit an entry and still answer with an error. Then the
 		// log says that blobs go, and none does.
-		return 0, errors.Join(entryErr, c.correct(ctx, &ns, fmt.Sprintf("0 of %d deleted", len(batch))))
+		return 0, fmt.Sprintf("0 of %d deleted", len(batch)), err
 	}
 
-	n, err := c.cfg.Blobs.DeleteGarbage(leaseCtx, ns.ID, c.cfg.Records, batch)
+	n, err := c.cfg.Blobs.DeleteGarbage(ctx, ns.ID, c.cfg.Records, batch)
 	if err != nil {
 		// A delete can end in the blob store and still answer with an error.
-		return n, errors.Join(fmt.Errorf("delete the orphans: %w", err),
-			c.correct(ctx, &ns, fmt.Sprintf("at least %d of %d deleted", n, len(batch))))
+		return n, fmt.Sprintf("at least %d of %d deleted", n, len(batch)), fmt.Errorf("delete the orphans: %w", err)
 	}
 
 	if n < len(batch) {
-		return n, c.correct(ctx, &ns, fmt.Sprintf("%d of %d deleted, the others have a record now", n, len(batch)))
+		return n, fmt.Sprintf("%d of %d deleted, the others have a record now", n, len(batch)), nil
 	}
 
-	return n, nil
+	return n, "", nil
 }
 
 // correct appends the entry of a batch that deleted fewer blobs than its first
 // entry says. It also runs when ctx ended, so that the count is on record. A
 // failed append is in the log with the count.
 func (c *Cleaner) correct(ctx context.Context, ns *namespace.Namespace, count string) error {
-	err := c.append(context.WithoutCancel(ctx), ns, audit.OutcomeSuccess, "item key cleanup stopped: "+count)
+	entryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), correctionTimeout)
+	defer cancel()
+
+	err := c.append(entryCtx, ns, audit.OutcomeSuccess, "item key cleanup stopped: "+count)
 	if err != nil {
 		c.cfg.Logger.ErrorContext(ctx, "item key cleanup: the entry with the number of deleted blobs is missing",
 			slog.String("namespace", ns.Name.String()), slog.String("count", count))

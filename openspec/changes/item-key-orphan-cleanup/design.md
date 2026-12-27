@@ -39,7 +39,7 @@ Each layer stops a wrong delete alone.
 | The view of the namespace | A key of another namespace or of another family | `TestCleanupHostileListing` |
 | The end of the lease context | A slow batch that deletes after the lease | `TestCleanupStopsWithItsLease` |
 | The primary installation, before the listing and in each batch | A run on a store that lacks the newest records of the namespace | `TestCleanupNotHome`, `TestCleanupMovesBetweenBatches` |
-| The fence of the entry of each batch | A run in a namespace whose failover version changed | `TestCleanupEntryFails`, `TestCleanupMovesBetweenBatches` |
+| The failover version, compared in each batch, and the fence of each entry | A run that goes on with what it read before a restore or a failover | `TestCleanupEntryFails`, `TestCleanupMovesBetweenBatches` |
 | The entry before the delete | A delete with no record | `TestCleanupEntryFails` |
 
 ## Contract

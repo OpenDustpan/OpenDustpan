@@ -38,7 +38,7 @@ What the operator may meet, and the command that helps:
 - The grace period of the rule becomes 24 hours.
 - A new housekeeping principal `housekeeping:item-key-cleanup` does the work, with a stored grant on each namespace. A new action `namespace:clean-up-item-keys` allows it.
 - Each run that deletes a blob writes an audit entry in the namespace, before the first delete of each batch.
-- The cleanup deletes nothing while a backup or a restore runs.
+- The cleanup deletes no key blob while a backup or a restore runs. The rule still writes and deletes its own empty clock probe.
 - The settings resource shows the grace period as a read-only value.
 - The rule asks the store about one page of blobs at a time, and it no longer holds the full listing in memory.
 
