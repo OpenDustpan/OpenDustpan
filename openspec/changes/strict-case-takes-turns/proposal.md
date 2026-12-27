@@ -18,7 +18,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | The claim of a strict job finds an accepted claim, or a claim finds an accepted strict claim | 409 `claim-overlap` with the blocking claim and the case. The job ends as `blocked`. | the job read of `docs/guides/refused-claims.md` |
 | A strict claim names a base that is not the current state version | 422, as for a stale base today | `tofu plan` |
-| A direct state write arrives while a strict claim is live | 423 `state-version.whole-unit-locked` with the holder and the case | the job read of `docs/guides/refused-claims.md` |
+| A direct state write arrives while a strict claim is live | 423 `state-version.whole-unit-locked` with the holder and the case. The answer to an upload names neither, because the upload URL gives no permission to read them. | the job read of `docs/guides/refused-claims.md` |
 
 ## What Changes
 

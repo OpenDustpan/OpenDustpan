@@ -11119,6 +11119,33 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 	return i, err
 }
 
+const getLiveStrictClaimOfWorkspace = `-- name: GetLiveStrictClaimOfWorkspace :one
+SELECT id, job_id, strict_case FROM workspace_claims
+WHERE workspace_id = $1 AND strict_case <> '' AND state = 'accepted'
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > $2)
+ORDER BY seq LIMIT 1
+`
+
+type GetLiveStrictClaimOfWorkspaceParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+type GetLiveStrictClaimOfWorkspaceRow struct {
+	ID         string
+	JobID      string
+	StrictCase string
+}
+
+// The first live claim of the workspace that takes turns. No row means that no
+// such claim holds the workspace.
+func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, arg GetLiveStrictClaimOfWorkspaceParams) (GetLiveStrictClaimOfWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, getLiveStrictClaimOfWorkspace, arg.WorkspaceID, arg.NowMs)
+	var i GetLiveStrictClaimOfWorkspaceRow
+	err := row.Scan(&i.ID, &i.JobID, &i.StrictCase)
+	return i, err
+}
+
 const getLocalUser = `-- name: GetLocalUser :one
 SELECT id, principal_id, user_name, password_hash, password_set_at_ms, change_required, demo, created_by, created_at_ms
 FROM local_users WHERE id = $1
@@ -15369,6 +15396,19 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 	return i, err
 }
 
+const getWorkspaceCurrentVersionID = `-- name: GetWorkspaceCurrentVersionID :one
+SELECT current_state_version_id FROM workspaces WHERE id = $1
+`
+
+// The ID of the current state version of a workspace, or empty for none. The
+// claim transaction reads it under the claim lock.
+func (q *Queries) GetWorkspaceCurrentVersionID(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, getWorkspaceCurrentVersionID, id)
+	var current_state_version_id string
+	err := row.Scan(&current_state_version_id)
+	return current_state_version_id, err
+}
+
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size, sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions sv
@@ -19237,14 +19277,14 @@ func (q *Queries) InsertWorkspaceBlameItem(ctx context.Context, arg InsertWorksp
 const insertWorkspaceClaim = `-- name: InsertWorkspaceClaim :exec
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address
+    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
 )
 VALUES (
     $1, $2,
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = $2),
     $3, $4, $5, $6, $7,
     $8, $9, 0, $10, $11,
-    $12
+    $12, $13, $14, $15
 )
 `
 
@@ -19261,6 +19301,9 @@ type InsertWorkspaceClaimParams struct {
 	LeaseEndsAtMs  int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
 }
 
 // The sequence number is the next one of the workspace. The caller holds the
@@ -19279,6 +19322,9 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 		arg.LeaseEndsAtMs,
 		arg.BlockerID,
 		arg.OverlapAddress,
+		arg.StrictCase,
+		arg.RefusalCase,
+		arg.PlanID,
 	)
 	return err
 }
@@ -27307,8 +27353,10 @@ func (q *Queries) ListStateOwners(ctx context.Context, ids []string) ([]ListStat
 }
 
 const listStateVersionHistory = `-- name: ListStateVersionHistory :many
-SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms,
+       COALESCE(c.strict_case, '') AS strict_case
 FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+LEFT JOIN workspace_claims AS c ON c.id = v.claim_id AND c.workspace_id = v.workspace_id
 WHERE w.namespace = $1 AND v.workspace_id = $2
   AND v.status = 'finalized' AND v.finalized_at_ms <= $3
 ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100
@@ -27327,6 +27375,7 @@ type ListStateVersionHistoryRow struct {
 	ClaimID         string
 	OriginJob       string
 	FinalizedAtMs   int64
+	StrictCase      string
 }
 
 // A page of stable identifiers, with no state bytes or output values.
@@ -27346,6 +27395,7 @@ func (q *Queries) ListStateVersionHistory(ctx context.Context, arg ListStateVers
 			&i.ClaimID,
 			&i.OriginJob,
 			&i.FinalizedAtMs,
+			&i.StrictCase,
 		); err != nil {
 			return nil, err
 		}
@@ -28481,7 +28531,7 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 
 const listWorkspaceClaims = `-- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq
 `
 
@@ -28500,6 +28550,9 @@ type ListWorkspaceClaimsRow struct {
 	RenewedAtMs    int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
 }
 
 func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimsRow, error) {
@@ -28526,6 +28579,9 @@ func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) (
 			&i.RenewedAtMs,
 			&i.BlockerID,
 			&i.OverlapAddress,
+			&i.StrictCase,
+			&i.RefusalCase,
+			&i.PlanID,
 		); err != nil {
 			return nil, err
 		}
@@ -31280,7 +31336,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
   AND state = 'accepted' AND lease_ends_at_ms > $2
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
 `
 
 type RenewWorkspaceClaimParams struct {
@@ -31306,6 +31362,9 @@ type RenewWorkspaceClaimRow struct {
 	RenewedAtMs    int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
 }
 
 // Extends the lease of one accepted claim of one principal that has a lease
@@ -31334,6 +31393,9 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.RenewedAtMs,
 		&i.BlockerID,
 		&i.OverlapAddress,
+		&i.StrictCase,
+		&i.RefusalCase,
+		&i.PlanID,
 	)
 	return i, err
 }
