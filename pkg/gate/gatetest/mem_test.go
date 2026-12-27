@@ -128,6 +128,10 @@ func (s *memStore) Snapshot(context.Context, []gate.Scope) (gate.Config, error) 
 	return gate.Config{}, errNotInFake
 }
 
+func (s *memStore) ObjectID(context.Context, gate.Scope) (string, error) {
+	return "", errNotInFake
+}
+
 // CreateNamespace makes the namespace name with failover version 1.
 func (s *memStore) CreateNamespace(_ context.Context, name namespace.Name) (namespace.Fence, error) {
 	s.db.mu.Lock()

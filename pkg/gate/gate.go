@@ -110,6 +110,10 @@ var (
 	// BreakGlassRecordWindow, so it gives no break-glass pass.
 	ErrRecordTooOld = errors.New("this refused write is not of the last 24 hours, so it gives no break-glass pass: " +
 		"try the write again, and use the decision record of the new refusal")
+	// ErrCollectionNotFound reports a write at the scope of one collection, named by
+	// its stable ID, when that collection does not hold the name now. It matches
+	// ErrNotFound too.
+	ErrCollectionNotFound = fmt.Errorf("%w: the collection of the write does not hold the name", ErrNotFound)
 	// ErrConflict reports a write whose expected version is not the stored
 	// version.
 	ErrConflict = errors.New("the stored version changed")

@@ -194,6 +194,34 @@ func unitCases(fx *fixtures) []StoreCase {
 				"read with an ID that names no unit, or a unit of another tool, returns ErrInvalid.",
 		},
 		{
+			Name:     "expected-id-of-the-live-object",
+			Port:     PortStore,
+			Method:   gate.Store.ObjectID,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.installation, fx.acme, fx.prod, fx.webProd, fx.ghost},
+			Policies: nil,
+			Want:     nil,
+			Checks: "ObjectID returns the stable ID of the collection and of the live unit of a name, ErrNotFound for " +
+				"a name that none holds, and ErrInvalid for another level. A write with that expected ID commits.",
+		},
+		{
+			Name:     "expected-id-refuses-a-new-object",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.Gate].Put,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.staging, fx.webProd},
+			Policies: nil,
+			Want:     gate.ErrNotFound,
+			Checks: "After a delete of a collection or a unit, a Put and a Delete with its expected ID return " +
+				"ErrCollectionNotFound or ErrUnitNotFound, with no object of the name and with a new one. Nothing changes.",
+		},
+		{
+			Name: "settings-expected-id-refuses-a-new-object", Port: PortSettings,
+			Method: gate.Settings.PutApprovalDefault, Kinds: nil,
+			Scopes: []gate.Scope{fx.staging, fx.webProd}, Policies: nil, Want: gate.ErrNotFound,
+			Checks: "The approval default follows the rule of expected-id-refuses-a-new-object.",
+		},
+		{
 			Name: "deleted-unit-reader-label", Port: PortObjects, Method: gate.Objects[gate.ApprovalRule].Delete,
 			Kinds: []Kind{KindApprovalRule}, Scopes: []gate.Scope{fx.acme, fx.webProd}, Policies: nil,
 			Want: gate.ErrInvalid,

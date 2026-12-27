@@ -446,6 +446,21 @@ func (d gateDomain) CreateCollection(ctx context.Context, ns namespace.Name, nam
 	return nil
 }
 
+// DeleteCollection implements gatetest.Lifecycle.
+func (d gateDomain) DeleteCollection(ctx context.Context, ns namespace.Name, name collection.Name) error {
+	n, err := d.s.GetNamespace(ctx, ns)
+	if err != nil {
+		return fmt.Errorf("get namespace %s: %w", ns, err)
+	}
+
+	ref := collection.Ref{Namespace: ns, Name: name}
+	if err = d.s.DeleteCollection(ctx, ref, n.Fence(), gateEntry(ns, "collection:delete")); err != nil {
+		return fmt.Errorf("delete collection %s: %w", name, err)
+	}
+
+	return nil
+}
+
 // CreateUnit implements gatetest.Placement.
 func (d gateDomain) CreateUnit(
 	ctx context.Context, ns namespace.Name, tool, name string, in collection.Name,

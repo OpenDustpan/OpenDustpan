@@ -80,25 +80,28 @@ type Scope struct {
 	level Level
 	// seg holds the decoded variable segments, in key order.
 	seg [3]string
-	// unitID is the stable ID of the unit of a unit scope, or empty.
-	unitID string
+	// objectID is the stable ID of WithUnitID or of Expect, or empty.
+	objectID string
+	// expected is true for an objectID of Expect: the ID that the live object of the
+	// name must have for a write.
+	expected bool
 }
 
 // InstallationScope returns the scope of the installation.
 func InstallationScope() Scope {
-	return Scope{level: LevelInstallation, seg: [3]string{}, unitID: ""}
+	return Scope{level: LevelInstallation, seg: [3]string{}, objectID: "", expected: false}
 }
 
 // NamespaceScope returns the scope of the namespace ns.
 func NamespaceScope(ns namespace.Name) Scope {
-	return Scope{level: LevelNamespace, seg: [3]string{ns.String(), "", ""}, unitID: ""}
+	return Scope{level: LevelNamespace, seg: [3]string{ns.String(), "", ""}, objectID: "", expected: false}
 }
 
 // CollectionScope returns the scope of the collection c of ns. Collection
 // names compare without case, so the scope holds the key of the name: two
 // spellings of one collection give one scope.
 func CollectionScope(ns namespace.Name, c collection.Name) Scope {
-	return Scope{level: LevelCollection, seg: [3]string{ns.String(), c.Key(), ""}, unitID: ""}
+	return Scope{level: LevelCollection, seg: [3]string{ns.String(), c.Key(), ""}, objectID: "", expected: false}
 }
 
 // UnitScope returns the scope of one unit: the tool code, the namespace ns
@@ -110,7 +113,7 @@ func UnitScope(ns namespace.Name, tool, name string) (Scope, error) {
 		return Scope{}, fmt.Errorf("%w: unit scope: %w", ErrInvalid, err)
 	}
 
-	return Scope{level: LevelUnit, seg: [3]string{ns.String(), tool, name}, unitID: ""}, nil
+	return Scope{level: LevelUnit, seg: [3]string{ns.String(), tool, name}, objectID: "", expected: false}, nil
 }
 
 // maxUnitIDLength bounds the stable ID of a unit that a scope carries.
@@ -131,14 +134,47 @@ func (s Scope) WithUnitID(id string) (Scope, error) {
 		return Scope{}, fmt.Errorf("%w: unit ID %q", ErrInvalid, id)
 	}
 
-	s.unitID = id
+	s.objectID, s.expected = id, false
 
 	return s, nil
 }
 
 // UnitID returns the stable ID that a unit scope carries, or the empty string.
 func (s Scope) UnitID() string {
-	return s.unitID
+	if s.expected {
+		return ""
+	}
+
+	return s.objectID
+}
+
+// Expect returns the scope s of a collection or a unit with the stable ID id that the
+// live object of the name must have. A write at the scope then fails with
+// ErrCollectionNotFound or ErrUnitNotFound when another object holds the name, so a write
+// never reaches a new object that took the name after the caller read the ID. The key and
+// the reads do not change. It returns ErrInvalid for an ID that is not valid, and for a
+// scope of another level.
+func (s Scope) Expect(id string) (Scope, error) {
+	if s.level != LevelUnit && s.level != LevelCollection {
+		return Scope{}, fmt.Errorf("%w: %s is not a collection scope or a unit scope", ErrInvalid, s)
+	}
+
+	if !validUnitID(id) {
+		return Scope{}, fmt.Errorf("%w: expected ID %q", ErrInvalid, id)
+	}
+
+	s.objectID, s.expected = id, true
+
+	return s, nil
+}
+
+// ExpectedID returns the stable ID of Expect, or the empty string.
+func (s Scope) ExpectedID() string {
+	if !s.expected {
+		return ""
+	}
+
+	return s.objectID
 }
 
 // validUnitID reports whether id can be the stable ID of a unit in a scope.
@@ -176,7 +212,9 @@ func BlueprintScope(name string, version int) (Scope, error) {
 		return Scope{}, fmt.Errorf("%w: blueprint scope %q version %d", ErrInvalid, name, version)
 	}
 
-	return Scope{level: LevelBlueprint, seg: [3]string{name, strconv.Itoa(version), ""}, unitID: ""}, nil
+	seg := [3]string{name, strconv.Itoa(version), ""}
+
+	return Scope{level: LevelBlueprint, seg: seg, objectID: "", expected: false}, nil
 }
 
 // ProfileScope returns the scope of the profile with the stable ID id in ns.
@@ -188,7 +226,7 @@ func ProfileScope(ns namespace.Name, id string) (Scope, error) {
 		return Scope{}, fmt.Errorf("%w: profile scope: %w", ErrInvalid, err)
 	}
 
-	return Scope{level: LevelProfile, seg: [3]string{ns.String(), id, ""}, unitID: ""}, nil
+	return Scope{level: LevelProfile, seg: [3]string{ns.String(), id, ""}, objectID: "", expected: false}, nil
 }
 
 // Level returns the level of s. The zero Scope has the empty level.
@@ -233,8 +271,8 @@ func (s Scope) Unit() (identity.Object, bool) {
 		return identity.Object{}, false
 	}
 
-	if s.unitID != "" {
-		obj = obj.WithUnitID(s.unitID)
+	if id := s.UnitID(); id != "" {
+		obj = obj.WithUnitID(id)
 	}
 
 	return obj, true
@@ -318,7 +356,7 @@ func (s Scope) MarshalText() ([]byte, error) {
 // zero Scope.
 func (s *Scope) UnmarshalText(text []byte) error {
 	if len(text) == 0 {
-		*s = Scope{level: "", seg: [3]string{}, unitID: ""}
+		*s = Scope{level: "", seg: [3]string{}, objectID: "", expected: false}
 
 		return nil
 	}

@@ -233,7 +233,8 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 // askLimits asks the engine about the limits of lc and keeps the answer.
 func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 	policies := make([]Policy, 0, len(lc.limits))
-	for _, l := range lc.limits {
+	for i := range lc.limits {
+		l := &lc.limits[i]
 		policies = append(policies, Policy{
 			ID: l.PolicyID(), Version: l.Version, Kind: PolicyLimit, Point: "", Condition: "", Unless: "",
 			Text: l.Policy,
@@ -266,7 +267,8 @@ func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 func (lc *limitCheck) verdict() limitVerdict {
 	v := limitVerdict{results: make([]PolicyResult, 0, len(lc.limits)), messages: nil, forbidden: false, failed: false}
 
-	for _, l := range lc.limits {
+	for i := range lc.limits {
+		l := &lc.limits[i]
 		pr := PolicyResult{
 			Policy:     l.PolicyID(),
 			Version:    l.Version,
