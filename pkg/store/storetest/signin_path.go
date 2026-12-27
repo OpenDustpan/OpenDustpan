@@ -81,7 +81,7 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 		}, Version: 1, AutoCreate: false, Enabled: enabled,
 	}
 
-	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
+	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id), allowReach); err != nil {
 		t.Fatalf("create sign-in provider %s: %v", id, err)
 	}
 }
@@ -276,7 +276,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	disabled := p
 	disabled.Enabled, disabled.Version, disabled.UpdatedAt = false, p.Version+1, now()
 
-	err = ports.providers.UpdateProviderConfig(ctx, disabled, entry, strict)
+	err = ports.providers.UpdateProviderConfig(ctx, disabled, entry, strict, allowReach)
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
 		t.Fatalf("update the last provider to disabled = %v, want localuser.ErrNoSignInPath", err)
 	}

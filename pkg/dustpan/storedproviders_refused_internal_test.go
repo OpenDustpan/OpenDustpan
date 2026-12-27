@@ -66,7 +66,7 @@ func requireRefusedLookup(t *testing.T, warm int) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
 		},
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

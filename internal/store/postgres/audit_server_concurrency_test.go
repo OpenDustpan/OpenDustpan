@@ -176,7 +176,7 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 		Enabled:    false,
 	}
 
-	return s.CreateProviderConfig(ctx, p, storetest.ServerChange(serverAuditAt(), "sign-in-provider:"+id))
+	return s.CreateProviderConfig(ctx, p, storetest.ServerChange(serverAuditAt(), "sign-in-provider:"+id), allowReach)
 }
 
 // serverPasskeyID returns the ID of the passkey i of the passkey case.

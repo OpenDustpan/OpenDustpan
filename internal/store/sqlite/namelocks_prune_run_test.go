@@ -79,7 +79,7 @@ func TestNameLockPruneRunLetsOtherWritesCommit(t *testing.T) {
 				Version: 1, AutoCreate: true, Enabled: false,
 			}
 
-			if werr := s.CreateProviderConfig(ctx, p, storetest.ServerChange(at, "sign-in-provider:"+id)); werr != nil {
+			if werr := s.CreateProviderConfig(ctx, p, storetest.ServerChange(at, "sign-in-provider:"+id), allowReach); werr != nil {
 				t.Errorf("write in pause %d: %v", committed, werr)
 
 				return ok

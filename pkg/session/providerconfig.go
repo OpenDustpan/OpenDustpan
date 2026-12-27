@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -120,6 +122,36 @@ func (p ProviderConfig) Binding() Provider {
 	}
 
 	return Provider{ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: ""}
+}
+
+// NeedsReach reports whether the change of the provider from old to p can
+// change who signs in, as which person or with which groups. Each field counts,
+// except the harmless ones that guarded names.
+func (p ProviderConfig) NeedsReach(old ProviderConfig) bool {
+	if p.Enabled && !old.Enabled || p.AutoCreate && !old.AutoCreate {
+		return true
+	}
+
+	return !reflect.DeepEqual(p.guarded(), old.guarded())
+}
+
+// guarded returns p without the fields whose change cannot let another person
+// in: the times, the version, the display name of the provider and the claims
+// that only give the display name of a person. NeedsReach compares Enabled and
+// AutoCreate on its own, because only a change to true lets a person in. A new
+// field is guarded until it has a line here.
+func (p ProviderConfig) guarded() ProviderConfig {
+	p.CreatedAt, p.UpdatedAt, p.Version, p.DisplayName = time.Time{}, time.Time{}, 0, ""
+	p.OAuth.NameClaim, p.OAuth.UsernameClaim, p.OAuth.EmailClaim = "", "", ""
+	p.Enabled, p.AutoCreate = false, false
+
+	// A store can read an empty list as nil. The order of the scopes has no
+	// meaning, but a new order counts: the check is only an extra step then.
+	if len(p.Scopes) == 0 {
+		p.Scopes = nil
+	}
+
+	return p
 }
 
 // Validate returns ErrInvalidProvider for a provider that a store must
@@ -490,8 +522,16 @@ type ProviderConfigStore interface {
 	// BindProviders in the same transaction, so a refused create binds nothing.
 	// It returns ErrProviderExists when the ID is in use, ErrIssuerChanged when
 	// the ID has another binding, and ErrInvalidProvider for a provider that
-	// fails Validate.
-	CreateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry) error
+	// fails Validate. An ID can have people before it has a provider, and p
+	// decides who signs in as them. So the same transaction runs reach before
+	// the write, with its reads r and with each principal and each group that
+	// gives the people of the ID their reach. An error of reach refuses the
+	// create. A nil reach refuses it with an error that matches
+	// identity.ErrDenied.
+	CreateProviderConfig(
+		ctx context.Context, p ProviderConfig, e audit.Entry,
+		reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
+	) error
 	// GetProviderConfig returns the provider id, or ErrProviderNotFound.
 	GetProviderConfig(ctx context.Context, id string) (ProviderConfig, error)
 	// ListProviderConfigs returns every stored provider, ordered by ID. It
@@ -509,7 +549,12 @@ type ProviderConfigStore interface {
 	// p is disabled, the same transaction also applies path after the write
 	// and returns localuser.ErrNoSignInPath or
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
-	UpdateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) error
+	// When p.NeedsReach is true for the stored provider, the same transaction
+	// runs reach before the write, as CreateProviderConfig does.
+	UpdateProviderConfig(
+		ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard,
+		reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
+	) error
 	// DisableProviderConfig sets the provider p.ID to disabled when its stored
 	// version is p.Version-1, and sets the version to p.Version and the update
 	// time to p.UpdatedAt. Nothing else of the provider changes, and the other

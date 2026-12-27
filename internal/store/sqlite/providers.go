@@ -11,7 +11,9 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -136,7 +138,9 @@ func bindProvider(ctx context.Context, q *db.Queries, p *session.ProviderConfig)
 }
 
 // CreateProviderConfig implements session.ProviderConfigStore.
-func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (s *Store) CreateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, reach providerCheck,
+) error {
 	row, err := providerRowOf(p)
 	if err != nil {
 		return err
@@ -151,6 +155,12 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 		}
 
 		if err := bindProvider(ctx, q, &p); err != nil {
+			return err
+		}
+
+		// An ID can have people with no stored provider: an administrator made
+		// them, or the provider was one of the configuration.
+		if err := runProviderReach(ctx, q, p.ID, reach); err != nil {
 			return err
 		}
 
@@ -229,7 +239,7 @@ func (s *Store) ListProviderConfigs(ctx context.Context) ([]session.ProviderConf
 
 // UpdateProviderConfig implements session.ProviderConfigStore.
 func (s *Store) UpdateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard, reach providerCheck,
 ) error {
 	row, err := providerRowOf(p)
 	if err != nil {
@@ -241,6 +251,10 @@ func (s *Store) UpdateProviderConfig(
 
 	return s.inTx(ctx, func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
+			return err
+		}
+
+		if err := checkProviderReach(ctx, q, &p, reach); err != nil {
 			return err
 		}
 
@@ -282,6 +296,60 @@ func (s *Store) UpdateProviderConfig(
 
 		return appendProviderEntry(ctx, q, e)
 	})
+}
+
+// providerCheck decides whether the caller of a create or a change of a sign-in
+// provider may act for the principals and the groups that give the people of the
+// provider their reach. The store runs it in the transaction of the write, with
+// the reads of that transaction. An error refuses the write.
+type providerCheck = func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
+
+// checkProviderReach runs reach for the change of the stored provider to p when the
+// change needs it. It reads the stored provider in the transaction of q, so it never
+// relies on the read of the caller. It refuses a provider that is missing or has another
+// version, so that the update never writes a row that this check did not see.
+func checkProviderReach(ctx context.Context, q *db.Queries, p *session.ProviderConfig, reach providerCheck) error {
+	row, err := q.GetSignInProvider(ctx, p.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", session.ErrProviderNotFound, p.ID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("select sign-in provider: %w", err)
+	}
+
+	old, err := providerOf(&row)
+	if err != nil {
+		return err
+	}
+
+	// Defense in depth: the update compares the version again in its WHERE clause. This
+	// check stays so that the reach check never approves settings that the change did
+	// not read. It does not rely on that comparison.
+	if old.Version != p.Version-1 {
+		return fmt.Errorf("%w: %s", session.ErrProviderChanged, p.ID)
+	}
+
+	if !p.NeedsReach(old) {
+		return nil
+	}
+
+	return runProviderReach(ctx, q, p.ID, reach)
+}
+
+// runProviderReach runs reach with each holder of the reach of the people of the provider
+// id, in the transaction of q. It refuses a caller that gives no check.
+func runProviderReach(ctx context.Context, q *db.Queries, id string, reach providerCheck) error {
+	if reach == nil {
+		return fmt.Errorf("%w: this change of a sign-in provider needs a check of the caller", identity.ErrDenied)
+	}
+
+	holders, err := reachHolders(ctx, q, id)
+	if err != nil {
+		return err
+	}
+
+	return reach(ctx, grantReads{q: q}, holders.principals, holders.groups)
 }
 
 // endDisabledProvider ends the sessions of the provider id, which an update

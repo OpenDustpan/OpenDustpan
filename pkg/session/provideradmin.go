@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -206,7 +207,10 @@ func (a *ProviderAdmin) ClientSecret(ctx context.Context, p ProviderConfig) (str
 // of the configuration, ErrIssuerChanged for an ID that another issuer
 // used, ErrProviderExists, and ErrInvalidProvider. e is the entry of the
 // caller; Create completes it and keeps its changes.
-func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderInput) (ProviderConfig, error) {
+func (a *ProviderAdmin) Create(
+	ctx context.Context, e audit.Entry, in ProviderInput,
+	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
+) (ProviderConfig, error) {
 	if a.Static(in.ID) {
 		return ProviderConfig{}, staticError(in.ID)
 	}
@@ -239,7 +243,7 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 	p.SealedSecret = sealed
 
 	changes := createdChanges(p)
-	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes)); err != nil {
+	if err := a.store.CreateProviderConfig(ctx, p, providerEntry(e, at, p.ID, changes), reach); err != nil {
 		return ProviderConfig{}, writeError("create", err)
 	}
 
@@ -251,12 +255,14 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 // Update applies c to the provider id. It returns ErrProviderStatic,
 // ErrProviderNotFound, ErrProviderChanged when the provider has another
 // version than c.Version, ErrIssuerChanged for an issuer that the ID did
-// not have, and ErrInvalidProvider.
+// not have, and ErrInvalidProvider. The store runs reach for a change that needs it
+// (see ProviderConfig.NeedsReach) and returns its error.
 func (a *ProviderAdmin) Update(
 	ctx context.Context,
 	e audit.Entry,
 	id string,
 	c ProviderChange,
+	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
 ) (ProviderConfig, error) {
 	if a.Static(id) {
 		return ProviderConfig{}, staticError(id)
@@ -291,7 +297,7 @@ func (a *ProviderAdmin) Update(
 		return old, nil
 	}
 
-	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable})
+	return a.write(ctx, e, &writeInput{old: old, p: p, c: c, at: at, disable: disable, reach: reach})
 }
 
 // checkMerged reports whether c only disables the provider, and validates the
@@ -363,8 +369,9 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 
 // writeInput is a change that passed its checks: p is old with c applied, at
 // is the time of the change, and disable is true when c only disables the
-// provider.
+// provider. reach is the check of the caller for the store.
 type writeInput struct {
+	reach   func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
 	at      time.Time
 	old, p  ProviderConfig
 	c       ProviderChange
@@ -394,7 +401,7 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	if disable {
 		storeErr = a.store.DisableProviderConfig(ctx, p, entry, a.guard)
 	} else {
-		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard)
+		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard, in.reach)
 	}
 
 	if storeErr != nil {

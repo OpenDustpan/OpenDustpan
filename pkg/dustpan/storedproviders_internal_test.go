@@ -95,7 +95,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 func (f storedFixture) update(t *testing.T, c session.ProviderChange) {
 	t.Helper()
 
-	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c); err != nil {
+	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 }
@@ -176,7 +176,7 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 			UserinfoURL:      "https://api.hub.example/user", NameClaim: "",
 			UsernameClaim: "login", EmailClaim: "",
 		},
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 		},
 	}
 
-	if _, err := f.admin.Create(ctx, adminEntry(), in); err != nil {
+	if _, err := f.admin.Create(ctx, adminEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -222,7 +222,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 
 	in.AutoCreate, in.ClientSecret = false, "another-secret"
-	if _, createErr := f.admin.Create(ctx, adminEntry(), in); createErr != nil {
+	if _, createErr := f.admin.Create(ctx, adminEntry(), in, allowReach); createErr != nil {
 		t.Fatalf("create again: %v", createErr)
 	}
 
@@ -312,7 +312,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
-	})
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

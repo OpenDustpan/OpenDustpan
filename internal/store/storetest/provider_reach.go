@@ -1,0 +1,514 @@
+package storetest
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
+)
+
+// reachCheck is the check of a caller that a store runs in the write of a
+// sign-in provider.
+type reachCheck = func(ctx context.Context, r principal.GroupReads, principals, groups []string) error
+
+// allowReach is the check of a caller that has the reach of every person.
+func allowReach(context.Context, principal.GroupReads, []string, []string) error { return nil }
+
+// errRefused is the refusal of the check of a case.
+var errRefused = errors.New("the check refuses the caller")
+
+// ProviderReachStore is the store that RunProviderReach tests.
+type ProviderReachStore interface {
+	session.ProviderConfigStore
+	session.ProviderStore
+	audit.Store
+	PutGroupMapping(ctx context.Context, m principal.GroupMapping, e audit.Entry) error
+	CreatePrincipal(ctx context.Context, p principal.Principal, e audit.Entry) error
+}
+
+// ProviderReachHarness is what RunProviderReach needs: a store, and a function
+// that runs one statement that both SQL dialects take.
+type ProviderReachHarness struct {
+	Store       ProviderReachStore
+	ExecForTest func(t *testing.T, statement string)
+}
+
+// reachID is the provider ID of the cases.
+const reachID = "corp"
+
+// RunProviderReach proves that the create and the change of a sign-in provider
+// run the check of the caller in their transaction, with each principal and
+// each group that gives the people of the provider their reach.
+func RunProviderReach(t *testing.T, newHarness func(t *testing.T) ProviderReachHarness) {
+	t.Helper()
+
+	cases := map[string]func(t *testing.T, h ProviderReachHarness, p session.ProviderConfig){
+		"create with people and no record": testCreateNoRecord,
+		"create with the same record":      testCreateSameRecord,
+		"create with no people":            testCreateNoPeople,
+		"create with a mapped group":       testCreateMappedGroup,
+		"change of each guarded field":     testChangeGuarded,
+		"change of a harmless field":       testChangeHarmless,
+		"change of an old version":         testChangeOldVersion,
+		"enable":                           testEnable,
+		"write before the transaction":     testReachWriteBefore,
+		"write during the check":           testReachWriteDuring,
+	}
+
+	for name, run := range cases {
+		for _, mode := range []session.ProviderMode{session.ModeOIDC, session.ModeOAuth} {
+			t.Run(name+"/"+string(mode), func(t *testing.T) {
+				t.Parallel()
+				run(t, newHarness(t), reachProvider(mode))
+			})
+		}
+	}
+}
+
+// reachProvider returns the first version of the provider reachID in mode.
+func reachProvider(mode session.ProviderMode) session.ProviderConfig {
+	p := session.ProviderConfig{
+		CreatedAt: caseTime(), UpdatedAt: caseTime(), ID: reachID, Mode: mode, Issuer: "https://idp.example",
+		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
+		},
+		Version: 1, AutoCreate: false, Enabled: true,
+	}
+
+	if mode == session.ModeOAuth {
+		p.Issuer = ""
+		p.OAuth = session.OAuthSettings{
+			AuthorizationURL: "https://hub.example/authorize", TokenURL: "https://hub.example/token",
+			UserinfoURL: "https://hub.example/user", NameClaim: "name", UsernameClaim: "login", EmailClaim: "email",
+		}
+	}
+
+	return p
+}
+
+// next returns the change of the stored provider p that sets one thing.
+func next(p session.ProviderConfig, set func(p *session.ProviderConfig)) session.ProviderConfig {
+	p.Version++
+	p.UpdatedAt = p.UpdatedAt.Add(time.Minute)
+	set(&p)
+
+	return p
+}
+
+func reachEntry() audit.Entry {
+	return storetest.ServerChange(caseTime(), session.ProviderRef(reachID))
+}
+
+// seedReachPeople makes the people of the case. prn-1 has no grant of its own
+// and is in an active, a suspended and an ended membership. prn-2 has a grant,
+// and prn-3 has a grant and is disabled. prn-4 has a grant that ended, and
+// prn-other belongs to another provider whose ID starts with reachID.
+func seedReachPeople(t *testing.T, h ProviderReachHarness) {
+	t.Helper()
+
+	for _, p := range [][2]string{
+		{"prn-1", "corp:one"}, {"prn-2", "corp:two"}, {"prn-3", "corp:three"}, {"prn-4", "corp:four"},
+		{"prn-other", "corp2:one"},
+	} {
+		seedReachPerson(t, h, p[0], p[1])
+	}
+
+	for _, id := range []string{"prn-2", "prn-3", "prn-4", "prn-other"} {
+		seedReachGrant(t, h, id)
+	}
+
+	h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = 5 WHERE id = 'prn-3'`)
+	h.ExecForTest(t, `UPDATE grants SET revoked_at_ms = 5 WHERE subject_id = 'prn-4'`)
+
+	for _, id := range []string{"active", "ended", "other", "suspended"} {
+		seedReachGroup(t, h, id)
+	}
+
+	const member = `INSERT INTO group_members (group_id, principal_id, added_at_ms, removed_at_ms, state,
+		suspended_at_ms) VALUES `
+
+	h.ExecForTest(t, member+`('grp-active', 'prn-1', 1, NULL, 'active', 0)`)
+	h.ExecForTest(t, member+`('grp-ended', 'prn-1', 1, 2, 'active', 0)`)
+	h.ExecForTest(t, member+`('grp-other', 'prn-other', 1, NULL, 'active', 0)`)
+	h.ExecForTest(t, member+`('grp-suspended', 'prn-1', 1, NULL, 'suspended', 2)`)
+}
+
+func seedReachPerson(t *testing.T, h ProviderReachHarness, id, subject string) {
+	t.Helper()
+
+	if err := h.Store.CreatePrincipal(t.Context(), reachPerson(id, subject), storetest.ServerChange(
+		caseTime(), principal.Ref(id))); err != nil {
+		t.Fatalf("create the person %s: %v", id, err)
+	}
+}
+
+func reachPerson(id, subject string) principal.Principal {
+	return principal.Principal{
+		CreatedAt: caseTime(), UpdatedAt: caseTime(), DisabledAt: time.Time{}, ID: id, Subject: subject,
+		DisplayName: "", Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
+		BreakGlass: false,
+	}
+}
+
+func seedReachGrant(t *testing.T, h ProviderReachHarness, id string) {
+	t.Helper()
+	h.ExecForTest(t, `INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind,
+		created_at_ms) VALUES ('grt-`+id+`', 'principal:`+id+`', 'principal', '`+id+`', 'viewer', '@server',
+		'@server', 'installation', 1)`)
+}
+
+func seedReachGroup(t *testing.T, h ProviderReachHarness, name string) {
+	t.Helper()
+	h.ExecForTest(t, `INSERT INTO principal_groups (id, name, name_key, created_at_ms, updated_at_ms)
+		VALUES ('grp-`+name+`', '`+name+`', '`+name+`', 1, 1)`)
+}
+
+// reachMapping maps a group value of the provider id to the group grp-<group>.
+func reachMapping(id, group string) principal.GroupMapping {
+	return principal.GroupMapping{
+		CreatedAt: caseTime(), Source: principal.MembershipSourceClaim, SourceID: id, ClaimValue: "ops",
+		GroupID: "grp-" + group, CreatedBy: "admin",
+	}
+}
+
+func seedReachMapping(t *testing.T, h ProviderReachHarness, id, group string) {
+	t.Helper()
+
+	m := reachMapping(id, group)
+	if err := h.Store.PutGroupMapping(t.Context(), m, storetest.ServerChange(
+		caseTime(), principal.GroupRef(m.GroupID))); err != nil {
+		t.Fatalf("map the group %s: %v", group, err)
+	}
+}
+
+// reachPeople and reachGroups are the holders that seedReachPeople makes for
+// reachID.
+func reachPeople() []string { return []string{"prn-2", "prn-3"} }
+func reachGroups() []string { return []string{"grp-active", "grp-suspended"} }
+
+// wantRefusals runs write with a check that refuses and with no check. Both
+// must refuse, the check must get exactly the principals and the groups, and
+// the write must leave no audit entry.
+func wantRefusals(
+	t *testing.T, h ProviderReachHarness, what string, principals, groups []string, write func(reach reachCheck) error,
+) {
+	t.Helper()
+
+	before, calls := countReachEntries(t, h), 0
+
+	err := write(func(_ context.Context, r principal.GroupReads, gotPrincipals, gotGroups []string) error {
+		calls++
+
+		if r == nil || !slices.Equal(gotPrincipals, principals) || !slices.Equal(gotGroups, groups) {
+			t.Errorf("%s: the check got %v, %q and %q; want %q and %q", what, r, gotPrincipals, gotGroups, principals,
+				groups)
+		}
+
+		return errRefused
+	})
+	if !errors.Is(err, errRefused) || calls != 1 {
+		t.Fatalf("%s: err = %v after %d checks, want the refusal of one check", what, err, calls)
+	}
+
+	if err := write(nil); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("%s with no check: err = %v, want ErrDenied", what, err)
+	}
+
+	if after := countReachEntries(t, h); after != before {
+		t.Errorf("%s: %d entries, want %d: a refused write has none in the store", what, after, before)
+	}
+}
+
+func countReachEntries(t *testing.T, h ProviderReachHarness) int {
+	t.Helper()
+
+	list, err := h.Store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit entries: %v", err)
+	}
+
+	return len(list.Entries)
+}
+
+// create returns the create of p with a check.
+func (h ProviderReachHarness) create(t *testing.T, p session.ProviderConfig) func(reach reachCheck) error {
+	t.Helper()
+
+	return func(reach reachCheck) error {
+		return h.Store.CreateProviderConfig(t.Context(), p, reachEntry(), reach)
+	}
+}
+
+// update returns the change of the stored provider to p with a check.
+func (h ProviderReachHarness) update(t *testing.T, p session.ProviderConfig) func(reach reachCheck) error {
+	t.Helper()
+
+	return func(reach reachCheck) error {
+		return h.Store.UpdateProviderConfig(t.Context(), p, reachEntry(), nil, reach)
+	}
+}
+
+func mustReachWrite(t *testing.T, what string, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+// wantNoProvider checks that the store has no provider reachID.
+func wantNoProvider(t *testing.T, h ProviderReachHarness) {
+	t.Helper()
+
+	if _, err := h.Store.GetProviderConfig(t.Context(), reachID); !errors.Is(err, session.ErrProviderNotFound) {
+		t.Fatalf("read after a refused create: %v, want ErrProviderNotFound", err)
+	}
+}
+
+// wantReachVersion checks the version of the stored provider reachID.
+func wantReachVersion(t *testing.T, h ProviderReachHarness, version int64) {
+	t.Helper()
+
+	got, err := h.Store.GetProviderConfig(t.Context(), reachID)
+	if err != nil || got.Version != version {
+		t.Fatalf("provider = version %d, %v; want version %d", got.Version, err, version)
+	}
+}
+
+// testCreateNoRecord proves the refusal for an ID whose people an administrator
+// made before the provider. The refused create leaves no record of the ID.
+func testCreateNoRecord(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+	seedReachPeople(t, h)
+	wantRefusals(t, h, "create", reachPeople(), reachGroups(), h.create(t, p))
+	wantNoProvider(t, h)
+
+	probe, err := h.Store.BindProvider(t.Context(), reachID, "https://probe.example", caseTime())
+	if err != nil || probe != "https://probe.example" {
+		t.Fatalf("record after a refused create = %q, %v; want none", probe, err)
+	}
+}
+
+// testCreateSameRecord proves the refusal for an ID that has a record of the
+// same identity provider and no stored provider. Another client of the identity
+// provider passes the compare of the record, so only the check stops it.
+func testCreateSameRecord(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+
+	// A create and a delete leave the record.
+	mustReachWrite(t, "create the first provider", h.create(t, p)(allowReach))
+	mustReachWrite(t, "delete the first provider", h.Store.DeleteProviderConfig(t.Context(), reachID, reachEntry(), nil))
+	seedReachPeople(t, h)
+
+	p.ClientID, p.SealedSecret = "another-client", []byte("another secret")
+	if p.Mode == session.ModeOAuth {
+		p.OAuth.AuthorizationURL, p.OAuth.TokenURL = "https://other.example/authorize", "https://other.example/token"
+	}
+
+	wantRefusals(t, h, "create", reachPeople(), reachGroups(), h.create(t, p))
+	wantNoProvider(t, h)
+
+	mustReachWrite(t, "create that the check allows", h.create(t, p)(allowReach))
+	wantReachVersion(t, h, 1)
+}
+
+// testCreateNoPeople proves that an ID with no people and no mapped group has
+// no holder, also when another provider has both.
+func testCreateNoPeople(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+	seedReachPerson(t, h, "prn-other", "corp2:one")
+	seedReachGrant(t, h, "prn-other")
+	seedReachGroup(t, h, "other")
+	seedReachMapping(t, h, "corp2", "other")
+
+	wantRefusals(t, h, "create", nil, nil, h.create(t, p))
+	mustReachWrite(t, "create", h.create(t, p)(allowReach))
+	wantReachVersion(t, h, 1)
+}
+
+// testCreateMappedGroup proves that a group that a mapping of the ID fills
+// counts when no person of the ID exists.
+func testCreateMappedGroup(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+	seedReachGroup(t, h, "mapped")
+	seedReachMapping(t, h, reachID, "mapped")
+	wantRefusals(t, h, "create", nil, []string{"grp-mapped"}, h.create(t, p))
+	wantNoProvider(t, h)
+}
+
+// guardedChanges returns a change of each guarded field that a change of a
+// provider in mode can have, by name.
+func guardedChanges(mode session.ProviderMode) map[string]func(p *session.ProviderConfig) {
+	out := map[string]func(p *session.ProviderConfig){
+		"client ID":   func(p *session.ProviderConfig) { p.ClientID = "other" },
+		"secret":      func(p *session.ProviderConfig) { p.SealedSecret = []byte("other") },
+		"scopes":      func(p *session.ProviderConfig) { p.Scopes = []string{"profile", "groups"} },
+		"auto create": func(p *session.ProviderConfig) { p.AutoCreate = true },
+		"a disable with another client": func(p *session.ProviderConfig) {
+			p.Enabled, p.ClientID = false, "other"
+		},
+	}
+
+	if mode != session.ModeOAuth {
+		out["issuer"] = func(p *session.ProviderConfig) { p.Issuer = "https://IDP.example/" }
+
+		return out
+	}
+
+	out["authorization URL"] = func(p *session.ProviderConfig) { p.OAuth.AuthorizationURL = "https://other.example/a" }
+	out["token URL"] = func(p *session.ProviderConfig) { p.OAuth.TokenURL = "https://other.example/t" }
+	out["user-info URL"] = func(p *session.ProviderConfig) { p.OAuth.UserinfoURL = "https://HUB.example/user" }
+
+	return out
+}
+
+// testChangeGuarded proves that a change of each field that decides who signs
+// in runs the check, and that a refusal keeps the stored provider.
+func testChangeGuarded(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+	mustReachWrite(t, "create", h.create(t, p)(allowReach))
+	seedReachPeople(t, h)
+
+	for name, set := range guardedChanges(p.Mode) {
+		wantRefusals(t, h, name, reachPeople(), reachGroups(), h.update(t, next(p, set)))
+		wantReachVersion(t, h, 1)
+	}
+
+	changed := next(p, func(p *session.ProviderConfig) { p.ClientID = "other" })
+	mustReachWrite(t, "change that the check allows", h.update(t, changed)(allowReach))
+	wantReachVersion(t, h, 2)
+}
+
+// testChangeHarmless proves that a caller with no reach can still change the
+// names, disable the provider and end the automatic create.
+func testChangeHarmless(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+
+	p.AutoCreate = true
+	mustReachWrite(t, "create", h.create(t, p)(allowReach))
+	seedReachPeople(t, h)
+
+	refuse := func(context.Context, principal.GroupReads, []string, []string) error { return errRefused }
+
+	changed := next(p, func(p *session.ProviderConfig) {
+		p.DisplayName, p.AutoCreate, p.Enabled = "Another name", false, false
+		if p.Mode == session.ModeOAuth {
+			p.OAuth.NameClaim, p.OAuth.UsernameClaim, p.OAuth.EmailClaim = "a", "b", "c"
+		}
+	})
+	mustReachWrite(t, "change of the names", h.update(t, changed)(refuse))
+	wantReachVersion(t, h, 2)
+}
+
+// testChangeOldVersion proves that a change that read an old version gets
+// session.ErrProviderChanged before the check: the check would compare settings
+// that the change did not see.
+func testChangeOldVersion(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+	mustReachWrite(t, "create", h.create(t, p)(allowReach))
+
+	calls := 0
+	refuse := func(context.Context, principal.GroupReads, []string, []string) error {
+		calls++
+
+		return errRefused
+	}
+
+	stale := next(p, func(p *session.ProviderConfig) { p.ClientID, p.Version = "other", 7 })
+	if err := h.update(t, stale)(refuse); !errors.Is(err, session.ErrProviderChanged) || calls != 0 {
+		t.Fatalf("change of an old version: err = %v after %d checks, want ErrProviderChanged after none", err, calls)
+	}
+
+	wantReachVersion(t, h, 1)
+}
+
+// testEnable proves that the enable of a disabled provider runs the check. The
+// provider can get its people while it is disabled.
+func testEnable(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+
+	p.Enabled = false
+	mustReachWrite(t, "create", h.create(t, p)(allowReach))
+	seedReachPeople(t, h)
+
+	enabled := next(p, func(p *session.ProviderConfig) { p.Enabled = true })
+	wantRefusals(t, h, "enable", reachPeople(), reachGroups(), h.update(t, enabled))
+
+	got, err := h.Store.GetProviderConfig(t.Context(), reachID)
+	if err != nil || got.Enabled {
+		t.Fatalf("provider after a refused enable = %+v, %v; want it disabled", got, err)
+	}
+
+	mustReachWrite(t, "enable that the check allows", h.update(t, enabled)(allowReach))
+	wantReachVersion(t, h, 2)
+}
+
+// testReachWriteBefore proves that a person and a mapping that commit after the
+// request began, and before the transaction of the write, count.
+func testReachWriteBefore(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+
+	write := h.create(t, p)
+
+	seedReachPerson(t, h, "prn-late", "corp:late")
+	seedReachGrant(t, h, "prn-late")
+	seedReachGroup(t, h, "late")
+	seedReachMapping(t, h, reachID, "late")
+
+	wantRefusals(t, h, "create", []string{"prn-late"}, []string{"grp-late"}, write)
+	wantNoProvider(t, h)
+}
+
+// writeWait is how long testReachWriteDuring gives a concurrent write to commit
+// inside the transaction of the create. It must not.
+const writeWait = 300 * time.Millisecond
+
+// testReachWriteDuring proves that no person and no mapping of the ID commits
+// between the check and the write: such a write waits for the create. So each
+// person and each mapping is visible to the check, or comes after the provider.
+func testReachWriteDuring(t *testing.T, h ProviderReachHarness, p session.ProviderConfig) {
+	t.Helper()
+	seedReachGroup(t, h, "late")
+
+	ctx := t.Context()
+	done := make(chan error, 2)
+
+	err := h.create(t, p)(func(context.Context, principal.GroupReads, []string, []string) error {
+		go func() {
+			done <- h.Store.CreatePrincipal(ctx, reachPerson("prn-late", "corp:late"),
+				storetest.ServerChange(caseTime(), principal.Ref("prn-late")))
+		}()
+		go func() {
+			done <- h.Store.PutGroupMapping(ctx, reachMapping(reachID, "late"),
+				storetest.ServerChange(caseTime(), principal.GroupRef("grp-late")))
+		}()
+
+		select {
+		case err := <-done:
+			done <- err
+
+			return errors.New("a write of a person or a mapping ended between the check and the write")
+		case <-time.After(writeWait):
+			return nil
+		}
+	})
+	if err != nil {
+		t.Errorf("create: %v", err)
+	}
+
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Errorf("write after the create: %v", err)
+		}
+	}
+
+	wantReachVersion(t, h, 1)
+}

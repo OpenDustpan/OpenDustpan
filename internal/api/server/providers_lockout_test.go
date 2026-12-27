@@ -130,7 +130,7 @@ func newLockoutEnvWith(
 				UsernameClaim: "", EmailClaim: "",
 			},
 			AutoCreate: true, Enabled: true,
-		})
+		}, allowReach)
 		if err != nil {
 			t.Fatalf("create %s: %v", id, err)
 		}
@@ -366,7 +366,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 						UsernameClaim: nil, EmailClaim: nil,
 					}, AutoCreate: nil, Enabled: &disabled, Version: 1,
-				})
+				}, allowReach)
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)
 				}
