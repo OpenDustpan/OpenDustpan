@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -160,7 +161,8 @@ func mixedUnit(t *testing.T, s *postgres.Store, fence namespace.Fence, name stri
 	return unit
 }
 
-// mixedClaim stores an accepted claim of the job id on the workspace of unit.
+// mixedClaim stores a claim for a plan with no data source. The tests that
+// finalize a state outside the job need a claim that allows that write.
 func mixedClaim(t *testing.T, s *postgres.Store, fence namespace.Fence, unit identity.Object, id job.ID) {
 	t.Helper()
 
@@ -174,8 +176,8 @@ func mixedClaim(t *testing.T, s *postgres.Store, fence namespace.Fence, unit ide
 		Addresses:      []string{"null_resource.a"},
 		Principal:      "al",
 		JobID:          string(id),
-		PlanID:         "",
-		StrictCase:     workspace.StrictDataSourceUnproven,
+		PlanID:         claimplantest.ManagedID(string(id)),
+		StrictCase:     workspace.StrictNone,
 		RefusalCase:    workspace.StrictNone,
 		Trigger:        "",
 		State:          workspace.ClaimAccepted,
