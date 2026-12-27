@@ -47,6 +47,9 @@ type abandonWorld struct {
 	fence namespace.Fence
 	unit  identity.Object
 	conn  string
+	// committed, when it is set, runs in deliver after the commit and before the
+	// server records it.
+	committed func()
 }
 
 // abandonEntry returns an audit entry of the test for object.
@@ -307,6 +310,10 @@ func (w *abandonWorld) deliver(t *testing.T) (job.ID, string) {
 		t.Fatalf("commit: %v", err)
 	}
 
+	if w.committed != nil {
+		w.committed()
+	}
+
 	review, err := host.OpenReview(ctx, abandonRepo, forge.ReviewRequest{
 		Branch: branch, Target: "main", Title: "Set size", Body: "A test.",
 	})
@@ -535,6 +542,22 @@ func TestAbandonNeedsItsGrant(t *testing.T) {
 	w := newAbandonWorld(t)
 	id, branch := w.deliver(t)
 
+	w.revokeCleanup(t)
+	w.request(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+string(id)+"/cancel", "{}", http.StatusOK)
+
+	if got := w.cleaned(t, id, job.CleanupKept); !strings.Contains(got.Cleanup.Reason, "may not job:clean-up") {
+		t.Fatalf("reason = %q", got.Cleanup.Reason)
+	}
+
+	if _, err := w.fake.Head(abandonRepo, branch); err != nil {
+		t.Fatalf("the branch is gone: %v", err)
+	}
+}
+
+// revokeCleanup revokes the grant of the cleanup in the namespace.
+func (w *abandonWorld) revokeCleanup(t *testing.T) {
+	t.Helper()
+
 	var grants struct {
 		Grants []abandonGrant `json:"grants"`
 	}
@@ -556,15 +579,5 @@ func TestAbandonNeedsItsGrant(t *testing.T) {
 
 	if revoked != 1 {
 		t.Fatalf("the namespace has %d grants of the cleanup, want 1: %s", revoked, body)
-	}
-
-	w.request(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+string(id)+"/cancel", "{}", http.StatusOK)
-
-	if got := w.cleaned(t, id, job.CleanupKept); !strings.Contains(got.Cleanup.Reason, "may not job:clean-up") {
-		t.Fatalf("reason = %q", got.Cleanup.Reason)
-	}
-
-	if _, err := w.fake.Head(abandonRepo, branch); err != nil {
-		t.Fatalf("the branch is gone: %v", err)
 	}
 }

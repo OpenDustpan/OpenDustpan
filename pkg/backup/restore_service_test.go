@@ -164,6 +164,8 @@ type devLiveState struct {
 	stripErr map[backup.DevStripMode]error
 	// expiredLeases is the count of update leases that each swap reports.
 	expiredLeases int64
+	// jobs is what each swap reports for the jobs.
+	jobs backup.JobChanges
 	// runners is what each swap reports for the runners.
 	runners backup.RunnerChanges
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
@@ -268,10 +270,10 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 	}
 
 	l.mu.Lock()
-	expired, runners := l.dev.expiredLeases, l.dev.runners
+	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -2249,7 +2251,7 @@ func noRunnerChanges() backup.RunnerChanges {
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, Jobs: nil, Runners: nil, ErrorCode: "",
 	}
 }
 
@@ -2280,10 +2282,21 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		swapAttempts:  0,
 		decisions:     nil,
 		dev: devLiveState{
-			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, runners: noRunnerChanges(),
-			order: nil, appendErr: nil,
-			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
+			kind:          installation.KindProduction,
+			kindErr:       nil,
+			detect:        emptyReport(),
+			remove:        emptyReport(),
+			stripErr:      map[backup.DevStripMode]error{},
+			expiredLeases: 0,
+			jobs:          backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+			runners:       noRunnerChanges(),
+			order:         nil,
+			appendErr:     nil,
+			stageOpts:     nil,
+			strips:        nil,
+			records:       nil,
+			appends:       nil,
+			discards:      0,
 		},
 		ops:        durabletest.NewMem().Store(),
 		opsClock:   nil,

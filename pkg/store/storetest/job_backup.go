@@ -93,7 +93,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
 			Version: 0, Trigger: nil, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 			StateChangedAt: time.Time{},
-			StartedByID:    "",
+			StartedByID:    "", Restored: nil,
 		}
 
 		entry := audit.Entry{

@@ -424,7 +424,7 @@ func planFixture(in credentialsJob) job.Job {
 		Version:        0,
 		CreatedAt:      time.Time{},
 		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
+		StateChangedAt: time.Time{}, Restored: nil,
 	}
 }
 
@@ -856,6 +856,10 @@ func checkSessionRefusalLog(t *testing.T, s *tokenEnv, reason string) {
 	}
 
 	rec := records[0]
+	if !strings.Contains(rec, "level=DEBUG") {
+		t.Errorf("the record of a caller with no proof is not at DEBUG: %s", rec)
+	}
+
 	if !strings.Contains(rec, "reason="+reason) {
 		t.Errorf("the record names no reason %q: %s", reason, rec)
 	}

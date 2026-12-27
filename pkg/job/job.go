@@ -517,6 +517,11 @@ type Job struct {
 	Intent *DeliveryIntent
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
+	// Restored is the mark of the restore that rolled the job back, or nil for
+	// a job that no restore rolled back. The restore writes it on each job that
+	// had not ended in the backup, also when the operation of the job still
+	// exists.
+	Restored *RestoreMark
 	// Cleanup is what happened to the branch of a write-back job that ended
 	// without success, or nil.
 	Cleanup *Cleanup

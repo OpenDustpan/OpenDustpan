@@ -57,7 +57,15 @@ func lockReason(body []byte) string {
 
 // lockConflictDetail reports a held lock in the words go-tfe parses: the
 // phrase "is locked by User" followed by the holder.
+//
+// The lock of a restore has no owner who can release it, so its detail also
+// says what a person does.
 func lockConflictDetail(id workspace.ID, holder string) string {
+	if holder == workspace.RestoreLockHolder {
+		return fmt.Sprintf("Workspace %s is locked by User %s. A job from before a restore gave no result. "+
+			"Examine the resources of the workspace, then use force-unlock.", id, holder)
+	}
+
 	return fmt.Sprintf("Workspace %s is locked by User %s", id, holder)
 }
 
@@ -67,7 +75,7 @@ func lockConflictDetail(id workspace.ID, holder string) string {
 // store, reads the workspace again.
 func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
 	if lock, ok := workspace.RefusingLock(err); ok {
-		return holdername.Name(ctx, lock.Holder, lock.JobID)
+		return lockHolderName(ctx, lock)
 	}
 
 	_, name, err := h.lockHolder(ctx, id)
@@ -100,7 +108,17 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 		return ws, "", nil
 	}
 
-	return ws, holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID), nil
+	return ws, lockHolderName(ctx, ws.Lock), nil
+}
+
+// lockHolderName returns the holder of l as the caller of ctx may see it. The lock of
+// a restore names no person, so each caller sees that a restore set it.
+func lockHolderName(ctx context.Context, l workspace.Lock) string {
+	if l.SetByRestore() {
+		return l.Holder
+	}
+
+	return holdername.Name(ctx, l.Holder, l.JobID)
 }
 
 // requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
@@ -335,6 +353,11 @@ func (h *Handler) unlockWorkspace(
 	if err != nil {
 		if errors.Is(err, workspace.ErrLockTokenMismatch) {
 			h.recordLockBindingDenied(r, p, obj)
+		} else if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() {
+			h.guard.Record(ctx, r, p, refusal.Denial{
+				Action: identity.ActionUnitWrite, Object: obj,
+				Reason: "a restore set the lock: only a force-unlock ends it", ReasonWithin: nil, Window: 0,
+			})
 		}
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
@@ -469,6 +492,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	allow, err := h.rules().Allowance(ctx, p, ws, obj)
 	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -480,9 +504,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	// An unfenced release is an override. Its audit entry is written before the
 	// release, and a failed entry stops it (ADR 41, decision 5).
-	record := func() error {
-		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
-	}
+	record := func() error { return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "") }
 
 	expect := workspace.Lock{
 		LockedAt: time.Time{},
