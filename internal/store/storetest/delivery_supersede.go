@@ -43,7 +43,7 @@ func previousDeliveries() [][]any {
 	return [][]any{
 		{
 			supersedeNamespace, "a", supersedeSource, priorVersion, priorTarget, priorActor,
-			deliveryPending, "job.limit", "unit", 16, "", "", "", 100, 0, 3, 900, "claim-a", 200, 300,
+			deliveryPending, jobLimit, "unit", 16, "", "", "", 100, 0, 3, 900, "claim-a", 200, 300,
 		},
 		{
 			supersedeNamespace, "", supersedeSource, priorVersion, "", "bad actor",
@@ -71,7 +71,7 @@ func retainedDeliveries() [][]any {
 			deliveryPending, "", "", 0, "", "", "", 100, 0, 0, 100, "", 0, 0,
 		},
 		{
-			supersedeNamespace, "ended", supersedeSource, priorVersion, priorTarget, priorActor,
+			supersedeNamespace, endedName, supersedeSource, priorVersion, priorTarget, priorActor,
 			"refused", "job.invalid", "", 0, "", "", "", 100, 400, 1, 0, "", 0, 0,
 		},
 	}
