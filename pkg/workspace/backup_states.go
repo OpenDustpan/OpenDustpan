@@ -60,14 +60,15 @@ type BackupStates struct {
 	owners StateOwners
 }
 
-// NewBackupStates returns a BackupStates over svc. It returns ErrNoStateOwners
-// when svc or owners is nil.
-func NewBackupStates(svc *Service, owners StateOwners) (*BackupStates, error) {
-	if svc == nil || owners == nil {
+// ForBackup returns the BackupStates of s with the read of the owners. The
+// service itself holds no such read, so a holder of the service alone reaches no
+// deleted workspace. It returns ErrNoStateOwners when s or owners is nil.
+func (s *Service) ForBackup(owners StateOwners) (*BackupStates, error) {
+	if s == nil || owners == nil {
 		return nil, ErrNoStateOwners
 	}
 
-	return &BackupStates{svc: svc, owners: owners}, nil
+	return &BackupStates{svc: s, owners: owners}, nil
 }
 
 // owner returns the owner id, or ErrNotFound when no workspace, live or
@@ -122,10 +123,10 @@ func (b *BackupStates) OpenStateBlob(ctx context.Context, key blob.Key) (io.Read
 // workspace that does not exist, open through BackupStates.OpenStateBlob, so the
 // errors are the same as for a single open.
 type StateBlobPage struct {
-	states     *BackupStates
-	versions   map[StateVersionID]StateVersion
-	owners     map[ID]StateOwner
-	open       stateOpenFunc
+	states   *BackupStates
+	versions map[StateVersionID]StateVersion
+	owners   map[ID]StateOwner
+	open     stateOpenFunc
 }
 
 // PrepareStateBlobs reads what the open of the state blobs under keys needs,
@@ -148,10 +149,10 @@ func (b *BackupStates) PrepareStateBlobs(ctx context.Context, keys []blob.Key) (
 	versionIDs = slices.Compact(versionIDs)
 
 	page := &StateBlobPage{
-		states:     b,
-		versions:   make(map[StateVersionID]StateVersion, len(versionIDs)),
-		owners:     map[ID]StateOwner{},
-		open:       nil,
+		states:   b,
+		versions: make(map[StateVersionID]StateVersion, len(versionIDs)),
+		owners:   map[ID]StateOwner{},
+		open:     nil,
 	}
 
 	versions, err := b.svc.states.GetStateVersions(ctx, versionIDs)

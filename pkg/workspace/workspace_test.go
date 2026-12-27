@@ -426,7 +426,7 @@ func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspa
 func (f fixture) states(t *testing.T) *workspace.BackupStates {
 	t.Helper()
 
-	states, err := workspace.NewBackupStates(f.svc, f.store)
+	states, err := f.svc.ForBackup(f.store)
 	if err != nil {
 		t.Fatalf("backup states: %v", err)
 	}
@@ -434,6 +434,8 @@ func (f fixture) states(t *testing.T) *workspace.BackupStates {
 	return states
 }
 
+// ListStateOwners implements workspace.StateOwners: it also returns the deleted
+// workspaces.
 func (m *memStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -441,11 +443,18 @@ func (m *memStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]wor
 	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
-		if w, ok := m.workspaces[id]; ok {
-			out = append(out, workspace.StateOwner{
-				ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: false,
-			})
+		w, live := m.workspaces[id]
+		if !live {
+			w = m.removed[id]
 		}
+
+		if w.ID == "" {
+			continue
+		}
+
+		out = append(out, workspace.StateOwner{
+			ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: !live,
+		})
 	}
 
 	return out, nil

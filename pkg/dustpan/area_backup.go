@@ -28,7 +28,9 @@ var (
 	errBackupNeedsExporter = errors.New("backup target needs a namespace store that captures exports")
 	// errBackupNeedsOwners reports a backup target with a namespace store that
 	// cannot read the workspaces of state versions.
-	errBackupNeedsOwners = errors.New("backup target needs a namespace store that reads the workspaces of state versions")
+	errBackupNeedsOwners = errors.New(
+		"backup target needs a namespace store that reads the workspaces of state versions",
+	)
 	// errBackupNeedsRegistry reports a backup target with a namespace store
 	// that cannot track backups.
 	errBackupNeedsRegistry = errors.New("backup target needs a namespace store that tracks backups")
@@ -151,7 +153,7 @@ func newBackupService(in backupInputs) (*backup.Service, error) {
 			return nil, errBackupNeedsOwners
 		}
 
-		states, statesErr := workspace.NewBackupStates(in.workspaces, owners)
+		states, statesErr := in.workspaces.ForBackup(owners)
 		if statesErr != nil {
 			return nil, fmt.Errorf("open state for the backup: %w", statesErr)
 		}

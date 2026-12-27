@@ -229,11 +229,11 @@ func TestBackupStatesNeedsItsPorts(t *testing.T) {
 
 	f := newSealedFixture(t)
 
-	if _, err := workspace.NewBackupStates(nil, f.store); !errors.Is(err, workspace.ErrNoStateOwners) {
+	if _, err := (*workspace.Service)(nil).ForBackup(f.store); !errors.Is(err, workspace.ErrNoStateOwners) {
 		t.Errorf("no service: err = %v, want ErrNoStateOwners", err)
 	}
 
-	if _, err := workspace.NewBackupStates(f.svc, nil); !errors.Is(err, workspace.ErrNoStateOwners) {
+	if _, err := f.svc.ForBackup(nil); !errors.Is(err, workspace.ErrNoStateOwners) {
 		t.Errorf("no owners: err = %v, want ErrNoStateOwners", err)
 	}
 

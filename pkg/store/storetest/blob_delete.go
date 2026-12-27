@@ -284,7 +284,7 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 		t.Fatalf("store %T does not read the workspaces of state versions", r.store)
 	}
 
-	states, err := workspace.NewBackupStates(r.workspaces, owners)
+	states, err := r.workspaces.ForBackup(owners)
 	if err != nil {
 		t.Fatalf("backup states: %v", err)
 	}

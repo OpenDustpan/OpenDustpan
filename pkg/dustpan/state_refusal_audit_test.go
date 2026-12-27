@@ -43,7 +43,7 @@ func TestStateBlobRefusalReachesTheServerAuditChain(t *testing.T) {
 
 	foreign := blob.Key(strings.Replace(sv.Content.String(), acme.ID.String(), other.ID.String(), 1))
 
-	states, err := workspace.NewBackupStates(svc, w.store)
+	states, err := svc.ForBackup(w.store)
 	if err != nil {
 		t.Fatalf("backup states: %v", err)
 	}
