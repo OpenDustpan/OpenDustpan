@@ -114,10 +114,7 @@ func sendLateReportToALostStore(t *testing.T, tc lateCase, read string) {
 		t.Fatalf("entries during the outage = %+v, want none", entries)
 	}
 
-	refused := log.entriesOf("runner.session.refused")
-	if len(refused) != 1 || refused[0].Reason != "session check refused: reason session-store" {
-		t.Fatalf("entries of the session during the outage = %+v, want one with the reason session-store", refused)
-	}
+	requireSessionRefusal(t, log, "session-store")
 
 	sessionsDown.Store(false)
 	jobsDown.Store(false)
