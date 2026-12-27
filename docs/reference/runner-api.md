@@ -678,7 +678,8 @@ change `suppressed`. When the launcher sends no more step ends, the number goes
 to one entry in the installation log, as
 [each other limited refusal does](../guides/audit-log.md). That entry has the
 outcome `denied`, also for a failed sweep. Its subject is the session, its
-object names the step, and it has the ID of the job. The number is the number of
+object names the step, and it has the ID of the job. For the reports above the
+limit of keys below, the action and the object are `*`. The number is the number of
 step ends, not of the git requests or the connections that they report.
 
 A later step end in the same minute can have other reasons. Its reasons get no

@@ -23,16 +23,18 @@ type stepReport struct {
 	action  string
 	sweep   protocol.SweepFailure
 	denials []protocol.HelperDenial
+	git     []protocol.GitRefusal
 }
 
 // stepReports returns the reports of a step end that share the limit of
 // recordStepReport and have one entry each.
 func stepReports() map[string]stepReport {
 	return map[string]stepReport{
-		"a failed sweep": {"runner.step.sweep-failed", protocol.SweepFailureSurvivor, nil},
+		"a failed sweep": {"runner.step.sweep-failed", protocol.SweepFailureSurvivor, nil, nil},
 		"helper denials": {
 			"runner.helper.denied", protocol.SweepFailureNone,
 			[]protocol.HelperDenial{{Reason: protocol.HelperDeniedReasons()[0], Count: 2}},
+			nil,
 		},
 	}
 }
@@ -42,7 +44,7 @@ func (rep *stepReport) end(l *launcher, step string) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, step), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: rep.sweep, RunAs: nil,
-		HelperDenials: rep.denials, GitRefusals: nil,
+		HelperDenials: rep.denials, GitRefusals: rep.git,
 	})
 }
 
@@ -157,7 +159,12 @@ func TestRepeatedStepEndWritesOneEntry(t *testing.T) {
 func TestHeldStepReportsNameTheJob(t *testing.T) {
 	t.Parallel()
 
-	for name, rep := range stepReports() {
+	reps := stepReports()
+	reps["git refusals"] = stepReport{
+		"source:fetch", protocol.SweepFailureNone, nil, []protocol.GitRefusal{otherRepository("acme/other")},
+	}
+
+	for name, rep := range reps {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -203,7 +210,12 @@ func TestStepEndReportKeys(t *testing.T) {
 	s, log := newAuditedSessionEnv(t, wiringBackends()[0], nil)
 	l := s.launch()
 	reps := stepReports()
-	both := stepReport{action: "", sweep: reps["a failed sweep"].sweep, denials: reps["helper denials"].denials}
+	both := stepReport{
+		action:  "",
+		sweep:   reps["a failed sweep"].sweep,
+		denials: reps["helper denials"].denials,
+		git:     nil,
+	}
 
 	for _, step := range []string{"init", "plan"} {
 		l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, step), nil), http.StatusNoContent, "")

@@ -336,11 +336,14 @@ func (h *Handler) pendingEntry(p *denylimit.Pending) audit.Entry {
 		return h.overflowEntry(p.Suppressed)
 	}
 
-	return h.baseEntry(
+	e := h.baseEntry(
 		refusal.Clean(p.Key.Principal, audit.MaxReasonLen), refusal.Clean(p.Key.Action, audit.MaxReasonLen),
 		refusal.Clean(p.Key.Kind, audit.MaxReasonLen),
 		p.Reason(),
 	)
+	e.JobID = refusal.Clean(p.Key.Job(), audit.MaxJobIDLen)
+
+	return e
 }
 
 // overflowEntry returns the entry that stands for the rejects of keys that the

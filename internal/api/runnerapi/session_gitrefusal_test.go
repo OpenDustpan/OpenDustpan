@@ -549,13 +549,17 @@ func TestStepEndGitRefusalCountStaysOutOfOtherNamespaces(t *testing.T) {
 // TestStepEndGitRefusalFlushesTheLimiter proves that a step end with refusals
 // writes the counts that the limiter holds for other keys whose window ended.
 //
-// Removal test: remove the flush, and the count of the other key has no entry.
+// The entry names the job of the other key, with no hidden character.
+//
+// Removal tests: remove the flush, and the count of the other key has no entry.
+// Copy the job with no change, and the entry has a line break.
 func TestStepEndGitRefusalFlushesTheLimiter(t *testing.T) {
 	t.Parallel()
 
 	clock := newFakeClock()
 	limiter := denylimit.New(limiterConfig(0, clock.Now))
-	other := denylimit.Key{Principal: "other", Action: "other:action", Kind: "k", Scope: "s"}
+	other := denylimit.Key{Principal: "other", Action: "other:action", Kind: "k", Scope: "s"}.
+		ForJob("job\n77")
 
 	for range 3 {
 		limiter.Allow(other)
@@ -571,6 +575,10 @@ func TestStepEndGitRefusalFlushesTheLimiter(t *testing.T) {
 
 	for _, e := range log.serverEntries() {
 		if e.Action == "other:action" && e.Subject == "other" && strings.HasPrefix(e.Reason, "2 further refusals") {
+			if want := `job\u000a77`; e.JobID != want {
+				t.Errorf("job of the entry = %q, want %q", e.JobID, want)
+			}
+
 			return
 		}
 	}
