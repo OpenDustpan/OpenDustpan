@@ -283,6 +283,7 @@ func (s *Store) UpdateProviderConfig(
 		if n == 0 {
 			return missingOrChanged(ctx, q, p.ID)
 		}
+
 		return finishProviderUpdate(ctx, q, &p, guard, e)
 	})
 }

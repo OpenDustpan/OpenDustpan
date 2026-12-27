@@ -206,7 +206,8 @@ func (a *ProviderAdmin) ClientSecret(ctx context.Context, p ProviderConfig) (str
 // Create stores the provider of in. It returns ErrProviderStatic for an ID
 // of the configuration, ErrIssuerChanged for an ID that another issuer
 // used, ErrProviderExists, and ErrInvalidProvider. e is the entry of the
-// caller; Create completes it and keeps its changes.
+// caller; Create completes it and keeps its changes. The store runs reach in the
+// transaction of the create and returns its error. It refuses a nil reach.
 func (a *ProviderAdmin) Create(
 	ctx context.Context, e audit.Entry, in ProviderInput,
 	reach func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
