@@ -156,6 +156,8 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 		return nil
 	}
 
+	markVerified(r.Context())
+
 	if !h.sessionRate.allow(ended.ID, h.now()) {
 		return h.refuseRate(r, ended.Claim.Owner, actionSessionRefused)
 	}

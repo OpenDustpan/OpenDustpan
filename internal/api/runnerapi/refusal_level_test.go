@@ -244,6 +244,34 @@ func warnCases(p *proxyEnv) []warnCase {
 	}
 }
 
+// TestARefusalOfALateReportIsWarn sends the reports of a job that a restore ended or
+// removed, after the lease of the claim passed. The session key proved the runner, so
+// an operator sees the refusal.
+//
+// Guard under test: markVerified in lateReport.
+func TestARefusalOfALateReportIsWarn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range lateCases() {
+		if !tc.lapsed {
+			continue
+		}
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, l, _ := restoredSession(t, wiringBackends()[0], tc)
+
+			checkLevel(t, s.logs, "step end", "WARN", func() (int, []byte) {
+				return l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), lateStepEnd()))
+			})
+			checkLevel(t, s.logs, "finish", "WARN", func() (int, []byte) {
+				return l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
+			})
+		})
+	}
+}
+
 // TestARefusalOfAVerifiedClaimsCallerIsWarn is TestARefusalOfAVerifiedCallerIsWarn
 // for the two tokens of the claims routes. The handler of a job token route marks
 // the caller itself, so the test calls each of these routes.

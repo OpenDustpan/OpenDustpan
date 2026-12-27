@@ -231,6 +231,10 @@ func TestLateReportsHaveTheRateOfTheSession(t *testing.T) {
 				if status != http.StatusTooManyRequests {
 					t.Fatalf("report %d = %d %s, want 429", tries+1, status, body)
 				}
+
+				if levels := refusedLevels(s.logs.String()); len(levels) != tries+1 || levels[tries] != "WARN" {
+					t.Errorf("levels of the refusals = %v, want WARN for the refusal of the rate", levels)
+				}
 			})
 		}
 	}
