@@ -66,7 +66,8 @@ func roleHolderScenario(t *testing.T, env *e2e.Env) {
 		publish   = `{"draftVersion": 1}`
 	)
 
-	draft := fmt.Sprintf(pgDraft, "")
+	draft := pgDraft(makeDatabases(t, env))
+
 	step("the viewer cannot write a draft", viewer, http.MethodPut, pgBase+"/draft", draft, http.StatusForbidden)
 	step("the operator sees no blueprint", operator, http.MethodGet, blueprintListPath, "", http.StatusNotFound)
 	step("the namespace admin writes a draft", admin, http.MethodPut, pgBase+"/draft", draft, http.StatusOK)
