@@ -35593,6 +35593,83 @@ func (q *Queries) ValidPublication(ctx context.Context, arg ValidPublicationPara
 	return exists, err
 }
 
+const waitFollowsDelivery = `-- name: WaitFollowsDelivery :execrows
+UPDATE follows_deliveries
+SET claim_id = '', next_attempt_ms = ?1,
+    reason = ?2, limit_name = ?3, limit_value = ?4,
+    outage_since_ms = CASE WHEN outage_since_ms = 0 THEN CAST(?5 AS BIGINT) ELSE outage_since_ms END
+WHERE namespace_id = ?6
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = ?7 AND n.failover_version = ?8)
+  AND trigger_id = ?9
+  AND version_id = ?10
+  AND outcome = 'pending'
+  AND source_unit_id = ?11
+  AND target_unit_id = ?12
+  AND run_as_id = ?13
+  AND published_at_ms = ?14
+  AND attempt_count = ?15
+  AND claim_id = ?16 AND claim_id <> ''
+  AND next_attempt_ms = ?17
+  AND CAST(?1 AS BIGINT) > CAST(?5 AS BIGINT)
+  AND ?1 <= next_attempt_ms
+  AND published_at_ms > CAST(?5 AS BIGINT) - 86400000
+  AND (((?2 = 'unavailable' OR ?2 = 'internal')
+        AND ?3 = '' AND CAST(?4 AS BIGINT) = 0)
+    OR (?2 = 'job.limit'
+        AND (?3 = 'unit' OR ?3 = 'namespace') AND ?4 > 0))
+`
+
+type WaitFollowsDeliveryParams struct {
+	NextAttemptMs    int64
+	Reason           string
+	LimitName        string
+	LimitValue       int64
+	NowMs            int64
+	NamespaceID      string
+	Namespace        string
+	FenceVersion     int64
+	TriggerID        string
+	VersionID        string
+	SourceUnitID     string
+	TargetUnitID     string
+	RunAsID          string
+	PublishedAtMs    int64
+	AttemptCount     int64
+	ClaimID          string
+	OldNextAttemptMs int64
+}
+
+// Run after receipt, row and lease checks in the fenced transaction.
+// Defense in depth: consume the exact pending claim once. A failed
+// try cannot push the retry past the due time set when taking the claim.
+// A row at its publication deadline expires and takes no wait.
+func (q *Queries) WaitFollowsDelivery(ctx context.Context, arg WaitFollowsDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, waitFollowsDelivery,
+		arg.NextAttemptMs,
+		arg.Reason,
+		arg.LimitName,
+		arg.LimitValue,
+		arg.NowMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.ClaimID,
+		arg.OldNextAttemptMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const workspaceExistsByID = `-- name: WorkspaceExistsByID :one
 SELECT id FROM workspaces WHERE id = ?
 `

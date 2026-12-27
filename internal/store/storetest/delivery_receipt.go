@@ -131,7 +131,7 @@ func checkReceiptRow(t *testing.T, check DeliveryReceiptCheck, d trigger.Claimed
 		"version":       func(r *trigger.DeliveryClaimRow) { r.VersionID = other },
 		sourceName:      func(r *trigger.DeliveryClaimRow) { r.SourceUnitID = other },
 		targetName:      func(r *trigger.DeliveryClaimRow) { r.TargetUnitID = other },
-		"service":       func(r *trigger.DeliveryClaimRow) { r.RunAsID = other },
+		serviceName:     func(r *trigger.DeliveryClaimRow) { r.RunAsID = other },
 		"outcome":       func(r *trigger.DeliveryClaimRow) { r.Outcome = "started" },
 		publicationName: func(r *trigger.DeliveryClaimRow) { r.PublishedAtMS++ },
 		"wait":          func(r *trigger.DeliveryClaimRow) { r.NextAttemptMS++ },
