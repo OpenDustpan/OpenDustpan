@@ -109,9 +109,7 @@ No recorded case holds these forms, because no program was found that makes the
 CLI send them. The tests of `internal/pulumijournal` that build their entries by
 hand cover them:
 
-- a success that removes a resource which the same update made;
-- a refresh that removes or changes such a resource;
-- a success that is part of a refresh;
+- a refresh that removes or changes a resource which the same update made;
 - a state migration that patches the base or the new states;
 - a state migration after a mark for a delete or a replacement;
 - the outputs of a resource that the update does not touch otherwise;
