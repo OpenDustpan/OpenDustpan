@@ -147,6 +147,12 @@ func TestUnitOutputsInputs(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
+			f.m.newUnit(t, "acme", "opentofu", "network")
+			f.m.newUnit(t, "acme", "pulumi", "app/dev")
+
+			for i := range 20 {
+				f.m.newUnit(t, "acme", "opentofu", fmt.Sprintf("w%d", i))
+			}
 
 			_, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("units", tc.doc, ""))
 			checkUnitOutputsError(t, "create", err, tc.want)

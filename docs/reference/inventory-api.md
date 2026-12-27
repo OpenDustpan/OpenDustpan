@@ -258,7 +258,8 @@ Each item in `edges` gives the follower's `tool`, `namespace`, `unitID`
 and `name`. It gives the edge `kind`, the evidence `declared` and the
 last declaration update (`lastSeen`). The first observation time is unknown.
 `blocking` is true for a normal stack delete. A forced delete can proceed.
-The workspace DELETE operation is forced.
+The workspace DELETE operation is forced. A workspace that still holds
+resources also needs the action `unit:delete-forced`.
 
 ## Error codes
 

@@ -93,9 +93,6 @@ type Collector struct {
 	// unchanged.
 	regFiles     map[string][]backup.RegistryFileEntry
 	seenRegFiles map[string]struct{}
-	// regTotals holds the total bytes of the registry files of each
-	// namespace, one count for each content hash.
-	regTotals map[string]int64
 }
 
 // NewCollector returns a collector whose references start with first, in
@@ -106,7 +103,7 @@ type Collector struct {
 // references of all rows stay in one slice and no copy of it is made.
 func NewCollector(first []backup.BlobRef) *Collector {
 	return &Collector{
-		refs: first, unverified: nil, regFiles: nil, seenRegFiles: nil, regTotals: nil,
+		refs: first, unverified: nil, regFiles: nil, seenRegFiles: nil,
 	}
 }
 
@@ -269,7 +266,7 @@ func (c *Collector) Release(row ReleaseRow) error {
 		// The check comes before the first reference of the file, so a file
 		// that a restore refuses stops the backup during the snapshot. The
 		// caller drops the collector after an error.
-		if limitErr := c.checkRegistryFile(hash, row.Release.Files[i].Size, row); limitErr != nil {
+		if limitErr := checkRegistryFile(hash, row.Release.Files[i].Size, row); limitErr != nil {
 			return limitErr
 		}
 
@@ -287,20 +284,14 @@ func (c *Collector) Release(row ReleaseRow) error {
 }
 
 // checkRegistryFile refuses a registry file that a restore refuses: a negative
-// size, a size above the limit of one file, or a size that takes the total of
-// the namespace above its limit. A hash that the namespace already holds has
-// its count already, so it adds nothing.
+// size, or a size above the limit of one file.
 //
-// Defense in depth: the backup service checks the same limits again before it
+// Defense in depth: the backup service checks the same limit again before it
 // copies a blob. This check does not rely on that one: it stops a backup
 // whose store snapshot holds such a file, also when a caller uses the
 // collector with no service.
-func (c *Collector) checkRegistryFile(hash string, size int64, row ReleaseRow) error {
-	if c.registryFileSeen(hash, row) {
-		return nil
-	}
-
-	err := backup.CheckRegistryFile(row.Release.Address.Name, row.Release.Version, size, c.regTotals[row.NamespaceID])
+func checkRegistryFile(hash string, size int64, row ReleaseRow) error {
+	err := backup.CheckRegistryFile(row.Release.Address.Name, row.Release.Version, size)
 	if err != nil {
 		return fmt.Errorf("registry file %q of namespace %q: %w", hash, row.NamespaceID, err)
 	}
@@ -331,12 +322,7 @@ func (c *Collector) addRegistryFile(hash string, size int64, row ReleaseRow) {
 		c.regFiles = make(map[string][]backup.RegistryFileEntry)
 	}
 
-	if c.regTotals == nil {
-		c.regTotals = make(map[string]int64)
-	}
-
 	c.seenRegFiles[seen] = struct{}{}
-	c.regTotals[row.NamespaceID] += size
 	c.regFiles[row.NamespaceID] = append(c.regFiles[row.NamespaceID], backup.RegistryFileEntry{
 		SHA256:  hash,
 		Size:    size,
