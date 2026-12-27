@@ -430,6 +430,8 @@ func (w *submit) build(context.Context) error {
 			w.req.QuotaScopesJSON = scopes
 		}
 
+		dropDeletedUnit(&w.req, w.s.Revision.Operation)
+
 		w.req.LastRevision++
 		w.req.Version++
 		w.req.UpdatedAtMs = now
@@ -448,6 +450,16 @@ func (w *submit) build(context.Context) error {
 	}
 
 	return w.buildRevision(ref, now)
+}
+
+// dropDeletedUnit takes a deleted unit off r for a submit of op, so that a new
+// create makes a new
+// unit in its place. Only a submit does this, so a second run of an earlier start
+// operation never makes a second unit.
+func dropDeletedUnit(r *RequestRow, op selfservice.Operation) {
+	if op == selfservice.OperationCreate && r.UnitCurrentName == "" {
+		r.UnitTool, r.UnitID = "", ""
+	}
 }
 
 // buildRevision makes the row of the new revision. A new revision has no job
@@ -662,9 +674,15 @@ func (w *submit) provision(ctx context.Context) error {
 }
 
 // provisionUnit makes the empty unit p of r and records it on r. A request that
-// has a unit keeps it, under each name that it has now.
+// has a unit keeps it, under each name that it has now. When someone deleted that
+// unit, the create fails: a second unit would leave the deleted one with no
+// request, and a restore could bring it back.
 func provisionUnit(ctx context.Context, tx RequestTx, r *RequestRow, asked *selfservice.Provision) error {
-	if r.UnitID != "" && r.UnitCurrentName != "" {
+	if r.UnitID != "" {
+		if r.UnitCurrentName == "" {
+			return fmt.Errorf("%w: request %s, unit %s", selfservice.ErrUnitDeleted, r.ID, r.UnitID)
+		}
+
 		if r.UnitTool != asked.Tool {
 			return fmt.Errorf("%w: request %s has a unit of the tool %q", selfservice.ErrInvalid, r.ID, r.UnitTool)
 		}

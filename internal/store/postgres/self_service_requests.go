@@ -562,8 +562,13 @@ func selfServiceMarker(q *db.Queries, fence namespace.Fence) selfservicestore.St
 
 // place puts the new unit of m in its collection.
 func (t *selfServiceTx) place(ctx context.Context, m collection.Move, e audit.Entry) error {
-	if err := setUnitCollection(ctx, t.q, m, e); err != nil {
-		return placementCollectionError("set the collection of the new unit", m.ToID, err)
+	err := setUnitCollection(ctx, t.q, m, e)
+	if err != nil {
+		if errors.Is(err, collection.ErrNotFound) {
+			return fmt.Errorf("%w: %s with the ID %s", collection.ErrNotFound, m.To, m.ToID)
+		}
+
+		return fmt.Errorf("set the collection of the new unit: %w", err)
 	}
 
 	return nil

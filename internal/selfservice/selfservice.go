@@ -90,6 +90,9 @@ var (
 	// ErrUnitName reports a unit name that the tool refuses, or a unit that
 	// exists already.
 	ErrUnitName = errors.New("unit name is not available")
+	// ErrUnitDeleted reports a create in flight whose unit someone deleted after
+	// the server made it. The server makes no second unit for one submit.
+	ErrUnitDeleted = errors.New("the unit of the request was deleted")
 	// ErrSourceUnavailable reports an output source that cannot read. It is
 	// not a failure of the answer: the check cannot run.
 	ErrSourceUnavailable = errors.New("output source is not available")

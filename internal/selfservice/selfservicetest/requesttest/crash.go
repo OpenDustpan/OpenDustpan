@@ -6,7 +6,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -31,31 +30,9 @@ type Crash struct {
 func RunCrash(t *testing.T, c *Crash) {
 	t.Helper()
 
-	const workspace = "databases-orders-db"
-
-	s := create(name)
-	s.Request.UnitName = workspace
-
-	req, _, err := c.Store.Submit(t.Context(), s, c.Fence)
-	if err != nil {
-		t.Fatalf("Submit() = %v, want nil", err)
-	}
-
+	req := submitted(t, c.Store, c.Fence, workspaceName)
 	d := move(&req, selfservice.StateAccepted)
-	d.Provision = &selfservice.Provision{
-		Request:   "",
-		Tool:      tool,
-		Unit:      workspace,
-		Ref:       req.Ref,
-		Blueprint: selfservice.BlueprintRef{Namespace: Ours, Name: blueprint},
-		Version:   1,
-		Collection: collection.Ref{
-			Namespace: Ours,
-			Name:      "databases",
-		},
-		CollectionID: c.CollectionID,
-		Entry:        entry(Ours),
-	}
+	d.Provision = placedUnit(&req, tool, c.CollectionID)
 
 	want := func(when string, workspaces int) {
 		t.Helper()
@@ -77,7 +54,7 @@ func RunCrash(t *testing.T, c *Crash) {
 		stop()
 	})
 
-	_, err = dying.Change(ctx, d, c.Fence, []audit.Entry{entry(Ours)})
+	_, err := dying.Change(ctx, d, c.Fence, []audit.Entry{entry(Ours)})
 	if err == nil || !died {
 		t.Fatalf("Change(of a server that stops) = %v with the stop %v, want an error after the unit", err, died)
 	}
@@ -91,7 +68,7 @@ func RunCrash(t *testing.T, c *Crash) {
 	want("after the second run", 1)
 
 	got, err := c.Store.Get(t.Context(), req.Ref)
-	if err != nil || got.Unit.UnitID() == "" || got.Unit.UnitName() != workspace {
-		t.Fatalf("Get() = %v, %v, want the unit %s", got.Unit, err, workspace)
+	if err != nil || got.Unit.UnitID() == "" || got.Unit.UnitName() != workspaceName {
+		t.Fatalf("Get() = %v, %v, want the unit %s", got.Unit, err, workspaceName)
 	}
 }

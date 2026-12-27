@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
 // unitTxHarness is selfservicetest.UnitTxHarness over a Store.
@@ -164,4 +165,49 @@ func TestSelfServiceUnitCrash(t *testing.T) {
 		CollectionID: id,
 		Fence:        fence,
 	})
+}
+
+// newUnits returns a database for the cases of requesttest.Units.
+func newUnits(t *testing.T) *requesttest.Units {
+	t.Helper()
+
+	s := openInternalTemplated(t)
+	h := unitTxHarness{t: t, s: s}
+	fence := ensureInternalNamespace(t, s, requesttest.Ours)
+	requesttest.Publish(t, s.SelfServiceBlueprints(), fence)
+
+	id, err := h.CreateCollection(t.Context(), fence, "databases")
+	if err != nil {
+		t.Fatalf("CreateCollection() = %v", err)
+	}
+
+	// With this setting the create of a unit writes its first sharing rule.
+	_, err = s.queries.SetNamespaceOutputSharingDefault(t.Context(), db.SetNamespaceOutputSharingDefaultParams{
+		OutputSharingDefault: string(outputshare.DefaultNamespace), Name: requesttest.Ours.String(),
+	})
+	if err != nil {
+		t.Fatalf("set the output sharing setting: %v", err)
+	}
+
+	return &requesttest.Units{
+		Store: s.SelfServiceRequests(nil),
+		Entries: func(ctx context.Context) ([]audit.Entry, error) {
+			return h.AuditEntries(ctx, requesttest.Ours)
+		},
+		Lock:         s.PutLock,
+		CollectionID: id,
+		Fence:        fence,
+	}
+}
+
+func TestSelfServiceUnitRule(t *testing.T) {
+	t.Parallel()
+
+	requesttest.RunUnitRule(t, newUnits)
+}
+
+func TestSelfServiceUnitLocked(t *testing.T) {
+	t.Parallel()
+
+	requesttest.RunUnitLocked(t, newUnits(t))
 }

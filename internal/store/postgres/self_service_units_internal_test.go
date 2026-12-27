@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
 // unitTxHarness is selfservicetest.UnitTxHarness over a Store.
@@ -165,4 +167,94 @@ func TestSelfServiceUnitCrash(t *testing.T) {
 		CollectionID: id,
 		Fence:        fence,
 	})
+}
+
+// newUnits returns a database for the cases of requesttest.Units.
+func newUnits(t *testing.T) (*Store, *requesttest.Units) {
+	t.Helper()
+
+	s := openForSavedViews(t)
+	h := unitTxHarness{t: t, s: s}
+	fence := ensureInternalNamespace(t, s, requesttest.Ours)
+	requesttest.Publish(t, s.SelfServiceBlueprints(), fence)
+
+	id, err := h.CreateCollection(t.Context(), fence, "databases")
+	if err != nil {
+		t.Fatalf("CreateCollection() = %v", err)
+	}
+
+	// With this setting the create of a unit writes its first sharing rule.
+	_, err = s.queries.SetNamespaceOutputSharingDefault(t.Context(), db.SetNamespaceOutputSharingDefaultParams{
+		OutputSharingDefault: string(outputshare.DefaultNamespace), Name: requesttest.Ours.String(),
+	})
+	if err != nil {
+		t.Fatalf("set the output sharing setting: %v", err)
+	}
+
+	return s, &requesttest.Units{
+		Store: s.SelfServiceRequests(nil),
+		Entries: func(ctx context.Context) ([]audit.Entry, error) {
+			return h.AuditEntries(ctx, requesttest.Ours)
+		},
+		Lock:         s.PutLock,
+		CollectionID: id,
+		Fence:        fence,
+	}
+}
+
+func TestSelfServiceUnitRule(t *testing.T) {
+	t.Parallel()
+
+	requesttest.RunUnitRule(t, func(t *testing.T) *requesttest.Units {
+		t.Helper()
+
+		_, u := newUnits(t)
+
+		return u
+	})
+}
+
+func TestSelfServiceUnitLocked(t *testing.T) {
+	t.Parallel()
+
+	_, u := newUnits(t)
+	requesttest.RunUnitLocked(t, u)
+}
+
+// TestSelfServiceUnitWaitsForTheServerAuditLock proves that a change and a submit
+// that make a unit wait for the lock of the scope @server before they take the
+// namespace row. Each other create of a unit takes the two locks in this order,
+// so another order could deadlock.
+func TestSelfServiceUnitWaitsForTheServerAuditLock(t *testing.T) {
+	t.Parallel()
+
+	s, u := newUnits(t)
+
+	writes := requesttest.UnitWrites(t, u)
+
+	holder, err := s.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if endErr := holder.Rollback(context.WithoutCancel(t.Context())); endErr != nil {
+			t.Errorf("roll back: %v", endErr)
+		}
+	})
+
+	if err = takeServerAuditLock(t.Context(), s.queries.WithTx(holder)); err != nil {
+		t.Fatalf("take the lock: %v", err)
+	}
+
+	for _, w := range writes {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		err = w.Write(ctx)
+
+		cancel()
+
+		if err == nil || !strings.Contains(err.Error(), "lock server audit scope") {
+			t.Errorf("%s = %v, want a wait for the lock of the scope @server", w.Name, err)
+		}
+	}
 }
