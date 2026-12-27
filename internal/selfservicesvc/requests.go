@@ -375,12 +375,8 @@ func (w *submit) build(ctx context.Context) (*selfservice.Submission, error) {
 	// A create after a destroy or a failed create keeps the stored name, and
 	// another unit can have the name now.
 	if w.op == selfservice.OperationCreate {
-		if collectionErr := w.checkCollection(ctx); collectionErr != nil {
-			return nil, collectionErr
-		}
-
-		if nameErr := w.checkUnitName(ctx, request.UnitName); nameErr != nil {
-			return nil, nameErr
+		if unitErr := w.checkNewUnit(ctx, request.UnitName); unitErr != nil {
+			return nil, unitErr
 		}
 	}
 
