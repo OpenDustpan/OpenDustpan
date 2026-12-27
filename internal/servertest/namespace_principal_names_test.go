@@ -113,7 +113,7 @@ func TestNamespacePrincipalsWithOneNameStayApart(t *testing.T) {
 		t.Errorf("approvals = %s, want one of %s and one of %s", answer, first.Subject, again.Subject)
 	}
 
-	checkAuditNames(h, name, first.Subject, again.Subject)
+	checkAuditNames(h, first.Subject, again.Subject)
 }
 
 // namedAuditEntry is the subject of an audit entry with its name.
@@ -125,7 +125,7 @@ type namedAuditEntry struct {
 
 // checkAuditNames fails unless the audit log of acme holds an entry of each
 // subject, and each one has the name and the namespace of its principal.
-func checkAuditNames(h *rtHarness, name string, subjects ...string) {
+func checkAuditNames(h *rtHarness, subjects ...string) {
 	h.t.Helper()
 	h.token = ""
 
@@ -144,8 +144,8 @@ func checkAuditNames(h *rtHarness, name string, subjects ...string) {
 
 			found++
 
-			if e.Name != name || e.Namespace != "acme" {
-				h.t.Errorf("entry of %s = %q of %q, want %q of acme", subject, e.Name, e.Namespace, name)
+			if e.Name != botName || e.Namespace != "acme" {
+				h.t.Errorf("entry of %s = %q of %q, want %q of acme", subject, e.Name, e.Namespace, botName)
 			}
 		}
 
