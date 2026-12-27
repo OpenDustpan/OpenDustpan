@@ -5,8 +5,8 @@ Pulumi jobs run through the job service and the runner. CLI writes enter through
 ## Decisions
 
 1. **Job points in the job service.** Evaluate change.propose at job start, change.planned after the preview stores the plan, change.apply before dispatch of the update phase.
-2. **CLI point in the Pulumi adapter.** Check state.write in the update create handler before the store create, with operation kind update. A deny returns the Pulumi shape with code and message.
-3. **No double evaluation for runner updates.** A runner update with a job-token credential meets the three change points and skips state.write.
+2. **CLI point in the Pulumi adapter.** Check state.write in the update create handler after the body decode and the authorization, and before the store create. The operation kind is `apply` for `/update`, `refresh` for `/refresh` and `destroy` for `/destroy`. A preview and a create with the option `dryRun` skip the check: the service and the store refuse each save of state of such an update. A kind that the handler does not know is refused. A deny returns the Pulumi shape with code and message.
+3. **A job token meets state.write too.** The job model decides first. A write that it refuses runs no gate and has no record. After it allows the write, the gates of state.write run and the server writes a decision record (ADR 395). The start of an update with a job token meets the same check, with the stored kind and the stored option `dryRun`, because the start gives the lease that saves state and another principal can have created the update.
 4. **Reuse of the OpenTofu slice.** Reuse the gate service and fact producers. Add only Pulumi call sites and fact values.
 
 5. **Evaluation before the call site.** The evaluation of change.planned lives in `pkg/gate` and knows no tool. Its call from the job path is a pull request of its own.
@@ -33,7 +33,7 @@ sequenceDiagram
 participant C as Pulumi CLI
 participant A as Pulumi adapter
 participant G as gate service
-C->>A: POST updates
+C->>A: POST /update, /refresh or /destroy
 A->>G: state.write
 G-->>C: 403 on deny
 ```
@@ -61,7 +61,7 @@ Data flow and trust boundaries:
 
 ```mermaid
 flowchart TB
- C[Pulumi CLI] -->|POST updates| A[Pulumi adapter]
+ C[Pulumi CLI] -->|POST update, refresh, destroy| A[Pulumi adapter]
  A --> G[gate service]
  J[job service] --> G
  G --> S[(records)]
@@ -72,7 +72,8 @@ flowchart TB
 | Pulumi CLI to Pulumi adapter | S | A caller forges facts to pass state.write | boundary check | Adapter builds facts from server state only | Send a forged fact document; adapter ignores it |
 | Pulumi CLI to Pulumi adapter | S | A caller forges facts to pass state.write | encode or contain | Unit resolved by stable ID | Send a cross-unit name; adapter resolves only its own unit |
 | Pulumi CLI to Pulumi adapter | S | A caller forges facts to pass state.write | limit | Body size cap | Send an oversize body; adapter refuses |
-| Pulumi CLI to Pulumi adapter | S | A caller forges facts to pass state.write | authorize at point of use | Credential checked before the engine call | Send a job-token to the create; adapter routes to the job path |
+| Pulumi CLI to Pulumi adapter | S | A caller forges facts to pass state.write | authorize at point of use | Credential checked before the engine call | Send the job token of a plan phase to the create; the job model refuses it. Send the token of an apply phase under a deny gate; the gate refuses it. Start the update of a person with each token; the same check refuses it. Let the read of the update fail; the start gives no lease |
+| Pulumi CLI to Pulumi adapter | E | A caller sends `dryRun` to skip state.write and then saves state | limit | The service and the store refuse each save of state of a dry run | Create a dry run and send a checkpoint, a delta, a journal batch and a complete; no state changes |
 | Pulumi CLI to Pulumi adapter | S | A caller forges facts to pass state.write | fail closed | Deny answers 403 and writes an audit entry | Force a deny and check the 403 shape |
 
 ## Contracts
@@ -81,7 +82,7 @@ flowchart TB
 
 - Invariant: Evaluate mode never stops a change
 - Invariant: Engine error in enforce mode stops the change
-- `State write at update create`: pre: Operation kind is update. Post: Deny creates no update and answers 403.
+- `State write at update create`: pre: the create is an update, a refresh or a destroy, and not a dry run. Post: Deny creates no update and answers 403.
 
 ## Failure modes
 
