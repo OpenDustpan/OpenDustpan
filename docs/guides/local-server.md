@@ -70,7 +70,7 @@ make the first administrator and a session, with the same commands as
 Make a local user, and set its password with the set-up code:
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"userName":"alice","displayName":"Alice Example","reason":"local trial"}' \
   "$SERVER/api/dustpan/v1/local-users" > user.json
@@ -85,7 +85,7 @@ Ask for the one-time code of the first administrator, then sign in. The sign-in
 keeps the session cookie in `session.txt`:
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H "Content-Type: application/json" \
   -d "{\"principal\":\"$PRINCIPAL\",\"reason\":\"first administrator of the local server\"}" \
   "$SERVER/api/server/first-administrator" > admin-code.json

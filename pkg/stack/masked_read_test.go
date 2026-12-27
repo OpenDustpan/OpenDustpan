@@ -277,7 +277,7 @@ func countFixture(t *testing.T, maxCheckpointBytes int) (updatesFixture, *counti
 		SupersededGrace: nil,
 		CheckpointSweep: stacktest.CheckpointSweep(t),
 		Membership:      stacktest.PlacedAll(),
-		Sealer:          sealer, BlobGuard: blobguardtest.None{}, OnDeleteWait: nil, ManualLocks: nil,
+		Sealer:          sealer, BlobGuard: blobguardtest.None{}, OnDeleteWait: nil, ManualLocks: nil, JobWrites: nil,
 		Updates: store, Tokens: nil, Checkpoints: store, Events: store, Namespaces: namespaces,
 		Stacks: store, Blobs: blobs, Now: clk.Now, Logger: nil,
 		MaxCheckpointBytes: maxCheckpointBytes, Journal: nil, Replayer: nil, Refusals: refusals,
@@ -750,7 +750,7 @@ func TestMaskedReadRefusalsCounted(t *testing.T) {
 	sink := stack.RefusalSink(func(p identity.Principal, unit identity.Object, _ string) {
 		d := limiter.Allow(denylimit.Key{
 			Principal: p.Subject, Action: string(identity.ActionUnitRead),
-			Kind: "unit:pulumi", Scope: unit.UnitID(),
+			Kind: "unit:pulumi:" + unit.UnitID(), Scope: unit.Namespace(),
 		})
 
 		if d.Write {

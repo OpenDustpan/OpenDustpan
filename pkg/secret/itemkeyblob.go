@@ -29,13 +29,14 @@ const MaxItemKeyVersion = 1 << 20
 
 // ItemKeyBlobGracePeriod is how long after its write a wrapped item key blob
 // that no committed record names stays before it is garbage. A writer puts the
-// blob before it commits the record, so a blob without a record can belong to
-// a write that still commits. The store ends each item key transaction at
-// ItemKeyAttemptDeadline (30 minutes), so no write commits later than that
-// after its put. The period of 1 hour is longer than the deadline, plus the
-// lease of an instance (30 seconds), plus ItemKeyBlobClockSkew (15 minutes),
-// the largest clock difference between the server and the blob store that the
-// rule allows.
+// blob before it starts the transaction that commits the record, so a blob
+// without a record can belong to a write that still commits. The attempt starts
+// before the put, and the store commits no record later than
+// ItemKeyAttemptDeadline (30 minutes) after that start. The clock of the
+// database gives the start and decides. The period of 1 hour is longer than the
+// deadline, plus the lease of an instance (30 seconds), plus
+// ItemKeyBlobClockSkew (15 minutes), the largest clock difference between the
+// server and the blob store that the rule allows.
 const ItemKeyBlobGracePeriod = time.Hour
 
 // attemptLen is the length of the attempt part of a blob key: the length of

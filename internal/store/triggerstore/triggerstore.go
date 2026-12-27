@@ -9,12 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -24,7 +27,8 @@ var ErrCorrupt = errors.New("stored trigger is not valid")
 
 // Row is one row of the trigger table. Namespace is the name of the namespace
 // of the row. The columns of the source are empty for a trigger with no
-// source, and Preset and Cron are empty for a trigger with no frequency.
+// source, and Preset and Cron are empty for a trigger with no frequency. Paths is
+// the text of trigger.Paths, and empty for a trigger with no filter of its own.
 // Enabled is 1 or 0.
 type Row struct {
 	Namespace        string
@@ -37,6 +41,7 @@ type Row struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -61,6 +66,7 @@ func RowOf(t trigger.Trigger, atMs int64) Row {
 		SourceNamespace:  "",
 		SourceTool:       "",
 		SourceUnitID:     "",
+		Paths:            t.Paths.Text(),
 		LastSaverSubject: t.LastSaver,
 		LastSaverID:      t.LastSaverID,
 		RunAsID:          t.RunAsID,
@@ -116,6 +122,7 @@ func Stored(r Row) trigger.Trigger {
 		Source: graph.Unit{
 			Namespace: namespace.Name(r.SourceNamespace), Tool: r.SourceTool, ID: r.SourceUnitID,
 		},
+		Paths:       trigger.StoredPaths(r.Paths),
 		Enabled:     r.Enabled == 1,
 		LastSaver:   r.LastSaverSubject,
 		LastSaverID: r.LastSaverID,
@@ -402,9 +409,56 @@ type PutTx interface {
 	SourceLive(ctx context.Context, source graph.Unit) (bool, error)
 }
 
+// WriteChecks selects the checks for a write.
+type WriteChecks struct {
+	Binding *trigger.Binding
+	// JobPool says that the write needs a runner pool for jobs.
+	JobPool bool
+}
+
+// SaveChecks returns the checks for a manager write of t, with the binding b or
+// nil. It is the one rule of the pool for each kind and each adapter: a trigger
+// that is on needs a runner pool for jobs, and a trigger that is off needs none.
+func SaveChecks(t trigger.Trigger, b *trigger.Binding) WriteChecks {
+	return WriteChecks{Binding: b, JobPool: t.Enabled}
+}
+
+var errTriggerPools = errors.New("cannot read the runner pools for a trigger")
+
+// CheckJobPool checks the pool read made under the namespace fence. For a
+// failed read its error keeps only a database that does not answer, so that the
+// caller can try again. The text of another cause stays out.
+func CheckJobPool(ns namespace.Name, pools []runner.Pool, readErr error) error {
+	if readErr != nil {
+		return storeerr.Sentinel(errTriggerPools, readErr)
+	}
+	for i := range pools {
+		// Defense in depth: never trust the namespace of a restored row.
+		if runner.CheckJobPool(&pools[i], ns) == nil {
+			return nil
+		}
+	}
+	return runner.ErrPoolRequired
+}
+
+func checkCycle(ctx context.Context, tx PutTx, t trigger.Trigger, onSkip func(Row)) error {
+	rows, err := tx.EnabledFollows(ctx, t.Unit.Namespace)
+	if err != nil {
+		return err
+	}
+
+	existing := Usable(rows, onSkip)
+
+	if cycleErr := trigger.CheckCycle(existing, t); cycleErr != nil {
+		return fmt.Errorf("put trigger: %w", cycleErr)
+	}
+
+	return nil
+}
+
 // ApplyPut writes t in tx, stamped with at. It refuses a replace that changes
-// the unit or the kind, reads the enabled follows triggers of the namespace in
-// tx, applies trigger.CheckCycle, and writes the row. A follows trigger needs a
+// the unit or the kind. It checks for cycles before the write except for a
+// schedule, which cannot add a follows edge. A follows trigger needs a
 // live source unit in tx: a source that a delete removed after the caller found
 // it gives trigger.ErrUnitGone. It returns trigger.ErrInvalid,
 // trigger.ErrUnitGone, a *trigger.CycleError, or an error of tx.
@@ -433,15 +487,10 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 		return checkErr
 	}
 
-	rows, err := tx.EnabledFollows(ctx, t.Unit.Namespace)
-	if err != nil {
-		return err
-	}
-
-	existing := Usable(rows, onSkip)
-
-	if cycleErr := trigger.CheckCycle(existing, t); cycleErr != nil {
-		return fmt.Errorf("put trigger: %w", cycleErr)
+	if t.Kind != trigger.KindSchedule {
+		if cycleErr := checkCycle(ctx, tx, t, onSkip); cycleErr != nil {
+			return cycleErr
+		}
 	}
 
 	// The first slot comes from the clock of the store, and not from the time of
@@ -547,18 +596,18 @@ func CheckClaim(c trigger.Claim, fence namespace.Fence, e audit.Entry) error {
 
 // ApplyClaim takes the slot of c in tx. It reads the row, applies
 // trigger.CheckClaim to it, and moves the next slot from the value that it read
-// to the slot after c.Slot. It returns the stable ID of the unit of the trigger,
-// for the audit entry. It returns trigger.ErrNotFound for an unknown trigger, the
+// to the slot after c.Slot. It fills the claim fields of e only after the move
+// succeeds. It returns trigger.ErrNotFound for an unknown trigger, the
 // errors of trigger.CheckClaim, and trigger.ErrNotDue when the move changed no
 // row because the slot moved since the read.
-func ApplyClaim(ctx context.Context, tx Tx, c trigger.Claim) (string, error) {
+func ApplyClaim(ctx context.Context, tx Tx, c trigger.Claim, e *audit.Entry) error {
 	row, found, err := tx.Find(ctx, c.Namespace, c.Trigger)
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	if !found {
-		return "", trigger.ErrNotFound
+		return trigger.ErrNotFound
 	}
 
 	// A row that fails its checks is not claimed: Trigger fails closed, so a
@@ -566,29 +615,62 @@ func ApplyClaim(ctx context.Context, tx Tx, c trigger.Claim) (string, error) {
 	// the rules refuse.
 	t, err := Trigger(row)
 	if err != nil {
-		return "", fmt.Errorf("claim trigger: %w", err)
+		return fmt.Errorf("claim trigger: %w", err)
 	}
 
 	clock, err := tx.Now(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	next, err := trigger.CheckClaim(c, t, NextSlot(row), clock)
 	if err != nil {
-		return "", fmt.Errorf("claim trigger: %w", err)
+		return fmt.Errorf("claim trigger: %w", err)
+	}
+
+	changes, err := claimChanges(t, NextSlot(row), c.Slot)
+	if err != nil {
+		return err
 	}
 
 	moved, err := tx.MoveNextSlot(ctx, c.Namespace, c.Trigger, row.NextSlotMs, toMs(next))
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	if !moved {
-		return "", trigger.ErrNotDue
+		return trigger.ErrNotDue
 	}
 
-	return row.UnitID, nil
+	e.Object, e.ObjectID = t.Unit.String(), row.UnitID
+	e.Action, e.Kind, e.Outcome = "trigger:claim", audit.KindChange, audit.OutcomeSuccess
+	e.Changes = changes
+	e.Reason = ""
+	e.Version, e.ValuePath, e.ValueCount = "", "", nil
+
+	return nil
+}
+
+// claimChanges uses the same unit spread as NextSlot. Replace the caller's
+// changes as a whole so duplicate keys cannot give a second account of a claim.
+func claimChanges(t trigger.Trigger, from, slot time.Time) ([]audit.Change, error) {
+	expr, err := t.Frequency.Expression(t.Unit)
+	if err != nil {
+		return nil, fmt.Errorf("claim frequency: %w", err)
+	}
+
+	schedule, err := cron.Parse(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: claim frequency: %w", trigger.ErrInvalid, err)
+	}
+
+	skipped := schedule.Count(from, slot)
+
+	return []audit.Change{
+		{Key: "trigger", Old: nil, New: string(t.ID), Layer: "", TakesEffect: ""},
+		{Key: "slot", Old: nil, New: slot.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
+		{Key: "skipped-periods", Old: nil, New: strconv.FormatInt(skipped, 10), Layer: "", TakesEffect: ""},
+	}, nil
 }
 
 // ApplyDelete removes the trigger id of ns in tx. It returns the stable ID of

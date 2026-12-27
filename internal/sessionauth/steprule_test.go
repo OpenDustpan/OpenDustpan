@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -18,7 +19,11 @@ type noSessions struct{}
 // Now returns the fixed time of the cases.
 func (noSessions) Now() time.Time { return stepNow() }
 
-func (noSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (noSessions) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
+	return session.Match{}, session.ErrUnauthenticated
+}
+
+func (noSessions) AuthenticateSignOut(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{}, session.ErrUnauthenticated
 }
 

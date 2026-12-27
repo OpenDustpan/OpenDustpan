@@ -534,7 +534,7 @@ func (g *Gate) complete(
 
 	sess, secret, err := g.cfg.Sessions.Start(ctx, e, session.Start{
 		AuthTime: o.claims.AuthTime, PrincipalID: person, Provider: o.claims.Provider, SourceIP: base.SourceIP,
-		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: false, Alert: nil,
+		UserAgent: base.UserAgent, Generation: o.claims.Generation, Stored: false, Reason: "", Alert: nil,
 	})
 
 	switch {

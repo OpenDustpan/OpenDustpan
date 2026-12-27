@@ -124,7 +124,7 @@ func (h *Handler) answerPending(w http.ResponseWriter, p mfasvc.PendingSignIn) {
 // it cannot. ownSite checks where the request comes from: a route
 // with no body cannot ask for a JSON media type.
 func (h *Handler) admitSecondFactor(
-	w http.ResponseWriter, r *http.Request, ownSite func(*sessionauth.Checker, *http.Request) bool,
+	w http.ResponseWriter, r *http.Request, ownSite func(*sessionauth.Checker, *http.Request) error,
 ) bool {
 	ctx := r.Context()
 
@@ -144,9 +144,8 @@ func (h *Handler) admitSecondFactor(
 	//
 	// Defense in depth: the browser sends the pending cookie to this site only
 	// (SameSite=Strict). This check does not rely on the browser.
-	if !ownSite(h.signIn.checker, r) {
-		h.recordOtherSiteSignIn(ctx, r, secondFactorActor)
-		h.writeError(ctx, w, errSecondFactorFailed)
+	if err := ownSite(h.signIn.checker, r); err != nil {
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, secondFactorActor, err))
 
 		return false
 	}

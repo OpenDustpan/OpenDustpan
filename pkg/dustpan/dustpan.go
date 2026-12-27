@@ -34,12 +34,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -64,11 +67,14 @@ import (
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
+	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
@@ -94,6 +100,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -195,6 +202,10 @@ type settings struct {
 	// limiter: its one key is the fault of the installation, and its entries
 	// have their own label.
 	breakGlassLimitLimiter *denylimit.Limiter
+	// breakGlassRequestLimiter is the limiter of the audit entries of the
+	// refused requests of the break-glass sessions. It is not the shared
+	// limiter: its entries have their own label.
+	breakGlassRequestLimiter *denylimit.Limiter
 	// tokenRefusals is the queue of the audit entries of refused access tokens,
 	// with its limiter. It is not the shared limiter: a caller without a valid credential
 	// makes these refusals, so they must not fill the table of the denials of
@@ -239,11 +250,13 @@ type settings struct {
 	// issuerStore keeps the signing keys and the settings of the OIDC issuer
 	// of each namespace, or is nil. issuerBaseURL is the host of the issuer URL,
 	// and issuerOutbox receives its notices.
-	issuerStore   profile.IssuerStore
-	issuerBaseURL string
-	issuerOutbox  notify.Outbox
-	sinks         sinkSettings
-	jobStore      job.Store
+	issuerStore profile.IssuerStore
+	// sourceSnapshots keeps the code of the runner jobs.
+	sourceSnapshots sourceSnapshotSettings
+	issuerBaseURL   string
+	issuerOutbox    notify.Outbox
+	sinks           sinkSettings
+	jobStore        job.Store
 	// jobTokenStore keeps the job tokens that the server issues to the runner
 	// sessions of a job, or is nil when the server issues none. With a store,
 	// the authenticator chain resolves a job token behind its own failure
@@ -314,12 +327,23 @@ type settings struct {
 	// ldapProviders are the LDAP providers of the sign-in. See
 	// WithLDAPProvider.
 	ldapProviders []LDAPProvider
+	// providerBinds is the switch of oidcProviders and ldapProviders. The
+	// start turns each provider on after it bound its issuer.
+	providerBinds *providerBinds
 	// ldapLoopback lets the LDAP sign-in reach a loopback address. See
 	// WithLDAPLoopbackForTests.
 	ldapLoopback bool
 	// claimTiming is the lease and the sweep period of the apply claims. See
 	// WithClaimTimingForTests.
 	claimTiming claimTiming
+	// casAllowed are the private-network ranges that a CAS server can be in. See
+	// WithCASAllowedRanges.
+	casAllowed []netip.Prefix
+	// signInLoopback and signInRoots let the requests of a stored provider
+	// that the egress rules guard reach a test server. See
+	// WithSignInLoopbackForTests.
+	signInLoopback bool
+	signInRoots    *x509.CertPool
 	// signInHTTPClient makes the requests to the sign-in providers of the
 	// API. Nil uses the default client of the sign-in.
 	signInHTTPClient *http.Client
@@ -356,6 +380,13 @@ type settings struct {
 	devSignIn        *devsignin.Config
 	// instanceStore keeps the instance version rows. See WithInstanceStore.
 	instanceStore installation.InstanceStore
+	// agreementStore keeps the record of the signing keys and the admin
+	// tokens. See WithAgreementStore.
+	agreementStore installation.AgreementStore
+	// bootstrapTokens is the list of bootstrap admin tokens of the
+	// configured authenticator, or nil. NewServer reads it before the chain
+	// replaces the authenticator, because the chain hides the list.
+	bootstrapTokens tokenVerifiers
 	// builtinStore is the built-in SQLite or PostgreSQL store. See WithSQLite,
 	// WithPostgreSQL and WithBuiltinStore.
 	builtinStore builtinStoreSettings
@@ -535,6 +566,11 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithListenAddr sets the address Run listens on. Defaults to ":8080".
 // It is ignored when WithListener is set: the passed listener wins.
+//
+// Run binds this address after the start steps. When the address is in use, Run
+// fails, but the record of the installation already has the audit signing key
+// and the admin tokens of this start. To bind before the start steps, pass a
+// listener with WithListener.
 func WithListenAddr(addr string) Option {
 	return func(o *settings) { o.listenAddr = addr }
 }
@@ -689,6 +725,7 @@ type Server struct {
 	secrets       *secret.Service
 	secretKeys    secret.KeyStore
 	secretWrapper secret.Wrapper
+	agentKeys     agentKeyStore
 	workspaces    *workspace.Service
 	manualLocks   *manuallock.Service // Only the tests read it.
 	backups       *backup.Service
@@ -725,11 +762,11 @@ type Server struct {
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
-	signInRequests   *session.Sessions
+	signInRequests *session.Sessions
+	// usedTickets holds the used CAS tickets, which the same schedule prunes,
+	// or is nil when the store keeps none.
+	usedTickets      *usedTicketStore
 	signInPruneEvery time.Duration
-	// usedTickets deletes the ended records of used sign-in responses on the
-	// schedule of signInRequests, or is nil when the store keeps none.
-	usedTickets *usedTicketPruner
 	// idempotency deletes the expired replay records on a schedule, or is nil
 	// without a store of them. idempotencyEvery is the period of that
 	// schedule.
@@ -775,12 +812,20 @@ type Server struct {
 	// host: the operation job.abandon. It is nil without the ports that it
 	// needs.
 	writeBackCleaner *writebacksvc.Cleaner
+	// writeBackReviews records the merge and the close of the review requests of
+	// write-back jobs. It is nil when writeBackCleaner is nil.
+	writeBackReviews *writebacksvc.Reviews
+	// reviewEnded acts on the events that say that a review request ended. It is nil
+	// when writeBackReviews is nil.
+	reviewEnded *githostevent.ReviewEnded
 	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
 	// a server that lacks one of its parts.
 	writeBackExecutor *writebacksvc.Service
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
+	// sourceFetches gets the code of the runner jobs.
+	sourceFetches sourceFetchRunners
 	// supersededSweeper deletes the marked checkpoint blobs that a later save
 	// replaced: the schedule stack.superseded-checkpoint-sweep. It is nil
 	// without the update service.
@@ -811,6 +856,9 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// agreement is what the start needs to compare the signing key and the
+	// admin tokens with the record of the installation.
+	agreement agreementStart
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
@@ -883,46 +931,48 @@ type services struct {
 //nolint:funlen // One literal that names every field of settings (exhaustruct); its length is the field count.
 func defaultSettings() *settings {
 	return &settings{
-		denialLimiter:           defaultDenialLimiter(),
-		giveBackCounter:         claimdenial.New(nil),
-		allowlistLimiter:        defaultDenialLimiter(),
-		breakGlassLimitLimiter:  defaultDenialLimiter(),
-		tokenRefusals:           newRefusalQueue(defaultDenialLimiter()),
-		devRefusal:              new(devRefusalState),
-		stackRefusals:           nil,
-		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
-		blobGuard:               nil,
-		disablePulumiJournaling: false,
-		namespaceStore:          nil,
-		stackStore:              nil,
-		updateStore:             nil,
-		checkpointStore:         nil,
-		eventStore:              nil,
-		secretKeys:              nil,
-		secretWrapper:           nil,
-		streamStop:              &streamStop{stopped: atomic.Bool{}},
-		pollStop:                newPollStop(),
-		workspaceStore:          nil,
-		stateStore:              nil,
-		blobStore:               nil,
-		blobCacheBytes:          0,
-		passwordHashBudgetKiB:   localuser.DefaultHashMemoryBudgetKiB,
-		scanStore:               nil,
-		workspaceBlobs:          nil,
-		inventoryReader:         nil,
-		profiles:                defaultProfileSettings(),
-		issuerStore:             nil,
-		issuerBaseURL:           "",
-		issuerOutbox:            nil,
-		sinks:                   defaultSinkSettings(),
-		jobStore:                nil,
-		jobTokenStore:           nil,
-		triggerStore:            nil,
-		triggerLimits:           nil,
-		unitSettingsStore:       nil,
-		driftStore:              nil,
-		changeOrderStore:        nil,
-		savedViewStore:          nil,
+		denialLimiter:            defaultDenialLimiter(),
+		giveBackCounter:          claimdenial.New(nil),
+		allowlistLimiter:         defaultDenialLimiter(),
+		breakGlassLimitLimiter:   defaultDenialLimiter(),
+		breakGlassRequestLimiter: defaultDenialLimiter(),
+		tokenRefusals:            newRefusalQueue(defaultDenialLimiter()),
+		devRefusal:               new(devRefusalState),
+		stackRefusals:            nil,
+		settingsConfig:           settingsConfig{store: nil, declarations: nil, static: nil},
+		blobGuard:                nil,
+		disablePulumiJournaling:  false,
+		namespaceStore:           nil,
+		stackStore:               nil,
+		updateStore:              nil,
+		checkpointStore:          nil,
+		eventStore:               nil,
+		secretKeys:               nil,
+		secretWrapper:            nil,
+		streamStop:               &streamStop{stopped: atomic.Bool{}},
+		pollStop:                 newPollStop(),
+		workspaceStore:           nil,
+		stateStore:               nil,
+		blobStore:                nil,
+		blobCacheBytes:           0,
+		passwordHashBudgetKiB:    localuser.DefaultHashMemoryBudgetKiB,
+		scanStore:                nil,
+		workspaceBlobs:           nil,
+		inventoryReader:          nil,
+		profiles:                 defaultProfileSettings(),
+		issuerStore:              nil,
+		sourceSnapshots:          sourceSnapshotSettings{store: nil},
+		issuerBaseURL:            "",
+		issuerOutbox:             nil,
+		sinks:                    defaultSinkSettings(),
+		jobStore:                 nil,
+		jobTokenStore:            nil,
+		triggerStore:             nil,
+		triggerLimits:            nil,
+		unitSettingsStore:        nil,
+		driftStore:               nil,
+		changeOrderStore:         nil,
+		savedViewStore:           nil,
 		gitHost: gitHostSettings{
 			store:       nil,
 			allow:       nil,
@@ -949,8 +999,12 @@ func defaultSettings() *settings {
 		publicURL:                   "",
 		oidcProviders:               nil,
 		ldapProviders:               nil,
+		providerBinds:               newProviderBinds(),
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
+		casAllowed:                  nil,
+		signInLoopback:              false,
+		signInRoots:                 nil,
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
 		mfaLockoutAllowed:           false,
@@ -969,6 +1023,8 @@ func defaultSettings() *settings {
 		installationKind:            "",
 		kindStore:                   nil,
 		instanceStore:               nil,
+		agreementStore:              nil,
+		bootstrapTokens:             nil,
 		devSignIn:                   nil,
 		checkpointDeltaCutoff:       pulumi.DefaultCheckpointDeltaCutoff,
 		auditChain:                  audit.ChainOn,
@@ -1077,6 +1133,8 @@ func buildServer(cfg *settings) (*Server, error) {
 	// cfg: an area constructor takes the ports as arguments instead, and
 	// newServices gets the authorizer as an argument for the manual lock
 	// service.
+	cfg.keepBootstrapTokens()
+
 	ports, err := newAuthPorts(cfg, tokens)
 	if err != nil {
 		return nil, err
@@ -1117,7 +1175,16 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
-	return assemble(cfg, base, svc, earlyParts{backups: backups, gates: ports.gates})
+	srv, err := assemble(cfg, base, svc, earlyParts{backups: backups, gates: ports.gates})
+	if err != nil {
+		return nil, err
+	}
+
+	// This write changes the store, which another server can use too. So it
+	// comes last: a server that is refused changes nothing.
+	setSignInFacts(cfg)
+
+	return srv, nil
 }
 
 // earlyParts holds what NewServer builds before assemble: the installation
@@ -1149,8 +1216,8 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens. Each step is one
-// statement here, in this order.
+// when the server issues job tokens, the rule of job tokens and then the rule of
+// canceling jobs. The statements here have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1190,7 +1257,12 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			return none, fmt.Errorf("%w: %T", errJobTokensNeedUnitIDs, cfg.namespaceStore)
 		}
 
-		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
+		// A cancel ends each right of a job token but the last state write, the
+		// unlock and the encryption while the apply step runs. The rule is the
+		// outermost one, so no other rule can give a right back.
+		authz = jobcancel.Rule{
+			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+		}
 	}
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
@@ -1313,28 +1385,13 @@ func newTempAdminService(cfg *settings) (*tempadmin.Service, error) {
 // assemble mounts the adapters and routes around the services and the parts
 // that NewServer built before it.
 func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyParts) (*Server, error) {
-	observed, shipper, err := prepareBackground(cfg, &svc)
+	parts, err := buildServerParts(cfg, base, &svc, early)
 	if err != nil {
 		return nil, err
 	}
 
-	mount, err := newAdapters(svc, cfg, base, early, observed)
-	if err != nil {
-		return nil, err
-	}
-
-	handlers, err := routes(mount, cfg, observed)
-	if err != nil {
-		return nil, err
-	}
-
-	workers, err := assembleWorkers(cfg, svc, observed)
-	if err != nil {
-		return nil, err
-	}
-
+	observed, mount, handlers, workers := parts.observed, parts.mount, parts.handlers, parts.workers
 	started := newStartState()
-
 	srv := &Server{
 		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
@@ -1346,6 +1403,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		secrets:       svc.secrets,
 		secretKeys:    cfg.secretKeys,
 		secretWrapper: cfg.secretWrapper,
+		agentKeys:     nil,
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
@@ -1354,21 +1412,21 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		registry:    observed.Registry(),
 		tlsCertFile: cfg.tlsCertFile,
 		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
-		observed: observed,
-		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
+		observed: observed, agreement: newAgreementStart(cfg),
+		chain: mount.chain,
+		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
-		shipper:     shipper,
+		shipper:     parts.shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests: mount.signInSessions(), usedTickets: usedTicketsOf(cfg),
+		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
 		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
+		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
-		writeBackExecutor: workers.executor,
+		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
@@ -1379,6 +1437,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
 
+	srv.bindAgentKeys(cfg)
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
@@ -1388,12 +1447,16 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 // flusher, the job reconciler with its artifact sweeper, the cleanup of
 // write-back jobs, the token warning service and the notification dispatcher.
 type assembleWorkersOut struct {
-	flush      func(context.Context)
-	reconciler *job.Reconciler
-	sweeper    *job.ArtifactSweeper
-	cleaner    *writebacksvc.Cleaner
-	executor   *writebacksvc.Service
-	notifier   notifyRunner
+	flush       func(context.Context)
+	reconciler  *job.Reconciler
+	sweeper     *job.ArtifactSweeper
+	cleaner     *writebacksvc.Cleaner
+	reviews     *writebacksvc.Reviews
+	reviewEnded *githostevent.ReviewEnded
+	executor    *writebacksvc.Service
+	notifier    notifyRunner
+	// fetches gets the code of the runner jobs.
+	fetches sourceFetchRunners
 	// purger purges the deleted profiles whose recovery window ended.
 	purger        profilePurger
 	warnings      *tokenwarnsvc.Service
@@ -1415,32 +1478,34 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	purger, err := newProfilePurger(svc, cfg)
+	purger, err := newProfilePurger(svc, cfg, observed.IncAuditAppendFailure)
 	if err != nil {
 		return assembleWorkersOut{}, err
 	}
 
-	cleaner, _, err := newWriteBackCleaner(svc, cfg)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
-	executor, _, err := newWriteBackExecutor(svc, cfg)
+	fetches, err := newSourceFetchRunners(cfg, svc, observed)
 	if err != nil {
 		return assembleWorkersOut{}, err
 	}
 
 	out := assembleWorkersOut{
-		cleaner:       cleaner,
+		cleaner:       nil,
+		reviews:       nil,
+		reviewEnded:   nil,
+		executor:      nil,
 		purger:        purger,
 		warnings:      nil,
 		adminWarnings: nil,
-		executor:      executor,
 		flush:         flushDenials,
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
 		notifier:      nil,
+		fetches:       fetches,
 	}
+	if writeBackErr := out.configureWriteBack(svc, cfg); writeBackErr != nil {
+		return assembleWorkersOut{}, writeBackErr
+	}
+
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
@@ -1461,6 +1526,28 @@ func assembleWorkers(
 	}
 
 	return out, nil
+}
+
+// configureWriteBack sets the workers of write-back jobs. A worker stays nil on a
+// server that lacks one of its parts.
+func (out *assembleWorkersOut) configureWriteBack(svc services, cfg *settings) error {
+	var err error
+
+	if out.cleaner, _, err = newWriteBackCleaner(svc, cfg); err != nil {
+		return err
+	}
+
+	if out.reviews, _, err = newWriteBackReviews(svc, cfg); err != nil {
+		return err
+	}
+
+	if out.reviewEnded, _, err = newReviewEnded(svc, cfg, out.reviews); err != nil {
+		return err
+	}
+
+	out.executor, _, err = newWriteBackExecutor(svc, cfg)
+
+	return err
 }
 
 // prepareBackground binds the recorder of the refused dev sign-ins and builds
@@ -1533,15 +1620,17 @@ type adapters struct {
 	// handlers.
 	neutralHandlers
 
-	pulumi      http.Handler
-	tfe         http.Handler
-	tofuHTTP    http.Handler
-	server      http.Handler
-	ready       *readiness
-	maintenance *maintenance.Watcher
-	restores    *backup.RestoreService
-	storeChecks *storecheck.Service
-	chain       *auditChain
+	pulumi   http.Handler
+	tfe      http.Handler
+	tofuHTTP http.Handler
+	server   http.Handler
+	// removeForged removes the forged trusted headers in front of a handler.
+	removeForged func(http.Handler) http.Handler
+	ready        *readiness
+	maintenance  *maintenance.Watcher
+	restores     *backup.RestoreService
+	storeChecks  *storecheck.Service
+	chain        *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil for a store with no
@@ -1620,7 +1709,7 @@ func newAdapters(
 	mounted := adapters{
 		neutralHandlers: neutral,
 		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
-		server:      parts.handler,
+		server: parts.handler, removeForged: parts.handler.RemoveUntrustedHeaders,
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
 		restores:    parts.restores,
@@ -1842,14 +1931,21 @@ func newProfileAPIs(
 		profileOutbox = nil
 	}
 
+	deletedUnits, hasDeleted := cfg.inventoryReader.(inventory.DeletedReader)
+	if !hasDeleted {
+		deletedUnits = nil
+	}
+
 	profiles, err := newProfileHandler(profileInputs{
-		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
+		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
+		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		addressGate: routeAddressGate(cfg),
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutbox,
+		units: jobUnits{facts: newInventoryFacts(cfg)}, deletedUnits: deletedUnits,
 	})
 	if err != nil {
 		return profileAPIs{}, err
@@ -2323,7 +2419,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
-		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
@@ -2426,6 +2522,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
@@ -2608,10 +2705,11 @@ func (s *Server) Metrics() *metrics.ServerMetrics {
 // the passed listener, which wins over WithListenAddr. Without it, Run binds
 // WithListenAddr itself. Either way it logs the bound address in the
 // listening line, so a server on :0 reports the port it holds. Run first
-// runs the start-up check that refuses a key-encryption key that opens less
-// than every wrapped key in the database, so a program that embeds
-// the server cannot start with the wrong key. It then marks every running
-// backup and every running restore failed: the server stopped during them.
+// loads the certificate of WithTLS. It then runs the start-up check that
+// refuses a key-encryption key that opens less than every wrapped key in the
+// database, so a program that embeds the server cannot start with the wrong
+// key. It then marks every running backup and every running restore failed:
+// the server stopped during them.
 // These are the steps of Start. Run calls Start, and does not repeat the steps
 // when Start has succeeded before. When ctx
 // is done before these start-up steps end, Run returns nil: the caller asked
@@ -2621,13 +2719,16 @@ func (s *Server) Run(ctx context.Context) error {
 	// stopped, also when a start-up step failed after it wrote the row.
 	defer s.unregisterInstance(ctx)
 
-	if err := s.Start(ctx); err != nil {
-		return startUpResult(ctx, err)
-	}
-
+	// The files of the certificate come before Start: Start records the signing
+	// key and the tokens of this process, and a process that cannot serve must
+	// not leave them in the record.
 	tlsCfg, err := s.tlsConfig()
 	if err != nil {
 		return err
+	}
+
+	if startErr := s.Start(ctx); startErr != nil {
+		return startUpResult(ctx, startErr)
 	}
 
 	ln, err := s.listen(ctx)
@@ -2705,6 +2806,9 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		TLSConfig:         tlsCfg,
+		// net/http can quote a peer in a line of this log, so a line becomes a
+		// record of the server with no text of it.
+		ErrorLog: log.New(defaultlog.NewWriter(s.logger, time.Now), "", 0),
 	}
 
 	if s.polls != nil {
@@ -2782,6 +2886,11 @@ func denialFlusher(
 		onAuditFailure: func() { observed.IncAuditAppendFailure() },
 	}
 
+	requests := breakGlassRequestAudit{
+		entries: serverAudit, limiter: cfg.breakGlassRequestLimiter, logger: cfg.logger, now: cfg.now,
+		onAuditFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	tokens := tokenRefusalAudit{
 		next: nil, store: serverAudit, queue: cfg.tokenRefusals, logger: cfg.logger, now: cfg.now,
 		onFailure: func() { observed.IncAuditAppendFailure() },
@@ -2791,6 +2900,7 @@ func denialFlusher(
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
 		breakGlass.flush(ctx)
+		requests.flush(ctx)
 		tokens.flush(ctx)
 	}, nil
 }
@@ -2852,6 +2962,10 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 		})
 	}
 
+	if s.components.Has(ComponentAPI) {
+		sweeps.Go(func() { s.bindWaitingProviders(ctx) })
+	}
+
 	if s.watch != nil {
 		s.watch.begin(ctx)
 	}
@@ -2860,6 +2974,7 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 		// The notification dispatcher stops with the sweeps, in the worker
 		// component only.
 		s.startNotifyDispatcher(ctx, sweeps)
+		s.startSourceFetches(ctx, sweeps)
 
 		return s.startSweeps(ctx, sweeps)
 	}
@@ -2869,8 +2984,8 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	}
 
 	for _, spec := range s.jobSchedules() {
-		if _, err := s.durable.EnsureSchedule(ctx, spec); err != nil {
-			return fmt.Errorf("ensure schedule %s: %w", spec.Name, err)
+		if err := durable.Ensure(ctx, s.durable, spec, s.durableOwner, s.logger); err != nil {
+			return fmt.Errorf("start without the worker component: %w", err)
 		}
 	}
 
@@ -3688,6 +3803,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
+		agreement:        agreementRecord(cfg),
 		installationKind: cfg.installationKind, denialLimiter: cfg.denialLimiter,
 		version: cfg.version, logger: cfg.logger, now: cfg.now,
 	})
@@ -3709,7 +3825,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 // installationParts holds what newInstallationAPI builds: the installation API
 // and the services that the server runs in its worker.
 type installationParts struct {
-	handler     http.Handler
+	handler     *serverapi.Handler
 	restores    *backup.RestoreService
 	storeChecks *storecheck.Service
 	// webhook takes the deliveries of the Git host webhook, or is nil when no
@@ -4134,7 +4250,12 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		return nil, fmt.Errorf("access service: %w", err)
 	}
 
-	return svc, nil
+	fresh, err := tokenFreshGuardOf(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("access service freshness: %w", err)
+	}
+
+	return svc.WithTrustDecisions(fresh), nil
 }
 
 // newIdentityServices builds the role and grant service and the access
@@ -4449,28 +4570,23 @@ func withRequestLog(
 	metered requestMetrics,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resolved := addr.resolver.Resolve(r)
-		ctx := clientip.WithAddr(r.Context(), resolved)
-
-		if addr.warns != nil {
-			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
-		}
-
 		id := newRequestID()
 		// A direct assignment keeps the header name of ADR 32. The key is already
 		// in canonical form, so http.Header reads it with Get.
 		w.Header()[requestIDHeader] = []string{id}
 
-		ctx = requestid.WithContext(ctx, id)
-		ctx = authgate.WithRequest(ctx, gateSource(resolved))
-		// The gate answers the adapter from memory, so the check of the durable
-		// claim must have its place before this first authentication.
-		ctx = jobclaim.WithRequest(ctx)
-		// The request log and the adapter resolve the token separately. The
-		// scope keeps one sign-in entry of a temporary administrator for
-		// the request.
-		ctx = tempadmin.WithSignInScope(ctx)
+		ctx := requestid.WithContext(r.Context(), id)
+		// Each step below can panic, for example the authenticator.
+		defer func() { stopPanic(ctx, logger, recover()) }()
 
+		resolved := addr.resolver.Resolve(r)
+		ctx = clientip.WithAddr(ctx, resolved)
+
+		if addr.warns != nil {
+			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
+		}
+
+		ctx = withSignInState(ctx, resolved)
 		r = r.WithContext(ctx)
 
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK, bytes: 0}
@@ -4524,6 +4640,38 @@ func withRequestLog(
 
 		logger.LogAttrs(ctx, level, "request", attrs...)
 	})
+}
+
+// withSignInState returns ctx with the state that the authentications of one request
+// from addr share.
+func withSignInState(ctx context.Context, addr netip.Addr) context.Context {
+	ctx = authgate.WithRequest(ctx, gateSource(addr))
+	// The gate answers the adapter from memory, so the check of the durable
+	// claim must have its place before the first authentication.
+	ctx = jobclaim.WithRequest(ctx)
+
+	// The request log and the adapter resolve the token separately. The scope
+	// keeps one sign-in entry of a temporary administrator for the request.
+	return tempadmin.WithSignInScope(ctx)
+}
+
+// stopPanic logs v, the recovered value of a panic of the request of ctx, with the
+// stack and the type of the value: the log of net/http shows no text, and the value
+// can hold a part of the request. Then it stops the request as net/http does after a
+// panic. It does nothing for nil. As in net/http, only http.ErrAbortHandler itself
+// has no record: an error that wraps it has one.
+func stopPanic(ctx context.Context, logger *slog.Logger, v any) {
+	if v == nil {
+		return
+	}
+
+	if v != any(http.ErrAbortHandler) {
+		logger.ErrorContext(ctx, "a request handler panicked",
+			slog.String("request_id", requestid.FromContext(ctx)),
+			slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
+	}
+
+	panic(http.ErrAbortHandler)
 }
 
 // logRoute answers the route label of the request log line: the matched
@@ -4718,7 +4866,8 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 			withMaintenance(a.runners, a.maintenance, shapeRunner, cfg.logger),
 		)
 		// The management routes are under v1Prefix. Only the reducing routes
-		// pass in maintenance mode.
+		// and the lists of pools, runners and join tokens pass in maintenance
+		// mode.
 		mountV1(mux, a.runnerPools, func(h http.Handler) http.Handler {
 			return withCORS(withRunnerMaintenance(h, a.maintenance, shapeInventory, cfg.logger), cfg.allowedOrigins)
 		})
@@ -4893,7 +5042,9 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 		return routeHandlers{}, err
 	}
 
-	gated := withAuditChainGate(mux, a.chain, cfg.logger)
+	// The removal of the forged trusted headers is in front of each route and of
+	// the check of the query, so nothing after it reads one.
+	gated := a.removeForged(withReadableQuery(withAuditChainGate(mux, a.chain, cfg.logger)))
 	labels, err := a.adapterLabels(mux.labels)
 	if err != nil {
 		return routeHandlers{}, err

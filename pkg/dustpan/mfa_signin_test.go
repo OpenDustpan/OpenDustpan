@@ -280,6 +280,12 @@ func (s mfaServer) wantRefused(t *testing.T, what string, rec *httptest.Response
 		t.Errorf("%s: message = %q (%v), want %q", what, body.Message, err, want)
 	}
 
+	s.wantDenial(t, what, rec, before)
+}
+
+func (s mfaServer) wantDenial(t *testing.T, what string, rec *httptest.ResponseRecorder, before int) {
+	t.Helper()
+
 	if len(rec.Result().Cookies()) != 0 {
 		t.Errorf("%s: the answer sets %v", what, rec.Result().Cookies())
 	}
@@ -347,6 +353,35 @@ func TestSecondFactorAskedNextToSSO(t *testing.T) {
 	s.wantSession(t, "TOTP", s.factor(t, cookie, totpBody(totp.Code(key, totp.StepOf(mfaNow()))), nil))
 }
 
+// TestSecondFactorRequestChecks verifies that a refusal before the gate leaves the pending sign-in usable.
+func TestSecondFactorRequestChecks(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		header, value, code string
+		status              int
+	}{
+		{"Origin", "https://evil.example", "sign-in.other-site", http.StatusForbidden},
+		{"Content-Type", "text/plain", "request.content-type-unsupported", http.StatusUnsupportedMediaType},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			t.Parallel()
+
+			s := newMFAServer(t)
+			s.set(t, `{"mfa.enabled":true}`)
+			s.enroll(t)
+
+			held := s.pending(t, tc.header)
+			good := recoveryBody("recovery-a")
+			before := s.denials(t)
+			rec := s.factor(t, held, good, func(r *http.Request) { r.Header.Set(tc.header, tc.value) })
+			wantAnswer(t, tc.header, rec, tc.status, tc.code)
+			s.wantDenial(t, tc.header, rec, before)
+			s.wantSession(t, "the good factor after the refusal", s.factor(t, held, good, nil))
+		})
+	}
+}
+
 // TestSecondFactorRefusesHostileRequests sends each hostile request with a good
 // pending cookie and, where it fits, a good recovery code. Each one gets the
 // same answer and one denial entry, and the code stays good.
@@ -356,29 +391,25 @@ func TestSecondFactorRefusesHostileRequests(t *testing.T) {
 	good := recoveryBody("recovery-a")
 
 	for name, tc := range map[string]struct {
-		change func(r *http.Request)
 		cookie func(good string) string
 		body   string
 	}{
-		"another site": {
-			func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, nil, good,
-		},
-		"no pending cookie":   {nil, func(string) string { return "" }, good},
-		"changed cookie":      {nil, func(c string) string { return c[:len(c)-4] + "AAAA" }, good},
-		"cookie of no server": {nil, func(string) string { return "x" }, good},
-		"unknown method":      {nil, nil, `{"method":"sms","code":"recovery-a"}`},
-		"no method":           {nil, nil, `{"code":"recovery-a"}`},
+		"no pending cookie":   {func(string) string { return "" }, good},
+		"changed cookie":      {func(c string) string { return c[:len(c)-4] + "AAAA" }, good},
+		"cookie of no server": {func(string) string { return "x" }, good},
+		"unknown method":      {nil, `{"method":"sms","code":"recovery-a"}`},
+		"no method":           {nil, `{"code":"recovery-a"}`},
 		"field of another method": {
-			nil, nil, `{"method":"recovery-code","code":"recovery-a","response":{}}`,
+			nil, `{"method":"recovery-code","code":"recovery-a","response":{}}`,
 		},
-		"passkey start as method":  {nil, nil, `{"method":"passkey-options"}`},
-		"unknown field":            {nil, nil, `{"method":"recovery-code","code":"recovery-a","person":"prn-x"}`},
-		"two objects":              {nil, nil, good + good},
-		"not JSON":                 {nil, nil, `method=recovery-code`},
-		"too large":                {nil, nil, recoveryBody(strings.Repeat("a", 1<<20))},
-		"wrong recovery code":      {nil, nil, recoveryBody("recovery-z")},
-		"recovery code as TOTP":    {nil, nil, totpBody("recovery-a")},
-		"passkey with no ceremony": {nil, nil, `{"method":"passkey","response":{"id":"x"}}`},
+		"passkey start as method":  {nil, `{"method":"passkey-options"}`},
+		"unknown field":            {nil, `{"method":"recovery-code","code":"recovery-a","person":"prn-x"}`},
+		"two objects":              {nil, good + good},
+		"not JSON":                 {nil, `method=recovery-code`},
+		"too large":                {nil, recoveryBody(strings.Repeat("a", 1<<20))},
+		"wrong recovery code":      {nil, recoveryBody("recovery-z")},
+		"recovery code as TOTP":    {nil, totpBody("recovery-a")},
+		"passkey with no ceremony": {nil, `{"method":"passkey","response":{"id":"x"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -395,7 +426,7 @@ func TestSecondFactorRefusesHostileRequests(t *testing.T) {
 			}
 
 			before := s.denials(t)
-			rec := s.factor(t, sent, tc.body, tc.change)
+			rec := s.factor(t, sent, tc.body, nil)
 			s.wantRefused(t, name, rec, before)
 
 			// The refusal used neither the pending sign-in nor the code.

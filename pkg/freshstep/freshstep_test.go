@@ -60,7 +60,7 @@ func freshCallSites() []freshSite {
 		// The proof of a person, which the setting does not turn off: the
 		// first administrator, a passkey change, a change of a break-glass
 		// account, a local-user reset and a password change with no current
-		// password.
+		// password, and the issue of a break-glass pass for a gate in error.
 		{"internal/api/server/firstadmin.go", "Handler.checkRedeemFreshness", "Fresh"},
 		{"internal/api/server/freshness.go", "Handler.requireAlwaysFresh", "checkSignInFreshness"},
 		{"internal/api/server/freshness.go", "Handler.freshAlways", "requireAlwaysFresh"},
@@ -68,6 +68,7 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/break_glass.go", "Handler.breakGlassFresh", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassActor", "requireAlwaysFresh"},
 		{"internal/mfasvc/service.go", "Service.checkFreshSignIn", "Fresh"},
+		{"internal/gatepasssvc/gatepasssvc.go", "Service.checkFresh", "Fresh"},
 		{"internal/api/server/localusers.go", "Handler.changeOwnPassword", "checkSignInFreshness"},
 
 		// The verdict guard checks the session window for required approvals
@@ -83,7 +84,7 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/freshness.go", "Handler.checkFreshAuth", "checkSignInFreshness"},
 
 		// The callers of a gated check.
-		{"pkg/accesstoken/service.go", "Service.Create", "requireFresh"},
+		{"pkg/accesstoken/service.go", "Service.requireFreshPerson", "requireFresh"},
 		{"pkg/accesstoken/service.go", "Service.Rotate", "requireFresh"},
 		{"pkg/profile/service.go", "Service.authorizeReveal", "requireFresh"},
 		{"internal/trustrulesvc/service_bundle.go", "Service.requireWriter", "requireFresh"},
@@ -94,6 +95,13 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/tokens.go", "rotateToken", "requireFresh"},
 		{"internal/api/server/tokens.go", "freshFirst", "requireFresh"},
 		{"internal/api/server/tokenpolicy.go", "changeTokenPolicy", "requireFresh"},
+		{"internal/api/server/principals.go", "Handler.changeGroup", "requireFresh"},
+		// The ownership rules ask in the handler, and withStepCheck gives the same
+		// gated check to the service, which knows the stored rule.
+		{"internal/api/server/gate_ownership.go", "Handler.putOwnershipRule", "requireFresh"},
+		{"internal/api/server/gate_ownership.go", "Handler.deleteOwnershipRule", "requireFresh"},
+		{"internal/api/server/gate_ownership.go", "Handler.refuseOwnership", "requireFresh"},
+		{"internal/api/server/gate_ownership.go", "withStepCheck", "requireFresh"},
 		{"internal/api/server/sessionpolicy.go", "Handler.setSessionPolicy", "checkFreshAuth"},
 		{"internal/api/server/providers.go", "Handler.createProvider", "checkFreshAuth"},
 		{"internal/api/server/sessionkeys.go", "Handler.rotate", "checkFreshAuth"},

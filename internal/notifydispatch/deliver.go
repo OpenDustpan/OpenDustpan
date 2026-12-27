@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
@@ -29,22 +30,16 @@ func (f *failures) add(sub, class string) {
 func (d *Dispatcher) deliverRound(ctx context.Context) error {
 	scopes, err := d.cfg.Deliveries.DueScopes(ctx, d.cfg.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("list due scopes: %w", err)
+		return unlessStopped(ctx, fmt.Errorf("list due scopes: %w", err))
 	}
 
-	for _, scope := range scopes {
-		if err := d.deliverScope(ctx, scope); err != nil && !skipScope(err) {
-			return err
-		}
-	}
-
-	return nil
+	return eachScope(ctx, scopes, d.deliverScope)
 }
 
 func (d *Dispatcher) deliverScope(ctx context.Context, scope notify.Scope) error {
 	fence, err := d.cfg.Fencer.Fence(ctx, scope)
 	if err != nil {
-		return fmt.Errorf("fence %s: %w", scope, err)
+		return fmt.Errorf("read the fence: %w", err)
 	}
 
 	owner := ident.NewID("owner-")
@@ -207,25 +202,37 @@ func (r *run) refused(ctx context.Context, err error) string {
 	return ""
 }
 
-// send opens the destination of the sink of the delivery and sends n.
+// send reads the claim of the delivery with its sink and sends n to that sink.
+//
+// The one read decides the place. A change of the URL after it does not change
+// this send, and a change before it ends the claim, so a pending delivery never
+// goes to the new URL. A change of only the signing keys keeps the
+// claim, and the send then signs with the new keys.
 func (r *run) send(ctx context.Context, n notify.Notification) string {
-	sink, err := r.d.findSink(ctx, r.scope, r.dlv.Sink)
-	if err != nil {
-		if errors.Is(err, notify.ErrNotFound) {
-			return r.abandoned(ctx, notify.ClassPermanent)
-		}
+	sink, sealed, err := r.d.cfg.Deliveries.ReadClaim(ctx, r.scope, r.dlv, r.d.cfg.Now().UTC())
 
+	switch {
+	case errors.Is(err, notify.ErrConflict), errors.Is(err, notify.ErrNotFound):
+		// Another write ended the claim, for example a change of the sink, which
+		// skips the delivery. There is nothing to record.
+		r.d.warn(ctx, "read claim", r.dlv.ID, err)
+
+		return ""
+	case errors.Is(err, notify.ErrNoAccess):
+		// The subscription stopped or changed after BeforeAttempt.
+		r.skipped(ctx)
+
+		return ""
+	case errors.Is(err, notify.ErrPermanent):
+		// The sink is gone, or its stored row is not valid.
+		return r.abandoned(ctx, notify.ClassPermanent)
+	case err != nil:
 		return r.temporary(ctx, err)
 	}
 
 	sender, ok := r.d.cfg.Senders[sink.Kind]
 	if !ok {
 		return r.abandoned(ctx, notify.ClassPermanent)
-	}
-
-	sealed, err := r.d.cfg.Subscriptions.SinkSecrets(ctx, r.scope, sink.ID)
-	if err != nil {
-		return r.temporary(ctx, err)
 	}
 
 	dest, err := r.d.cfg.Sealer.OpenDestination(ctx, sink, sealed)
@@ -243,6 +250,14 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 		// Defense in depth: the sender guards the dial too; this check stays
 		// so that a refused address never reaches the sender.
 		return r.abandoned(ctx, notify.ClassRefused)
+	}
+
+	// The reader needs both unit IDs. No sender, including a custom one,
+	// needs the private source ID.
+	// Defense in depth: the webhook and chat encoders remove it too. This
+	// filter does not rely on them, so that a custom sender never gets it.
+	if n.Type == post.DeliveryDelayed {
+		n.Attributes = post.Attributes(n.Type, n.Attributes)
 	}
 
 	return r.deliver(ctx, sender, notify.Message{
@@ -317,20 +332,4 @@ func (d *Dispatcher) storedSubscription(
 	}
 
 	return none, nil
-}
-
-func (d *Dispatcher) findSink(ctx context.Context, scope notify.Scope, id string) (notify.Sink, error) {
-	var none notify.Sink
-	list, err := d.cfg.Subscriptions.Sinks(ctx, scope)
-	if err != nil {
-		return none, fmt.Errorf("read sinks: %w", err)
-	}
-
-	for i := range list {
-		if list[i].ID == id {
-			return list[i], nil
-		}
-	}
-
-	return none, fmt.Errorf("sink %s: %w", id, notify.ErrNotFound)
 }

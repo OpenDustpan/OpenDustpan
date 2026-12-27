@@ -116,7 +116,6 @@ func signInCondition(cfg *settings, policies *session.Policies) consolesignin.Co
 func newSignIn(
 	cfg *settings, policies *session.Policies, tokens *accesstoken.Service, gates signInGates,
 ) (*serverapi.SignIn, error) {
-	stores, stored := cfg.namespaceStore.(providerStores)
 	if !signInCondition(cfg, policies).On() {
 		return nil, nil //nolint:nilnil // No provider is a valid setup: the sign-in routes stay unmounted.
 	}
@@ -147,6 +146,7 @@ func newSignIn(
 		Sessions:            sessions,
 		Limiter:             nil,
 		Stored:              nil,
+		CASAllowedRanges:    rangeTexts(cfg.casAllowed),
 		Admin:               nil,
 		Providers:           providers,
 		PasswordProviders:   nil,
@@ -163,6 +163,7 @@ func newSignIn(
 		OnDevRefused:        devRefusalAudit(cfg),
 		Sealer:              nil,
 		ChallengeSealer:     nil,
+		Switch:              cfg.providerBinds,
 	}
 
 	if cfg.devSignIn != nil {
@@ -173,17 +174,29 @@ func newSignIn(
 		return nil, err
 	}
 
-	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores)
-		if adminErr != nil {
-			return nil, adminErr
-		}
-
-		in.Admin = admin
-		in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
+	if err := setStoredSignInProviders(cfg, in, base); err != nil {
+		return nil, err
 	}
 
 	return in, nil
+}
+
+// setStoredSignInProviders connects provider administration when the store supports it.
+func setStoredSignInProviders(cfg *settings, in *serverapi.SignIn, base string) error {
+	stores, ok := cfg.namespaceStore.(providerStores)
+	if !ok {
+		return nil
+	}
+
+	admin, err := newProviderAdmin(cfg, stores, base)
+	if err != nil {
+		return err
+	}
+
+	in.Admin = admin
+	in.Stored = storedProvidersOf(cfg, admin, base)
+
+	return nil
 }
 
 // newSignInSessions returns the session service of the console sign-in
@@ -223,7 +236,9 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	providers := make([]serverapi.SignInProvider, 0, len(cfg.oidcProviders))
 
 	for _, p := range cfg.oidcProviders {
-		provider, err := signInProvider(p, base, cfg.now, cfg.tlsPolicy, providers)
+		provider, err := signInProvider(p, base, providerDeps{
+			now: cfg.now, tls: cfg.tlsPolicy, enabled: cfg.providerBinds.enabled(p.ID),
+		}, providers)
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +315,9 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 // providerBinding is the store and the providers of the console sign-in,
 // whose issuers the start binds. The zero value binds nothing.
 type providerBinding struct {
-	store     session.ProviderStore
+	store session.ProviderStore
+	// binds is the switch of the providers.
+	binds     *providerBinds
 	providers []session.Provider
 }
 
@@ -310,46 +327,26 @@ type providerBinding struct {
 func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	store, ok := cfg.namespaceStore.(session.ProviderStore)
 	if signIn == nil || !ok {
-		return providerBinding{store: nil, providers: nil}
+		return providerBinding{store: nil, binds: nil, providers: nil}
 	}
 
 	providers := make([]session.Provider, 0, len(cfg.oidcProviders))
 	for _, p := range cfg.oidcProviders {
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: "",
+			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+			HeaderIssuer: "", HeaderKeySource: "",
 		})
 	}
 
 	for i := range cfg.ldapProviders {
 		p := &cfg.ldapProviders[i]
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: p.URL,
+			ID: p.ID, Issuer: "", UserinfoURL: "", DirectoryURL: p.URL, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderIssuer: "", HeaderKeySource: "",
 		})
 	}
 
-	return providerBinding{store: store, providers: providers}
-}
-
-// bindSignInProviders binds each provider of the console sign-in to its
-// issuer, and refuses the start when the issuer of a provider ID changed:
-// the subject of a person holds the provider ID, not the issuer. Only the api
-// component serves the console sign-in, so a process without it binds
-// nothing and never stops at a bound issuer that changed.
-func (s *Server) bindSignInProviders(ctx context.Context) error {
-	if s.signInProviders.store == nil || !s.components.Has(ComponentAPI) {
-		return nil
-	}
-
-	b := s.signInProviders
-
-	// The refusal of a changed issuer is one sentence, so it goes to the
-	// operator as it is.
-	return session.BindProviders(
-		ctx,
-		b.store,
-		b.providers,
-		s.now().UTC(),
-	)
+	return providerBinding{store: store, binds: cfg.providerBinds, providers: providers}
 }
 
 // tokenInactivity applies the account inactivity rule of the access token
@@ -399,25 +396,11 @@ func (s *Server) pruneSignInRequests(ctx context.Context) {
 	}
 }
 
-// usedTicketPruner deletes the ended records of used sign-in responses.
-type usedTicketPruner struct {
-	store session.TicketStore
-}
-
-// usedTicketsOf returns the pruner of the used sign-in responses of the store
-// of cfg, or nil when the store keeps none. Both SQL adapters keep them.
-func usedTicketsOf(cfg *settings) *usedTicketPruner {
-	store, ok := cfg.namespaceStore.(session.TicketStore)
-	if !ok {
-		return nil
-	}
-
-	return &usedTicketPruner{store: store}
-}
-
-// pruneSignInRequestsOnce deletes the expired sign-in requests and the ended
-// records of used sign-in responses once.
+// pruneSignInRequestsOnce deletes the expired sign-in requests and the
+// expired records of used CAS tickets once.
 func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
+	s.pruneUsedTicketsOnce(ctx)
+
 	n, err := s.signInRequests.PruneRequests(ctx)
 
 	switch {
@@ -427,22 +410,49 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
 	default:
 	}
+}
 
+// pruneUsedTicketsOnce deletes expired records of used CAS tickets and passkey responses.
+func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
 	if s.usedTickets == nil {
 		return
 	}
 
-	// An ended record refuses nothing, so this delete changes no answer. It
-	// keeps the table small.
-	n, err = s.usedTickets.store.PruneTickets(ctx, s.signInRequests.Now())
+	n, err := s.usedTickets.PruneTickets(ctx, s.now())
 
 	switch {
 	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
 		s.logger.WarnContext(ctx, "prune of the used sign-in responses failed")
 	case n > 0:
-		s.logger.InfoContext(ctx, "pruned the used sign-in responses", slog.Int64("records", n))
+		s.logger.InfoContext(ctx, "pruned the used sign-in responses", slog.Int64("tickets", n))
 	default:
 	}
+}
+
+// storedProvidersOf returns the lookup of the stored providers of admin, with
+// the settings of cfg and the public URL base.
+func storedProvidersOf(cfg *settings, admin *session.ProviderAdmin, base string) *storedProviders {
+	return newStoredProviders(&storedProvidersConfig{
+		Admin: admin, Base: base, HTTPClient: cfg.signInHTTPClient, TLS: cfg.tlsPolicy, Now: cfg.now,
+		Tickets: ticketStoreOf(cfg), RootCAs: cfg.signInRoots, Loopback: cfg.signInLoopback,
+		CASAllowed: cfg.casAllowed,
+	})
+}
+
+// usedTicketStore is a store that keeps used CAS tickets.
+type usedTicketStore struct {
+	session.TicketStore
+}
+
+// ticketStoreOf returns the store of cfg when it keeps used CAS tickets, else
+// nil. A server with no such store makes no CAS method.
+func ticketStoreOf(cfg *settings) *usedTicketStore {
+	store, ok := cfg.namespaceStore.(session.TicketStore)
+	if !ok {
+		return nil
+	}
+
+	return &usedTicketStore{TicketStore: store}
 }
 
 // signInOrigin returns the origin of the public URL base, which the
@@ -472,11 +482,19 @@ func signInOrigin(base string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// providerDeps is what each sign-in provider of the configuration uses. The
+// method reads enabled at each sign-in. When the provider has no HTTP client,
+// its requests use tls.
+type providerDeps struct {
+	now     func() time.Time
+	enabled func(ctx context.Context) (bool, error)
+	tls     tlspolicy.Policy
+}
+
 // signInProvider returns the provider of p for the public URL base. It
-// refuses an ID of the wrong form or one that an earlier provider has. When
-// p has no HTTP client, the requests to the provider use tlsPolicy.
+// refuses an ID of the wrong form or one that an earlier provider has.
 func signInProvider(
-	p OIDCProvider, base string, now func() time.Time, tlsPolicy tlspolicy.Policy, earlier []serverapi.SignInProvider,
+	p OIDCProvider, base string, deps providerDeps, earlier []serverapi.SignInProvider,
 ) (serverapi.SignInProvider, error) {
 	var none serverapi.SignInProvider
 
@@ -502,7 +520,7 @@ func signInProvider(
 	}
 
 	client, err := oauth.NewLazy(oauth.Config{
-		HTTPClient: p.HTTPClient, TLS: tlsPolicy, Now: now,
+		HTTPClient: p.HTTPClient, TLS: deps.tls, Now: deps.now,
 		Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: p.ClientSecret,
 		RedirectURL: base + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 	})
@@ -510,7 +528,7 @@ func signInProvider(
 		return none, fmt.Errorf("%w: provider %q: %w", errSignInSetup, p.ID, err)
 	}
 
-	method, err := redirectMethod(client, p.ID, session.MethodOIDC, configuredProviderOn, now)
+	method, err := redirectMethod(client, p.ID, session.MethodOIDC, deps.enabled, deps.now)
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errSignInSetup, err)
 	}
@@ -521,7 +539,7 @@ func signInProvider(
 	}
 
 	return serverapi.SignInProvider{
-		Method: method, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
+		Method: method, Header: nil, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
 		Scopes: slices.Clone(p.Scopes), AutoCreate: p.AutoCreate, Stored: false,
 	}, nil
 }

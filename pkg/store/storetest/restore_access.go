@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -220,10 +221,10 @@ func createKeepSession(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-keep",
 		PrincipalID: "prn-ses",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	entry := ServerChange(now(), "session:ses-keep")
@@ -447,7 +448,7 @@ func updateKeepGroup(t *testing.T, principals principal.Store) {
 	group.Description = "changed after the backup"
 	group.UpdatedAt = now().Add(3 * time.Hour)
 
-	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops")); err != nil {
+	if err := principals.UpdateGroup(ctx, group, ServerChange(group.UpdatedAt, "group:grp-ops"), nil); err != nil {
 		t.Fatalf("update group: %v", err)
 	}
 }
@@ -1149,7 +1150,7 @@ func checkKeepMismatchPrincipal(t *testing.T, s RestoreStore) {
 		t.Fatalf("get live namespace: %v", err)
 	}
 
-	person := principal.Principal{
+	person := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt:   now(),
 		UpdatedAt:   now(),
 		DisabledAt:  time.Time{},
@@ -1161,7 +1162,7 @@ func checkKeepMismatchPrincipal(t *testing.T, s RestoreStore) {
 		Namespace:   fresh.Name,
 		GroupCount:  0,
 		BreakGlass:  false,
-	}
+	})
 
 	entry := ServerChange(now(), "principal:prn-fresh")
 	entry.Namespace = fresh.Name
@@ -1261,10 +1262,10 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 		ID:          "ses-live-only",
 		PrincipalID: "prn-live-only",
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.11",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.11",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	digest := session.Digest(sha256.Sum256([]byte("live-only session")))

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/savedview"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -443,7 +444,9 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	return opts
 }
 
-func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits trigger.LimitReader) []Option {
+func sharedStoreOptions(
+	cfg *settings, st builtinStore, jobs job.Store, limits trigger.LimitReader, attachments profile.Attachments,
+) []Option {
 	return []Option{
 		WithNamespaceStore(st),
 		WithStackStore(st),
@@ -468,17 +471,20 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits t
 		WithSinkStore(st.NotificationSinks()),
 		WithInstallationKindStore(st),
 		WithInstanceStore(st),
+		WithProfileAttachments(attachments),
+		WithAgreementStore(st),
 	}
 }
 
 // sqliteStoreOptions returns the store options of the built-in SQLite store.
 func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
-	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits()),
+	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits(), st.ProfileAttachments()),
 		WithDurableStore(st.DurableOperations()),
 		WithRunners(st.Runners()),
 		WithScanStore(st.UnmanagedScans()),
 		WithJobTokenStore(st.JobTokens()),
 		WithSourceFilters(st.SourceFilters()),
+		withSourceSnapshots(st.SourceSnapshots()),
 		WithTrustRules(st.TrustRules()),
 		WithUnitSettingsStore(st.UnitSettings()),
 		WithProfileStore(st.Profiles()),
@@ -492,12 +498,13 @@ func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
 // postgresStoreOptions returns the store options of the built-in PostgreSQL
 // store.
 func postgresStoreOptions(cfg *settings, st *postgres.Store) []Option {
-	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits()),
+	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits(), st.ProfileAttachments()),
 		WithDurableStore(st.DurableOperations()),
 		WithRunners(st.Runners()),
 		WithScanStore(st.UnmanagedScans()),
 		WithJobTokenStore(st.JobTokens()),
 		WithSourceFilters(st.SourceFilters()),
+		withSourceSnapshots(st.SourceSnapshots()),
 		WithTrustRules(st.TrustRules()),
 		WithUnitSettingsStore(st.UnitSettings()),
 		WithProfileStore(st.Profiles()),

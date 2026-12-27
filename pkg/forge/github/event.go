@@ -288,7 +288,8 @@ func pingEventOf(id string, body map[string]json.RawMessage) (forge.Event, error
 	}
 
 	return forge.Event{
-		DeliveryID: id, Kind: forge.EventPing, Repo: "", RepoID: "", ReviewID: "", InstallationID: "", Sender: sender,
+		DeliveryID: id, Kind: forge.EventPing, Repo: "", RepoID: "", ReviewID: "", InstallationID: "", Ended: false,
+		Sender: sender,
 	}, nil
 }
 
@@ -311,19 +312,19 @@ func senderOf(raw json.RawMessage) (forge.Account, error) {
 	return forge.Account{ID: id, Login: login, ExpiresAt: time.Time{}, NoExpiry: false, Scopes: nil}, nil
 }
 
-// supportedAction returns nil for an action of a pull request that the port
-// names: ErrInvalid for a missing action, ErrUnsupported for another one.
-func supportedAction(raw json.RawMessage) error {
+// supportedAction returns the action of a pull request event when the port names
+// it. It returns ErrInvalid for a missing action and ErrUnsupported for another one.
+func supportedAction(raw json.RawMessage) (string, error) {
 	action, ok := text(raw)
 	if !ok {
-		return fmt.Errorf("%w: the event has no action", forge.ErrInvalid)
+		return "", fmt.Errorf("%w: the event has no action", forge.ErrInvalid)
 	}
 
 	switch action {
 	case actionOpened, actionReopened, actionSync, actionClosed:
-		return nil
+		return action, nil
 	default:
-		return fmt.Errorf("%w: this action of a pull request is not in the port", forge.ErrUnsupported)
+		return "", fmt.Errorf("%w: this action of a pull request is not in the port", forge.ErrUnsupported)
 	}
 }
 
@@ -363,7 +364,8 @@ func reviewEventOf(id string, body map[string]json.RawMessage) (forge.Event, err
 		return forge.Event{}, wrongName()
 	}
 
-	if err := supportedAction(body[wireAction]); err != nil {
+	action, err := supportedAction(body[wireAction])
+	if err != nil {
 		return forge.Event{}, err
 	}
 
@@ -399,6 +401,7 @@ func reviewEventOf(id string, body map[string]json.RawMessage) (forge.Event, err
 		RepoID:         repo.id,
 		ReviewID:       number,
 		InstallationID: installationID,
+		Ended:          action == actionClosed,
 		Sender:         sender,
 	}, nil
 }
