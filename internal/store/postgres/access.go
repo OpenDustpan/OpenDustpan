@@ -43,6 +43,46 @@ func (s *Store) CreateGrant(
 	})
 }
 
+// CreateGrantWithTrust implements access.GrantStore.
+func (s *Store) CreateGrantWithTrust(
+	ctx context.Context, g access.Grant, d access.TrustDecision, e audit.Entry, check access.GrantCheck,
+) error {
+	// Defense in depth: the service always gives a check, and it gives a trust
+	// only for a group and an object of the installation. This guard stays so
+	// that a new caller cannot write a trust that no check approved.
+	if check == nil || g.Subject.Kind != access.SubjectGroup || g.Object.Namespace() != "" {
+		return fmt.Errorf("%w: a grant with a trust needs a check, a group and the installation", access.ErrInvalid)
+	}
+
+	first := e
+
+	return s.inAuditedTxOf(ctx, &first, func(tx serverAuditTx) error {
+		q := tx.q
+
+		if err := runCheck(ctx, q, check); err != nil {
+			return err
+		}
+
+		if err := insertGrant(ctx, q, g); err != nil {
+			return err
+		}
+
+		changed, err := decideGroupTrust(ctx, q, g.Subject.ID, d.Trust, d.Entry.At)
+		if err != nil {
+			return err
+		}
+
+		second := d.Entry
+		second.Changes = append(slices.Clone(d.Entry.Changes), changed)
+
+		if _, err := appendServerEntry(ctx, tx, second); err != nil {
+			return fmt.Errorf("append the entry of the trust: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // runCheck runs check, when it is not nil, with reads in the transaction of
 // q. The caller holds the grant lock and, inside a namespace, the fence.
 func runCheck(ctx context.Context, q *db.Queries, check access.GrantCheck) error {

@@ -5,7 +5,7 @@ Trust and full sync both feed one membership function.
 ## Decisions
 
 1. **Trust as its own port.** `principal.GroupTrustStore` keeps the trust, and `principal.Group` has no trust field, so a create or an update of a group cannot set or clear it. `principal.GroupTrust` has unexported fields. Only `NewGroupTrust` makes a trusted value, and it needs a setter and a time. The service refuses a change when it has no reach port or no fresh step guard. The store runs the reach check of `access.Service.GroupTrustCheck` in the write transaction, before the write. Changes of one group serialize, and the last commit wins. A sync reads the trust in its write transaction.
-2. **Full sync as setting input.** The membership function reads full sync from the settings resource. Provisional decision: the API is the only layer that sets it, until the owner confirms the open question.
+2. **Full sync as setting input.** The setting is `principal.fullSync`. The membership function reads it in its write transaction, which takes the same lock as a change of the setting. The handler of the settings resource lets only a site administrator change it, because full sync covers the group of the site administrators. Provisional decision: the API is the only layer that sets it, until the owner confirms the open question.
 3. **Fresh step by method.** The fresh step guard (`freshstep.Guard`) decides the step. SSO methods use their protocol parameter. OAuth and trusted header use a factor of OpenDustpan. Owner decision, 13 Nov 2026 (queue P21): a write-access group is protected by default. Trust still overrides protection for one group, with the same checks.
 
 ## Structure
