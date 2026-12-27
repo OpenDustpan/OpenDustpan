@@ -601,8 +601,8 @@ func (s *Requests) List(
 	out, pageErr := s.page(ctx, &a, f)
 	out.Partial = out.Partial || !whole
 
-	if err = call.recordList(ctx, out, pageErr, whole); err != nil {
-		return none, err
+	if listErr := call.recordList(ctx, out, pageErr, whole); listErr != nil {
+		return none, listErr
 	}
 
 	return out, nil
