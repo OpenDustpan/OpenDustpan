@@ -187,56 +187,83 @@ func checkLostClaimEvent(t *testing.T, ev, got job.Event) {
 	}
 }
 
-// TestAfterOperationEndedDuringAPush gives a canceling direct push whose
-// operation ended. The reason names the trailer only after the push began.
+// lostPush returns a direct push in state whose commit began.
+func lostPush(state job.State) job.Job {
+	j := jobIn(state, nil)
+	j.ID = "job-1"
+	j.Spec = newSpec(identity.NamespaceObject("acme"), job.OperationApply, job.ExecutorWriteBack)
+	j.Spec.Delivery = job.DeliveryDirectPush
+	j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, nil)}
+	j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
+
+	return j
+}
+
+// TestAfterOperationEndedDuringAPush gives a direct push whose operation ended.
+// The reason names the trailer one time, and only after the push began.
 func TestAfterOperationEndedDuringAPush(t *testing.T) {
 	t.Parallel()
 
 	for _, missing := range []bool{false, true} {
-		j := jobIn(job.StateCanceling, nil)
-		j.ID = "job-1"
-		j.Spec = newSpec(identity.NamespaceObject("acme"), job.OperationApply, job.ExecutorWriteBack)
-		j.Spec.Delivery = job.DeliveryDirectPush
-		j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, nil)}
+		for _, state := range []job.State{job.StateCanceling, job.StateDispatched, job.StateRunning} {
+			j := lostPush(state)
 
-		_, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
-		if err != nil || strings.Contains(reason, "Dustpan-Job") {
-			t.Errorf("before the push: reason = %q, %v", reason, err)
-		}
-
-		j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
-
-		ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
-		if err != nil || ev != job.EventRelease || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
-			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
-		}
-
-		for _, state := range []job.State{job.StateDispatched, job.StateRunning} {
-			j.State = state
-
-			ev, reason, err = job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
-			if err != nil || ev != job.EventPhaseFailed || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
+			ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+			if err != nil || ev != job.EventPhaseFailed || strings.Count(reason, `"Dustpan-Job: job-1"`) != 1 {
 				t.Errorf("%s after the push began: %s, %q, %v", state, ev, reason, err)
+			}
+
+			if state == job.StateCanceling && !strings.Contains(reason, "It is not known") {
+				t.Errorf("%s: reason = %q, want that the result is not known", state, reason)
+			}
+
+			j.Intent = nil
+
+			_, reason, err = job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+			if err != nil || strings.Contains(reason, "Dustpan-Job") {
+				t.Errorf("%s before the push: reason = %q, %v", state, reason, err)
 			}
 		}
 	}
 }
 
-func TestAfterOperationEnded(t *testing.T) {
+// TestAfterOperationEndedAfterADelivery gives a canceling direct push that recorded its
+// delivery. The job waits for the state version, with no reason.
+func TestAfterOperationEndedAfterADelivery(t *testing.T) {
 	t.Parallel()
 
+	for _, missing := range []bool{false, true} {
+		j := lostPush(job.StateCanceling)
+		j.Delivery = &job.DeliveryResult{
+			Delivery: job.DeliveryDirectPush, Commit: "abc123", Branch: "main", ReviewRequest: "",
+			MergedAt: time.Time{}, DeliveredAt: time.Time{},
+		}
+
+		ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || ev != job.EventDelivered || reason != "" {
+			t.Errorf("after the delivery: %s, %q, %v; want %s with no reason", ev, reason, err, job.EventDelivered)
+		}
+	}
+}
+
+// lostCase is a job whose operation ended with no Finish, and the end that it gets.
+type lostCase struct {
+	name    string
+	state   job.State
+	records []job.StepRecord
+	missing bool
+	want    job.Event
+	end     job.State
+	reason  string
+}
+
+// lostCases returns the cases of TestAfterOperationEnded.
+func lostCases() []lostCase {
 	changeBegun := []job.StepRecord{ended("init", 1), begun("apply", 1)}
 	changeDone := []job.StepRecord{ended("init", 1), ended("apply", 1)}
+	unknown := []job.StepRecord{begun("other", 1)}
 
-	tests := []struct {
-		name    string
-		state   job.State
-		records []job.StepRecord
-		missing bool
-		want    job.Event
-		end     job.State
-		reason  string
-	}{
+	return []lostCase{
 		{"dispatched, ended", job.StateDispatched, nil, false, job.EventPhaseFailed, job.StateFailed, ""},
 		{
 			"dispatched, restored", job.StateDispatched, nil, true, job.EventPhaseFailed, job.StateFailed,
@@ -263,9 +290,23 @@ func TestAfterOperationEnded(t *testing.T) {
 			"canceling, restored, no change", job.StateCanceling, nil, true, job.EventRelease,
 			job.StateCanceled, job.ReasonRestored,
 		},
+		{"canceling, unknown step", job.StateCanceling, unknown, false, job.EventPhaseFailed, job.StateFailed, ""},
+		{
+			"canceling, restored, unknown step",
+			job.StateCanceling,
+			unknown,
+			true,
+			job.EventPhaseFailed,
+			job.StateFailed,
+			"",
+		},
 	}
+}
 
-	for _, tt := range tests {
+func TestAfterOperationEnded(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range lostCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 

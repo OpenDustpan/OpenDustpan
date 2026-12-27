@@ -132,7 +132,7 @@ func checkCancel(t *testing.T, env *artifactEnv, unitID string) error {
 	p := adaPrincipal()
 	p.Kind = ""
 
-	limits := newDeletedUnitLimits(env.cfg, env.svc.gates.CheckAccess, env.store)
+	limits := newDeletedUnitLimits(env.cfg, env.svc.gates, env.store)
 
 	return limits.checkDeletedUnit(t.Context(), p, job.ActionJobCancel, env.ns.Name, unitID)
 }
@@ -289,6 +289,7 @@ func TestDeletedUnitLimitsFailClosed(t *testing.T) {
 				units:       jobUnits{facts: inventoryFacts{reader: gone, ids: nil, deleted: nil}},
 				collections: emptyCollections{err: nil},
 				check:       func(context.Context, gate.AccessCall) error { return nil },
+				known:       knowsAll,
 				snapshots:   noLimit{},
 			}
 			tc.mod(&l)

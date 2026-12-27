@@ -154,7 +154,7 @@ func TestShutdownFlushWritesRefusedBreakGlassRequests(t *testing.T) {
 
 	key := denylimit.Key{
 		Principal: "break-glass:ana", Action: session.ActionBreakGlassRequest, Kind: "session",
-		Scope: string(audit.ServerScope),
+		Scope: audit.ServerScope,
 	}
 	for range 3 {
 		cfg.breakGlassRequestLimiter.Allow(key)

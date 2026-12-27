@@ -327,13 +327,11 @@ func (run *reconcileRun) endOrphan(ctx context.Context, o *Orphan) (bool, error)
 		return false, nil
 	}
 
-	why := fmt.Sprintf("job %s was %s and its phase operation %s: %s", j.ID, j.State, operationLoss(o), reason)
-
 	changed, err := run.apply(ctx, j, &Change{
 		Job: j.ID, Version: j.Version, Event: ev, Wait: WaitNone, Reason: reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
-	}, ActionJobCancel, why)
+	}, ActionJobCancel, orphanWhy(o, reason))
 	if err != nil {
 		return false, err
 	}
@@ -343,6 +341,18 @@ func (run *reconcileRun) endOrphan(ctx context.Context, o *Orphan) (bool, error)
 	}
 
 	return changed, nil
+}
+
+// orphanWhy returns the reason of the audit entry of the end of o, with the reason of the job
+// or empty when the job recorded its delivery. entry limits its length.
+func orphanWhy(o *Orphan, reason string) string {
+	if reason == "" {
+		reason = "the job recorded its delivery before the phase ended"
+	}
+
+	return fmt.Sprintf(
+		"job %s was %s and its phase operation %s: %s", o.Job.ID, o.Job.State, operationLoss(o), reason,
+	)
 }
 
 // operationLoss says how the operation of an orphan was lost.
@@ -1035,7 +1045,8 @@ func (run *reconcileRun) fail(j *Job, what string, err error) {
 // entry returns the audit entry of an automatic change of j: the subject of
 // the principal of the reconcile, the action that the change is an effect of, the unit, the job and
 // the reason. When an approval caused the run and not the schedule, the entry has the
-// cause and names the approval.
+// cause and names the approval. It cuts a long reason: the audit log refuses it, and the
+// store would then refuse the change in each run.
 func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit.Entry {
 	unit := j.Spec.Unit
 
@@ -1073,7 +1084,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		FenceVersion:  0,
 		PrincipalKind: audit.PrincipalKindService,
 		JobID:         string(j.ID),
-		Reason:        why,
+		Reason:        cutRunes(why, audit.MaxReasonLen),
 		Origin:        nil,
 	}
 }
