@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -63,7 +63,7 @@ func newRefusalRoutes(t *testing.T) refusalRoutes {
 func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "dustpan.db")
+	path := sqlitetest.Path(t)
 	st, blobs, authn := serverPortsAt(t, path)
 
 	start := tokenFixtureStart(t, st, seed)

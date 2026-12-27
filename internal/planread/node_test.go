@@ -367,3 +367,68 @@ func TestHidden(t *testing.T) {
 		t.Errorf("Hidden has %d unknown values, want 2", got.Unknown)
 	}
 }
+
+// TestCompareMaskedUnknown checks which reason an unknown value has and whether
+// it says that the plan holds a part of it.
+func TestCompareMaskedUnknown(t *testing.T) {
+	t.Parallel()
+
+	partly := planread.Object(fields{"a": planread.Unknown(1), "b": planread.Scalar("secret-text")})
+
+	for name, tc := range map[string]struct {
+		before, after *planread.Node
+		reason        plansummary.MaskReason
+		hidden        bool
+	}{
+		"not masked":          {planread.Scalar("x"), planread.Unknown(1), "", false},
+		"sensitive":           {planread.Scalar("x"), planread.SensitiveUnknown(1), plansummary.MaskSensitive, false},
+		"hidden with a part":  {planread.Absent(), partly.Hidden(), plansummary.MaskSensitive, true},
+		"hidden two times":    {planread.Absent(), partly.Hidden().Hidden(), plansummary.MaskSensitive, true},
+		"hidden with no part": {planread.Absent(), planread.Unknown(1).Hidden(), plansummary.MaskSensitive, false},
+		"hidden with only a null": {
+			planread.Absent(), planread.Object(fields{"a": planread.Unknown(1), "b": planread.Absent()}).Hidden(),
+			plansummary.MaskSensitive, false,
+		},
+		"beside a list of unknown values": {
+			planread.Masked(plansummary.MaskSensitive, "x"), planread.List([]*planread.Node{planread.Unknown(1)}),
+			plansummary.MaskSensitive, false,
+		},
+		"its own reason first": {
+			planread.SensitiveUnknown(1), planread.MaskedUnknown(plansummary.MaskUnclassified, 1, true),
+			plansummary.MaskUnclassified, true,
+		},
+		"a masked part": {
+			planread.Absent(), planread.Object(fields{
+				"a": planread.Unknown(1), "b": planread.Masked(plansummary.MaskSensitive, "x"),
+			}).Hidden(),
+			plansummary.MaskSensitive, true,
+		},
+		"a part that is not stored": {
+			planread.Absent(), planread.Object(fields{
+				"a": planread.Unknown(1), "b": planread.Masked(plansummary.MaskNotStored, "x"),
+			}).Hidden(),
+			plansummary.MaskSensitive, false,
+		},
+		"beside a masked value": {planread.Masked(plansummary.MaskSensitive, "x"), partly, plansummary.MaskSensitive, true},
+		"beside a value that is not stored": {
+			planread.Masked(plansummary.MaskNotStored, "x"), planread.Unknown(1), plansummary.MaskSensitive, false,
+		},
+		"a part that is not classified": {
+			planread.Absent(), planread.MaskedUnknown(plansummary.MaskUnclassified, 1, true), plansummary.MaskUnclassified, true,
+		},
+	} {
+		got := planread.Compare(tc.before, tc.after)
+		if len(got.List) != 1 {
+			t.Errorf("%s: %d values, want 1", name, len(got.List))
+
+			continue
+		}
+
+		after := got.List[0].After
+		if after.State() != plansummary.ValueUnknown || after.Reason() != tc.reason ||
+			after.HiddenPart() != tc.hidden || after.JSON() != nil {
+			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown %q, %t and no content",
+				name, after.State(), after.Reason(), after.HiddenPart(), after.JSON(), tc.reason, tc.hidden)
+		}
+	}
+}

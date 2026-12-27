@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -599,7 +600,7 @@ func auditPaths() []controlPath {
 			name: "save audit chain record", openReason: "",
 			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
 				return func(ctx context.Context) error {
-					return s.Audit.SaveChainRecord(ctx, audit.ChainRecord{
+					return audittest.StoreRecord(ctx, s.Audit, audit.ChainRecord{
 						ChangedAt: time.Date(2026, time.October, 12, 12, 0, 0, 0, time.UTC), ChangedBy: "admin",
 						State: audit.ChainStateOn, Pending: false, EnteredMaintenance: false,
 						MigratingAt: time.Time{}, LogReplaced: false,

@@ -440,7 +440,11 @@ Each namespace that does not exist counts as the same namespace, so a principal 
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
 A new key of a principal that has 64 keys goes to the aggregate key of that principal.
-The entry of this aggregate names the principal, and its flush entry has the action `*` and is in the installation log (`@server`).
+The refusals of a job token do not count in the limit of its principal.
+Each job has its own limit of 64 keys, and all jobs of one principal have a limit of 256 keys.
+A new key of a job that has 64 keys goes to the aggregate key of that job.
+When all jobs of a principal hold 256 keys, a new key of a job goes to the aggregate key of the principal.
+The entry of such an aggregate names the principal, and the job for the aggregate of a job. Its flush entry has the action `*` and is in the installation log (`@server`).
 A denial of a new key beyond the 4096 keys adds to one aggregate for all principals.
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 
@@ -767,6 +771,11 @@ A session with an old sign-in answers 401 with the same error code.
 The CLI cannot give a fresh authentication.
 `opendustpan audit-chain approve` sends no request.
 It prints where to approve and ends with an error.
+
+The approval answers 409 with the error code `audit-chain.changed` when another server process changed the state of the chain first.
+The approval then does not change the state of the chain, and it writes no entry.
+The server can stay in maintenance mode while a change waits.
+Read the state again before you repeat the approval.
 
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.

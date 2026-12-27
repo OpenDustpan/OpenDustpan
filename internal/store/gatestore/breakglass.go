@@ -51,8 +51,8 @@ func (s *Store) IssueBreakGlassPass(
 		Record: string(pass.Record()), Reason: pass.Reason(), IssuedAtMs: pass.IssuedAt().UnixMilli(),
 	}
 
-	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) error {
-		return tx.InsertPass(ctx, ns, row)
+	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) (any, error) {
+		return nil, tx.InsertPass(ctx, ns, row)
 	})
 }
 
@@ -95,14 +95,14 @@ func (s *Store) UseBreakGlassPass(
 
 	var pass gate.BreakGlassPass
 
-	err = s.run.Write(ctx, gate.NamespaceScope(ns), fence, gate.BreakGlassUseEntry(rec, key), func(tx Tx) error {
+	err = s.run.Write(ctx, gate.NamespaceScope(ns), fence, gate.BreakGlassUseEntry(rec, key), func(tx Tx) (any, error) {
 		found, ok, useErr := tx.UsePass(ctx, ns, use)
 		if useErr != nil {
-			return useErr
+			return nil, useErr
 		}
 
 		if !ok {
-			return fmt.Errorf("%w: no valid break-glass pass", gate.ErrNotFound)
+			return nil, fmt.Errorf("%w: no valid break-glass pass", gate.ErrNotFound)
 		}
 
 		loaded, loadErr := gate.LoadBreakGlassPass(found.ID, found.Reason,
@@ -112,16 +112,16 @@ func (s *Store) UseBreakGlassPass(
 			gate.RecordID(found.Record), time.UnixMilli(found.IssuedAtMs).UTC())
 		if loadErr != nil {
 			// A stored row that is not a valid pass passes nothing.
-			return fmt.Errorf("%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, loadErr)
+			return nil, fmt.Errorf("%w: a stored break-glass pass is not valid: %w", gate.ErrUnavailable, loadErr)
 		}
 
 		if checkErr := check(loaded); checkErr != nil {
-			return checkErr
+			return nil, checkErr
 		}
 
 		pass = loaded
 
-		return insertRecord(ctx, tx, ns, row)
+		return nil, insertRecord(ctx, tx, ns, row)
 	})
 	if err != nil {
 		return gate.BreakGlassPass{}, err

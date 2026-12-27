@@ -9,8 +9,8 @@ import (
 )
 
 // ErrJobWrite reports a job that may not write the stack: a mutating update, a
-// cancel or any change of tags. It wraps identity.ErrDenied.
-var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrDenied)
+// cancel or any change of tags. It wraps identity.ErrJobTokenWrite.
+var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrJobTokenWrite)
 
 // jobWrites is the job model of a write to a stack. The services ask it before
 // the start of each mutating update and before each cancel that names a job.
@@ -21,6 +21,23 @@ type jobWrites interface {
 	// that does not exist and for an empty ID. Any other error means that the
 	// answer is not known, and it refuses the write too.
 	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+}
+
+// ErrJobNotOwn reports a job that starts or cancels an update that it did not
+// make itself, and a job that restores an older state. It wraps ErrJobWrite.
+// Code rule: docs/reference/code-rules.md lists it.
+var ErrJobNotOwn = fmt.Errorf("%w: a job acts only on its own update", ErrJobWrite)
+
+// refuseUpdateOfOther returns an error that matches ErrJobNotOwn when the job
+// jobID did not make the update u, and nil when jobID is empty. The person who
+// started the job and another job of this person are others too: a job token has
+// the subject of this person, so CreatedBy cannot tell them apart.
+func refuseUpdateOfOther(u *Update, jobID string) error {
+	if jobID == "" || u.JobID == jobID {
+		return nil
+	}
+
+	return fmt.Errorf("%w: update %s", ErrJobNotOwn, u.ID)
 }
 
 type jobKey struct{}
