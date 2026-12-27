@@ -27,7 +27,7 @@ func TestRefusesHousekeepingSubjects(t *testing.T) {
 		match := aliceMatch()
 		match.Owner.Subject = subject
 
-		c := newChecker(t, &fakeSessions{err: nil, match: match, calls: 0})
+		c := newChecker(t, &fakeSessions{err: nil, match: match, entry: noEntry(), signOut: false, calls: 0})
 
 		p, _, err := c.Authenticate(request(t, http.MethodGet, secret.Reveal(), nil))
 		if !errors.Is(err, identity.ErrUnauthenticated) || !errors.Is(err, principal.ErrHousekeepingPrincipal) {

@@ -25,7 +25,17 @@ func (e *Env) AddApplyPhase(ctx context.Context, tb testing.TB, id string) {
 
 	e.editStoredJob(ctx, tb, id, jobEdit{
 		unitID: "",
-		body:   func(stored string) string { return applyJobBody(tb, stored) },
+		body:   func(stored string) string { return applyJobBody(tb, stored, applyWord) },
+	})
+}
+
+// AddDestroyPhase is AddApplyPhase for a job with the operation destroy.
+func (e *Env) AddDestroyPhase(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.editStoredJob(ctx, tb, id, jobEdit{
+		unitID: "",
+		body:   func(stored string) string { return applyJobBody(tb, stored, "destroy") },
 	})
 }
 
@@ -54,8 +64,9 @@ func (e *Env) KeepApplyClaim(ctx context.Context, tb testing.TB, id string) {
 	}
 }
 
-// applyJobBody returns the stored body of a plan job with an apply phase.
-func applyJobBody(tb testing.TB, stored string) string {
+// applyJobBody returns the stored body of a plan job with an apply phase, as a job of
+// operation.
+func applyJobBody(tb testing.TB, stored, operation string) string {
 	tb.Helper()
 
 	// UseNumber keeps each number as the body wrote it.
@@ -92,7 +103,7 @@ func applyJobBody(tb testing.TB, stored string) string {
 	applyStep["args"] = []any{"tofu", applyWord, "-input=false", "tfplan"}
 	applyPhase["kind"], applyPhase["operation"], applyPhase["claims"] = applyWord, "", 0
 
-	spec["operation"] = applyWord
+	spec["operation"] = operation
 	spec["steps"] = append(steps, initStep, applyStep)
 	doc["phases"] = append(phases, applyPhase)
 
