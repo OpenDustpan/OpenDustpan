@@ -88,16 +88,7 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	var none Result
 
 	a := &req.Assertion
-	ref := &Request{
-		verifiedPerson: req.PrincipalID,
-		Peer:           netip.Addr{},
-		MethodErr:      nil,
-		Entry:          req.Entry,
-		Assertion:      req.Assertion,
-		Provider: Provider{
-			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
-		},
-	}
+	ref := passkeyAuditRequest(req)
 
 	// Defense in depth: the HTTP adapter builds the Assertion from the passkey
 	// that the service of the passkeys verified. This check stays so that a
@@ -165,6 +156,20 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 	s.logBreakGlass(ctx, &res, start.Reason)
 
 	return res, nil
+}
+
+// passkeyAuditRequest names the verified person even if the assertion fails a later check.
+func passkeyAuditRequest(req *PasskeyRequest) *Request {
+	return &Request{
+		verifiedPerson: req.PrincipalID,
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
+		Provider: Provider{
+			ID: session.LocalProviderID, Kind: session.MethodPasskey, AutoCreate: false, Stored: false,
+		},
+	}
 }
 
 // logBreakGlass writes one WARN line for res, the sign-in of a break-glass
