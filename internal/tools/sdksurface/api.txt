@@ -8637,6 +8637,7 @@ var pkg/backup.ErrDevStripIncomplete error
 var pkg/backup.ErrEndedFailed error
 var pkg/backup.ErrExportRead error
 var pkg/backup.ErrFailed error
+var pkg/backup.ErrFinishedElsewhere error
 var pkg/backup.ErrInvalidAttempt error
 var pkg/backup.ErrInvalidID error
 var pkg/backup.ErrInvalidRestoreID error

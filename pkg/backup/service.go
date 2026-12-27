@@ -43,6 +43,11 @@ var (
 	// ErrFailed reports that Run ended a backup as failed. The text after it
 	// is the error text of the registry row.
 	ErrFailed = errors.New("backup failed")
+	// ErrFinishedElsewhere reports a backup that is finished in the target
+	// while the row of this database still waits: another database with the
+	// same row, for example a copy, wrote it. The backup in the target stays.
+	ErrFinishedElsewhere = errors.New("another database finished this backup in the same target: " +
+		"give each database its own backup target, then run opendustpan backup again")
 	// ErrTooLarge reports a SQL part over the target object limit.
 	ErrTooLarge = errors.New("backup SQL part too large")
 )
@@ -932,6 +937,8 @@ func (s *Service) recordWriteAttempt(
 // manifest goes first, so a half-cleared backup never looks complete. The
 // copies under blobs/ stay: the copy keeps the first copy of a blob and checks
 // it against the live bytes.
+// It returns ErrFinishedElsewhere, and deletes nothing, when the target holds
+// the live pointer of this backup.
 func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	id := p.id
 
@@ -943,6 +950,10 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	left, err := listObjects(ctx, s.target, p.dir())
 	if err != nil {
 		return fmt.Errorf("list objects of backup %s: %w", id, err)
+	}
+
+	if err := s.refuseFinished(ctx, id); err != nil {
+		return err
 	}
 
 	keys := make([]blob.Key, 0, len(left))
@@ -974,6 +985,27 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	}
 
 	return nil
+}
+
+// refuseFinished returns ErrFinishedElsewhere when the target holds the live
+// pointer of backup id, also one that it cannot parse. Only the finish step
+// writes this pointer, and it comes after the write step, so the write step of
+// one database never finds it. A copy of the database can: its row still
+// waits, and its attempt has the same number as the finished one.
+//
+// Defense in depth: this check does not rely on the claim check of the target,
+// which reads the claim of its own database only.
+func (s *Service) refuseFinished(ctx context.Context, id ID) error {
+	_, err := readLivePointerLimit(ctx, s.target, id, maxLivePointerBytes)
+
+	switch {
+	case errors.Is(err, blob.ErrNotFound):
+		return nil
+	case err == nil, errors.Is(err, ErrCorrupt):
+		return fmt.Errorf("write backup %s: %w", id, ErrFinishedElsewhere)
+	default:
+		return err
+	}
 }
 
 // failRow marks backup id failed under fence and returns the error that ends
