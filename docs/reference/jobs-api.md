@@ -421,8 +421,9 @@ person.
 The route takes the `Idempotency-Key` header. A repeat with the same key and the
 same body gets the answer that the server stored with the start, with the header
 `Idempotent-Replayed: true`, and starts nothing. A repeat needs `job:read` only. The
-answer is the job as the start stored it, so read the job for its state now. The server keeps the answer for 24 hours. After a 403 or a 409, you
-can send the request again with the same key.
+answer is the job as the start stored it, so read the job for its state now. The
+server keeps the answer for 24 hours. After a 403 or a 409, you can send the
+request again with the same key.
 
 The start does not replace an approval. A job with approvals waits for them after
 the start. The start holds for this plan only: when the job plans again, the gates
