@@ -12544,6 +12544,76 @@
         ],
         "type": "object"
       },
+      "TriggerDetail": {
+        "properties": {
+          "deliveryHidden": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/TriggerFrequencyAnswer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerKind"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "lastSaver": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "needsNewSave": {
+            "type": "boolean"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "runAsPrincipal": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/TriggerUnit"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/TriggerUnit"
+          }
+        },
+        "required": [
+          "enabled",
+          "id",
+          "kind",
+          "lastSaver",
+          "namespace",
+          "needsNewSave",
+          "unit"
+        ],
+        "type": "object"
+      },
       "TriggerFrequency": {
         "properties": {
           "cron": {
@@ -30423,6 +30493,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -30479,6 +30552,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -33732,7 +33808,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerDetail"
                 }
               }
             },
