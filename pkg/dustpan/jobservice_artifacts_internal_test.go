@@ -8,11 +8,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -195,7 +195,7 @@ type artifactEnv struct {
 func artifactWiring(t *testing.T) artifactEnv {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "dustpan.db")
+	path := sqlitetest.Path(t)
 
 	st, err := sqlite.Open(t.Context(), path)
 	if err != nil {
@@ -468,7 +468,7 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 		StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{},
 		FinishedAt: time.Time{},
-		ProxyLogs:  nil, Refusals: 0,
+		ProxyLogs:  nil, Refusals: nil,
 		Decision: nil,
 	}
 

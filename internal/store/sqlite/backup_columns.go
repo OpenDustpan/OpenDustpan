@@ -612,9 +612,9 @@ func sqliteControlTables() []sqliteBackupTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
-				"claim_expires_at_ms", "cancel_requested",
-				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
+				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token", "claim_expires_at_ms",
+				"cancel_requested", "cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms",
+				"required_labels", "avoid_owners", "avoid_until_ms",
 			},
 		},
 		{
@@ -911,8 +911,8 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				backupColUnitID, backupColNamespaceID, "version_id", "final_version_id", "final_commit",
-				"final_job", "final_at_ms",
+				backupColUnitID, backupColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 		},
 	}
