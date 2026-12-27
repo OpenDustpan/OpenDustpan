@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
@@ -140,6 +141,7 @@ func TestServeClaimBase_ReturnsNamedBase(t *testing.T) {
 		Versions:      f.store,
 		Deleted:       f.store,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims,
 		Now:           func() time.Time { return *f.now },
@@ -210,6 +212,7 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 		Versions:      f.store,
 		Deleted:       f.store,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims,
 		Now:           func() time.Time { return *f.now },
@@ -256,6 +259,7 @@ func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVers
 		Versions:      f.store,
 		Deleted:       f.store,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims,
 		Now:           func() time.Time { return *f.now },
@@ -324,6 +328,7 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 		Addresses: workspace.NormalizeClaimAddresses(addrs), Principal: "alice", JobID: job, Trigger: "",
 		State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "", StartedAt: *f.now,
 		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: claimplantest.ManagedID(job),
 	}
 	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, claimMergeAudit(f.ws.Ref.Namespace))
@@ -761,6 +766,7 @@ func checkExpiryRefused(t *testing.T, baseContent, up string) {
 		Versions:      ef.store,
 		Deleted:       ef.store,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         ef.claims,
 		Now:           func() time.Time { return *ef.now },
@@ -881,6 +887,7 @@ func registerForeignClaim(
 		Versions:      ff.store,
 		Deleted:       ff.store,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         ff.claims,
 		Now:           func() time.Time { return *ff.now },
@@ -1152,6 +1159,7 @@ func registerWrapperClaim(lctx context.Context, t *testing.T, lf fixture, lbase 
 		Versions:      lf.store,
 		Deleted:       lf.store,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         lf.claims,
 		Now:           func() time.Time { return *lf.now },
@@ -1856,6 +1864,7 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
@@ -2051,6 +2060,7 @@ func registerForeignUploadClaim(
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.store, Versions: f.store, Deleted: f.store, Manual: nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Store:         f.claims, Now: func() time.Time { return *f.now }, Lease: 0,
 	})
