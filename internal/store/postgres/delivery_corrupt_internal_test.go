@@ -3,6 +3,7 @@ package postgres
 import (
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -24,19 +25,20 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 			return n
 		},
 		Refuse: func(lock, fence namespace.Fence, old *storetest.DueRow, now int64) error {
-			return s.inFencedUpdateTx(ctx, lock, func(q *db.Queries) error {
+			return s.inFencedUpdateTx(ctx, lock, func(locked auditlock.Tx) error {
 				if old != nil {
-					return refuseCorruptDelivery(ctx, q, fence, db.FollowsDelivery(*old), now)
+					return refuseCorruptDelivery(ctx, locked, fence, db.FollowsDelivery(*old), now)
 				}
-				ns, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+				ns, err := locked.Queries().GetNamespaceID(ctx, fence.Namespace.String())
 				if err != nil {
 					return err
 				}
-				row, err := q.LockDueFollowsDelivery(ctx, db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: now})
+				row, err := locked.Queries().
+					LockDueFollowsDelivery(ctx, db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: now})
 				if err != nil {
 					return err
 				}
-				return refuseCorruptDelivery(ctx, q, fence, row, now)
+				return refuseCorruptDelivery(ctx, locked, fence, row, now)
 			})
 		},
 		FailUpdate: func() func() {

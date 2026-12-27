@@ -45,6 +45,10 @@ func (f sessionsFixture) startFor(t *testing.T, id string) session.Secret {
 	in := startInput(f.clock.Now())
 	in.PrincipalID = id
 
+	if id == breakGlassID {
+		in.Reason = signInReason
+	}
+
 	_, secret, err := f.svc.Start(t.Context(), signInEntry(), in)
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -64,7 +68,7 @@ func (f sessionsFixture) useEvery(t *testing.T, secret session.Secret, d time.Du
 	for elapsed := time.Duration(0); elapsed < d; elapsed += 10 * time.Minute {
 		f.clock.Add(min(10*time.Minute, d-elapsed))
 
-		if _, err = f.svc.Authenticate(t.Context(), secret); err != nil {
+		if _, err = f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 			return err
 		}
 	}
@@ -88,7 +92,7 @@ func TestBreakGlassSessionEndsAtTheLimit(t *testing.T) {
 		f.clock.Add(10 * time.Minute)
 
 		for name, secret := range map[string]session.Secret{"break-glass": glass, "normal": normal} {
-			if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+			if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 				t.Fatalf("%s session at %v: %v", name, f.clock.Now(), err)
 			}
 		}
@@ -96,18 +100,18 @@ func TestBreakGlassSessionEndsAtTheLimit(t *testing.T) {
 
 	f.clock.Add(9 * time.Minute)
 
-	if _, err := f.svc.Authenticate(t.Context(), glass); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), glass, requestEntry()); err != nil {
 		t.Fatalf("break-glass session at 59 minutes: %v", err)
 	}
 
 	f.clock.Add(2 * time.Minute)
 
-	if _, err := f.svc.Authenticate(t.Context(), glass); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := f.svc.Authenticate(t.Context(), glass, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("break-glass session at 61 minutes: err = %v, want ErrUnauthenticated", err)
 	}
 
 	// The session of a normal person is not changed: its policy limit is 12 hours.
-	if _, err := f.svc.Authenticate(t.Context(), normal); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), normal, requestEntry()); err != nil {
 		t.Fatalf("normal session at 61 minutes: %v", err)
 	}
 }
@@ -180,7 +184,8 @@ func TestBreakGlassLimitSetting(t *testing.T) {
 
 			f.clock.Add(2 * time.Minute)
 
-			if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+			_, err := f.svc.Authenticate(t.Context(), secret, requestEntry())
+			if !errors.Is(err, session.ErrUnauthenticated) {
 				t.Fatalf("after the limit: err = %v, want ErrUnauthenticated", err)
 			}
 
@@ -242,7 +247,7 @@ func checkLimitFailsClosed(t *testing.T, read session.BreakGlassLimit) {
 		t.Fatalf("SetBreakGlassLimit() = %v", err)
 	}
 
-	_, err := f.svc.Authenticate(t.Context(), secret)
+	_, err := f.svc.Authenticate(t.Context(), secret, requestEntry())
 	if !errors.Is(err, session.ErrUnauthenticated) || !errors.Is(err, session.ErrBreakGlassLimitUnread) {
 		t.Fatalf("Authenticate() = %v, want ErrUnauthenticated and ErrBreakGlassLimitUnread", err)
 	}
@@ -257,7 +262,7 @@ func checkLimitFailsClosed(t *testing.T, read session.BreakGlassLimit) {
 
 	// The session of a person who is not a break-glass account does not read
 	// the limit, so it keeps working and records nothing.
-	if _, err := f.svc.Authenticate(t.Context(), normal); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), normal, requestEntry()); err != nil {
 		t.Fatalf("normal session: %v", err)
 	}
 
