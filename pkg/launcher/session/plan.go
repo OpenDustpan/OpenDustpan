@@ -32,7 +32,8 @@ type StreamRequest struct {
 }
 
 // StreamTransport is a Transport that also streams a plan part. It returns an
-// error when it got no answer, or no complete answer.
+// error when it got no answer, or no complete answer. The error text of a call
+// shows the text of a SafeError only.
 type StreamTransport interface {
 	Transport
 	Stream(ctx context.Context, req *StreamRequest) (*Response, error)
@@ -54,11 +55,13 @@ func (s *Session) stream(ctx context.Context, req *StreamRequest, contentSHA256 
 	header[protocol.HeaderRelease] = s.client.Release
 
 	out := *req
-	out.Request = Request{Method: req.Request.Method, Path: req.Request.Path, Body: nil, Header: header}
+	out.Request = Request{
+		Method: req.Request.Method, Path: req.Request.Path, Body: nil, Header: header, NewConn: false,
+	}
 
 	resp, err := tr.Stream(ctx, &out)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, out.Request.Method, out.Request.Path, err)
+		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, out.Request.Method, out.Request.Path, failedCall(err))
 	}
 
 	return resp, nil
@@ -93,7 +96,7 @@ func (s *Session) PutPlanPart(ctx context.Context, p protocol.PlanPart, body io.
 	resp, err := s.stream(ctx, &StreamRequest{
 		Request: Request{
 			Method: methodPut, Path: path, Body: nil,
-			Header: map[string]string{headerContentType: contentBytes},
+			Header: map[string]string{headerContentType: contentBytes}, NewConn: false,
 		},
 		Body: body, Size: p.Size, Sink: nil, SinkMax: 0,
 	}, sum)
@@ -125,7 +128,7 @@ func (s *Session) GetPlanPart(ctx context.Context, kind string, maxSize int64, w
 	}
 
 	resp, err := s.stream(ctx, &StreamRequest{
-		Request: Request{Method: methodGet, Path: path, Body: nil, Header: nil},
+		Request: Request{Method: methodGet, Path: path, Body: nil, Header: nil, NewConn: false},
 		Body:    nil, Size: 0, Sink: w, SinkMax: maxSize,
 	}, nil)
 	if err != nil {
@@ -143,7 +146,7 @@ func planAnswer(what string, resp *Response, want int) error {
 	}
 
 	var answer *Error
-	if errors.As(err, &answer) && answer.Body.Code == protocol.ErrorPlanStale {
+	if errors.As(err, &answer) && answer.Code == protocol.ErrorPlanStale {
 		return fmt.Errorf("%s: %w: %w", what, ErrPlanStale, err)
 	}
 

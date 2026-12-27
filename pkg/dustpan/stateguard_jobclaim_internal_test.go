@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -95,7 +95,7 @@ func newClaimGuardSettings(t *testing.T, jobs job.Store) (*settings, *namespace.
 
 	ctx := t.Context()
 
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(ctx, sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestStateWriteGatesSeeTheJobClaim(t *testing.T) {
 			t.Parallel()
 
 			j := testPlanJob("job-1", tt.current)
-			j.Spec.Unit = web
+			j.Spec.Unit = web.WithUnitID("ws-claim-web")
 
 			svc := newClaimGuard(t, &claimGuardJobStore{Store: nil, j: j})
 

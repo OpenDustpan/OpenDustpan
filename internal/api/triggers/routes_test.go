@@ -66,7 +66,7 @@ func seed(r *rig) {
 	r.store.plant(trigger.Trigger{
 		ID: "trg-seed", Unit: unitNet(), Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}, Source: noUnit(), Enabled: true,
-		LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+		LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 	})
 }
 
@@ -296,7 +296,7 @@ func TestUnknownObjectsAnswerAlike(t *testing.T) {
 	r.store.plant(trigger.Trigger{
 		ID: "trg-app", Unit: graphUnit("pulumi", appID), Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}, Source: noUnit(), Enabled: true,
-		LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+		LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 	})
 
 	r.inv.gone["ws-gone"] = true

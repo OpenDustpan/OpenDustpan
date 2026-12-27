@@ -207,8 +207,23 @@ type ReconcileResult struct {
 // read of the orphans is logged and counted, and the run goes on. A job that it cannot change is
 // in the result and in the log, not in the error.
 func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
-	run := reconcileRun{
+	run := r.newRun()
+
+	steps := []func(context.Context) error{run.endOrphans, run.expire, run.dispatchQueued}
+	for _, step := range steps {
+		if err := step(ctx); err != nil {
+			return run.res, err
+		}
+	}
+
+	return run.res, nil
+}
+
+// newRun returns the state of a run that starts now.
+func (r *Reconciler) newRun() *reconcileRun {
+	return &reconcileRun{
 		r:       r,
+		cause:   "",
 		now:     r.cfg.Now().UTC(),
 		fences:  make(map[namespace.Name]namespace.Fence),
 		damaged: make(map[ID]struct{}),
@@ -224,20 +239,13 @@ func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 			Failed:     0,
 		},
 	}
-
-	steps := []func(context.Context) error{run.endOrphans, run.expire, run.dispatchQueued}
-	for _, step := range steps {
-		if err := step(ctx); err != nil {
-			return run.res, err
-		}
-	}
-
-	return run.res, nil
 }
 
 // reconcileRun is the state of one run: its time, the fences that it read and
 // the count of its changes.
 type reconcileRun struct {
+	// cause says what started the run, or is empty for the schedule.
+	cause  string
 	r      *Reconciler
 	now    time.Time
 	fences map[namespace.Name]namespace.Fence
@@ -1032,9 +1040,19 @@ func (run *reconcileRun) fail(j *Job, what string, err error) {
 
 // entry returns the audit entry of an automatic change of j: the subject of
 // the principal of the reconcile, the action that the change is an effect of, the unit, the job and
-// the reason.
+// the reason. When an approval caused the run and not the schedule, the entry has the
+// cause and names the approval.
 func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit.Entry {
 	unit := j.Spec.Unit
+
+	why = ReconcileName + ": " + why
+
+	var changes []audit.Change
+
+	if run.cause != "" {
+		why = joinCause(why, run.cause)
+		changes = lastApproval(j)
+	}
 
 	return audit.Entry{
 		At:            run.now,
@@ -1047,7 +1065,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		Version:       "",
 		ValuePath:     "",
 		ValueCount:    nil,
-		Changes:       nil,
+		Changes:       changes,
 		SourceIP:      "",
 		UserAgent:     "",
 		Channel:       audit.ChannelAPI,
@@ -1061,7 +1079,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		FenceVersion:  0,
 		PrincipalKind: audit.PrincipalKindService,
 		JobID:         string(j.ID),
-		Reason:        ReconcileName + ": " + why,
+		Reason:        why,
 		Origin:        nil,
 	}
 }
