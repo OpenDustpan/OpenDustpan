@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -94,8 +95,22 @@ func (l *logBuf) waitLine(t *testing.T, want string) string {
 // recordOf builds the record of a request that the job proxy did not allow.
 func recordOf(method, host, path string, reason proxy.Reason) proxy.Record {
 	return proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: method, Host: host, Path: path,
-		RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+		ID:        0,
+		Part:      proxyrecord.PartRefused,
+		Job:       "",
+		Phase:     "",
+		Unit:      "",
+		Operation: "",
+		Mode:      "",
+		Method:    method,
+		Host:      host,
+		Path:      path,
+		RuleID:    "",
+		Allowed:   false,
+		Reason:    reason,
+		Status:    0,
+		Bytes:     0,
+		Time:      time.Time{},
 	}
 }
 
@@ -222,7 +237,14 @@ func start(t *testing.T, a protocol.ProxyAssignment, res *resolver) *running {
 
 	return startWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    newSender(),
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 }
 
@@ -232,7 +254,14 @@ func startLoopback(t *testing.T, a protocol.ProxyAssignment, res *resolver) *run
 
 	return startLoopbackWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    newSender(),
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 }
 

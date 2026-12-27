@@ -535,13 +535,20 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
 and the finish (2 minutes). After that, a renewal gets `claim-lost` and does not
 move the expiry. The claim then expires, and the job ends as canceled. A launcher
 that ignores a cancel cannot keep its claim longer than this.
+
+After a cancel of the job, the server refuses a new step with 409 `canceled`. It
+writes one denied entry with the action `runner.step.refused`, which names the
+claim, the job and the step. The step that runs can still end.
 
 A log chunk has a number from 0. If the launcher sends a chunk again with the same
 number and the same body, the server stores it once. A known number with another body
@@ -696,6 +703,21 @@ comes, the answer is `source-failed`, and `message` has the reason. A job that
 waited during a restore gets it too, because a backup has no code: start the job
 again. A job that names no commit, and a sweep, get `not-found`.
 
+The launcher does not get this code from the Git host. The server gets it, with
+these rules:
+
+- The server checks the resolved address of each connection. It refuses an
+  address that is not public, unless `--git-host-allowed-ranges` allows its
+  range. See [Connect GitHub](../guides/connect-github.md).
+- The server sends the credential of the connection only to the Git host of that
+  connection. It does not follow a redirect.
+
+After a redirect, the answer is `source-failed`. After a refused
+resolved address, the server tries again, because the name can get another
+address. After the last try, the answer is `source-failed`. For each refusal,
+the server writes an audit entry with the action `source:fetch`, the outcome
+`denied` and the reason `redirect` or `address-refused`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
@@ -717,7 +739,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -727,7 +751,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -857,11 +881,56 @@ for the settings that the assignment carries.
 | --- | --- | --- |
 | `POST /proxy/session` | the proxy handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the proxy assignment |
 | `POST /proxy/session/upstream-credential` | none | the user name and the password of the upstream proxy |
+| `POST /proxy/session/records/{seq}` | a batch of the records of the job proxy | none (204) |
 
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
+
+The open of a proxy session also opens the proxy log of the claim. If the server
+cannot store that log, it opens no session.
+
+A batch of records has a number from 0 and the body `{"records": [...]}` with 1
+to 1,000 records and at most 1 MiB. A record has the fields `id`, `part`
+(`start`, `end` or `refused`), `time`, `operation`, `mode`, `method`, `host`,
+`path`, `rule`, `reason`, `status` and `bytes`. It has no query, no header and no
+body of the request. The path is complete, so a secret in a path, for example in
+the URL of a webhook, is in the record. All records of a batch have the operation
+of the job. A request has one `start` and one `end`, or one `refused`. If the job proxy sends a batch again with the same number
+and the same records, the server stores it once. The proxy log of one session has
+at most 50,000 batches and 256 MiB.
+
+After the last batch, the job proxy sends the body
+`{"records": [], "last": {"missing": 0}}` with the next number. `missing` is the
+number of records that it could not send. The server then takes no other batch of
+the session.
+
+The server takes the records and this end mark for at most 30 seconds after the
+end of the phase, and only from the proxy session of the claim that ended the
+phase. After that, the answer is 409 `claim-lost`. A batch with a request that
+started after the end of the phase gets 400 `request-after-end`. Send the records
+before that request again in a smaller batch with the same number.
+
+The server refuses a whole batch and stores none of its records. For each refused
+batch, it writes an audit entry with the action `runner.proxy-records.refused` in
+the namespace of the pool. The entry names the reason, the claim and the job, and
+never holds a value of the batch. For one runner, the audit log keeps the first
+refusal of each window and counts the others in the next entry.
+
+| Reason | Cause | Answer |
+| --- | --- | --- |
+| `batch-number` | the number is not from 0 to 49,999 in its shortest form | `invalid` |
+| `body-too-large` | the body has more than 1 MiB | `invalid` |
+| `body-decode` | the body is not valid JSON, has a field two times, or has a field name in another letter case | `invalid` |
+| `record-invalid` | the batch has no record or more than 1,000, or a field of a record is missing or not valid | `invalid` |
+| `log-cap` | the batch passes a limit of the proxy log | `invalid` |
+| `out-of-order` | the batch is not the next one | `invalid` |
+| `end-mark` | an end mark has records, has no empty list of records, or has no number of missing records | `invalid` |
+| `late` | the time after the end of the phase passed, or a request of the batch started after that end | `claim-lost` or `request-after-end` |
+| `hash-mismatch` | a stored batch with the same number has other records | `conflict` |
+| `log-refused` | the proxy log of the session does not take the batch, for example because it belongs to another session | `invalid` |
 
 A runner with the isolation `process` cannot keep proxy rules. The server reads the
 stored isolation of the runner on the handoff path, on the session path and on the
