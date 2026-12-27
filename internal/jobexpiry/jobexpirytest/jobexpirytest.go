@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobexpiry"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -421,6 +422,7 @@ func testExpiredLogReserved(t *testing.T, f Fixture) {
 		Chunks: []job.ChunkRow{
 			{SHA256: contentHash, Size: 1, Confirmed: true, BlobKey: "job/" + string(testJob) + "/log/x"},
 		},
+		Stored: []blob.Digest{{Size: 1, MD5: [16]byte{1}}},
 	})
 	if err != nil {
 		t.Fatalf("CommitLogVersion = %v", err)
