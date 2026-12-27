@@ -111,14 +111,15 @@ func (c *Counter) hold(pending []denylimit.Pending) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for _, p := range pending {
+	for i := range pending {
+		p := &pending[i]
 		switch {
 		case p.Suppressed <= 0:
 			continue
 		case p.Overflow, len(c.held) >= denylimit.DefaultMaxKeys:
 			c.heldOverflow += p.Suppressed
 		default:
-			c.held = append(c.held, p)
+			c.held = append(c.held, *p)
 		}
 	}
 }

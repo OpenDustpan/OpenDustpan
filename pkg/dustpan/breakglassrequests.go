@@ -115,13 +115,13 @@ func (a breakGlassRequestAudit) flush(ctx context.Context) {
 func (a breakGlassRequestAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
 	var failed []denylimit.Pending
 
-	for _, p := range pendings {
-		if p.Suppressed <= 0 {
+	for i := range pendings {
+		if pendings[i].Suppressed <= 0 {
 			continue
 		}
 
-		if a.append(ctx, a.pendingEntry(p)) != nil {
-			failed = append(failed, p)
+		if a.append(ctx, a.pendingEntry(&pendings[i])) != nil {
+			failed = append(failed, pendings[i])
 		}
 	}
 
@@ -134,7 +134,7 @@ func (a breakGlassRequestAudit) writePendings(ctx context.Context, pendings []de
 // beyond the bound of the limiter names no account, so its subject is the
 // server. Each refused request had a console session, so the channel is the
 // console, also in a flush that no request started.
-func (a breakGlassRequestAudit) pendingEntry(p denylimit.Pending) audit.Entry {
+func (a breakGlassRequestAudit) pendingEntry(p *denylimit.Pending) audit.Entry {
 	subject := p.Key.Principal
 	if p.Overflow || subject == "" {
 		subject = history.ServerSubject

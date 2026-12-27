@@ -346,7 +346,8 @@ func (s *Server) match(req searchRequest) ([]entry, bool) {
 
 	// A read of one entry finds it in the index. A base with another
 	// spelling of the same DN falls back to the scan below.
-	if i, ok := index[strings.ToLower(req.base)]; ok && req.scope == ldap.ScopeBaseObject {
+	i, baseFound := index.byText[strings.ToLower(req.base)]
+	if baseFound && req.scope == ldap.ScopeBaseObject {
 		if matches(req.filter, all[i]) {
 			return []entry{all[i]}, true
 		}
@@ -354,23 +355,31 @@ func (s *Server) match(req searchRequest) ([]entry, bool) {
 		return []entry{}, true
 	}
 
-	found := false
-
-	out := make([]entry, 0, len(all))
-
-	for _, e := range all {
-		if e.dn.EqualFold(base) {
-			found = true
+	if positions, ok := index.candidates(req.filter); ok && baseFound {
+		some := make([]entry, 0, len(positions))
+		for _, p := range positions {
+			some = append(some, all[p])
 		}
 
-		if !inScope(base, e.dn, req.scope) || !matches(req.filter, e) {
-			continue
-		}
-
-		out = append(out, e)
+		return selected(some, base, req), true
 	}
 
-	return out, found
+	found := baseFound || slices.ContainsFunc(all, func(e entry) bool { return e.dn.EqualFold(base) })
+
+	return selected(all, base, req), found
+}
+
+// selected returns the entries in the scope of req that match its filter.
+func selected(entries []entry, base *ldap.DN, req searchRequest) []entry {
+	out := make([]entry, 0, len(entries))
+
+	for _, e := range entries {
+		if inScope(base, e.dn, req.scope) && matches(req.filter, e) {
+			out = append(out, e)
+		}
+	}
+
+	return out
 }
 
 // inScope reports whether dn is in the scope of base.
