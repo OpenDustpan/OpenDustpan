@@ -1078,6 +1078,7 @@ WITH c AS MATERIALIZED (
       AND (NOT o.cancel_requested OR $5::boolean))
   )
     AND o.required_labels::jsonb <@ $6::jsonb
+    AND NOT (o.avoid_until_ms > c.now_ms AND o.avoid_owners::jsonb @> to_jsonb($1::text))
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
@@ -1091,7 +1092,7 @@ FROM c, pick
 WHERE o.id = pick.id
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
-  o.required_labels
+  o.required_labels, o.avoid_owners, o.avoid_until_ms
 `
 
 type ClaimDurableOperationParams struct {
@@ -1111,7 +1112,8 @@ type ClaimDurableOperationParams struct {
 // database clock plus the lease. A claim that takes over an expired claim
 // counts one more expiry. The labels of the claim, one JSON object, must
 // hold each required label of the operation with the same value: jsonb
-// containment of two objects of strings is that subset match.
+// containment of two objects of strings is that subset match. An owner in
+// avoid_owners does not get the operation before avoid_until_ms.
 func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOperationParams) (DurableOperation, error) {
 	row := q.db.QueryRow(ctx, claimDurableOperation,
 		arg.Owner,
@@ -1143,6 +1145,8 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -1334,7 +1338,7 @@ FROM c
 WHERE o.id = $3::text AND o.state = 'pending'
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
   o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
-  o.required_labels
+  o.required_labels, o.avoid_owners, o.avoid_until_ms
 `
 
 type ClaimStartedDurableOperationParams struct {
@@ -1370,6 +1374,8 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -1792,7 +1798,8 @@ SELECT COUNT(*) FROM (
       AND (NOT o.cancel_requested OR $3::boolean))
   )
     AND o.required_labels::jsonb <@ $4::jsonb
-  LIMIT $5::bigint
+    AND NOT (o.avoid_until_ms > c.now_ms AND o.avoid_owners::jsonb @> to_jsonb($5::text))
+  LIMIT $6::bigint
 ) AS m
 `
 
@@ -1801,6 +1808,7 @@ type CountClaimableDurableOperationsParams struct {
 	MaxVersions  []int64
 	TakeCanceled bool
 	Labels       []byte
+	Owner        string
 	MaxCount     int64
 }
 
@@ -1813,6 +1821,7 @@ func (q *Queries) CountClaimableDurableOperations(ctx context.Context, arg Count
 		arg.MaxVersions,
 		arg.TakeCanceled,
 		arg.Labels,
+		arg.Owner,
 		arg.MaxCount,
 	)
 	var count int64
@@ -6904,8 +6913,9 @@ SET state = $1::text, last_error = $2::text,
   failures = failures + $3::bigint,
   deadline_releases = $4::bigint,
   not_before_ms = $5::bigint, claim_owner = NULL, claim_expires_at_ms = NULL,
-  updated_at_ms = $6::bigint
-WHERE id = $7::text
+  avoid_owners = $6::text, avoid_until_ms = $7::bigint,
+  updated_at_ms = $8::bigint
+WHERE id = $9::text
 `
 
 type EndDurableClaimParams struct {
@@ -6914,12 +6924,15 @@ type EndDurableClaimParams struct {
 	AddFailures      int64
 	DeadlineReleases int64
 	NotBeforeMs      int64
+	AvoidOwners      string
+	AvoidUntilMs     int64
 	NowMs            int64
 	ID               string
 }
 
 // Ends the claim of an operation with its next state, adds add_failures to
-// its failures, and sets its deadline releases in a row to deadline_releases.
+// its failures, and sets its deadline releases in a row to deadline_releases
+// and the owners that must leave the next claim to another owner.
 // The claim token stays, so the next claim gets a larger one.
 func (q *Queries) EndDurableClaim(ctx context.Context, arg EndDurableClaimParams) error {
 	_, err := q.db.Exec(ctx, endDurableClaim,
@@ -6928,6 +6941,8 @@ func (q *Queries) EndDurableClaim(ctx context.Context, arg EndDurableClaimParams
 		arg.AddFailures,
 		arg.DeadlineReleases,
 		arg.NotBeforeMs,
+		arg.AvoidOwners,
+		arg.AvoidUntilMs,
 		arg.NowMs,
 		arg.ID,
 	)
@@ -9130,7 +9145,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = $1
 `
 
@@ -9158,13 +9173,15 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE start_key = $1
 `
 
@@ -9192,6 +9209,8 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -15749,15 +15768,15 @@ const insertDurableOperation = `-- name: InsertDurableOperation :one
 
 INSERT INTO durable_operations (
   id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 )
 SELECT $1::text, $2::text, $3::text, $4::bytea,
   $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
-  $6::text
+  $6::text, '[]', 0
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
 RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 `
 
 type InsertDurableOperationParams struct {
@@ -15805,6 +15824,8 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -20597,7 +20618,7 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 
 const listDurableOperations = `-- name: ListDurableOperations :many
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations
 WHERE ($1::text = '' OR kind = $1::text)
   AND (cardinality($2::text[]) = 0 OR state = ANY($2::text[]))
@@ -20643,6 +20664,8 @@ func (q *Queries) ListDurableOperations(ctx context.Context, arg ListDurableOper
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.RequiredLabels,
+			&i.AvoidOwners,
+			&i.AvoidUntilMs,
 		); err != nil {
 			return nil, err
 		}
@@ -27879,7 +27902,7 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = $1
 FOR UPDATE
 `
@@ -27910,6 +27933,8 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -31006,7 +31031,7 @@ func (q *Queries) ReserveTOTPAttempt(ctx context.Context, arg ReserveTOTPAttempt
 
 const restartDurableOperation = `-- name: RestartDurableOperation :exec
 UPDATE durable_operations
-SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+SET state = 'pending', avoid_owners = '[]', avoid_until_ms = 0, expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
   claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
   not_before_ms = $1::bigint, updated_at_ms = $1::bigint
 WHERE id = $2::text AND state = 'succeeded'
@@ -31018,7 +31043,8 @@ type RestartDurableOperationParams struct {
 }
 
 // Makes a succeeded operation pending again. The attempt and the claim token
-// stay, so the next claim gets a larger token.
+// stay, so the next claim gets a larger token. The refusals of the run before do
+// not count for the next run, so each owner can claim it.
 func (q *Queries) RestartDurableOperation(ctx context.Context, arg RestartDurableOperationParams) error {
 	_, err := q.db.Exec(ctx, restartDurableOperation, arg.NowMs, arg.ID)
 	return err
