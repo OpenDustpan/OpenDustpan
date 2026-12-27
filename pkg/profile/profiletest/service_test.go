@@ -85,7 +85,7 @@ func newFixture(t *testing.T) fixture {
 	svc, err := profile.NewService(profile.Config{
 		Store: m, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
 		Authorizer: grants{
-			"admin":      {read, write, open, manage},
+			"admin":      {read, write, open, manage, identity.ActionUnitReadOutputs},
 			"writer":     {read, write},
 			"reader":     {read},
 			"nobody":     nil,
@@ -94,7 +94,7 @@ func newFixture(t *testing.T) fixture {
 			"manageonly": {manage},
 		},
 		Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil, Retention: 0, Logger: nil,
-	})
+	}, profile.WithUnits(memUnits{m: m, err: nil}))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

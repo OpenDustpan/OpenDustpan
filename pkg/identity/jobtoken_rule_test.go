@@ -303,7 +303,7 @@ func TestJobTokenRuleOtherUnitError(t *testing.T) {
 func planActionsWanted() []identity.Action {
 	return []identity.Action{
 		"unit:read", "unit:read-outputs", "unit:read-secrets", "unit:decrypt",
-		"unit:write", "unit:claim-register", "job:read", "job:read-logs", "job:read-plans",
+		"unit:write", "unit:claim-register", "job:read",
 	}
 }
 
@@ -317,14 +317,18 @@ func applyOnlyActionsWanted() []identity.Action {
 // Add a new action here to leave it out on purpose, or to a list of the rule.
 func refusedActionsWanted() []identity.Action {
 	return []identity.Action{
-		"agent:start-run", "agent:use", "blueprint:publish", "blueprint:read", "blueprint:retire",
+		"agent:start-run",
+		"agent:use",
+		"blueprint:publish",
+		"blueprint:read",
+		"blueprint:retire",
 		"blueprint:set-context",
 		"caller:manage-agent-opt-ins", "caller:manage-git-host-links", "caller:manage-preferences",
 		"caller:manage-sign-in", "caller:read", "caller:redeem-first-administrator", "changeorder:author",
 		"changeorder:read", "collection:create", "collection:create-unit", "collection:delete",
 		"collection:manage-access", "collection:read", "collection:read-access", "collection:set-context",
 		"collection:update", "installation:manage-gates", "installation:read-gates", "installation:store-check",
-		"job:approve", "job:cancel", "job:clean-up", "job:reconcile", "namespace:admin", "namespace:break-freeze",
+		"job:approve", "job:cancel", "job:read-logs", "job:read-plans", "job:clean-up", "job:reconcile", "namespace:admin", "namespace:break-freeze",
 		"namespace:manage-access", "namespace:manage-agent", "namespace:manage-agent-runs",
 		"namespace:manage-freezes", "namespace:manage-gates", "namespace:manage-git-host-connections",
 		"namespace:manage-ip-allowlist", "namespace:manage-issuer", "namespace:manage-notifications",
@@ -348,8 +352,7 @@ func refusedActionsWanted() []identity.Action {
 		"server:read-audit", "server:read-first-administrator", "server:read-git-host", "server:read-instances",
 		"server:read-principals", "server:read-settings", "server:read-tokens", "server:restore",
 		"server:restore-access", "server:set-audit-chain", "server:sweep-agent-reveals",
-		"server:sweep-artifacts", "server:sweep-blobs", "server:sweep-checkpoints", "server:sweep-source",
-		"token:manage-own",
+		"server:sweep-artifacts", "server:sweep-blobs", "server:sweep-checkpoints", "server:sweep-source", "token:manage-own",
 		"unit:define-steps", "unit:delete-forced", "unit:lock", "unit:manage", "unit:manage-access",
 		"unit:manage-proxy-rules", "unit:manage-sharing", "unit:move", "unit:observe", "unit:purge",
 		"unit:read-access", "unit:redact", "unit:restore", "unit:run-apply", "unit:run-destroy",
@@ -736,10 +739,10 @@ func TestJobTokenRuleResolvesUnitID(t *testing.T) {
 			wantUnitIDReads: 1, wantJobReads: 1,
 		},
 		{
-			name: "a unit the port does not find is refused", p: token, action: identity.ActionUnitRead,
+			name: "a unit the port does not find is refused as another unit", p: token, action: identity.ActionUnitRead,
 			obj: otherByName, jobKnown: true, unitID: "", unitIDFound: false,
 			unitsErr: nil, noJobPort: false, unitIDErr: nil, noUnitIDPort: false,
-			wantDenied: true, wantFailClosed: false, wantOtherUnit: false, wantNext: false,
+			wantDenied: true, wantFailClosed: false, wantOtherUnit: true, wantNext: false,
 			wantUnitIDReads: 1, wantJobReads: 1,
 		},
 		{

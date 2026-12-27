@@ -113,6 +113,19 @@ type unitResponse struct {
 	ID   string `json:"id"`
 	Tool string `json:"tool"`
 	Name string `json:"name"`
+	// Deleted is true when the stack or the workspace of a damaged job is
+	// deleted. Tool and Name are then empty.
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// toUnitResponse maps the object of a job to its wire shape. deleted is the ID
+// of the unit when it is deleted, else empty.
+func toUnitResponse(obj identity.Object, deleted string) unitResponse {
+	if deleted != "" {
+		return unitResponse{ID: deleted, Tool: "", Name: "", Deleted: true}
+	}
+
+	return unitOf(obj)
 }
 
 type locationResponse struct {
@@ -138,10 +151,24 @@ type stepResponse struct {
 	ChangesResources bool   `json:"changesResources"`
 }
 
+// refusalResponse is one claim of the phase that a runner refused. It holds the ID of the
+// runner, as the executor of a phase does. The name, the host, the labels and the pool of
+// a runner need namespace:read-runners, so they are not here.
+type refusalResponse struct {
+	Runner string    `json:"runner"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is not there when no other runner
+	// could take the phase.
+	OthersFirstUntil *time.Time `json:"othersFirstUntil,omitempty"`
+}
+
 type phaseResponse struct {
 	Kind         string               `json:"kind"`
 	Claims       int                  `json:"claims"`
 	Executor     string               `json:"executor,omitempty"`
+	Refusals     []refusalResponse    `json:"refusals"`
 	StateVersion string               `json:"stateVersion,omitempty"`
 	Steps        []stepRecordResponse `json:"steps"`
 	Plan         *planResponse        `json:"plan,omitempty"`
@@ -482,7 +509,7 @@ func toStepResponses(steps []job.Step) []stepResponse {
 
 // unitOf maps a unit to its wire shape.
 func unitOf(u identity.Object) unitResponse {
-	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName()}
+	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName(), Deleted: false}
 }
 
 // toJobResponse maps a job to its wire shape.
@@ -548,6 +575,22 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	return out
 }
 
+// toRefusals returns the refusals of a phase, and an empty list for none.
+func toRefusals(refusals []job.Refusal) []refusalResponse {
+	out := make([]refusalResponse, 0, len(refusals))
+
+	for _, r := range refusals {
+		out = append(out, refusalResponse{
+			Runner:           r.Runner,
+			Reason:           refusalReasonOf(r.Reason),
+			At:               r.At,
+			OthersFirstUntil: timeOrNil(r.OthersFirstUntil),
+		})
+	}
+
+	return out
+}
+
 func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
 	if d == nil {
 		return nil
@@ -571,31 +614,14 @@ func cleanupOf(j *job.Job) *cleanupResponse {
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
-		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
+		Refusals: toRefusals(p.Refusals),
+		Steps:    make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
 		FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
 	}
 
 	for i := range p.Steps {
-		s := &p.Steps[i]
-		rec := stepRecordResponse{
-			Name:        s.Name,
-			ExitCode:    exitCodeOf(s),
-			StartedAt:   timeOrNil(s.StartedAt),
-			FinishedAt:  timeOrNil(s.FinishedAt),
-			Log:         nil,
-			CleanupMode: cleanupModeOf(s.CleanupMode),
-			RunAs:       runAsOf(s.RunAs),
-		}
-
-		if l := s.Log; l != nil {
-			rec.Log = &logRef{
-				ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(),
-				Redacted: !l.RedactedAt.IsZero(),
-			}
-		}
-
-		out.Steps = append(out.Steps, rec)
+		out.Steps = append(out.Steps, toStepRecordResponse(&p.Steps[i]))
 	}
 
 	if pl := p.Plan; pl != nil {
@@ -641,6 +667,28 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	return out
 }
 
+// toStepRecordResponse returns the response form of the record of one step.
+func toStepRecordResponse(s *job.StepRecord) stepRecordResponse {
+	rec := stepRecordResponse{
+		Name:        s.Name,
+		ExitCode:    exitCodeOf(s),
+		StartedAt:   timeOrNil(s.StartedAt),
+		FinishedAt:  timeOrNil(s.FinishedAt),
+		Log:         nil,
+		CleanupMode: cleanupModeOf(s.CleanupMode),
+		RunAs:       runAsOf(s.RunAs),
+	}
+
+	if l := s.Log; l != nil {
+		rec.Log = &logRef{
+			ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(),
+			Redacted: !l.RedactedAt.IsZero(),
+		}
+	}
+
+	return rec
+}
+
 // timeOrNil returns nil for the zero time, so that a field that was never
 // set is not in the answer.
 func timeOrNil(t time.Time) *time.Time {
@@ -675,6 +723,21 @@ func cleanupModeOf(m job.CleanupMode) string {
 	}
 
 	return string(mode)
+}
+
+// refusalReasonOf returns the reason of a refused claim for the answer. A value that is
+// not a refusal reason shows as no reason: a text of a runner could hold a path, a host
+// name or a secret.
+//
+// Defense in depth: this check stays so that no other text reaches a reader of a job. It
+// does not rely on the check of the release request, on the check of the change in the
+// store, or on the check of the stored row.
+func refusalReasonOf(r job.ReleaseReason) string {
+	if !r.Counts() {
+		return ""
+	}
+
+	return string(r)
 }
 
 // exitCodeOf returns the exit code of s, or nil for a step that has no result. A
