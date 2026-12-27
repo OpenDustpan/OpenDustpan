@@ -36,7 +36,9 @@ func FetchPinned(ctx context.Context, client *http.Client, cache string) error {
 	fetcher := newFetcher(client, cache)
 	plugins := newFetcher(client, PluginCacheDir(cache))
 
-	for _, tool := range []Tool{Pulumi(), OpenTofu(), Terragrunt()} {
+	for _, newTool := range []func() Tool{Pulumi, OpenTofu, Terragrunt} {
+		tool := newTool()
+
 		for _, version := range tool.PinnedVersions() {
 			cli, err := fetcher.Install(ctx, tool, version)
 			if err != nil {

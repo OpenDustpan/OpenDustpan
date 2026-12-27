@@ -930,7 +930,7 @@ func (f *Fetcher) waitForRetry(ctx context.Context, d time.Duration) error {
 func retryWait(tries int) time.Duration {
 	wait := firstRetryWait
 	for range tries - 1 {
-		wait = min(2*wait, longestRetryWait)
+		wait = min(wait+wait, longestRetryWait)
 	}
 
 	return wait
@@ -951,9 +951,9 @@ func mayPass(status int) bool {
 		status == http.StatusTooManyRequests || status == http.StatusForbidden
 }
 
-// retryAfter returns the wait that the Retry-After header value asks for: a
+// askedWait returns the wait that the Retry-After header value asks for: a
 // number of seconds or a date. It returns 0 for any other value.
-func retryAfter(value string, now time.Time) time.Duration {
+func askedWait(value string, now time.Time) time.Duration {
 	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
 		return min(time.Duration(seconds)*time.Second, longestRetryAfter)
 	}
@@ -988,7 +988,7 @@ func (f *Fetcher) fetchTo(ctx context.Context, url string, dst io.Writer) (strin
 	if resp.StatusCode != http.StatusOK {
 		again := never
 		if mayPass(resp.StatusCode) {
-			again = retry{allowed: true, after: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+			again = retry{allowed: true, after: askedWait(resp.Header.Get("Retry-After"), time.Now())}
 		}
 
 		return "", again, fmt.Errorf("get %s: %w: %d", url, ErrUnexpectedStatus, resp.StatusCode)

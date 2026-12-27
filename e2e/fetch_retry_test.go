@@ -34,6 +34,21 @@ func installMany(ctx context.Context, f *e2e.Fetcher, tool e2e.Tool, callers int
 	return errs
 }
 
+// refuseFirst answers the first n requests with 403 and later ones with archive.
+func refuseFirst(t *testing.T, n int32, archive []byte) func(http.ResponseWriter, int32) {
+	t.Helper()
+
+	return func(w http.ResponseWriter, request int32) {
+		if request <= n {
+			w.WriteHeader(http.StatusForbidden)
+
+			return
+		}
+
+		serveFull(t, w, archive)
+	}
+}
+
 // Thirty tests that need one file make one series of requests.
 func TestFetchSharesOneSeries(t *testing.T) {
 	t.Parallel()
@@ -56,15 +71,7 @@ func TestFetchSharesOneSeries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			fetcher, tool, downloads := releaseWith(t, archive, "", func(w http.ResponseWriter, n int32) {
-				if n <= tc.refused {
-					w.WriteHeader(http.StatusForbidden)
-
-					return
-				}
-
-				serveFull(t, w, archive)
-			})
+			fetcher, tool, downloads := releaseWith(t, archive, "", refuseFirst(t, tc.refused, archive))
 			noPause(fetcher)
 
 			for i, err := range installMany(t.Context(), fetcher, tool, callers) {
@@ -91,10 +98,9 @@ func TestFetchWaits(t *testing.T) {
 	t.Parallel()
 
 	archive := validArchive(t)
-	grow := []time.Duration{2, 4, 8, 16, 30, 30, 30}
-
-	for i := range grow {
-		grow[i] *= time.Second
+	grow := []time.Duration{
+		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		30 * time.Second, 30 * time.Second, 30 * time.Second,
 	}
 
 	tests := []struct {

@@ -26,7 +26,7 @@ func InstallFetcher(i Install) *Fetcher {
 
 // RetryAfter returns the wait that value of a Retry-After header asks for.
 func RetryAfter(value string, now time.Time) time.Duration {
-	return retryAfter(value, now)
+	return askedWait(value, now)
 }
 
 // SetBeforeLock sets the function that Install runs after it finds no record
