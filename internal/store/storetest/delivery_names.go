@@ -2,6 +2,7 @@ package storetest
 
 // Values and case names that several delivery suites share.
 const (
+	endedName       = "ended"
 	jobLimit        = "job.limit"
 	namespaceName   = "namespace"
 	publicationName = "publication"

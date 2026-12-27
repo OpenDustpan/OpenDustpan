@@ -69,7 +69,7 @@ func (f DeliveryDue) Check(t *testing.T) {
 	f.insert(other)
 	f.want(t, r)
 	ended := r
-	ended.TriggerID = "ended"
+	ended.TriggerID = endedName
 	ended.Outcome = "expired"
 	ended.NextAttemptMs--
 	f.insert(ended)
