@@ -1,16 +1,25 @@
 package oauth
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // noRequest fails the test on any request.
@@ -219,4 +228,141 @@ func providerWithMethods(t *testing.T, methods string) *oidc.Provider {
 	}
 
 	return p
+}
+
+// TestExchangeErrorsHoldNoRawAnswer gives the client raw answers that echo its
+// request in a place that net/http or the oauth2 package quotes in its error.
+func TestExchangeErrorsHoldNoRawAnswer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		echo = "code=c0de&code_verifier=ver1fier&client_secret=s3cret"
+		ok   = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+	)
+
+	body := `{"access_token":"a","token_type":"Bearer","expires_in":"` + echo + `"}`
+
+	for name, raw := range map[string]string{
+		"expires_in":        ok + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body),
+		"first line":        echo + "\r\n\r\n",
+		"version":           "HTTP/" + echo + " 200 OK\r\n\r\n",
+		"status code":       "HTTP/1.1 " + echo + " OK\r\n\r\n",
+		"header":            ok + echo + "\r\n\r\n",
+		"content length":    ok + "Content-Length: " + echo + "\r\n\r\n",
+		"transfer encoding": ok + "Transfer-Encoding: " + echo + "\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				client http.Client
+				cfg    oauth2.Config
+			)
+
+			srv := rawServer(t, raw)
+			client.Transport = srv.Client().Transport
+			cfg.ClientID, cfg.ClientSecret = "cid", "s3cret"
+			cfg.Endpoint.TokenURL, cfg.Endpoint.AuthStyle = srv.URL, oauth2.AuthStyleInParams
+
+			_, err := exchangeCode(t.Context(), &client, &cfg, "c0de", "ver1fier")
+			if !errors.Is(err, ErrProvider) {
+				t.Fatalf("exchangeCode error = %v, want ErrProvider", err)
+			}
+
+			for _, secret := range []string{"c0de", "ver1fier", "s3cret"} {
+				if strings.Contains(err.Error(), secret) || strings.Contains(methodError(err).Error(), secret) {
+					t.Errorf("the error holds %q", secret)
+				}
+			}
+		})
+	}
+}
+
+// rawServer returns a server that reads each request and writes raw as its
+// answer.
+func rawServer(t *testing.T, raw string) *httptest.Server {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("take the connection: %v", err)
+
+			return
+		}
+
+		if _, err := io.WriteString(conn, raw); err != nil {
+			t.Errorf("write the answer: %v", err)
+		}
+
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the connection: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+// Causes of a failed token request.
+var (
+	// errQuoted is an error that quotes text of the provider.
+	errQuoted = errors.New("s3cret")
+	// errOldTLS is the handshake error for a TLS version that is refused.
+	errOldTLS = errors.New("tls: protocol version not supported")
+)
+
+// timeoutError is a net.Error of a timeout.
+type timeoutError struct{}
+
+func (timeoutError) Error() string { return "s3cret" }
+
+func (timeoutError) Timeout() bool { return true }
+
+func (timeoutError) Temporary() bool { return true }
+
+// TestExchangeErrorKeepsTheClass proves that the text names the class of each
+// failure, and that the caller still finds the cause.
+func TestExchangeErrorKeepsTheClass(t *testing.T) {
+	t.Parallel()
+
+	refused := tlspolicy.WrapHandshake(errOldTLS, "idp.example:443", "--tls12")
+
+	for _, tc := range []struct {
+		cause, class error
+		want         string
+	}{
+		{refused, session.ErrMethodUnavailable, "set --tls12 idp.example:443"},
+		{fmt.Errorf("s3cret: %w", errResponseTooLarge), session.ErrMethodAnswer, "larger than 1 MiB"},
+		{fmt.Errorf("s3cret: %w", context.Canceled), session.ErrMethodUnavailable, "canceled"},
+		{fmt.Errorf("s3cret: %w", context.DeadlineExceeded), session.ErrMethodUnavailable, "timeout"},
+		{timeoutError{}, session.ErrMethodUnavailable, "timeout"},
+		{&tls.CertificateVerificationError{UnverifiedCertificates: nil, Err: errQuoted}, session.ErrMethodUnavailable, "certificate"},
+		{
+			&net.OpError{Op: "dial", Net: "tcp", Source: nil, Addr: nil, Err: syscall.ECONNREFUSED},
+			session.ErrMethodUnavailable, "connection refused",
+		},
+		{
+			&net.OpError{Op: "read", Net: "tcp", Source: nil, Addr: nil, Err: errQuoted},
+			session.ErrMethodUnavailable, "ended before the answer",
+		},
+		{io.ErrUnexpectedEOF, session.ErrMethodUnavailable, "ended before the answer"},
+		{errQuoted, session.ErrMethodUnavailable, "is not valid"},
+	} {
+		// The HTTP client gives each error of its transport in a url.Error.
+		cause := &url.Error{Op: "Post", URL: "https://idp.example/token", Err: tc.cause}
+
+		err := methodError(exchangeError(cause))
+		if !errors.Is(err, tc.class) || !errors.Is(err, ErrProvider) || !errors.Is(err, tc.cause) {
+			t.Errorf("error of %v = %v, want the class %v and the cause", tc.cause, err, tc.class)
+		}
+
+		if text := err.Error(); !strings.Contains(text, tc.want) || strings.Contains(text, "s3cret") {
+			t.Errorf("text of %v = %q, want %q and nothing of the cause", tc.cause, text, tc.want)
+		}
+	}
 }

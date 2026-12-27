@@ -3,16 +3,20 @@ package oauth
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Client authentication methods of a token endpoint, as OpenID Connect names
@@ -153,14 +157,14 @@ func knownErrorCode(code string) bool {
 	}
 }
 
-// exchangeError returns ErrProvider for a failed code exchange. For an answer of
-// the token endpoint, it keeps only the HTTP status and an error code that OAuth
-// 2.0 defines. The body of the answer and any other error code stay out, because
-// a provider can echo the request in them, with the code and the client secret.
+// exchangeError returns ErrProvider for a failed code exchange. A provider can
+// echo the request, with the code and the client secret, in any part of its
+// answer. So the text holds only the HTTP status and an error code that OAuth
+// 2.0 defines, or a text for the class of the failure.
 func exchangeError(err error) error {
 	var re *oauth2.RetrieveError
 	if !errors.As(err, &re) || re.Response == nil {
-		return fmt.Errorf("%w: code exchange: %w", ErrProvider, err)
+		return failedExchangeError{text: failureText(err), cause: err}
 	}
 
 	status := re.Response.StatusCode
@@ -182,5 +186,52 @@ func exchangeError(err error) error {
 		return refusedError{
 			err: fmt.Errorf("%w: code exchange: status %d, error %q", ErrProvider, status, re.ErrorCode),
 		}
+	}
+}
+
+// failedExchangeError is a token request with no answer that the client can
+// use. Its text holds nothing of cause, which can hold text of the provider.
+// Unwrap gives cause, so that the caller finds its class. Do not log cause.
+type failedExchangeError struct {
+	cause error
+	text  string
+}
+
+func (e failedExchangeError) Error() string {
+	return ErrProvider.Error() + ": code exchange: " + e.text
+}
+
+func (e failedExchangeError) Unwrap() []error { return []error{ErrProvider, e.cause} }
+
+// failureText returns the text for the class of err. An error of no known class
+// gets a text that holds nothing of it.
+func failureText(err error) string {
+	if text, ok := tlspolicy.RefusalText(err); ok {
+		return text
+	}
+
+	var (
+		netErr  net.Error
+		opErr   *net.OpError
+		certErr *tls.CertificateVerificationError
+	)
+
+	switch {
+	case errors.Is(err, errResponseTooLarge):
+		return errResponseTooLarge.Error()
+	case errors.Is(err, context.Canceled):
+		return "the request was canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout: the token endpoint did not answer in time"
+	case errors.As(err, &certErr):
+		return "the server does not trust the certificate of the token endpoint"
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		// A dial comes before the request. Its error holds the address and the
+		// error of the system.
+		return opErr.Error()
+	case errors.As(err, &opErr), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the connection to the token endpoint ended before the answer"
+	default:
+		return "the answer of the token endpoint is not valid"
 	}
 }
