@@ -810,6 +810,9 @@ Approve a waiting change in the console.
 While a change waits or migrates, every server process answers 503 on most routes.
 The probes, GET of the metrics route, GET and POST of the audit chain route, the maintenance routes and the console files stay available.
 The server refuses a restore while a change waits, and refuses an approval while a restore runs.
+The server refuses to leave maintenance mode while a change waits.
+When a restore ends while a change waits, the restore keeps maintenance mode.
+An administrator then leaves maintenance mode after the change ends.
 A server process whose setting differs from the stored state also answers 503 on most routes, also after another server process approved the change.
 The maintenance routes stay available, so an operator can clear stale active work on a server process whose setting differs.
 Restart each server process with the stored setting.

@@ -804,8 +804,8 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				pgColUnitID, pgColNamespaceID, "version_id", "final_version_id", "final_commit", "final_job",
-				"final_at_ms",
+				pgColUnitID, pgColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 			orderBy: []string{pgColUnitID},
 		},
