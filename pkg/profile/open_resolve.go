@@ -270,22 +270,31 @@ func (s *Service) warnNoRefusalEntry(ctx context.Context, action identity.Action
 // refusalEntryTime is the longest time for the write of the entry of a refusal.
 const refusalEntryTime = 10 * time.Second
 
-// recordRefusal writes the entry e of a refused request. The end of the request
-// does not stop the write, so a caller cannot hide a refusal with a closed
-// connection. Each fault goes to the log and never into the answer, because the
-// API shows the text of a refusal.
-func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
+// writeRefusal writes the entry e of a refused request, and answers the fault of
+// the write. The end of the request does not stop the write, so a caller cannot
+// hide a refusal with a closed connection.
+func (s *Service) writeRefusal(ctx context.Context, e audit.Entry) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
 	defer cancel()
 
 	fence, err := s.fence(ctx, e.Namespace)
 	if err != nil {
-		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
-
-		return
+		return err
 	}
 
-	s.appendRefused(ctx, fence, e)
+	if _, err := s.audit.Append(ctx, fence, e); err != nil {
+		return fmt.Errorf("append the entry of a refusal: %w", err)
+	}
+
+	return nil
+}
+
+// recordRefusal writes the entry e of a refused request. Each fault goes to the
+// log and never into the answer, because the API shows the text of a refusal.
+func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
+	if err := s.writeRefusal(ctx, e); err != nil {
+		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
+	}
 }
 
 // recordAccessRefused writes the audit entry of a denied or refused open:
