@@ -18,14 +18,19 @@ type documentChange struct {
 	// stored reports that after is a stored revision, and not a text that the
 	// caller sent.
 	stored bool
+	// rev is the stored revision that the audit entry of a refusal names: after, or the
+	// revision that the sent text replaces. It is 0 for a create.
+	rev int
 }
 
 // authorizeChange checks the right to make the change c, and returns the flags that
-// it sets or clears. It refuses a login block with a flag that reads something outside
-// its document with ErrInvalid. A routing change needs profile:open, and a flag change needs
-// profile:manage. A refusal writes an audit entry with the outcome denied, and names
-// no part of a stored document for a caller with no profile:read. Each
-// write that replaces a document calls it, so no write has its own rule.
+// it sets or clears. A routing change needs profile:open, and a flag change needs
+// profile:manage. A refusal of one of them writes an audit entry with the outcome
+// denied. It refuses a login block with a flag that reads something outside its
+// document with ErrInvalid, and that refusal writes an audit entry with the outcome
+// failure. A refusal names no part of a stored document for a caller with no
+// profile:read. Each write that replaces a document calls it, so no write has its own
+// rule.
 func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChange) ([]flagChange, error) {
 	reads := readOnce(s.evaluator.Reads)
 	routing := diffRouting(c.before, c.after, c.arrived, reads)
@@ -38,6 +43,13 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 
 	if len(missing) == 0 {
 		if err := c.after.checkFlaggedInputs(reads); err != nil {
+			e := s.entry(a, record{
+				ns: c.p.Namespace, action: identity.ActionProfileWrite, id: c.p.ID, name: c.p.Name, rev: c.rev,
+				kind: audit.KindChange, reason: refusalReason(err),
+			})
+			e.Outcome = audit.OutcomeFailure
+			s.recordRefusal(ctx, e)
+
 			if c.stored {
 				err = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, err)
 			}
@@ -58,7 +70,7 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 		refusal = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, refusal)
 	}
 
-	return nil, s.refuse(ctx, a, c.p, missing, refusal)
+	return nil, s.refuse(ctx, a, c, missing, refusal)
 }
 
 // missingActions returns the actions that the caller lacks for a change of p:

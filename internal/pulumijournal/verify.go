@@ -160,7 +160,7 @@ func newBatchCheck(known []int64, stored bool) *batchCheck {
 // entry runs the checks of one entry, in the order of the body, and records
 // what later entries need. A write entry (kind 5) must come before every entry
 // that changes the replay records (upstream backend/journal.go of
-// github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 295 to 298, expects that
+// github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 295 to 298, expects that
 // order).
 func (c *batchCheck) entry(entry JournalEntry) error {
 	if err := replayable(entry); err != nil {

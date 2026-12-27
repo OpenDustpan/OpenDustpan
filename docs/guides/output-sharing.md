@@ -41,7 +41,7 @@ workspace. It needs `unit:read-outputs` on the unit, and no other action. A
 person who holds only that action reads the outputs through this route.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/outputs
 ```
 
@@ -76,9 +76,9 @@ With a personal access token, list the units in the producer namespace.
 Set `UNIT_ID` to the `unitID` of the stack and read its outputs.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/outputs"
 ```
 
@@ -148,7 +148,7 @@ administrator of the producer. Check the rules of the collection and
 namespace too if the producer uses those rules.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/sharing-rules"
 ```
 
@@ -259,7 +259,7 @@ changes no rule of a stack or workspace that exists.
 The read needs `namespace:read` on the namespace.
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/output-sharing
 ```
 
@@ -273,7 +273,7 @@ The change needs `unit:manage-sharing` on the namespace. A grant on a stack,
 a workspace or a collection does not reach the setting.
 
 ```sh
-curl -sS -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X PUT -H @- \
   -H "Content-Type: application/json" \
   -d '{"newUnitDefault":"namespace"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/output-sharing
@@ -306,8 +306,8 @@ and the name of your namespace in place of the examples.
 
 ```sh
 BASE=https://dustpan.example.com/api/dustpan/v1/namespaces/acme
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/collections"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- "$BASE/units"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- "$BASE/collections"
 ```
 
 Set `UNIT_ID` to the `unitID` of the producer stack or workspace. Set
@@ -316,7 +316,7 @@ change the setting to `namespace` as shown above. Make a stack in a project
 that has a [placement rule](collections-and-placement.md).
 
 ```sh
-curl -sS -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H "Content-Type: application/json" -d '{"stackName":"new-producer"}' \
   https://dustpan.example.com/api/stacks/acme/web
 ```
@@ -345,32 +345,32 @@ not get the old rule.
 ### Rules on a unit
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units/$UNIT_ID/sharing-rules"
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- "$BASE/units/$UNIT_ID/sharing-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H "Content-Type: application/json" -d "{\"consumer\":\"acme/$COLLECTION\"}" \
   "$BASE/units/$UNIT_ID/sharing-rules"
-curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X DELETE -H @- \
   "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
 ```
 
 ### Rules on a collection
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H "Content-Type: application/json" -d '{"consumer":"acme"}' \
   "$BASE/collections/$COLLECTION/sharing-rules"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/collections/$COLLECTION/sharing-rules"
-curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- "$BASE/collections/$COLLECTION/sharing-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X DELETE -H @- \
   "$BASE/collections/$COLLECTION/sharing-rules/$RULE_ID"
 ```
 
 ### Rules on a namespace
 
 ```sh
-curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST -H @- \
   -H "Content-Type: application/json" -d '{"consumer":"acme"}' "$BASE/sharing-rules"
-curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules"
-curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules/$RULE_ID"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- "$BASE/sharing-rules"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X DELETE -H @- "$BASE/sharing-rules/$RULE_ID"
 ```
 
 ### Choose the outputs
@@ -395,7 +395,7 @@ job gets the name and the mark `"secret": true`, and no value. The field
 Save a rule that shares one output:
 
 ```sh
-curl -sS -i -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -i -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"consumer":"opentofu:acme/prod","outputs":["vpc_id"]}' \
   "$BASE/units/$UNIT_ID/sharing-rules"
@@ -432,9 +432,9 @@ To change the lists, read the rule and send its version in `If-Match`. The
 new lists replace the old ones. The consumer of a rule cannot change.
 
 ```sh
-curl -sS -i -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -i -H @- \
   "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
-curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -i -X PUT -H @- \
   -H "Content-Type: application/json" -H 'If-Match: "1"' \
   -d '{"outputs":["vpc_id","zone"]}' \
   "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
@@ -458,7 +458,7 @@ The same requests work for the rules of a collection and of a namespace.
 
 | Status | What to do |
 | --- | --- |
-| 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. For a name that is not valid, the message says which list and which name. |
+| 400 | A rule cannot name a person or a consumer in another namespace. Use `GET $BASE/units` to find a unit instead. For a name that is not valid, the message says which list and which name. |
 | 400 with `request.if-match-invalid` | Send one version in quotes, as the `ETag` header has it. |
 | 412 | The rule changed since you read it. Read the rule and send the request again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
 | 413 | The body is larger than 512 KiB. A request with an `Idempotency-Key` and a body larger than 1 MiB gets 400 with `request.body-invalid`. |
