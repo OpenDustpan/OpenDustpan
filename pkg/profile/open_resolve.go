@@ -251,44 +251,58 @@ func (s *Service) accessRefusedEntry(
 	return e
 }
 
-// appendRefused writes the entry of a denied or refused open. A failed write
+// appendRefused writes the entry e of a denied or refused request. A failed write
 // is not the answer: the denial or the refusal is. The failure goes to the log
 // as a warning with no value and no error text, so that the missing entry is
 // not silent.
 func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e audit.Entry) {
 	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		s.warnNoRefusalEntry(ctx, e.Outcome)
+		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
 	}
 }
 
 // warnNoRefusalEntry logs that the entry of a refusal is missing.
-func (s *Service) warnNoRefusalEntry(ctx context.Context, outcome audit.Outcome) {
-	s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
-		slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(outcome)))
+func (s *Service) warnNoRefusalEntry(ctx context.Context, action identity.Action, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
+		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
 }
 
 // refusalEntryTime is the longest time for the write of the entry of a refusal.
 const refusalEntryTime = 10 * time.Second
 
-// recordAccessRefused writes the audit entry of a denied or refused open:
-// the kind access with the outcome and no value. The end of the request does not
-// stop the write: the refusal happened.
-func (s *Service) recordAccessRefused(
-	ctx context.Context, a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome,
-) {
+// writeRefusal writes the entry e of a refused request, and answers the fault of
+// the write. The end of the request does not stop the write, so a caller cannot
+// hide a refusal with a closed connection. The caller logs the fault.
+func (s *Service) writeRefusal(ctx context.Context, e audit.Entry) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalEntryTime)
 	defer cancel()
 
-	fence, err := s.fence(ctx, ns)
-	if err != nil {
-		s.warnNoRefusalEntry(ctx, outcome)
-
-		return
+	fence, err := s.fence(ctx, e.Namespace)
+	if err == nil {
+		_, err = s.audit.Append(ctx, fence, e)
 	}
 
-	e := s.accessRefusedEntry(a, ns, root, outcome, "")
+	if err != nil {
+		return fmt.Errorf("write the entry of a refusal: %w", err)
+	}
 
-	s.appendRefused(ctx, fence, e)
+	return nil
+}
+
+// recordRefusal writes the entry e of a refused request. Each fault goes to the
+// log and never into the answer, because the API shows the text of a refusal.
+func (s *Service) recordRefusal(ctx context.Context, e audit.Entry) {
+	if err := s.writeRefusal(ctx, e); err != nil {
+		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
+	}
+}
+
+// recordAccessRefused writes the audit entry of a denied or refused open:
+// the kind access with the outcome and no value.
+func (s *Service) recordAccessRefused(
+	ctx context.Context, a *Actor, ns namespace.Name, root Profile, outcome audit.Outcome,
+) {
+	s.recordRefusal(ctx, s.accessRefusedEntry(a, ns, root, outcome, ""))
 }
 
 // errOpenTime is the cause of the context of an open that took too long.

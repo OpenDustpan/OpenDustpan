@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/internal/store/unmanagedstore"
@@ -451,8 +452,8 @@ func (u *UnmanagedScans) AdvanceScan(
 
 	var out unmanaged.Scan
 
-	err := fencedOnMissing(u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		next, err := advanceScan(ctx, q, fence, scanAdvance{
+	err := fencedOnMissing(u.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		next, err := advanceScan(ctx, locked, fence, scanAdvance{
 			ns: a.Namespace, id: a.ID, ev: a.Event, upd: a.Update, e: e,
 		})
 		out = next
@@ -496,8 +497,8 @@ func (u *UnmanagedScans) CompleteScan(
 
 	var out unmanaged.Scan
 
-	err := fencedOnMissing(u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		next, err := completeScan(ctx, q, fence, c, e)
+	err := fencedOnMissing(u.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		next, err := completeScan(ctx, locked, fence, c, e)
 		out = next
 
 		return err
@@ -513,8 +514,10 @@ func (u *UnmanagedScans) CompleteScan(
 // and ends the durable claim of the sweep, in the transaction of q. It appends
 // e.
 func completeScan(
-	ctx context.Context, q *db.Queries, fence namespace.Fence, c unmanaged.ScanCompletion, e audit.Entry,
+	ctx context.Context, locked auditlock.Tx, fence namespace.Fence, c unmanaged.ScanCompletion, e audit.Entry,
 ) (unmanaged.Scan, error) {
+	q := locked.Queries()
+
 	nsID, err := unmanagedNamespaceID(ctx, q, fence)
 	if err != nil {
 		return unmanaged.Scan{}, err
@@ -553,7 +556,7 @@ func completeScan(
 
 	// The entry of a completion is appended for each end event, also when the
 	// uploaded report moves the sweep to the match and not to an end status.
-	_, err = appendAuditEntry(ctx, q, e)
+	_, err = appendAuditEntry(ctx, locked, e)
 	if err != nil {
 		return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
 	}
@@ -653,8 +656,10 @@ type scanAdvance struct {
 // the entry for dispatch, claim, release, and when the new status ends the
 // sweep. It returns the new sweep.
 func advanceScan(
-	ctx context.Context, q *db.Queries, fence namespace.Fence, a scanAdvance,
+	ctx context.Context, locked auditlock.Tx, fence namespace.Fence, a scanAdvance,
 ) (unmanaged.Scan, error) {
+	q := locked.Queries()
+
 	nsID, err := unmanagedNamespaceID(ctx, q, fence)
 	if err != nil {
 		return unmanaged.Scan{}, err
@@ -686,7 +691,7 @@ func advanceScan(
 	// the terminal events (uploaded, matched, fail, cancel, expire).
 	if a.ev == unmanaged.ScanEventDispatch || a.ev == unmanaged.ScanEventClaim ||
 		a.ev == unmanaged.ScanEventRelease || to.Terminal() {
-		_, err = appendAuditEntry(ctx, q, a.e)
+		_, err = appendAuditEntry(ctx, locked, a.e)
 		if err != nil {
 			return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
 		}
@@ -884,12 +889,14 @@ func (s *Store) inFencedEntryTx(
 		return fmt.Errorf("%w: entry names %q, fence names %q", audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
 	}
 
-	return fencedOnMissing(s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return fencedOnMissing(s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := fn(q); err != nil {
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, q, *e); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, *e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 

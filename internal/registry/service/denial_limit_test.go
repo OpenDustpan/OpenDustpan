@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,50 @@ func checkNamespaceFlush(t *testing.T) {
 			acme,
 			flushReason,
 		)
+	}
+}
+
+// TestEachJobHasItsOwnDenialEntry refuses the same read of a person, of two jobs
+// that this person started and of the first job again. Each caller has an entry
+// that names its job, so one job cannot hide the refusals of the person or of
+// another job. The count of the held refusal names the job too.
+//
+// Removal test: make the key with no job, and only the first refusal has an entry.
+func TestEachJobHasItsOwnDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow()
+	svc, aud, _ := limiterEnv(t, &clock, 0)
+
+	refuse := func(job string) {
+		repeatRefusal(t, svc, func(ctx context.Context, svc *service.Service) error {
+			c := callerOf(subject)
+			c.Principal.JobID, c.By.JobID = job, job
+
+			_, err := svc.ResolvePluginArchive(ctx, c, dlRequest("nowhere"))
+
+			return err
+		}, 1)
+	}
+
+	for _, job := range []string{"", "job-1", "job-2", "job-1"} {
+		refuse(job)
+	}
+
+	clock = clock.Add(2 * time.Minute)
+
+	refuse("job-3")
+
+	entries := aud.serverEntries()
+
+	jobs := make([]string, 0, len(entries))
+	for i := range entries {
+		jobs = append(jobs, entries[i].JobID)
+	}
+
+	slices.Sort(jobs)
+
+	if want := []string{"", "job-1", "job-1", "job-2", "job-3"}; !slices.Equal(jobs, want) {
+		t.Fatalf("jobs of the entries = %q, want %q", jobs, want)
 	}
 }

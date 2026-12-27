@@ -502,7 +502,10 @@ type Step struct {
 	Timeout          Duration          `json:"timeout"`
 	AllowFailure     bool              `json:"allowFailure,omitempty"`
 	ChangesResources bool              `json:"changesResources,omitempty"`
-	Outputs          []Output          `json:"outputs,omitempty"`
+	// CountResources is true for the step after which the launcher counts the
+	// resources that a destroy left in the state. See Finish.ResourcesLeft.
+	CountResources bool     `json:"countResources,omitempty"`
+	Outputs        []Output `json:"outputs,omitempty"`
 }
 
 // Output is one file that a step leaves.
@@ -888,6 +891,27 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
+	// ResourcesLeft is the count of the managed resources that the launcher made in
+	// the state after a destroy. It is absent when the launcher did not count, which
+	// is different from the count 0.
+	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+	// LeaseLost is true when the launcher counted the claim as lost before
+	// this report and ended its steps. The claim can still be live on the
+	// server, because the answer to a renewal can get lost. The last state
+	// write of the step can be missing then. The server does not read this field
+	// yet. While the claim is live, the server takes the result as a normal one,
+	// and the apply claims of the job end with the job. A state lock that the step
+	// still holds stays, as after each job.
+	LeaseLost bool `json:"leaseLost,omitempty"`
+}
+
+// ResourcesLeft is a count of the managed resources in one state.
+type ResourcesLeft struct {
+	// Count is the number of the resources. The server refuses a report without it.
+	Count *int64 `json:"count"`
+	// State names the state that the launcher counted: the SHA-256 of its serial, a
+	// slash and its lineage, in lower case hexadecimal.
+	State string `json:"state"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of
