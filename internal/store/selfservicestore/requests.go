@@ -64,6 +64,8 @@ type RequestReader interface {
 	Now(ctx context.Context) (time.Time, error)
 	// Request returns the row of ref.
 	Request(ctx context.Context, ref selfservice.RequestRef) (RequestRow, bool, error)
+	// RequestByID returns the row of the request id in ns.
+	RequestByID(ctx context.Context, ns namespace.Name, id string) (RequestRow, bool, error)
 	// RequestOfUnit returns the row of the request that owns the unit u.
 	RequestOfUnit(ctx context.Context, u identity.Object) (RequestRow, bool, error)
 	// Requests returns the rows that q selects, by ID.
@@ -824,6 +826,46 @@ func (c RequestStore) Get(ctx context.Context, ref selfservice.RequestRef) (self
 		out, err = Request(&row)
 
 		return err
+	})
+	if err != nil {
+		return selfservice.Request{}, err
+	}
+
+	return out, nil
+}
+
+// GetByID implements selfservice.Store.
+func (c RequestStore) GetByID(
+	ctx context.Context, ns namespace.Name, id selfservice.RequestID,
+) (selfservice.Request, error) {
+	if err := checkRequestID(string(id)); err != nil {
+		return selfservice.Request{}, fmt.Errorf("%w: %w", selfservice.ErrNotFound, err)
+	}
+
+	var out selfservice.Request
+
+	err := c.run.Read(ctx, func(tx RequestTx) error {
+		row, found, err := tx.RequestByID(ctx, ns, string(id))
+		if err != nil {
+			return err
+		}
+
+		if !found {
+			return fmt.Errorf("%w: request %s in %s", selfservice.ErrNotFound, id, ns)
+		}
+
+		if out, err = Request(&row); err != nil {
+			return err
+		}
+
+		// Defense in depth: the query has the namespace as a condition. This
+		// check does not rely on it, so a row of another namespace never
+		// reaches a caller who can read only ns.
+		if out.Ref.Namespace != ns || out.ID != id {
+			return fmt.Errorf("%w: request %s in %s", selfservice.ErrNotFound, id, ns)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return selfservice.Request{}, err
