@@ -46,7 +46,7 @@ The slices and their dependencies:
 1. The reader of the stored plan (tasks 1). It has no caller, so it changes no behavior.
 2. The strict claim at the register route (tasks 2).
 3. The upload of a strict claim and the history (tasks 3). Task 4.1 tests the upload path.
-4. Automatic continuation (tasks 5) needs the strict refusal from task 2. The M8 test needs both paths. Finish tasks 4.2 to 4.4 after task 5.5.
+4. Automatic continuation (tasks 5) needs the strict refusal from task 2. The M8 test needs both paths. Repeat the guide and usability checks in 4.2 and 4.3 after task 5.5, before archive in 4.4.
 
 ## Usability
 

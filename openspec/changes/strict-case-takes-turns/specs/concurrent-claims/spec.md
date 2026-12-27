@@ -64,6 +64,15 @@ While a strict claim is accepted, the server SHALL refuse each other claim of th
 - **WHEN** two jobs register strict claims with disjoint addresses in parallel
 - **THEN** the server accepts one claim and refuses the other
 
+#### Scenario: Shared address and a strict case
+- **WHEN** a runner job shares an address with the selected blocker
+- **THEN** the refusal still names the address and the single refusal audit records `strictConflict` only if either claim is strict, preferring the registering case on a tie
+- **AND** replaying the registration adds no second refusal entry
+
+#### Scenario: Invalid stored conflict
+- **WHEN** an accepted holder lacks an ID, principal or base, has an end time or invalid state fields, or the matching refusal fails validation, or either belongs to another workspace
+- **THEN** registration returns 422 with the generic invalid claim error, reveals no stored value and writes no claim, job block or refusal audit entry
+
 #### Scenario: Release without a second submission
 - **WHEN** the last conflicting claim ends, D is first in line and still eligible, and the developer submits nothing else
 - **THEN** the job service starts exactly one new job E, D stays blocked, and E plans from current state and registers its own claim before any apply

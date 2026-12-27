@@ -695,8 +695,12 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read claims: %w", err)
 	}
 
+	if err := checkClaimHolders(claims, w.ID); err != nil {
+		return Claim{}, err
+	}
+
 	if stored, ok := findClaimRetry(claims, call); ok {
-		return stored, nil
+		return checkedClaimRetry(stored, w.ID)
 	}
 
 	claims, err = r.endSuperseded(ctx, tx, claims, call)
@@ -709,12 +713,12 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read touches: %w", err)
 	}
 
-	disjointErr := checkClaimDisjoint(claims, touches, call)
+	cause, disjointErr := checkClaimDisjoint(claims, touches, call)
 	if overlap, ok := errors.AsType[*OverlapError](disjointErr); ok && req.JobID != "" {
 		// The refusal commits: the claim of a job is stored as refused, so that
 		// the job stays blocked and a retry gets the same answer. A claim with no
 		// job has no row that the schema can hold, so it stores nothing.
-		return r.insertRefused(ctx, tx, w, call, overlap)
+		return r.insertRefused(ctx, tx, w, call, overlap, cause)
 	}
 
 	if disjointErr != nil {
@@ -770,7 +774,7 @@ func (r *ClaimRegistry) endSuperseded(
 // claim of overlap, with its audit entry, in the transaction tx. The refused
 // claim has no lease and no end time.
 func (r *ClaimRegistry) insertRefused(
-	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, overlap *OverlapError,
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, overlap *OverlapError, cause StrictCase,
 ) (Claim, error) {
 	req, normalized := call.req, call.normalized
 	now := r.now().UTC().Truncate(time.Millisecond)
@@ -798,6 +802,14 @@ func (r *ClaimRegistry) insertRefused(
 	entry, err := ClaimRefusalEntry(w.Ref.Namespace, w.Ref.Name, &claim, now)
 	if err != nil {
 		return Claim{}, err
+	}
+
+	// The address wins in the protocol, but a strict conflict still needs
+	// a turn. Keep the decision in the same audit entry on either path.
+	if cause != StrictNone {
+		entry.Changes = append(entry.Changes, audit.Change{
+			Key: "strictConflict", Old: nil, New: string(cause), Layer: "", TakesEffect: "",
+		})
 	}
 
 	if err := tx.Insert(ctx, claim, entry); err != nil {
@@ -1035,11 +1047,44 @@ func findClaimRetry(
 	return missing, false
 }
 
+// checkedClaimRetry validates the refusal before returning its blocker.
+// Unlike a live claim, a refusal is immutable and cannot have been renewed.
+func checkedClaimRetry(stored Claim, ws ID) (Claim, error) {
+	if stored.State == ClaimRefused && (stored.WorkspaceID != ws || ValidateNewClaim(stored) != nil) {
+		return Claim{}, ErrClaimInvalid
+	}
+
+	return stored, nil
+}
+
+// checkClaimHolders rejects a corrupt or misplaced holder before a retry,
+// replacement or refusal can copy its identity or case into another record.
+func checkClaimHolders(claims []Claim, ws ID) error {
+	for i := range claims {
+		c := &claims[i]
+		if c.State != ClaimAccepted {
+			continue
+		}
+
+		// A live lease can have been renewed. Validate the original claim
+		// fields on a copy without changing the stored renewal.
+		holder := *c
+		holder.RenewedAt = time.Time{}
+		if holder.WorkspaceID != ws || ValidateNewClaim(holder) != nil {
+			return ErrClaimInvalid
+		}
+	}
+
+	return nil
+}
+
 // checkClaimDisjoint refuses a claim that shares an address with an accepted
 // claim, that takes turns with one, or that shares an address with a version
 // committed after the base of the call. A strict claim takes turns with every
 // accepted claim, whichever of the two came first.
-func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, call *registerCall) error {
+// Return the strict cause separately because the address takes precedence
+// in the refusal, even when either claim requires the entire unit.
+func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, call *registerCall) (StrictCase, error) {
 	normalized := call.normalized
 
 	for i := range claims {
@@ -1047,12 +1092,13 @@ func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, call *registerCall
 			continue
 		}
 
+		strict := strictConflict(&claims[i], call.proof.strict)
 		if shared := firstShared(claims[i].Addresses, normalized); shared != "" {
-			return overlapWith(&claims[i], shared, StrictNone)
+			return strict, overlapWith(&claims[i], shared, StrictNone)
 		}
 
-		if strict := strictConflict(&claims[i], call.proof.strict); strict != StrictNone {
-			return overlapWith(&claims[i], "", strict)
+		if strict != StrictNone {
+			return strict, overlapWith(&claims[i], "", strict)
 		}
 	}
 
@@ -1065,11 +1111,11 @@ func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, call *registerCall
 		}
 
 		if _, shared := touch.Touches(normalized); shared {
-			return &TouchedBaseError{Version: touch.Version}
+			return StrictNone, &TouchedBaseError{Version: touch.Version}
 		}
 	}
 
-	return nil
+	return StrictNone, nil
 }
 
 // overlapWith returns the refusal for the accepted claim live, at a shared
