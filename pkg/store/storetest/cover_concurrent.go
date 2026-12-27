@@ -92,6 +92,10 @@ func RunCoverConcurrent(t *testing.T, newStore CoverConcurrentFactory) {
 			test: testMemberWriteDisabledTarget,
 		},
 		{
+			name: "the write alone counts a disabled principal in a chain",
+			test: testWriteDisabledChain,
+		},
+		{
 			name: "disabled granter loses authority",
 			test: testDisabledGranter,
 		},
@@ -1197,6 +1201,49 @@ func testMemberWriteDisabledTarget(t *testing.T, c *coverConcurrent) {
 	err := c.st.AddMember(t.Context(), m, ServerChange(now(), "group:"+holders.ID), check, nil)
 	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, dave.ID) {
 		t.Fatalf("add with a disabled target: err = %v, want ErrEscalation and no membership", err)
+	}
+}
+
+// testWriteDisabledChain runs the checks of the writes alone. The target "svc-a"
+// acts as "svc-b", which is disabled and is an operator. Neither a grant on
+// svc-a nor a member add to a group that acts as svc-a passes. A caller that
+// acts as svc-a gains nothing through svc-b.
+func testWriteDisabledChain(t *testing.T, c *coverConcurrent) {
+	t.Helper()
+	acct := c.personOf(t, "acct@example.com")
+	bob := c.personOf(t, "bob@example.com")
+	a := c.servicePrincipalOf(t, "svc-a")
+	b := c.servicePrincipalOf(t, "svc-b")
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleAccountAdministrator, identity.ServerObject())
+	c.mustGrant(t, c.bootstrap(), acct, access.RoleTokenManager, identity.PrincipalObject(a.ID))
+	c.mustGrant(t, c.bootstrap(), a, access.RoleTokenManager, identity.PrincipalObject(b.ID))
+	holders := c.groupOf(t, "holders")
+	c.mustGrantToGroup(t, c.bootstrap(), holders, access.RoleTokenManager, identity.PrincipalObject(a.ID))
+
+	// The service check passes before the race. Only the transaction sees that
+	// svc-b is an operator and is disabled.
+	racing, _ := c.racing(t, func() {
+		c.mustGrant(t, c.bootstrap(), b, access.RoleInstallationOperator, identity.ServerObject())
+		disableForGrant(t, c, b)
+	})
+	in := access.GrantInput{
+		ExpiresAt: nil, Object: identity.PrincipalObject(a.ID), Role: access.RoleTokenManager,
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: bob.ID},
+	}
+	_, err := racing.Grant(t.Context(), ServerChange(time.Unix(6, 0), in.Object.String()), c.signedIn(acct), in)
+	if !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("grant with a disabled principal in the chain: err = %v, want ErrEscalation", err)
+	}
+	c.assertNoGrantOn(t, in.Subject, in.Object)
+
+	m := principal.Membership{
+		AddedAt: now(), SuspendedAt: time.Time{}, GroupID: holders.ID, PrincipalID: bob.ID,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	}
+	check := c.access.GroupReachCheck(t.Context(), c.signedIn(acct), holders.ID)
+	err = c.st.AddMember(t.Context(), m, ServerChange(now(), "group:"+holders.ID), check, nil)
+	if !errors.Is(err, access.ErrEscalation) || c.isMember(t, holders.ID, bob.ID) {
+		t.Fatalf("member add with a disabled principal in the chain: err = %v, want ErrEscalation", err)
 	}
 }
 
