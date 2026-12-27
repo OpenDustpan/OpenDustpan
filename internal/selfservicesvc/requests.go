@@ -105,7 +105,8 @@ func NewRequests(cfg RequestsConfig) (*Requests, error) {
 //     document does not have,
 //   - a *selfservice.CheckError with each failure of the checks and of the quota,
 //   - job.ErrFrozen for an active freeze with no break-glass,
-//   - selfservice.ErrConflict for a request that changed during the submit.
+//   - selfservice.ErrConflict for a request that changed during the submit,
+//   - ErrStoreFault for a stored row that the server cannot use.
 func (s *Requests) Submit(
 	ctx context.Context, a job.Actor, req selfservice.SubmitRequest,
 ) (selfservice.SubmitResult, error) {

@@ -323,7 +323,8 @@ type OptionsQuery struct {
 // Self-service requests call. It checks the actions of Requirements, runs the
 // checks at each recheck point, writes the audit entries, and starts jobs
 // through job.Service. Each method that takes a request returns ErrNotFound
-// when the principal lacks self-service:read on the unit of the request.
+// when the principal lacks self-service:read on the unit of the request, or
+// self-service:request on its blueprint while the request has no unit.
 type Service interface {
 	// Submit checks req at PointSubmit and stores a revision. It returns a
 	// *CheckError that matches ErrCheckFailed with every failure, ErrInFlight,

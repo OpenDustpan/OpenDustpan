@@ -218,10 +218,10 @@ The server SHALL show how each applied revision was applied, in the API and in t
 
 ### Requirement: Read and list requests
 
-The server SHALL list the requests of a namespace and read one request by its ID, for a caller with `self-service:read`.
+The server SHALL list the requests of a namespace and read one request by its ID, for a caller who can read them. The requirement "Read only what the caller can read" gives the actions.
 
 #### Scenario: Read a request
-- **WHEN** a caller with `self-service:read` reads a request by its ID
+- **WHEN** a caller with `self-service:read` on the unit of a request reads the request by its ID
 - **THEN** the server answers with the request, the state of its last revision and the job ID
 
 ### Requirement: Refuse a request without a runner pool

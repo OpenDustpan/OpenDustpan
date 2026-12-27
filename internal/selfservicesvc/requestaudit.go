@@ -138,9 +138,16 @@ func (c *requestCall) record(ctx context.Context, outcome audit.Outcome, reason 
 	defer cancel()
 
 	entry, err := c.entry(ctx, outcome)
-	if c.breakGlass != nil && c.breakGlass.Reason != "" && audit.ValidateReason(c.breakGlass.Reason) == nil {
-		// The reason of the entry says why the server refused the call.
-		entry.Changes = append(entry.Changes, textChange("break-glass-reason", c.breakGlass.Reason))
+	// The reason of the entry says why the server refused the call. So the reason
+	// of the caller is a change. With a break-glass, changes has the one of the
+	// submit.
+	key, given := "submit-reason", c.reason
+	if c.breakGlass != nil {
+		key, given = "break-glass-reason", c.breakGlass.Reason
+	}
+
+	if given != "" && audit.ValidateReason(given) == nil {
+		entry.Changes = append(entry.Changes, textChange(key, given))
 	}
 
 	if err != nil {

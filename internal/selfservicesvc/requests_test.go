@@ -63,6 +63,7 @@ type requestPorts struct {
 	storeErr     error
 	versionErr   error
 	listErr      error
+	laterErr     error
 	unitName     string
 	freezes      []job.Freeze
 	request      selfservice.Request
@@ -122,6 +123,10 @@ func (p *requestPorts) ListRequests(
 	p.listed = append(p.listed, f)
 	if p.listErr != nil {
 		return nil, p.listErr
+	}
+
+	if p.laterErr != nil && f.After != "" {
+		return nil, p.laterErr
 	}
 
 	var out []selfservice.Request
@@ -635,6 +640,9 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 			last.Number, last.State = 1, selfservice.StateFailed
 			p.revisions = map[int]selfservice.Revision{1: last}
 		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
+		{"break-glass reason with a hidden character", func(_ *requestPorts, _ *job.Actor, req *selfservice.SubmitRequest) {
+			req.BreakGlass = &job.BreakGlass{Reason: "out\u202eage", Freeze: ""}
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"unknown channel", func(_ *requestPorts, _ *job.Actor, req *selfservice.SubmitRequest) {
 			req.Channel = "pigeon"
 		}, selfservice.ErrInvalid, audit.OutcomeDenied},
@@ -1017,7 +1025,7 @@ func TestRequestsSubmitEntryOfARefusal(t *testing.T) {
 			"failed check", "", `"big"`,
 			`{"key":"blueprint-version","new":"1"},{"key":"changed-inputs","new":"size"},` +
 				`{"key":"operation","new":"destroy"},{"key":"request","new":"orders-db"},` +
-				`{"key":"request-id","new":"req-1"}`,
+				`{"key":"request-id","new":"req-1"},{"key":"submit-reason","new":"ticket 42"}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1029,7 +1037,9 @@ func TestRequestsSubmitEntryOfARefusal(t *testing.T) {
 			req := submitOf(document(tc.size))
 			req.Document.Ensure, a.Agent = selfservice.EnsureAbsent, tc.agent
 
-			if tc.agent != "" {
+			if tc.agent == "" {
+				req.Reason = "ticket 42"
+			} else {
 				req.BreakGlass = &job.BreakGlass{Reason: "outage", Freeze: ""}
 			}
 
@@ -1375,15 +1385,20 @@ func TestRequestsListEmptyForAReader(t *testing.T) {
 func TestRequestsListWithADamagedRow(t *testing.T) {
 	t.Parallel()
 
+	damaged := fmt.Errorf("damaged row req-1: %w", selfservice.ErrInvalid)
+	none := []identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead}
+
 	for _, tc := range []struct {
 		denied []identity.Action
+		given  error
 		want   error
 	}{
-		{nil, selfservicesvc.ErrStoreFault},
-		{[]identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead}, nil},
+		{nil, damaged, selfservicesvc.ErrStoreFault},
+		{none, damaged, nil},
+		{none, errPort, errPort},
 	} {
 		p := newRequestPorts(t)
-		p.denied, p.listErr = tc.denied, fmt.Errorf("damaged row req-1: %w", selfservice.ErrInvalid)
+		p.denied, p.listErr = tc.denied, tc.given
 
 		got, err := p.service(t).List(t.Context(), person(), listOf(1))
 		if !errors.Is(err, tc.want) || len(got.Requests) != 0 || got.Next != "" || got.Partial != (tc.want == nil) {
@@ -1393,6 +1408,24 @@ func TestRequestsListWithADamagedRow(t *testing.T) {
 		if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeFailure {
 			t.Fatalf("entries = %+v, want one failure", p.entries)
 		}
+	}
+}
+
+// TestRequestsListIsNeverCut proves that a damaged row on a later page fails the
+// list of a caller who can read an earlier request, with no namespace read.
+func TestRequestsListIsNeverCut(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.withApplied(t)
+	p.request.Unit, p.denied = identity.Object{}, []identity.Action{selfservice.ActionSelfServiceRead}
+	p.others = otherRequests(p.request)
+	p.others[0].Ref.Namespace = "other"
+	p.laterErr = fmt.Errorf("damaged row: %w", selfservice.ErrInvalid)
+
+	got, err := p.service(t).List(t.Context(), person(), listOf(1))
+	if !errors.Is(err, selfservicesvc.ErrStoreFault) || len(got.Requests) != 0 || len(p.listed) != 2 {
+		t.Fatalf("List() = %+v, %v after %d reads, want the fault of the second read", got, err, len(p.listed))
 	}
 }
 
