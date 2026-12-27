@@ -27212,6 +27212,52 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 	return items, nil
 }
 
+const listStateOwners = `-- name: ListStateOwners :many
+SELECT w.id, w.namespace, n.id AS namespace_id, CAST(COALESCE(w.deleted_name, w.name) AS TEXT) AS name,
+       (w.deleted_at_ms IS NOT NULL)::bool AS deleted
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id = ANY($1::text[])
+`
+
+type ListStateOwnersRow struct {
+	ID          string
+	Namespace   string
+	NamespaceID string
+	Name        string
+	Deleted     bool
+}
+
+// The workspaces of state versions for the backup, live and deleted: a backup
+// holds the state of a deleted workspace until its retention period ends. No
+// other read may use this query, because each other read hides a deleted
+// workspace.
+func (q *Queries) ListStateOwners(ctx context.Context, ids []string) ([]ListStateOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listStateOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStateOwnersRow
+	for rows.Next() {
+		var i ListStateOwnersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.NamespaceID,
+			&i.Name,
+			&i.Deleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStateVersionHistory = `-- name: ListStateVersionHistory :many
 SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
 FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
@@ -30867,67 +30913,6 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 			&i.Workspace.LastReleaseKind,
 			&i.Workspace.LastReleaseAtMs,
 			&i.NamespaceID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const readWorkspacesByID = `-- name: ReadWorkspacesByID :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
-       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
-FROM workspaces AS w
-JOIN namespaces AS n ON n.name = w.namespace
-WHERE w.id = ANY($1::text[]) AND num_nulls(w.deleted_at_ms) = 1
-`
-
-type ReadWorkspacesByIDRow struct {
-	Workspace    Workspace
-	NamespaceID  string
-	InCollection bool
-}
-
-// The live check is num_nulls(deleted_at_ms) = 1, as in ReadWorkspaceByID.
-func (q *Queries) ReadWorkspacesByID(ctx context.Context, ids []string) ([]ReadWorkspacesByIDRow, error) {
-	rows, err := q.db.Query(ctx, readWorkspacesByID, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ReadWorkspacesByIDRow
-	for rows.Next() {
-		var i ReadWorkspacesByIDRow
-		if err := rows.Scan(
-			&i.Workspace.ID,
-			&i.Workspace.Namespace,
-			&i.Workspace.Name,
-			&i.Workspace.Revision,
-			&i.Workspace.LockID,
-			&i.Workspace.LockHolder,
-			&i.Workspace.LockReason,
-			&i.Workspace.LockTokenID,
-			&i.Workspace.LockJobID,
-			&i.Workspace.LockedAtMs,
-			&i.Workspace.CurrentStateVersionID,
-			&i.Workspace.StateGeneration,
-			&i.Workspace.CreatedAtMs,
-			&i.Workspace.UpdatedAtMs,
-			&i.Workspace.AllowForcedWrites,
-			&i.Workspace.AllowUnlockedWrites,
-			&i.Workspace.DeletedAtMs,
-			&i.Workspace.DeletedName,
-			&i.Workspace.LastReleaseLockID,
-			&i.Workspace.LastReleaseHolder,
-			&i.Workspace.LastReleaseBy,
-			&i.Workspace.LastReleaseKind,
-			&i.Workspace.LastReleaseAtMs,
-			&i.NamespaceID,
-			&i.InCollection,
 		); err != nil {
 			return nil, err
 		}
