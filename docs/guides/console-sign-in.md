@@ -91,6 +91,37 @@ provider at the first sign-in, not at start. So the server starts while the
 provider is down. When the provider does not answer, the start of a
 sign-in answers 502.
 
+### How the server authenticates at the token endpoint
+
+The server sends the client ID and the client secret with the method that the
+discovery document of the provider names in
+`token_endpoint_auth_methods_supported`:
+
+| Methods in the document | Method of the server |
+| --- | --- |
+| none, or a list with `client_secret_basic` | `client_secret_basic` |
+| a list with `client_secret_post` and without `client_secret_basic` | `client_secret_post` |
+| a list with neither | none: the start of a sign-in answers 502 |
+
+For a list with neither, the log line `identity provider not available` names
+the methods of the document.
+
+The server sends the code of a sign-in one time. It tries no second method and
+follows no redirect of the token endpoint.
+Some providers let you choose one method for each client, for example the
+setting "Token endpoint authentication method". Choose `client_secret_basic`
+there when the document names it. Else the sign-in fails, and the log line
+`sign-in refused` holds the status and the error code of the provider, for
+example `invalid_client`. The log leaves out an error code that OAuth 2.0 does
+not define, because it can hold a secret.
+
+The server follows no redirect of the token endpoint, because the request holds
+the code and the client secret. A provider that answers the token request with
+a redirect does not work, and the log line holds the status, for example 307.
+
+A provider whose document names no method, but that takes the client secret only
+in the body of the request, does not work.
+
 ## Set providers through the API
 
 An administrator with a console session that has a recent sign-in can also
@@ -234,6 +265,9 @@ The rules:
   Make a new provider ID for another identity provider.
 - The server sends a PKCE challenge and a state, as for an OpenID
   provider.
+- The server authenticates at the token URL with HTTP Basic
+  (`client_secret_basic`). A provider that takes the client secret only in the
+  body of the request does not work.
 
 ### A fresh sign-in through a plain OAuth 2.0 provider
 
