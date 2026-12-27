@@ -196,7 +196,7 @@ func TestFollowsBindingCannotBeCleared(t *testing.T) {
 func TestFollowsBindingAtWrite(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"revoked", "different row", "disabled", "clear"} {
+		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "pool deleted"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				checkLateBinding(t, b, mode, trigger.KindFollows)
@@ -293,10 +293,10 @@ func checkLateBinding(t *testing.T, b backend, mode string, kind trigger.Kind) {
 	}
 	called := false
 	p.Store = lateBinding{Store: p.Store, before: func(row *trigger.Trigger) {
-		called = true
-		if mode != "replace" {
+		if mode != "replace" && !called {
 			p.changeBinding(t, mode, row)
 		}
+		called = true
 	}}
 	m := p.manager(t, session.auth, check)
 	checkSelectionView(t, m, caller.Principal, p.row)
@@ -338,6 +338,8 @@ func (p *followsPlan) checkReplaceDenied(
 	var zero trigger.Trigger
 	want := trigger.ErrRunAs
 	if mode == "pool deleted" {
+		// A trigger that is off needs no pool, so this save leaves it on.
+		in.Enabled = true
 		want = runner.ErrPoolRequired
 	}
 	got, err := m.Replace(ctx, caller, info, p.row.ID, in)
@@ -345,10 +347,31 @@ func (p *followsPlan) checkReplaceDenied(
 		t.Fatal("wrong binding refusal or write stage")
 	}
 	p.checkUnchanged(t)
+	if mode == "pool deleted" {
+		p.checkTurnOff(t, m, caller, &in)
+	}
 	if mode == "revoked" {
 		want := p.row
 		want.RunAsID = ""
 		checkSelectionView(t, m, caller, want)
+	}
+}
+
+// checkTurnOff turns the bound trigger off after the last jobs pool is gone.
+func (p *followsPlan) checkTurnOff(
+	t *testing.T, m *trigger.Manager, caller identity.Principal, in *trigger.SaveInput,
+) {
+	t.Helper()
+	off := *in
+	off.Enabled = false
+	var info trigger.RequestInfo
+	got, err := m.Replace(t.Context(), caller, info, p.row.ID, off)
+	if err != nil {
+		t.Fatalf("turn off a bound trigger without a jobs pool = %v", err)
+	}
+	stored, err := p.Store.Get(t.Context(), p.row.Unit.Namespace, p.row.ID)
+	if err != nil || stored != got || stored.Enabled || stored.RunAsID != p.row.RunAsID || stored.RunAsID == "" {
+		t.Fatal("want the trigger off with the same run-as principal")
 	}
 }
 

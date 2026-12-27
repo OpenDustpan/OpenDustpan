@@ -178,7 +178,7 @@ func newStore() *fakeStore {
 	}
 }
 
-func (s *fakeStore) PutSchedule(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+func (s *fakeStore) PutWithPool(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	return s.Put(ctx, t, f, e)
 }
 
