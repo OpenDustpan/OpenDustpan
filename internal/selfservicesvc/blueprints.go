@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -43,14 +44,32 @@ type Audit interface {
 	Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error)
 }
 
+// Collections finds the collection of a blueprint.
+type Collections interface {
+	// CollectionName returns the name of the collection of ns with the stable ID
+	// id. It returns collection.ErrNotFound when ns has no such collection, also
+	// when another namespace has it.
+	CollectionName(ctx context.Context, ns namespace.Name, id string) (collection.Name, error)
+}
+
+// VersionInfo is a version with the name of its collection.
+type VersionInfo struct {
+	Version selfservice.Version
+	// Collection is the name of the collection of the blueprint. It is empty when
+	// the blueprint names none, when the collection does not exist, and when the
+	// caller cannot read it.
+	Collection collection.Name
+}
+
 // Config holds the required dependencies of Blueprints.
 type Config struct {
-	Store      selfservice.BlueprintStore
-	Authorizer Authorizer
-	Evaluator  selfservice.Evaluator
-	Clock      Clock
-	Audit      Audit
-	Fences     Fences
+	Store       selfservice.BlueprintStore
+	Authorizer  Authorizer
+	Evaluator   selfservice.Evaluator
+	Clock       Clock
+	Audit       Audit
+	Fences      Fences
+	Collections Collections
 }
 
 // Blueprints reads drafts and versions, and checks each blueprint change.
@@ -70,6 +89,7 @@ func New(cfg Config) (*Blueprints, error) {
 		{"clock", cfg.Clock},
 		{"audit", cfg.Audit},
 		{"fences", cfg.Fences},
+		{"collections", cfg.Collections},
 	}
 	for _, dependency := range dependencies {
 		if missing(dependency.value) {
@@ -169,36 +189,43 @@ func (s *Blueprints) WriteDraft(
 }
 
 // Publish checks the stored draft and compiles every expression before writing.
+// It returns selfservice.ErrBlueprintCollection when the draft names a collection
+// that does not exist or that p cannot read.
 func (s *Blueprints) Publish(
 	ctx context.Context, p identity.Principal, ref selfservice.BlueprintRef, draftVersion int64,
-) (selfservice.Version, error) {
+) (VersionInfo, error) {
 	call := s.operation(p, selfservice.OpPublish, ref, "")
 
 	if err := call.authorize(ctx); err != nil {
-		return selfservice.Version{}, call.fail(ctx, err)
+		return VersionInfo{}, call.fail(ctx, err)
 	}
 
 	stored, version, err := s.cfg.Store.Draft(ctx, ref)
 	if err != nil {
-		return selfservice.Version{}, call.fail(ctx, fmt.Errorf("read blueprint draft for publish: %w", err))
+		return VersionInfo{}, call.fail(ctx, fmt.Errorf("read blueprint draft for publish: %w", err))
 	}
 
 	if version != draftVersion {
-		return selfservice.Version{}, call.fail(ctx, fmt.Errorf("publish blueprint: %w", selfservice.ErrConflict))
+		return VersionInfo{}, call.fail(ctx, fmt.Errorf("publish blueprint: %w", selfservice.ErrConflict))
 	}
 
 	// Defense in depth: the write path validates drafts; this check stays so
 	// that a new caller cannot skip validation of an older or restored row.
 	if err = validateDraft(ref, &stored); err != nil {
-		return selfservice.Version{}, call.fail(ctx, err)
+		return VersionInfo{}, call.fail(ctx, err)
 	}
 
 	if err = s.authorizeSources(ctx, p, ref.Namespace, &stored); err != nil {
-		return selfservice.Version{}, call.fail(ctx, err)
+		return VersionInfo{}, call.fail(ctx, err)
+	}
+
+	collectionName, err := s.authorCollection(ctx, p, ref.Namespace, stored.CollectionID)
+	if err != nil {
+		return VersionInfo{}, call.fail(ctx, err)
 	}
 
 	if err = s.compile(&stored); err != nil {
-		return selfservice.Version{}, call.fail(ctx, err)
+		return VersionInfo{}, call.fail(ctx, err)
 	}
 
 	stored.ExprVersion = selfservice.ExprVersionName(s.cfg.Evaluator.Version())
@@ -207,34 +234,40 @@ func (s *Blueprints) Publish(
 	}
 	fence, err := s.fence(ctx, ref.Namespace)
 	if err != nil {
-		return selfservice.Version{}, call.fail(ctx, err)
+		return VersionInfo{}, call.fail(ctx, err)
 	}
 
 	entry := call.entry(ctx, audit.OutcomeSuccess)
 	out, err := s.cfg.Store.Publish(ctx, publication, fence, []audit.Entry{entry})
 	if err != nil {
-		return selfservice.Version{}, call.fail(ctx, fmt.Errorf("publish blueprint: %w", err))
+		return VersionInfo{}, call.fail(ctx, fmt.Errorf("publish blueprint: %w", err))
 	}
 
-	return out, nil
+	return VersionInfo{Version: out, Collection: collectionName}, nil
 }
 
-// ReadVersion returns one version after a blueprint read check.
+// ReadVersion returns one version after a blueprint read check. It names the
+// collection of the version only to a caller who can read the collection.
 func (s *Blueprints) ReadVersion(
 	ctx context.Context, p identity.Principal, ref selfservice.BlueprintRef, n int,
-) (selfservice.Version, error) {
+) (VersionInfo, error) {
 	call := s.operation(p, selfservice.OpReadBlueprint, ref, strconv.Itoa(n))
 
 	if err := call.authorize(ctx); err != nil {
-		return selfservice.Version{}, call.fail(ctx, err)
+		return VersionInfo{}, call.fail(ctx, err)
 	}
 
 	out, err := s.cfg.Store.Version(ctx, ref, n)
 	if err != nil {
-		return selfservice.Version{}, call.fail(ctx, fmt.Errorf("read blueprint version: %w", err))
+		return VersionInfo{}, call.fail(ctx, fmt.Errorf("read blueprint version: %w", err))
 	}
 
-	return out, nil
+	name, err := s.readableCollection(ctx, p, ref.Namespace, out.Blueprint.CollectionID)
+	if err != nil {
+		return VersionInfo{}, call.fail(ctx, err)
+	}
+
+	return VersionInfo{Version: out, Collection: name}, nil
 }
 
 // Retire checks access and retires one version with an audit entry.

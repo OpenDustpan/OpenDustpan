@@ -90,6 +90,11 @@ var (
 	// ErrUnitName reports a unit name that the tool refuses, or a unit that
 	// exists already.
 	ErrUnitName = errors.New("unit name is not available")
+	// ErrBlueprintCollection reports a blueprint that names a collection that
+	// does not exist in its namespace, or that the author cannot read. The two
+	// cases have one text, so that the answer does not tell that a collection
+	// exists.
+	ErrBlueprintCollection = errors.New("the namespace has no collection with this ID, or you cannot read it")
 	// ErrSourceUnavailable reports an output source that cannot read. It is
 	// not a failure of the answer: the check cannot run.
 	ErrSourceUnavailable = errors.New("output source is not available")

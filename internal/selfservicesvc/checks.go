@@ -180,6 +180,12 @@ func (c *operation) fail(ctx context.Context, err error) error {
 		if c.op == selfservice.OpListBlueprints || c.op == selfservice.OpReadBlueprint {
 			err = fmt.Errorf("read blueprint: %w", selfservice.ErrNotFound)
 		}
+
+		// The answer must not tell that the collection exists. Only the audit entry
+		// keeps the denial.
+		if errors.Is(err, selfservice.ErrBlueprintCollection) {
+			err = fmt.Errorf("publish blueprint: %w", selfservice.ErrBlueprintCollection)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)

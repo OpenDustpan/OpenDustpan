@@ -41,6 +41,7 @@ Evidence for the claims above:
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
 - NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
 - NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, and `tool` for a version of another tool than the one of the unit
+- NEW field `collectionID` of the blueprint document: the stable ID of the collection that gets each new unit. A publish checks it, and refuses with the NEW error code `self-service.blueprint-collection-not-found`. The description of a version shows the collection, and warns when there is none
 - The quota counter counts two rules with one key one time each
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
 - NEW route POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a submit with Idempotency-Key
@@ -60,6 +61,7 @@ Out of scope:
 - Job proxy rules and credential handling
 - Console catalog and create form
 - Gates for blueprint rules, owned by turn-blueprint-rules-catalog-into
+- A choice of the collection by the requester, and an option of the blueprint that stops a later move of the unit
 
 Depends on work that is not on main. Until both parts are, no runner applies a request, so the routes stay closed to users (tasks 2.5, 2.6 and 4.2):
 
@@ -116,6 +118,33 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 6): "The make is idempotent by the request ID."
 - Quote (decision 6): "a second call for one request returns the same unit"
 - Effect: The change follows one request one unit, revisions, the unit before the job, and jobs through `job.Service`. The store keeps the unit of a request, so a second change of the same create keeps it. Decision 6 gives this rule to the suite of `UnitTx`. Here the suite of the store has it, with the same result for a caller: one request never gets two units (design.md, decision 18). The package is `internal/selfservice`, by ADR 286 and ADR 272.
+- Conflict: none.
+
+**ADR 51: Collections: a named set of units in a namespace** (not owner-tagged by the rule of `openspec/project.md`).
+
+- Decisions that apply: 4 (current), 5 (current, extended by ADR 61), 9 (current).
+- Changed by: ADR 61 extends decision 5. ADR 248 changes decision 2. ADR 311 extends. ADR 346 extends decision 6. ADR 408 extends decision 7.
+- Current rule: this ADR, with ADR 61, 248, 311, 346, 408.
+- Quote (decision 4): "Each unit is in exactly one collection."
+- Quote (decision 9): "A blueprint (RFC 14) can name the collection of the unit that it makes."
+- Effect: The blueprint has the field `collectionID`. It can be empty, and then a create is refused.
+- Conflict: none. The option that stops a later change of the collection is not built.
+
+**ADR 61: A unit from the CLI gets its collection from placement rules or the TFE project** (not owner-tagged by the rule of `openspec/project.md`. Its context records a choice of the owner).
+
+- Decisions that apply: 4 (current), 5 (current).
+- Changed by: ADR 329 extends decisions 1 and 3.
+- Current rule: this ADR, with ADR 329.
+- Quote (decision 5): "The API and blueprints name the collection directly."
+- Quote (decision 5): "Rules and TFE projects apply only to units that a CLI makes."
+- Effect: The collection of a request comes from its blueprint, never from a placement rule.
+- Conflict: none.
+
+**ADR 362: Owner decisions of 8 November 2026** (owner-tagged, decision 1).
+
+- Decisions that apply: 1 (current).
+- Quote (decision 1): "Every stored reference to an entity uses the stable ID of the entity when a user can rename the entity, or delete and recreate it."
+- Effect: The blueprint keeps the stable ID of the collection. The name is only in the answers.
 - Conflict: none.
 
 **ADR 115: Quotas and reservations** (not owner-tagged by the rule of `openspec/project.md`. Its context records decisions of the owner of 17 October 2026).

@@ -27,11 +27,27 @@ exist. Ask an administrator of the namespace for a
 A new blueprint has no draft, so a read of its draft answers `404` with the
 code `self-service.blueprint-not-found`. Make the first draft with a write.
 The version of a blueprint that has no draft is `0`, so send `If-Match: "0"`.
+
+Each stack and workspace is in one collection. The field `collectionID` names
+the collection that gets the new units of the blueprint. It holds the stable ID
+of the collection, not its name. A collection that someone deletes and makes
+again with the same name has another ID, so the blueprint does not use it. List
+the collections of the namespace to find the `id`:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/$NAMESPACE/collections"
+```
+
+If the namespace has no collection for these units, make one first. See
+[Collections and placement](collections-and-placement.md).
+
 Write the document to `database.json`, for example:
 
 ```json
 {
   "schemaVersion": 1, "name": "database", "title": "PostgreSQL", "tool": "opentofu",
+  "collectionID": "col-databases",
   "program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
   "unitName": "'databases-' + request.name",
   "inputs": [{"name": "size", "type": "integer", "maps": "size"}],
@@ -97,6 +113,14 @@ expression does not compile, the answer is `400` with the code
 `self-service.blueprint-invalid`, and nothing is stored. A draft version that
 is already published answers `409`: change the draft first.
 
+To publish, you also need `collection:read` on the collection that the draft
+names. If the namespace has no collection with the ID, or if you cannot read it,
+the answer is `400` with the code `self-service.blueprint-collection-not-found`.
+List the collections again, and correct `collectionID` in the draft.
+
+You can publish a draft with no `collectionID`. The answer then has the warning
+`no-collection`: a request cannot make a unit from that version.
+
 ## 4. Check the version
 
 ```sh
@@ -105,7 +129,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 ```
 
 The answer shows the number, the draft version it came from, who published it,
-and the Expr version that compiled it.
+and the Expr version that compiled it. It also shows the ID of the collection in
+`collectionID` and its name in `collectionName`. If the name is missing, the
+collection does not exist, or you cannot read it.
 
 ## Retire a version
 

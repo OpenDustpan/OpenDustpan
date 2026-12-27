@@ -30,6 +30,7 @@
   - The store publishes the start of `self-service.quota` after the commit. Today the marker does not publish it, so the end of a reservation waits for the next poll: a delay, and no loss.
   - A failure of the database or of the audit append fails the state write of the real tool path. Check: a test for each tool.
 - [ ] 2.7 (Waits for the store of uploaded file sets and its job reference on main.) Give a rendered file set to a job as its source. The handler of `self-service.start` renders the files of the revision with the adapters of `internal/selfservice/render`, stores them in the store of file sets with their plain digest, and names them in the source of the job. Add no second store. Check: a test for each tool in which a runner job of a revision reads exactly the rendered files, and one in which a changed file fails the digest check.
+- [x] 2.8 Add the field `collectionID` to the blueprint document, its check at the publish in internal/selfservicesvc/blueprintcollection.go (NEW), and the collection and the warning in the description of a version. Check: `go test ./internal/selfservicesvc -run Collection` and the e2e test `TestPathSelfService` pass
 
 ## 3. Side effects
 
