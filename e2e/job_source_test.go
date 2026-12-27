@@ -324,7 +324,7 @@ func (w *jobSourceWorld) runsNoStepWithoutCode(t *testing.T) {
 
 	id := w.start(t)
 	w.wantCommit(t, id, gone)
-	realRunWaitFor(t, w.env, id, "failed")
+	realRunWaitState(t, w.env, id, "failed")
 
 	for _, phase := range w.read(t, id).Phases {
 		for _, step := range phase.Steps {

@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -59,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -1344,6 +1346,12 @@ func (h *Handler) writeAnswer(
 }
 
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
+		// The text and the arguments name the holder only to a caller that may
+		// see it.
+		err = holdername.Manual(ctx, manual)
+	}
+
 	f := classify(err)
 
 	if f.status == http.StatusInternalServerError {
@@ -1386,6 +1394,9 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 // authorization of a request. ok is false for any other error.
 func classifyAuth(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return coded(http.StatusServiceUnavailable, problem.RequestUnrecordedMessage,
+			errcode.BreakGlassRequestUnrecorded), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return coded(http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later",
 			errcode.AuthRateLimited), true
@@ -1398,8 +1409,8 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.UpdateConsoleSession), true
 	case errors.Is(err, errSessionSecrets):
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
-	case errors.Is(err, identity.ErrJobTokenPhase):
-		return coded(http.StatusForbidden, identity.JobTokenPhaseText, errcode.Forbidden(err)), true
+	case identity.JobTokenRefusalText(err) != "":
+		return coded(http.StatusForbidden, identity.JobTokenRefusalText(err), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	}

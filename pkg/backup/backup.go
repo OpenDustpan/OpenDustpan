@@ -162,6 +162,14 @@ const (
 	// process. The rows describe the processes that run now, so a restore
 	// keeps the live rows.
 	TableInstanceVersions = "instance_versions"
+	// TableAuditSigningKeys, TableBootstrapTokens and
+	// TableBootstrapTokenHashing hold the record that each start of a server
+	// compares its audit signing key and its bootstrap admin tokens with. The
+	// keys and the tokens belong to the processes that run now, so a restore
+	// keeps the live rows, and no backup holds a verifier of a token.
+	TableAuditSigningKeys      = "audit_signing_keys"
+	TableBootstrapTokens       = "bootstrap_tokens"
+	TableBootstrapTokenHashing = "bootstrap_token_hashing"
 	// TableOutputSharingRules holds the sharing rules of the producers of a
 	// namespace.
 	TableOutputSharingRules = "output_sharing_rules"
@@ -263,6 +271,7 @@ var Tables = []string{
 	"job_log_chunks",
 	"profiles",
 	"profile_revisions",
+	"profile_revision_units",
 	"profile_references",
 	"profile_tags",
 	"profile_labels",
@@ -313,6 +322,8 @@ var Tables = []string{
 	"settings_state",
 	"self_service_blueprints",
 	"self_service_blueprint_versions",
+	"self_service_requests",
+	"self_service_revisions",
 	"quota_keys",
 	"quota_reservations",
 	"quota_reservation_keys",

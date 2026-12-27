@@ -53,6 +53,7 @@ and the code `request.idempotency-key-unsupported`.
 | `pathsOrigin` | For `review-request-push`: the source of `paths`. `trigger`: the trigger sets them. `unit`: the directory of the [unit settings](unit-settings-api.md). `built-in-default`: no directory is set, and the path is `.`, the root of the repository. |
 | `enabled` | `false` for a trigger that starts nothing |
 | `lastSaver` | The subject of the person who saved the trigger last |
+| `deliveryHidden` | Only in the answer to the GET of one `follows` trigger: `true` when the server found no proof that you can read the source. You do not hold `unit:read` on it, it no longer exists, or the server could not do the check. The answer does not tell which one. The server omits the field in all other cases. The field does not tell you if a delivery exists. |
 | `runAsPrincipal` | Stable ID of the selected service principal. The server omits it if the trigger has no service or you lack `principal:manage-tokens` on it. |
 | `needsNewSave` | `true` when the last saver no longer holds the actions of a start, or no longer holds `unit:read` on the source of a `follows` trigger. Also `true` when the source of a `follows` trigger no longer exists. Such a trigger starts no plan. Save the trigger again. |
 
@@ -126,7 +127,7 @@ last unit of a loop are the same unit.
 | 409 | `trigger.disabled` | A fire of a trigger that is off |
 | 409 | `trigger.fire-conflict` | A second fire with the same key, or without a key in the same minute, with another reason or location |
 | 409 | `namespace.fenced` | The namespace moved to another installation during the call. Try again. |
-| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save or fire any trigger. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
+| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save a trigger that is on, and to fire any trigger. A save with `"enabled": false` needs no pool. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409, 422, 429 | `job.frozen`, `job.unsupported`, `job.limit` | The refusal of the job service |
 | 503 | `job.check-unavailable` | The server cannot read the unit at a fire. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | The refusal of the job service |

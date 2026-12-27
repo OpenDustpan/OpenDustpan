@@ -225,6 +225,7 @@ func TestJobUnitsByID(t *testing.T) {
 				if !errors.Is(err, job.ErrNotFound) {
 					t.Fatalf("UnitByID = %v, %v; want job.ErrNotFound", got, err)
 				}
+
 			case tc.wantErr != nil:
 				// A failure of the reader is not "no such unit".
 				if !errors.Is(err, tc.wantErr) || errors.Is(err, job.ErrNotFound) {
@@ -235,6 +236,35 @@ func TestJobUnitsByID(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// TestJobUnitsByIDSaysGone checks that only a valid ID that no live unit has is the
+// ID of a deleted unit.
+func TestJobUnitsByIDSaysGone(t *testing.T) {
+	t.Parallel()
+
+	other := inventoryEntry("web", "ws-1")
+	other.Namespace = "other"
+
+	for _, tc := range []struct {
+		reader inventory.Reader
+		unitID string
+		gone   bool
+	}{
+		{inventoryOf(inventoryEntry("web", "ws-1")), "ws-9", true},
+		{fakeInventory{entries: nil, err: inventory.ErrUnitNotFound}, "ws-1", true},
+		{inventoryOf(other), "ws-1", false},
+		{inventoryOf(other), "", false},
+		{inventoryOf(other), "ws-1/../x", false},
+		{fakeInventory{entries: nil, err: errReaderDown}, "ws-1", false},
+		{nil, "ws-1", false},
+	} {
+		u := jobUnits{facts: inventoryFacts{reader: tc.reader, ids: nil, deleted: nil}}
+
+		if _, err := u.UnitByID(t.Context(), "acme", tc.unitID); errors.Is(err, job.ErrUnitGone) != tc.gone {
+			t.Errorf("UnitByID(%q) = %v; job.ErrUnitGone must be %v", tc.unitID, err, tc.gone)
+		}
 	}
 }
 
@@ -1425,9 +1455,18 @@ type fakeSettings struct {
 
 func newFakeSettings(record *unitsettings.Settings, pool string) fakeSettings {
 	return fakeSettings{
-		Store: nil, record: record,
-		defaults: unitsettings.NamespaceDefaults{Namespace: "acme", Pool: pool, Version: 0, UpdatedAt: time.Time{}},
-		getErr:   nil, defaultsErr: nil,
+		Store:  nil,
+		record: record,
+		defaults: unitsettings.NamespaceDefaults{
+			Namespace:            "acme",
+			Pool:                 pool,
+			ApplyTiming:          "",
+			ForbidTimingOverride: false,
+			Version:              0,
+			UpdatedAt:            time.Time{},
+		},
+		getErr:      nil,
+		defaultsErr: nil,
 	}
 }
 
@@ -1518,8 +1557,8 @@ func unitRecord(pool string, loc job.Location) *unitsettings.Settings {
 			Connection: loc.Connection, Repository: loc.Repository, Ref: loc.Ref, Directory: loc.Directory,
 		},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
-		Steps:          nil, Version: 1, UpdatedAt: time.Time{},
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
+		Steps: nil, Version: 1, UpdatedAt: time.Time{},
 	}
 }
 

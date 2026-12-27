@@ -92,6 +92,7 @@ func readFailStart(
 		Decider:       readFailDecider{},
 		Authorizer:    identity.AdminOnly{},
 		FreshAccess:   access.WithRequestCache,
+		DeletedLimits: nil,
 		Gates:         readFailGates{},
 		Fences:        readFailFences{fence: fence},
 		Denials:       fx.Denials,

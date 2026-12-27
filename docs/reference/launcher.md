@@ -20,7 +20,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. Put the socket in a directory that only the user of the job proxy can enter. If the mode stops without a cleanup, delete the socket file before the next start on that path. |
-| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 4294967294. |
+| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 1073741823 or from 2147483648 to 4294967294. Firecracker reserves the ports between them for the connections that the host opens. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
@@ -125,6 +125,26 @@ once, closes the pipe, and never writes the token to its output or to a log.
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
 
+After the last step of a destroy of OpenTofu that changes resources, the launcher runs
+`tofu state pull` with the environment and the credentials of the step, in the time that
+the step has left and for at most 5 minutes. It counts the managed resources and sends the
+count with the finish. The state can hold secret values in plain text. It stays in a file
+with no name in the work directory, and the log gets only the number:
+
+```text
+dustpan-launcher: runs ["tofu" "state" "pull"], and does not show its output
+dustpan-launcher: the launcher counted 0 managed resources in the state
+```
+
+The largest state is 32 MiB. When the launcher cannot count, the log says why, the step
+keeps its result and the finish has no count. When a process that `tofu state pull`
+started does not end, the step fails, as for a process of the step itself.
+
+The program runs in the `dir` of the step and with its `env`. It does not follow a step
+that reads the state in another place, for example with `tofu -chdir`, or with a script
+that changes the directory or sets `TF_WORKSPACE`. Such a destroy of an encrypted state
+ends `failed`. Set `dir` and `env` of the step in place of it.
+
 ### The code of a job
 
 When the assignment names a commit, the launcher gets the code before the first
@@ -195,7 +215,9 @@ A phase that already has its code in the checkout does not continue after a
 restart, and no step starts. The launcher reports the phase as failed and ends
 with exit code 68. With a step user, it ends with exit code 67 and reports
 nothing. This is also so when all steps had ended. Read the state of the unit
-before you start the job again.
+before you start the job again. When the claim is lost before the launcher has
+the new code, the launcher ends with exit code 69, and reports only the result
+of the earlier steps (see [The result after the lease](#the-result-after-the-lease)).
 
 ### The program and the environment of a step
 
@@ -293,7 +315,8 @@ step. After the grace period it sends `SIGKILL`. The grace period is
 step. A step with no timeout has a timeout of 1 hour.
 
 When the claim ends under the launcher, the launcher sends `SIGKILL` to the process group at
-once, reports nothing more, and stops with the exit code 69.
+once, and stops with the exit code 69. It reports nothing more, except the result of a phase that
+changes resources (see "The result after the lease").
 
 ### The lease of the claim
 
@@ -316,6 +339,25 @@ On Linux, the time that the machine was suspended counts too.
 If your server is not available for longer, for example during an upgrade, set a
 longer `lease` on the runner pool. The longest lease is 10 minutes.
 
+#### The result after the lease
+
+When a step that changes resources began, the launcher still reports the result of the phase after
+the claim is lost. Without the result, nobody knows if the change was complete. The launcher sends
+only `POST /runner/v1/session/finish`, with `leaseLost: true`. It tries for 15 minutes, with at most
+30 seconds between two calls. An answer of the server ends the tries, except 429 and each 5xx. The log of
+the launcher says `the server took the result of the phase` or `the server did not take the result of
+the phase`. The exit code is 69 in both cases.
+
+The result is a success only when each step ended with success. A step that the
+launcher killed makes the result a failure, also with `allowFailure`. A source that failed
+before the claim was lost also makes the result a failure, with the same reason.
+
+After a destroy, a success also has the count of the resources when the launcher has one. No count
+starts after the claim is lost.
+
+While the claim is live, the launcher sends the normal finish of such a phase again until the server
+answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.
+
 ## Exit codes
 
 The runner reads the exit code to decide what to do with the claim.
@@ -328,7 +370,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The launcher has no code for the steps, or a cancel or a stop ended the work on it. It reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
-| 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
+| 69 | The claim ended under the launcher. The server can still have the result of a change. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
 

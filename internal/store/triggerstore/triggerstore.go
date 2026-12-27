@@ -408,20 +408,28 @@ type PutTx interface {
 	SourceLive(ctx context.Context, source graph.Unit) (bool, error)
 }
 
-// WriteChecks selects the checks for a manager write.
+// WriteChecks selects the checks for a write.
 type WriteChecks struct {
-	Binding      *trigger.Binding
-	SchedulePool bool
+	Binding *trigger.Binding
+	// JobPool says that the write needs a runner pool for jobs.
+	JobPool bool
 }
 
-var errSchedulePools = errors.New("cannot read runner pools for schedule")
+// SaveChecks returns the checks for a manager write of t, with the binding b or
+// nil. It is the one rule of the pool for each kind and each adapter: a trigger
+// that is on needs a runner pool for jobs, and a trigger that is off needs none.
+func SaveChecks(t trigger.Trigger, b *trigger.Binding) WriteChecks {
+	return WriteChecks{Binding: b, JobPool: t.Enabled}
+}
 
-// CheckSchedulePool checks the pool read made under the namespace fence. For a
+var errTriggerPools = errors.New("cannot read the runner pools for a trigger")
+
+// CheckJobPool checks the pool read made under the namespace fence. For a
 // failed read its error keeps only a database that does not answer, so that the
 // caller can try again. The text of another cause stays out.
-func CheckSchedulePool(ns namespace.Name, pools []runner.Pool, readErr error) error {
+func CheckJobPool(ns namespace.Name, pools []runner.Pool, readErr error) error {
 	if readErr != nil {
-		return storeerr.Sentinel(errSchedulePools, readErr)
+		return storeerr.Sentinel(errTriggerPools, readErr)
 	}
 	for i := range pools {
 		// Defense in depth: never trust the namespace of a restored row.

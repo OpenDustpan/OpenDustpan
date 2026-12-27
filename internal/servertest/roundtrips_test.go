@@ -1421,12 +1421,14 @@ func requestFlows() []requestFlow {
 		// reads the limit settings and the count of the triggers of the unit.
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
-		// The jobs pool check adds triggerPoolCheckTrips before the write.
+		// The jobs pool check adds triggerPoolCheckTrips before the write. The
+		// write transaction reads the pools one more time under the lock of the
+		// namespace, so that the last pool cannot go away before the commit.
 		// The answer to a push trigger shows its paths, so the save also reads
 		// the settings record of the unit.
 		{
 			"trigger save",
-			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + unitSettingsReadTrips,
+			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + 1 + unitSettingsReadTrips,
 			func(h *rtHarness) {
 				h.ensureJobsPool()
 				h.token = h.storedTokensWithRole("admin")[0]
@@ -1521,7 +1523,10 @@ func requestFlows() []requestFlow {
 				h.complete(run)
 			},
 		},
-		// The budget is 68. The second save replaces the previous checkpoint
+		// The base of the budget is 90. The create meets the gates of
+		// state.write, which holds 20 round trips: the principal record, the
+		// unit facts, the gate configuration, the installation kind and the
+		// decision record. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
 		// round trips, and the mark of the replaced blob holds 1.
 		// The transaction of the create writes
@@ -1533,7 +1538,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			92 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1620,16 +1625,16 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 32. The wrapper reads the profile in a fenced
+		// The budget is 33. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
-		// namespace (1), and resolves the root, its revision, its retraction
-		// and the reads of the revision in another fenced transaction (7).
+		// namespace (1), and resolves the root, its revision, its retraction,
+		// the sources and the reads of the revision in another fenced transaction (8).
 		// The seal reads the data key of the root and makes it on the first
 		// open of the profile (7). The write stores the session and its audit
 		// entry in the fenced transaction of the namespace (9), which rereads
 		// the root.
-		{"profile open", 32 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile open", 33 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
@@ -2382,6 +2387,9 @@ const attemptClaimTrips = 23
 // the place of the walk of the job artifact sweep, which a restore leaves
 // empty. It takes blobHoldTableTrips off for registry_blob_holds.
 //
+// The fixed part takes agreementTableTrips off for the three tables of the
+// record of the signing keys and the admin tokens.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -2404,22 +2412,30 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
+			firstAdministratorTrips + claimTableTrips - planUploadAttemptsTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
-			stagedAuditChainTrips + changeOrderTablesTrips +
+			stagedAuditChainTrips + changeOrderTablesTrips + selfServiceRequestTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
-			breakGlassPassTableTrips - profileReferenceTrips -
+			restoredSignInPathTrips - jobSweepCursorTrips - agreementTableTrips - blobHoldTableTrips -
+			breakGlassPassTableTrips -
+			profileReferenceTrips -
+			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips,
+			endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// leaveChainTrips is the change in the fixed part for the record of the audit
+// chain at the maintenance mode of a restore: the enter and the leave each clear
+// its note, and the leave first locks the installation state and the record. The
+// count does not grow with the units.
+const leaveChainTrips = 4
 
 // endedSessionsTrips is the change in the fixed part for the end of the
 // sessions in the swap transaction: it reads the clock of the database, ends
@@ -2589,6 +2605,11 @@ const eventReceiptTrips = 2
 // gives.
 const claimTableTrips = -2
 
+// planUploadAttemptsTableTrips removes the extra round trip that perOther
+// counts for plan_upload_attempts. Restore leaves the table empty and checks
+// its columns once before the swap, even when the swap retries.
+const planUploadAttemptsTableTrips = 1
+
 // sourceSnapshotTableTrips is the change in the fixed part for
 // source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
 // A backup holds none of their rows, and the restore only reads each for its
@@ -2689,6 +2710,13 @@ const followsDeliveriesTableTrips = 1
 // does not grow with the units.
 const profileReferenceTrips = 2
 
+// profileUnitTrips is the change in the fixed part for
+// profile_revision_units, the table of the sources of each profile revision.
+// No profile of this test has a source, so the table holds no row, and it
+// costs the same 9 round trips as profile_references, 2 fewer than perTable
+// gives.
+const profileUnitTrips = 2
+
 // profileTagTrips is the change in the fixed part for profile_tags, the table
 // of the revision tags of each profile. No profile of this test has a tag, so
 // the table holds no row. Measured against the restore before the table: it
@@ -2720,6 +2748,14 @@ const sessionKeyTableTrips = 1
 // A backup holds none of its rows, and the restore only reads it for its
 // column check, 1 round trip, where perOther gives 2.
 const jobSweepCursorTrips = 1
+
+// agreementTableTrips is the change in the fixed part for audit_signing_keys,
+// bootstrap_tokens and bootstrap_token_hashing, the record that each start
+// compares its signing key and its admin tokens with. They are control tables
+// in the control schema, which a swap does not replace. So a restore copies no
+// row of them and makes only the column check: 1 round trip for each table,
+// where perOther gives 2.
+const agreementTableTrips = 3
 
 // blobHoldTableTrips is the change in the fixed part for registry_blob_holds,
 // the table of the holds on the content blobs of the registry. A backup holds
@@ -2916,6 +2952,16 @@ const redactionTablesTrips = -4
 // The runs save no change order, so the tables are empty. The count does not
 // grow with the units.
 const changeOrderTablesTrips = -2*2 + 2
+
+// selfServiceRequestTablesTrips is the change in the fixed part for the tables
+// self_service_requests and self_service_revisions, which are in Tables. The
+// dev strip counts no rows in them, so each costs 2 round trips fewer than a
+// table in the model, 4 fewer in all. The check of the staged requests and the
+// check of the staged revisions make one query each, 2 more in all. The runs
+// save no request, so the tables are empty. The swap reads the revisions in
+// flight, which it ends, with one query more. The count does not grow with the
+// units.
+const selfServiceRequestTablesTrips = -2*2 + 2 + 1
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer

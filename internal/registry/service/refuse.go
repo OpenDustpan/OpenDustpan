@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/registry/modulecheck"
@@ -202,6 +203,10 @@ func (s *Service) serverEntry(c *Caller, d serverDenial) audit.Entry {
 	e.Version = ""
 	e.Changes = d.changes
 
+	if c != nil {
+		e.Changes = slices.Concat(d.changes, c.urlFacts)
+	}
+
 	return e
 }
 
@@ -344,7 +349,7 @@ func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, w
 		Action:    e.Action,
 		Kind:      limiterKind + kind,
 		Scope:     e.Namespace.String(),
-	}
+	}.ForJob(e.JobID)
 
 	decision := s.limiter.Allow(key)
 
@@ -376,7 +381,8 @@ func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, w
 // the namespace of the key when that namespace exists, and in the installation
 // scope otherwise.
 func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending) {
-	for _, p := range pending {
+	for i := range pending {
+		p := &pending[i]
 		if p.Overflow {
 			s.appendServer(ctx, s.overflowEntry(p.Suppressed))
 
@@ -391,6 +397,7 @@ func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending)
 		})
 		e.Subject = p.Key.Principal
 		e.Object = p.Key.Kind
+		e.JobID = p.Key.Job()
 
 		s.appendFlush(ctx, p.Key.Scope, e)
 	}

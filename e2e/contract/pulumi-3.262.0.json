@@ -386,6 +386,19 @@
             "Vary",
             "X-Request-Id"
           ]
+        },
+        {
+          "status": 403,
+          "responseKeys": [
+            "code",
+            "errorCode",
+            "message"
+          ],
+          "headers": [
+            "Content-Type: application/json",
+            "Vary",
+            "X-Request-Id"
+          ]
         }
       ]
     },
@@ -476,6 +489,19 @@
             "Vary",
             "X-Request-Id"
           ]
+        },
+        {
+          "status": 403,
+          "responseKeys": [
+            "code",
+            "errorCode",
+            "message"
+          ],
+          "headers": [
+            "Content-Type: application/json",
+            "Vary",
+            "X-Request-Id"
+          ]
         }
       ]
     },
@@ -525,6 +551,19 @@
           "status": 200,
           "responseKeys": [
             "updateID"
+          ],
+          "headers": [
+            "Content-Type: application/json",
+            "Vary",
+            "X-Request-Id"
+          ]
+        },
+        {
+          "status": 403,
+          "responseKeys": [
+            "code",
+            "errorCode",
+            "message"
           ],
           "headers": [
             "Content-Type: application/json",

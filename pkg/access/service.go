@@ -208,6 +208,10 @@ func (s *Service) CreateRole(
 	caller identity.Principal,
 	in RoleInput,
 ) (Role, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Role{}, err
+	}
+
 	at := s.Now()
 	r := Role{
 		CreatedAt: at, UpdatedAt: at, ID: s.newID(roleIDPrefix), Name: in.Name,
@@ -240,6 +244,10 @@ func (s *Service) CreateRole(
 func (s *Service) UpdateRole(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, in RoleInput,
 ) (Role, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Role{}, err
+	}
+
 	if _, ok := BuiltInRole(id); ok {
 		return Role{}, fmt.Errorf("%w: %q", ErrBuiltIn, id)
 	}
@@ -272,6 +280,10 @@ func (s *Service) UpdateRole(
 // built-in role answers ErrBuiltIn, and a role that a current grant holds
 // ErrInUse.
 func (s *Service) DeleteRole(ctx context.Context, e audit.Entry, id string) error {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return err
+	}
+
 	if _, ok := BuiltInRole(id); ok {
 		return fmt.Errorf("%w: %q", ErrBuiltIn, id)
 	}
@@ -370,6 +382,10 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 func grantWithReference(
 	ctx context.Context, s *Service, e audit.Entry, granter identity.Principal, in GrantInput,
 ) (Grant, *grantReference, error) {
+	if err := identity.RefuseJobChange(e.JobID, &granter); err != nil {
+		return Grant{}, nil, err
+	}
+
 	role, err := s.GetRole(ctx, in.Role)
 	if err != nil {
 		return Grant{}, nil, err
@@ -539,6 +555,10 @@ func (s *Service) GetGrant(ctx context.Context, id string) (Grant, error) {
 func (s *Service) Revoke(
 	ctx context.Context, e audit.Entry, caller identity.Principal, obj identity.Object, id string,
 ) (Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Grant{}, err
+	}
+
 	// Defense in depth: the HTTP handler and both store adapters check the
 	// shape of the ID too. This check stays so that a new caller of the
 	// service cannot read or end a grant by a text that is not a grant ID. It
@@ -570,6 +590,10 @@ func (s *Service) Revoke(
 // ErrEscalation. The caller authorizes the manage-access action of the
 // grant's object before this call.
 func (s *Service) RevokeByID(ctx context.Context, e audit.Entry, caller identity.Principal, id string) (Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Grant{}, err
+	}
+
 	// Defense in depth: the HTTP handler and both store adapters check the
 	// shape of the ID too. This check stays so that a new caller of the
 	// service cannot read or end a grant by a text that is not a grant ID. It
@@ -757,6 +781,10 @@ func (s *Service) CreateNamespace(
 	ns namespace.Namespace,
 	opts CreateOptions,
 ) (*Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &creator); err != nil {
+		return nil, err
+	}
+
 	plan := namespacePlan{options: opts, write: s.store.CreateNamespaceWithGrants}
 	return plan.persist(ctx, s, e, creator, ns)
 }
@@ -776,6 +804,10 @@ func (s *Service) CreateNamespaceRecording(
 	ns namespace.Namespace,
 	opts RecordingOptions,
 ) (*Grant, error) {
+	if err := identity.RefuseJobChange(e.JobID, &creator); err != nil {
+		return nil, err
+	}
+
 	store, ok := s.store.(RecordingCreator)
 	if !ok {
 		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, ErrRecordingUnsupported)
@@ -1950,7 +1982,7 @@ func (e *escalationError) MissingActions() []HeldAction {
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {
-	_, err := s.checkedPrincipalReach(ctx, granter, obj, role, ReachOf)
+	_, err := s.checkedPrincipalReach(ctx, granter, obj, role, TargetReachOf)
 
 	return err
 }
@@ -1992,7 +2024,10 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 	}
 
 	if len(check.missing) > 0 {
-		return principalReachRefusal(ctx, check.holder, principalID, check.missing, nil)
+		refusal := principalReachRefusal(ctx, check.holder, principalID, check.missing, nil)
+		refusal.text += check.target.DisabledText(ctx, check.holder, check.missing)
+
+		return refusal
 	}
 
 	// Defense in depth: the missing actions above are empty only when the
@@ -2009,6 +2044,7 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 // granter, the cover proof, and the actions that the granter lacks.
 type reachCheck struct {
 	holder  Reach
+	target  Reach
 	proof   *coverProof
 	missing []HeldAction
 }
@@ -2036,16 +2072,16 @@ func (s *Service) missingReachActions(
 
 	target, err := readTarget(ctx, s.reach, principalID)
 	if err != nil {
-		return reachCheck{holder: holder, proof: nil, missing: nil},
+		return reachCheck{holder: holder, target: target, proof: nil, missing: nil},
 			fmt.Errorf("read the reach of principal %q: %w", principalID, err)
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
 	if err != nil {
-		return reachCheck{holder: holder, proof: nil, missing: nil}, err
+		return reachCheck{holder: holder, target: target, proof: nil, missing: nil}, err
 	}
 
-	return reachCheck{holder: holder, proof: proof, missing: missing}, nil
+	return reachCheck{holder: holder, target: target, proof: proof, missing: missing}, nil
 }
 
 // reachReady returns an error when the reach config does not hold the ports
@@ -2070,7 +2106,7 @@ func (s *Service) reachReady() error {
 // the audit entry.
 func principalReachRefusal(
 	ctx context.Context, holder Reach, principalID string, missing []HeldAction, cause error,
-) error {
+) *principalReachError {
 	text := "the reach of an object that you cannot read is not inside the reach of the caller"
 
 	readable, err := holder.Has(ctx, identity.ActionServerReadPrincipals, identity.PrincipalObject(principalID))
@@ -2108,6 +2144,18 @@ func (r *principalReachError) Unwrap() []error {
 	}
 
 	return []error{ErrEscalation, r.cause}
+}
+
+// RefusalText returns the text of the refusal in err that explains which
+// reach the caller does not cover, or the text of ErrEscalation when err holds
+// no such refusal. The text never holds the cause of err or a text that wraps
+// the refusal, so an API can send it.
+func RefusalText(err error) string {
+	if refusal, ok := errors.AsType[*principalReachError](err); ok {
+		return refusal.Error()
+	}
+
+	return ErrEscalation.Error()
 }
 
 // checkSubject returns principal.ErrNotFound when the subject does not

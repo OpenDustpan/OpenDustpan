@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,6 +34,9 @@ var (
 	ErrDenied = errors.New("permission denied")
 	// ErrWeakToken reports a configured token that is too short to be safe.
 	ErrWeakToken = errors.New("token too short")
+	// ErrTooManyTokens reports a list of bootstrap tokens longer than
+	// MaxStaticTokens.
+	ErrTooManyTokens = errors.New("too many tokens")
 	// ErrInvalidObject reports a malformed namespace or unit reference.
 	ErrInvalidObject = errors.New("invalid object reference")
 )
@@ -204,9 +208,10 @@ const (
 	// (ADR 44, decisions 4 and 6).
 	ActionUnitWriteForced Action = "unit:write-forced"
 	// ActionUnitDeleteForced allows the delete of a unit that still manages
-	// resources, as pulumi stack rm --force asks for a stack. Its object is a
-	// unit. A delete of a unit with no resources needs unit:manage only. The
-	// delete of an OpenTofu workspace does not check it yet.
+	// resources, as pulumi stack rm --force asks for a stack and tofu workspace
+	// delete -force for a workspace. The delete of a workspace whose state the
+	// server cannot read needs it too. Its object is a unit. A delete of a unit
+	// with no resources needs unit:manage only.
 	ActionUnitDeleteForced Action = "unit:delete-forced"
 	// ActionUnitWriteUnlocked allows a write to an unlocked unit, as with
 	// apply -lock=false. Its object is a unit. The override switches must
@@ -557,7 +562,8 @@ const (
 	// the values that the tool marks as sensitive masked. The unmasked plan
 	// also needs ActionUnitReadSecrets. Its object is a unit.
 	ActionJobReadPlans Action = "job:read-plans"
-	// ActionJobCancel allows canceling a job. Its object is a unit.
+	// ActionJobCancel allows canceling a job. Its object is a unit, or the
+	// namespace for a damaged job whose unit is deleted.
 	ActionJobCancel Action = "job:cancel"
 	// ActionJobApprove allows approving or rejecting a job that waits for
 	// approval. Its object is a unit. The gate can also limit the approvers
@@ -1578,6 +1584,11 @@ func (s *StaticToken) AuthenticateToken(_ context.Context, token string) (Princi
 	return s.principal, nil
 }
 
+// MaxStaticTokens is the longest list that NewStaticTokens accepts. Each
+// start hashes every token of the list with a memory-hard hash, so the limit
+// bounds the time of a start.
+const MaxStaticTokens = 32
+
 // StaticTokens authenticates a fixed set of bootstrap tokens, one
 // administrator per token. It exists to bootstrap a fresh install; replace
 // it once real identity is configured. It stores only the SHA-256 of each
@@ -1589,14 +1600,29 @@ type StaticTokens struct {
 
 var _ Authenticator = (*StaticTokens)(nil)
 
+// StaticTokenSubject returns the subject of the bootstrap token at position in
+// the list, from 1: admin, then admin-2, admin-3 and so on.
+func StaticTokenSubject(position int) string {
+	if position <= 1 {
+		return "admin"
+	}
+
+	return fmt.Sprintf("admin-%d", position)
+}
+
 // NewStaticTokens returns an authenticator accepting each of tokens as a
 // distinct administrator. The first token signs in as admin, the next ones
 // as admin-2, admin-3, and so on. Each token must hold at least 32 bytes.
 // Empty and duplicate entries fail with ErrWeakToken, as does an empty
-// list. White space around an entry is ignored.
+// list. A list with more than MaxStaticTokens entries fails with
+// ErrTooManyTokens. White space around an entry is ignored.
 func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("%w: need at least one token", ErrWeakToken)
+	}
+
+	if len(tokens) > MaxStaticTokens {
+		return nil, fmt.Errorf("%w: %d tokens, the limit is %d", ErrTooManyTokens, len(tokens), MaxStaticTokens)
 	}
 
 	principals := make([]Principal, 0, len(tokens))
@@ -1617,10 +1643,7 @@ func NewStaticTokens(tokens ...string) (*StaticTokens, error) {
 
 		seen[sum] = struct{}{}
 
-		subject := "admin"
-		if i > 0 {
-			subject = fmt.Sprintf("admin-%d", i+1)
-		}
+		subject := StaticTokenSubject(i + 1)
 
 		principals = append(
 			principals,
@@ -1653,6 +1676,26 @@ func (s *StaticTokens) AdminSubjects() []string {
 	}
 
 	return out
+}
+
+// Verifiers calls derive with the SHA-256 of each token, in hexadecimal
+// digits and in list order, and returns the results. A caller compares them
+// with the record of the tokens that each position had. The SHA-256 of a token
+// that a person chose can be guessed fast, so derive must not store or log it:
+// it returns a memory-hard hash of it.
+func (s *StaticTokens) Verifiers(derive func(digest string) (string, error)) ([]string, error) {
+	out := make([]string, 0, len(s.hashes))
+
+	for i := range s.hashes {
+		verifier, err := derive(hex.EncodeToString(s.hashes[i][:]))
+		if err != nil {
+			return nil, fmt.Errorf("token %d: %w", i+1, err)
+		}
+
+		out = append(out, verifier)
+	}
+
+	return out, nil
 }
 
 // AuthenticateToken compares the SHA-256 of token against every stored
@@ -1724,6 +1767,25 @@ func (c Chain) AdminSubjects() []string {
 	}
 
 	return out
+}
+
+// Verifiers returns the verifiers of the first authenticator of the chain
+// that keeps a list of bootstrap tokens, and nil when none does.
+func (c Chain) Verifiers(derive func(digest string) (string, error)) ([]string, error) {
+	for _, a := range c {
+		tokens, ok := a.(interface {
+			Verifiers(derive func(digest string) (string, error)) ([]string, error)
+		})
+		if !ok {
+			continue
+		}
+
+		if out, err := tokens.Verifiers(derive); err != nil || len(out) > 0 {
+			return out, err
+		}
+	}
+
+	return nil, nil
 }
 
 // SelfAllowed allows each of Actions on CallerObject to every authenticated

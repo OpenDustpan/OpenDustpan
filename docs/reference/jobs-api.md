@@ -492,7 +492,9 @@ The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "ne
 The list `damagedJobs.rows` holds the stored rows that the page read and that the server
 cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
 `state` and `unit`. The field `damaged` is the number of these entries. See
-[damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
+[damaged jobs](../guides/jobs.md#damaged-jobs). For a damaged job whose stack or
+workspace is deleted, `unit` has `"deleted": true`, and `tool` and `name` are
+empty. The answer of a cancel has the same `unit`. The field `nextPageToken`
 is not in the answer of the last page. The token is opaque: the server seals its cursor, so a token never names a job. A token works for the query that made it. A
 token that was changed, or that another query made, gets 400 with the code
 `request.page-token-invalid`. A value that is not valid gets 400 with the code
@@ -579,6 +581,18 @@ of a chunk that failed its check.
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
+## Redact a job log
+
+`POST /namespaces/{namespace}/jobs/{job_id}/log-redactions` replaces text in a
+log version. The caller needs `job:read` and `unit:redact` on the unit. The
+[jobs guide](../guides/jobs.md#redact-a-log) has the body, the answer and the
+steps. These two answers have a code of their own:
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 400 | `job.log-match-not-found` | One or more matches are not in the log. The log did not change. `errorArgs` has `unmatchedCount`, the count of these matches, and `sentCount`, the count of all matches. `positions` has the positions of the first 10 of them as numbers. The first substitution is 1. A caller with no `job:read-logs` on the unit gets `job.invalid` with none of these fields |
+| 409 | `job.log-other-redaction` | An earlier redaction replaced this log version with another text than this request makes. The old version is redacted now, and the current version did not change. Read the log again and send a new redaction for what it shows |
+
 ## Read what a job will change
 
 `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` shows the stored plan of
@@ -627,7 +641,7 @@ path of an input starts with `/inputs`, and an option has a path such as
 |---|---|
 | `value` | `value` holds the value |
 | `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, or when the value holds a copy of a sensitive value. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
-| `unknown` | The tool knows the value only after the apply |
+| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value, also when there is no `reason`. A null and an empty object or list do not count as a part. When there is no `reason`, the reveal does not show that part either. When there is a `reason`, the reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object. It also does not show a part that is more than 32 levels deep or has a path of more than 1024 bytes |
 | `absent` | This side has no value |
 | `omitted` | The value is larger than 16 KiB, so no answer shows it. `size` is its size in bytes |
 
@@ -743,6 +757,9 @@ Pulumi and the data sources of OpenTofu.
 | The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
 | The state holds no resource, but it records a create that did not finish | `failed` | `the server cannot confirm the destroy: the state records a create that did not finish` |
 | The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+| The client encrypted the state, and the runner counts no resource | `succeeded` | `the runner counted 0 resources in the state, because the client encrypted it` |
+| The client encrypted the state, and the runner counts 2 resources | `failed` | `the destroy left 2 resources in the state. The runner counted, because the client encrypted the state` |
+| The client encrypted the state, and the runner counts another state | `failed` | `the server cannot confirm the destroy: the runner counted another state, not the current state` |
 
 A create that did not finish is an operation that Pulumi started and that has no
 result, for example after a crash of `pulumi up`. Its resource can exist. Look for
@@ -752,10 +769,21 @@ the resource in the cloud and delete it there. Then run
 When the state holds resources, read it to see which ones. Then start the destroy
 again.
 
-The server cannot count when OpenTofu encrypted the state on the client, when the
-state is damaged, or when the stack or workspace does not exist now. A destroy of a
-workspace with an encrypted state ends `failed`, also when it deleted each
-resource. To check such a workspace, run `tofu state list` with its key.
+The server cannot count when the state is damaged, or when the stack or workspace does
+not exist now.
+
+The server cannot read a state that OpenTofu encrypted on the client. The step of the
+destroy has the key, so the launcher counts the resources after it. The server uses this
+count only for an encrypted state. The code of the repository runs beside this count, so
+it can change it. That is why the reason says that the runner counted. When the launcher
+sends no count, the job ends `failed`. The log of the step says why there is no count.
+The launcher reads the state in the `dir` of the step and with its `env`, so do not
+change the directory or the workspace in a script of the step.
+To check such a workspace, run `tofu state list` with its key.
+
+When the runner counted another state, the configuration of the job does not use the
+state of the workspace. Look for a `cloud` block that is missing or that names another
+workspace.
 
 When the read of the state fails for another reason, the job does not end. The
 launcher gets an error and can send the end of the phase again.
@@ -766,7 +794,7 @@ launcher gets an error and can send the end of the phase again.
 | --- | --- |
 | `id` | The job ID, which starts with `job-` |
 | `namespace` | The name of the namespace |
-| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start) |
+| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start). `deleted` is `true` only for a damaged job whose stack or workspace is deleted |
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
@@ -791,7 +819,7 @@ launcher gets an error and can send the end of the phase again.
 | `delivery` | The result of the deliver phase of a write-back job |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
-| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set`. The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
+| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
 | `verification` | `pending`, `verified` or `unverified`, after the job closed |
 | `version` | A number that grows with each change of the job record |
 | `createdAt`, `updatedAt` | Times in RFC 3339 format |
@@ -818,9 +846,10 @@ the item key of a plan or of a log.
 | `kind` | `plan`, `apply` or `deliver` |
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
+| `refusals` | The claims that a runner refused, the oldest first: `runner`, `reason`, `at` and `othersFirstUntil`. The third refusal fails the phase. Until `othersFirstUntil`, all runners that refused the phase leave it to another runner. A refusal has no `othersFirstUntil` when no other runner could take the phase. A later refusal ends the time of the earlier ones. A new run of the plan phase, for a plan that is stale, starts with an empty list. |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
-| `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
+| `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |

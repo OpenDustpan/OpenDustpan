@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
-	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 )
 
 // handlerOK is a handler of the probe tests: the probe reads the connection
@@ -80,7 +80,7 @@ func TestProbeIsolation(t *testing.T) {
 			"https://127.0.0.1:1",
 			slog.New(slog.NewTextHandler(&b, nil)),
 		)
-		if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
+		if code != launcher.ExitCode(sandboxroute.ExitNetworkNotIsolated) {
 			t.Errorf("probeIsolationWith = %d, want 72", code)
 		}
 
@@ -115,7 +115,7 @@ func TestProbeIsolationFailsClosed(t *testing.T) {
 				[]string{"HTTPS_PROXY=" + fakecred.URL("http", "claim", "credential", "10.20.0.1:3128", "")}, tc.server,
 				slog.New(slog.NewTextHandler(&b, nil)),
 			)
-			if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
+			if code != launcher.ExitCode(sandboxroute.ExitNetworkNotIsolated) {
 				t.Errorf("probeIsolationWith(%q) = %d, want 72", tc.server, code)
 			}
 
@@ -143,7 +143,7 @@ func TestRunModeStopsOnAFailedProbe(t *testing.T) {
 	}
 
 	failed := func(*launcher.Args, *slog.Logger) launcher.ExitCode {
-		return launcher.ExitCode(runnerroute.ExitNetworkNotIsolated)
+		return launcher.ExitCode(sandboxroute.ExitNetworkNotIsolated)
 	}
 
 	var messages strings.Builder
@@ -151,8 +151,8 @@ func TestRunModeStopsOnAFailedProbe(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&messages, nil))
 	code := runModeWith(argsOf(t.TempDir()), log, run.NewLogMask(), runPhase, failed)
 
-	if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
-		t.Errorf("runModeWith = %d, want %d", code, runnerroute.ExitNetworkNotIsolated)
+	if code != launcher.ExitCode(sandboxroute.ExitNetworkNotIsolated) {
+		t.Errorf("runModeWith = %d, want %d", code, sandboxroute.ExitNetworkNotIsolated)
 	}
 
 	if called {
