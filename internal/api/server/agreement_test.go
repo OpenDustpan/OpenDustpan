@@ -361,6 +361,11 @@ func wantNoReplay(t *testing.T, name string, rec *httptest.ResponseRecorder) {
 	}
 }
 
+// recordedAnswer returns the answer of rec for the checks of headertest.
+func recordedAnswer(rec *httptest.ResponseRecorder) headertest.Answer {
+	return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
+}
+
 // TestAgreementDeleteKeyReplays proves for each delete that a repeat with the
 // same key gets the stored answer and writes nothing, and that a caller without
 // the action or without a recent sign-in gets 403 and not the stored answer.
@@ -374,9 +379,9 @@ func TestAgreementDeleteKeyReplays(t *testing.T) {
 			st := openEpochStore(t)
 			ids := seedAgreement(t, st)
 
-			path := signingKeysRoute + "/" + ids.key
+			operation, path := "deleteAuditSigningKey", signingKeysRoute+"/"+ids.key
 			if action == identity.ActionServerManageSettings {
-				path = adminRecordsRoute + "/" + ids.token
+				operation, path = "deleteBootstrapToken", adminRecordsRoute+"/"+ids.token
 			}
 
 			// The two handlers have one key wrapper, so they read one record.
@@ -389,7 +394,9 @@ func TestAgreementDeleteKeyReplays(t *testing.T) {
 
 			written := len(serverEntries(t, st))
 
-			wantReplayOf(t, first, deleteWithKey(t, handler, path))
+			again := deleteWithKey(t, handler, path)
+			wantReplayOf(t, first, again)
+			headertest.CheckRecord(t, operation, recordedAnswer(first), recordedAnswer(again))
 
 			if got := len(serverEntries(t, st)); got != written {
 				t.Errorf("audit entries after the repeat = %d, want %d", got, written)
