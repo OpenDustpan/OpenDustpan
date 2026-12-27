@@ -91,6 +91,10 @@ func TestHostileInputNeverReachesTheTransaction(t *testing.T) {
 		if err := sessionkeystore.Add(t.Context(), refuseTx{}, c.k, c.e); !errors.Is(err, c.want) {
 			t.Errorf("Add with %s = %v, want %v", name, err, c.want)
 		}
+
+		if _, err := sessionkeystore.AddFirst(t.Context(), refuseTx{}, c.k, c.e); !errors.Is(err, c.want) {
+			t.Errorf("AddFirst with %s = %v, want %v", name, err, c.want)
+		}
 	}
 
 	retires := map[string]struct {
