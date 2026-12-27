@@ -359,6 +359,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Users:       testApprovers{},
 		Engine:      engine,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Managers:    testManagers{},
 		Fresh:       signInStep(clock.Now),
 		Now:         clock.Now,
 	})

@@ -344,6 +344,8 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("access service: %v", err)
 	}
 
+	grants = grants.WithTrustDecisions(noFreshStepGuard(t))
+
 	principals, err := principal.NewService(
 		principal.Config{
 			TempAdmins: nil,
@@ -372,7 +374,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 	}
 
 	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
-		WithGroupTrust(grants, noFreshStepGuard(t))
+		WithGroupTrust(grants, sessionStepGuard(t, time.Now))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
