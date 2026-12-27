@@ -181,9 +181,9 @@ func checkControlHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior)
 	}
 	headertest.CheckRecord(t, op, answers[0], answers[1])
 	checkReplayAccess(
-		t, replayEnv{env: e, access: &access, spy: nil, log: log, token: ""},
+		t, replayEnv{env: e, access: &access, policy: nil, spy: nil, log: log, token: ""},
 		keyedRequest{
-			method: rt.Method, path: strings.ReplaceAll(rt.Path, "{namespace}", "acme"), body: "", key: key,
+			method: rt.Method, path: strings.ReplaceAll(rt.Path, "{namespace}", "acme"), body: "", key: key, token: "",
 		},
 	)
 }

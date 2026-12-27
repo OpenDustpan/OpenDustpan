@@ -165,6 +165,7 @@ one with a new key.
 | --- | --- | --- |
 | `400` | The key is not valid. A key has 1 to 255 printable ASCII characters. | Send a valid key. |
 | `409` `request.idempotency-key-in-progress` | The first request still runs. | Send the request again later. |
+| `409` `request.idempotency-key-lost` | The first request took more than 5 minutes and a retry took the key. | Send the request again later. |
 | `409` `request.idempotency-key-replayed-secret` | The first request made a join token. | Revoke the token, or use it if you have its secret. |
 | `422` | The key was used with another request. | Send a new key for a new request. |
 

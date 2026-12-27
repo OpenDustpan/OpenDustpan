@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -65,8 +67,9 @@ func (a keyedAnswer) answer() headertest.Answer {
 	return headertest.Answer{Status: a.Status, Header: a.Header, Body: a.Body}
 }
 
-// keyedRequest is a request of the administrator with a key.
-type keyedRequest struct{ method, path, body, key string }
+// keyedRequest is a request with a key.
+// The administrator is the caller when token is empty.
+type keyedRequest struct{ method, path, body, key, token string }
 
 func sendKeyed(t *testing.T, e *env, want keyedRequest) keyedAnswer {
 	t.Helper()
@@ -78,7 +81,12 @@ func sendKeyed(t *testing.T, e *env, want keyedRequest) keyedAnswer {
 		t.Fatalf("request: %v", err)
 	}
 
-	req.Header.Set("Authorization", "token "+adminToken)
+	token := want.token
+	if token == "" {
+		token = adminToken
+	}
+
+	req.Header.Set("Authorization", "token "+token)
 	req.Header.Set("Idempotency-Key", want.key)
 	req.Header.Set("If-Match", "stale")
 
@@ -104,6 +112,7 @@ type replayEnv struct {
 	*env
 
 	access *replayAccess
+	policy *managePolicy
 	spy    *recordSpy
 	log    *testAudit
 	token  string
@@ -112,7 +121,7 @@ type replayEnv struct {
 func newReplayEnv(t *testing.T) replayEnv {
 	t.Helper()
 
-	access := new(replayAccess)
+	access, policy := new(replayAccess), new(managePolicy)
 	spy := &recordSpy{Store: nil, mu: sync.Mutex{}, stored: nil}
 	log := newTestAudit()
 	e := newEnvServing(t, func(t *testing.T) stores {
@@ -124,7 +133,10 @@ func newReplayEnv(t *testing.T) replayEnv {
 
 		return s
 	}, func(_ stores, opts *serveOptions) {
-		opts.mutate = func(cfg *runnerpools.Config) { cfg.AddressGate = access; cfg.Audit = log }
+		opts.mutate = func(cfg *runnerpools.Config) {
+			cfg.AddressGate, cfg.Audit = access, log
+			cfg.Authenticator, cfg.Authorizer = secondCaller{adminAuthenticator: adminAuthenticator{}}, policy
+		}
 	})
 	e.createPool()
 
@@ -139,7 +151,7 @@ func newReplayEnv(t *testing.T) replayEnv {
 
 	decode(t, raw, &tok)
 
-	return replayEnv{env: e, access: access, spy: spy, log: log, token: tok.ID}
+	return replayEnv{env: e, access: access, policy: policy, spy: spy, log: log, token: tok.ID}
 }
 
 // checkPoolReplay sends one keyed write of a pool or a join token two times.
@@ -153,7 +165,7 @@ func checkPoolReplay(t *testing.T, rt runnerpools.Route, row headerBehavior) {
 	// The path names the pool by its name, so a rename and a delete take away
 	// what the path of the second request names.
 	req := keyedRequest{
-		method: rt.Method, body: row.body, key: "pool-replay-key",
+		method: rt.Method, body: row.body, key: "pool-replay-key", token: "",
 		path: strings.NewReplacer("{namespace}", "acme", "{pool}", "prod", "{id}", e.token).Replace(rt.Path),
 	}
 
@@ -178,6 +190,86 @@ func checkPoolReplay(t *testing.T, rt runnerpools.Route, row headerBehavior) {
 	}
 
 	checkReplayAccess(t, e, req)
+	checkReplayDenied(t, e, req)
+}
+
+// checkReplayDenied proves that a replay needs the action of the route again.
+func checkReplayDenied(t *testing.T, e replayEnv, req keyedRequest) {
+	t.Helper()
+
+	e.access.blocked.Store(false)
+	e.policy.deny.Store(true)
+
+	before := countObjects(t, e.env)
+
+	got := sendKeyed(t, e.env, req)
+	if got.Status != http.StatusForbidden || got.replayed != "" || !strings.Contains(got.Body, errcode.AccessDenied) {
+		t.Fatalf("a replay with no permission = %d %s, want 403", got.Status, got.Body)
+	}
+
+	if after := countObjects(t, e.env); after != before {
+		t.Fatalf("a refused replay changed %+v to %+v", before, after)
+	}
+}
+
+// managePolicy denies the action of the writes when deny is set.
+type managePolicy struct {
+	identity.AdminOnly
+
+	deny atomic.Bool
+}
+
+func (p *managePolicy) Authorize(
+	ctx context.Context, who identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if p.deny.Load() && action == identity.ActionNamespaceManageRunners {
+		return identity.ErrDenied
+	}
+
+	return p.AdminOnly.Authorize(ctx, who, action, obj)
+}
+
+// secondCaller signs in otherToken as another administrator.
+type secondCaller struct{ adminAuthenticator }
+
+const otherToken = "other-administrator"
+
+func (a secondCaller) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	if token != otherToken {
+		return a.adminAuthenticator.AuthenticateToken(ctx, token)
+	}
+
+	p, err := a.adminAuthenticator.AuthenticateToken(ctx, adminToken)
+	p.Subject, p.DisplayName = "grace", "grace"
+
+	return p, err
+}
+
+// TestPoolReplayIsForOneCaller proves that a key of one caller gives another
+// caller neither the stored answer nor the ID of the join token.
+func TestPoolReplayIsForOneCaller(t *testing.T) {
+	t.Parallel()
+
+	e := newReplayEnv(t)
+	req := keyedRequest{
+		method: http.MethodPost, body: "", key: "shared-key", token: "",
+		path: "/api/dustpan/v1/namespaces/acme/runner-pools/prod/join-tokens",
+	}
+
+	if first := sendKeyed(t, e.env, req); first.Status != http.StatusCreated {
+		t.Fatalf("first caller = %d", first.Status)
+	}
+
+	before := countObjects(t, e.env)
+	req.token = otherToken
+
+	if got := sendKeyed(t, e.env, req); got.Status != http.StatusCreated || got.replayed != "" {
+		t.Fatalf("second caller = %d, replayed %q, want a join token of its own", got.Status, got.replayed)
+	}
+
+	if after := countObjects(t, e.env); after.tokens != before.tokens+1 {
+		t.Fatalf("join tokens = %d, want %d", after.tokens, before.tokens+1)
+	}
 }
 
 // sendTwice sends req two times and proves that only the first one writes. It
@@ -303,11 +395,11 @@ func TestPoolWritesRefuseAKeyWithoutRecords(t *testing.T) {
 	base := "/api/dustpan/v1/namespaces/acme/runner-pools"
 
 	for _, req := range []keyedRequest{
-		{method: http.MethodPost, path: base, body: `{"name":"second","purpose":"jobs"}`, key: "no-records"},
-		{method: http.MethodPatch, path: base + "/prod", body: `{"name":"renamed"}`, key: "no-records"},
-		{method: http.MethodDelete, path: base + "/prod", body: "", key: "no-records"},
-		{method: http.MethodPost, path: base + "/prod/join-tokens", body: "", key: "no-records"},
-		{method: http.MethodPost, path: base + "/prod/join-tokens/rjt-1/revoke", body: "", key: "no-records"},
+		{method: http.MethodPost, path: base, body: `{"name":"second","purpose":"jobs"}`, key: "no-records", token: ""},
+		{method: http.MethodPatch, path: base + "/prod", body: `{"name":"renamed"}`, key: "no-records", token: ""},
+		{method: http.MethodDelete, path: base + "/prod", body: "", key: "no-records", token: ""},
+		{method: http.MethodPost, path: base + "/prod/join-tokens", body: "", key: "no-records", token: ""},
+		{method: http.MethodPost, path: base + "/prod/join-tokens/rjt-1/revoke", body: "", key: "no-records", token: ""},
 	} {
 		got := sendKeyed(t, e, req)
 		if got.Status != http.StatusBadRequest ||
