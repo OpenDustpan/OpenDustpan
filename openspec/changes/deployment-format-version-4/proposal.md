@@ -45,7 +45,7 @@ Out of scope:
 
 ## ADR check
 
-**ADR 43: Pulumi journaling support.** Decision 11.4: "Both runs must give the same normalized `stack export`, as ADR 37 asks for delta uploads." Effect: this change makes the version and the features equal too, with one exception for `byteString`. The replay cannot compute one feature, `byteString`, from the resources, because a byte string inside a secret is encrypted. It takes this feature from the base state, so a journaled state can name it longer than a state without journaling. It names the feature shorter only for a state that an earlier build saved with no list, until an update writes each resource. No conflict: the resources stay equal.
+**ADR 43: Pulumi journaling support.** Decision 11.4: "Both runs must give the same normalized `stack export`, as ADR 37 asks for delta uploads." Effect: this change makes the version and the features equal too, with one exception for `byteString`. The replay cannot compute one feature, `byteString`, from the resources, because a byte string inside a secret is encrypted. It takes this feature from the base state, so a journaled state can name it longer than a state without journaling. The feature can be missing only from a state that an earlier build saved with no list, until an update writes each resource with a byte string. No conflict: the resources stay equal.
 
 **ADR 37: Checkpoints in blobs and delta uploads.** Decision 4 keeps the exact bytes of a full save and of a delta save. Effect: no conflict. The bytes stay as they are, and the server only reads the list. Decision 8 is "The server does not read state". Effect: no conflict. The server reads the envelope around the state, and its shape check already reads that envelope.
 

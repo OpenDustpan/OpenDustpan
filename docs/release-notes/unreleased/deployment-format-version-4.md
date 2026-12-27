@@ -11,7 +11,7 @@
   refuse this stack before its next update. Each other stack gets the full list
   with its next `pulumi up` without `--target`.
 - A stack that uses no such feature stays at version 3.
-- A save or an import with more than 64 features, or with a feature name of
-  more than 128 bytes, gets the answer 400.
+- A save or an import with more than 64 features, or with a feature name that
+  is empty or has more than 128 bytes, gets the answer 400.
 - What to do: use Pulumi CLI v3.254.0 or later for each person and each job
   that works on the same stack.
