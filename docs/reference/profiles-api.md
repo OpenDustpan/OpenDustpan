@@ -377,6 +377,10 @@ has another value at the same path. The answer is then 422 for each result of th
 expression. A profile that puts a plain value at the path of the expression does not
 get this answer.
 
+An open can stop with another code for one of the results, for example
+`profile.final` when the result replaces a final value. Such an answer can show
+something about the never-store value to a person with `profile:open`.
+
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of

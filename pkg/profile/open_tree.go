@@ -25,7 +25,7 @@ type profileTree struct {
 // only the paths under it.
 type treeNode struct {
 	leaf *mergeLeaf
-	// record holds the marks of the leaves whose value decides if the path has a leaf.
+	// record holds the marks of the computed values that decide if the path has a leaf.
 	// An expression can see that a path is not there, so the marks count for a read of
 	// the path and of each map above it. A record stays when its path has no leaf. It is
 	// nil for a path that depends on no marked leaf.
@@ -258,13 +258,11 @@ func (t *profileTree) mergeLeaf(leaf *mergeLeaf, current Profile) error {
 // replace stores leaf in the place of the leaves at, under and above it, and updates the
 // records.
 func (t *profileTree) replace(leaf *mergeLeaf) error {
-	// A leaf that does not vary is there whatever the secrets are, and it hides each
-	// value at and under its path. A leaf that varies can be a null for another value of
-	// its secret, and a null can be a value. Other values are there then, so both leave
-	// the same record.
-	varies := leaf.varies && leaf.marks() != noMarks()
+	// A value removes the leaves above it, and a null does not. When a secret decides
+	// which one leaf is, it decides if these leaves are there.
+	varies := leaf.computed && leaf.marks() != noMarks()
 	if varies {
-		t.touch(leaf.segments, leaf.marks())
+		t.touchAbove(leaf.segments, leaf.marks())
 	}
 
 	// A leaf above is a scalar or a list, never a map, so a map under it
@@ -273,8 +271,8 @@ func (t *profileTree) replace(leaf *mergeLeaf) error {
 		t.clearAbove(leaf.segments)
 	}
 
-	// The leaf is there for each value of the secrets, so each path above it is a map.
-	if leaf.value != nil && !varies {
+	// The value is there whatever the secrets are, so each path above it is a map.
+	if leaf.value != nil && !varies && !leaf.optional {
 		t.clearRecordsAbove(leaf.segments)
 	}
 
@@ -283,15 +281,18 @@ func (t *profileTree) replace(leaf *mergeLeaf) error {
 		return err
 	}
 
-	if !varies {
-		n.children, n.record = nil, nil
+	if leaf.optional {
+		// Without leaf, the other leaves stay. The merge marked them.
+		n.dropLeavesUnder()
 
 		return nil
 	}
 
-	n.dropLeavesUnder()
+	// The leaf is there whatever the secrets are, and a null hides the old values at and
+	// under its path as a value does.
+	n.children, n.record = nil, nil
 
-	return t.record(leaf.segments, leaf.marks())
+	return nil
 }
 
 // dropLeavesUnder removes the leaves under n, and keeps the paths with a record.
@@ -348,43 +349,46 @@ func (n *treeNode) addRecord(marks leafMarks) {
 }
 
 // touch adds marks to each leaf and record at, under and above segments, and gives each
-// of these leaves a record. A leaf with these marks at segments removes those leaves for
-// one value of its secret and not for another one. So their presence tells something
-// about the secret, and the record stays when the leaf is gone.
+// of these leaves a record with marks. A leaf that is at segments for one value of the
+// secret, and not for another one, removes those leaves. So their presence tells
+// something about the secret, and the record stays when the leaf is gone.
 func (t *profileTree) touch(segments []string, marks leafMarks) {
+	if at := t.touchAbove(segments, marks); at != nil {
+		at.touchUnder(marks)
+	}
+}
+
+// touchAbove is touch for the leaves and records above segments only. It returns the
+// node at segments, or nil.
+func (t *profileTree) touchAbove(segments []string, marks leafMarks) *treeNode {
 	at := t.root
 
 	for _, seg := range segments {
-		if at.record != nil {
-			at.addRecord(marks)
-		}
-
-		if at.leaf != nil {
-			at.leaf = at.leaf.with(marks)
-
-			// The leaf above can go away, so its path needs a record.
-			at.addRecord(at.leaf.marks())
-		}
+		at.touchHere(marks)
 
 		at = at.children[seg]
 		if at == nil {
-			return
+			return nil
 		}
 	}
 
-	at.touchUnder(marks)
+	return at
 }
 
-// touchUnder adds marks to each leaf and record at and under n.
-func (n *treeNode) touchUnder(marks leafMarks) {
-	if n.record != nil {
-		n.addRecord(marks)
-	}
-
+// touchHere is touch for n only.
+func (n *treeNode) touchHere(marks leafMarks) {
 	if n.leaf != nil {
 		n.leaf = n.leaf.with(marks)
-		n.addRecord(n.leaf.marks())
 	}
+
+	if n.leaf != nil || n.record != nil {
+		n.addRecord(marks)
+	}
+}
+
+// touchUnder is touch for n and the nodes under it.
+func (n *treeNode) touchUnder(marks leafMarks) {
+	n.touchHere(marks)
 
 	for _, child := range n.children {
 		child.touchUnder(marks)
@@ -486,11 +490,11 @@ func (l *mergeLeaf) marks() leafMarks {
 	return leafMarks{secret: l.secret, never: l.never, reach: l.reach}
 }
 
-// with returns a copy of l with the marks m too. Another tree can hold l, so l stays as
-// it is.
+// with returns a copy of l with the marks m too, for a secret that decides if the tree
+// has l. Another tree can hold l, so l stays as it is.
 func (l *mergeLeaf) with(m leafMarks) *mergeLeaf {
 	both, out := l.marks().and(m), *l
-	out.secret, out.never, out.reach, out.varies = both.secret, both.never, both.reach, true
+	out.secret, out.never, out.reach, out.optional = both.secret, both.never, both.reach, true
 
 	return &out
 }

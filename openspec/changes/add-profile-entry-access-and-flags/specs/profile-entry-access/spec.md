@@ -90,7 +90,7 @@ The server SHALL give a value of an expression only to an access that each secre
 
 #### Scenario: Never-store value decides if a path has a value
 - **WHEN** an expression of an import reads a never-store value, and its result decides if a path of the merged tree has a value
-- **THEN** an open that asks this path, or all paths, answers 422 with `profile.never-store` and the same text for each result
+- **THEN** an open that asks this path, or all paths, answers 422 with `profile.never-store` and the same text for each result with which the merge of the documents does not fail
 
 #### Scenario: Literal secret of an import that the profile replaces
 - **WHEN** a profile replaces a literal secret of an import with a plain value or a map

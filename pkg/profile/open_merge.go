@@ -29,7 +29,7 @@ func (r *openResolver) computeTemplates(
 		leaf := tmpl.leaf
 		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
 			leaf.never || got.never
-		leaf.reach, leaf.varies = leaf.reach.and(got.reach), true
+		leaf.reach, leaf.computed = leaf.reach.and(got.reach), true
 
 		if err := merged.mergeLeaf(&leaf, p); err != nil {
 			return err

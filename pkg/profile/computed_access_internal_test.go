@@ -49,7 +49,7 @@ func (e pathEvaluator) Eval(_ context.Context, source string, values map[string]
 func treeLeaf(key, value string, isSecret bool, r reach) *mergeLeaf {
 	return &mergeLeaf{
 		segments: strings.Split(key, "."), key: key, value: value, secret: isSecret, never: false,
-		reach: r, varies: false, final: false, from: "", fromRev: 0, fromName: "",
+		reach: r, computed: false, optional: false, final: false, from: "", fromRev: 0, fromName: "",
 	}
 }
 
@@ -57,7 +57,7 @@ func treeLeaf(key, value string, isSecret bool, r reach) *mergeLeaf {
 // value, as for an expression.
 func varyingLeaf(key string, value any, r reach) *mergeLeaf {
 	leaf := treeLeaf(key, "", true, r)
-	leaf.value, leaf.varies = value, true
+	leaf.value, leaf.computed = value, true
 
 	return leaf
 }
@@ -171,8 +171,8 @@ func TestOpenKeepsTheMarksOfANull(t *testing.T) {
 		}
 	}
 
-	if records := merged.root.appendRecords(nil, nil); len(records) != 1 {
-		t.Errorf("%d records after two merges of one import, want g.x", len(records))
+	if records := merged.root.appendRecords(nil, nil); len(records) != 0 {
+		t.Errorf("%d records after two merges of one import, want none: the null has the marks", len(records))
 	}
 
 	for _, ref := range [][]string{{}, {"g"}, {"g", "x"}} {
@@ -186,9 +186,9 @@ func TestOpenKeepsTheMarksOfANull(t *testing.T) {
 	}
 }
 
-// TestTwoNullsOfOneKey joins the marks of two profiles whose expressions give null for
-// one key.
-func TestTwoNullsOfOneKey(t *testing.T) {
+// TestASecondNullReplacesTheFirst merges two profiles whose expressions give null for one
+// key. The second one decides alone if the key has a value.
+func TestASecondNullReplacesTheFirst(t *testing.T) {
 	t.Parallel()
 
 	tree := treeOf(t)
@@ -200,8 +200,8 @@ func TestTwoNullsOfOneKey(t *testing.T) {
 		}
 	}
 
-	if m := marksAt(tree, "g"); m.reach.access(m.secret) != AccessNone {
-		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessNone)
+	if m := marksAt(tree, "g"); m.reach.access(m.secret) != AccessWrite {
+		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessWrite)
 	}
 }
 

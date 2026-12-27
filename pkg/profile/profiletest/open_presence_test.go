@@ -92,6 +92,47 @@ func TestOpenForgetsAReplacedSecret(t *testing.T) {
 			},
 			paths: nil, want: map[string]any{"db.host": "h", "copy": map[string]any{"host": "h"}}, secrets: nil,
 		},
+		"an expression in the place of the secret": {
+			docs: [][2]string{
+				{"base", "values: { region: eu, token: " + neverStore + " }\n"},
+				{"root", "imports: [base]\nvalues: { dev: { $secret: d }, token: '${ values.dev }' }\n"},
+			},
+			paths: nil, want: map[string]any{"region": "eu", "dev": "d", "token": "d"},
+			secrets: map[string]bool{"dev": true, "token": true},
+		},
+		"a value that a computed value replaced": {
+			docs: [][2]string{
+				{"common", "values: { region: eu, db: { port: p } }\n"},
+				{"base", "values: { n: " + neverStore + ", db: '${ values.n }' }\n"},
+				{"root", "imports: [common, base]\nvalues: { n: null, db: { host: h }, copy: '${ values.db }' }\n"},
+			},
+			paths: nil, want: map[string]any{"region": "eu", "db.host": "h", "copy": map[string]any{"host": "h"}},
+			secrets: nil,
+		},
+		"no value at the path of the secret": {
+			docs: [][2]string{
+				{"common", "values: { k: 1s, m: v }\n"},
+				{"base", "values: { m: { y: " + neverStore + " } }\n"},
+				{"root", "imports: [common, base]\nvalues: { m: { y: null } }\n"},
+			},
+			paths: nil, want: map[string]any{"k": "1s"}, secrets: nil,
+		},
+		"a value beside a removed expression": {
+			docs: [][2]string{
+				{"common", "values: { m: v }\n"},
+				{"base", "values: { n: " + neverStore + ", m: { x: '${ values.n == \"s\" ? nil : 2 }' } }\n"},
+				{"root", "imports: [common, base]\nvalues: { n: null, m: { x: null, y: w } }\n"},
+			},
+			paths: nil, want: map[string]any{"m.y": "w"}, secrets: nil,
+		},
+		"a value over a removed expression": {
+			docs: [][2]string{
+				{"common", "values: { m: v }\n"},
+				{"base", "values: { n: " + neverStore + ", m: { x: '${ values.n == \"s\" ? nil : 2 }' } }\n"},
+				{"root", "imports: [common, base]\nvalues: { n: null, m: w }\n"},
+			},
+			paths: nil, want: map[string]any{"m": "w"}, secrets: nil,
+		},
 		"a map in the place of a computed value": {
 			docs: [][2]string{
 				{"base", "values: { n: " + neverStore + ", m: '${ values.n }' }\n"},

@@ -40,6 +40,26 @@ func nullForms() []nullForm {
 	}
 }
 
+// The values of a computed form that reads a read secret in place of the write secret.
+const (
+	readsNull  = "reads null"
+	readsValue = "reads a value"
+)
+
+// twoSecretForms are the nullForms, and expressions that read a read secret. The read
+// secret has the same value in each open, and a plan can see it.
+func twoSecretForms() []nullForm {
+	forms := nullForms()
+
+	for _, key := range []string{"m", "m.x", "m.x.y"} {
+		for _, value := range []string{readsNull, readsValue} {
+			forms = append(forms, nullForm{key: key, value: value, computed: true})
+		}
+	}
+
+	return forms
+}
+
 // nullTree opens a document of the form f over imports. secret is the value of the
 // write secret that an expression reads. It returns nil when the open fails, because a
 // null removes a part of a computed map: the failure is the same for each job.
@@ -74,7 +94,10 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 	switch leaf := treeLeaf(f.key, "", false, everyJob()); {
 	case f.key == "":
 	case f.computed:
-		templates = append(templates, templateLeaf{leaf: *leaf, source: "${ values.w.s }"})
+		source := map[any]string{
+			nil: "${ values.w.s }", readsNull: "${ values.w.null }", readsValue: "${ values.w.value }",
+		}[f.value]
+		templates = append(templates, templateLeaf{leaf: *leaf, source: source})
 	default:
 		leaf.value = f.value
 		if f.value == writeSecret {
@@ -91,8 +114,13 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 	w := treeLeaf("w.s", "", true, reachOf(AccessWrite))
 	w.value, w.never = secret, true
 
-	if _, err := tree.set(w); err != nil {
-		t.Fatalf("set: %v", err)
+	null := treeLeaf("w.null", "", true, reachOf(AccessRead))
+	null.value = noValue
+
+	for _, leaf := range []*mergeLeaf{w, null, treeLeaf("w.value", "9", true, reachOf(AccessRead))} {
+		if _, err := tree.set(leaf); err != nil {
+			t.Fatalf("set: %v", err)
+		}
 	}
 
 	if err := r.computeTemplates(t.Context(), p, tree, templates); err != nil {
@@ -201,40 +229,55 @@ func openMixed(t *testing.T, forms []nullForm, secret any) map[string]any {
 	return planView(nullTree(t, nullForms()[0], secret, first, chain))
 }
 
-// TestAPlanSeesNothingOfAWriteSecret opens each combination of four documents three
+// TestAPlanSeesNothingOfAWriteSecret opens each combination of a few documents three
 // times. The secret is a write secret and a never-store secret. It gives a null, a text
 // and a map. A plan must see the same values each time, and each open must give the same
 // answer.
 func TestAPlanSeesNothingOfAWriteSecret(t *testing.T) {
 	t.Parallel()
 
-	const documents = 4
+	for name, tc := range map[string]struct {
+		forms     []nullForm
+		documents int
+	}{
+		"one secret":  {forms: nullForms(), documents: 4},
+		"two secrets": {forms: twoSecretForms(), documents: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	all := nullForms()
+			total := 1
+			for range tc.documents {
+				total *= len(tc.forms)
+			}
 
-	total := 1
-	for range documents {
-		total *= len(all)
-	}
+			for n := range total {
+				forms := make([]nullForm, 0, tc.documents)
 
-	for n := range total {
-		forms := make([]nullForm, 0, documents)
-
-		for range documents {
-			forms = append(forms, all[n%len(all)])
-			n /= len(all)
-		}
-
-		for name, open := range map[string]func(*testing.T, []nullForm, any) map[string]any{
-			"imports": openBeside, "chain": openChain, "import and chain": openMixed,
-		} {
-			null := open(t, forms, noValue)
-
-			for _, secret := range []any{"2", map[string]any{"y": "2"}} {
-				value := open(t, forms, secret)
-				if null != nil && value != nil && !reflect.DeepEqual(null, value) {
-					t.Errorf("%s %s: a plan sees %v and %v", name, fmt.Sprint(forms), null, value)
+				for range tc.documents {
+					forms = append(forms, tc.forms[n%len(tc.forms)])
+					n /= len(tc.forms)
 				}
+
+				checkPlanViews(t, forms)
+			}
+		})
+	}
+}
+
+// checkPlanViews opens forms in each shape of imports, with each value of the secret.
+func checkPlanViews(t *testing.T, forms []nullForm) {
+	t.Helper()
+
+	for name, open := range map[string]func(*testing.T, []nullForm, any) map[string]any{
+		"imports": openBeside, "chain": openChain, "import and chain": openMixed,
+	} {
+		null := open(t, forms, noValue)
+
+		for _, secret := range []any{"2", map[string]any{"y": "2"}} {
+			value := open(t, forms, secret)
+			if null != nil && value != nil && !reflect.DeepEqual(null, value) {
+				t.Errorf("%s %s: a plan sees %v and %v", name, fmt.Sprint(forms), null, value)
 			}
 		}
 	}
@@ -265,9 +308,10 @@ func TestAPlainValueForgetsANull(t *testing.T) {
 	}
 }
 
-// TestAReplacedNullJoinsTheMarks computes a value from a write secret under a key whose
-// expression read a read secret and gave a null. The key without that value has the marks of both.
-func TestAReplacedNullJoinsTheMarks(t *testing.T) {
+// TestARemovedValueLeavesARecord computes a value from a write secret under a key whose
+// expression read a read secret and gave a null. Then it removes the value. The key has the
+// mark of the write secret, which decided if the null stays. The null is gone.
+func TestARemovedValueLeavesARecord(t *testing.T) {
 	t.Parallel()
 
 	null := varyingLeaf("m.x", nil, reachOf(AccessRead))
@@ -283,8 +327,8 @@ func TestAReplacedNullJoinsTheMarks(t *testing.T) {
 		}
 	}
 
-	if m := marksAt(tree, "m"); m.reach.access(m.secret) != AccessNone {
-		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessNone)
+	if m := marksAt(tree, "m"); m.reach.access(m.secret) != AccessWrite {
+		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessWrite)
 	}
 }
 
@@ -304,16 +348,16 @@ func mergeInOrder(t *testing.T, leaves ...*mergeLeaf) *profileTree {
 	return tree
 }
 
-// TestAMarkedValueKeepsTheRecordsUnderIt replaces a map that depends on a read secret by
-// a value that depends on a write secret. A read of the map above has the marks of both.
-func TestAMarkedValueKeepsTheRecordsUnderIt(t *testing.T) {
+// TestAComputedValueReplacesTheMarksUnderIt replaces a map that depends on a read secret by
+// a value that depends on a write secret. A value and a null both hide the old map.
+func TestAComputedValueReplacesTheMarksUnderIt(t *testing.T) {
 	t.Parallel()
 
 	tree := mergeInOrder(t, varyingLeaf("m.x.y", "1", reachOf(AccessRead)),
 		varyingLeaf("m.x", "2", reachOf(AccessWrite)))
 
-	if m := marksAt(tree, "m"); m.reach.access(m.secret) != AccessNone {
-		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessNone)
+	if m := marksAt(tree, "m"); m.reach.access(m.secret) != AccessWrite {
+		t.Errorf("access %q, want %q", m.reach.access(m.secret), AccessWrite)
 	}
 
 	if tree.leafAt([]string{"m", "x", "y"}) != nil {
