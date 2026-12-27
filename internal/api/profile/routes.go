@@ -381,7 +381,9 @@ func (h *Handler) serveKeyed(
 		return
 	}
 
-	err := h.idem.Handle(w, r, idempotent.Call{
+	// ProfileID is empty for the namespace, the object of a create, and of a name that no
+	// profile has now.
+	err := h.idem.HandleObject(w, r, obj.ProfileID(), idempotent.Call{
 		Principal:    p.Subject,
 		Build:        rt.Answer(obj),
 		SecretAnswer: rt.SecretAnswer,

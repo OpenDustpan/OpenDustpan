@@ -108,6 +108,7 @@ func (h *Handler) writePathSet(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	serveGateSet(h, w, r, p, gateSet[gate.PathSet]{
+		object: obj,
 		put: func(w http.ResponseWriter, r *http.Request) (gate.PathSet, error) {
 			return h.putPathSet(w, r, p, obj)
 		},
@@ -164,7 +165,10 @@ func (h *Handler) putPathSet(
 func (h *Handler) removePathSet(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deletePathSet(r, p, obj) }, h.refuseGate)
+	h.serveGateRemove(w, r, p, gateRemove{
+		object: obj, refuse: h.refuseGate,
+		remove: func(r *http.Request) error { return h.deletePathSet(r, p, obj) },
+	})
 }
 
 // deletePathSet deletes the path set of the request r.
