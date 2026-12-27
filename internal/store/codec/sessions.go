@@ -52,21 +52,24 @@ func ToSessionPolicyRow(p session.Policy) SessionPolicyRow {
 }
 
 // ProviderConfigRow is the column representation of a sign-in provider.
-// Scopes is a JSON list.
+// Scopes is a JSON list. The CAS fields are empty for a provider of another
+// mode, and ClientSecret is empty, never nil, for a provider with no client.
 type ProviderConfigRow struct {
-	ProviderID   string
-	Mode         string
-	Issuer       string
-	DisplayName  string
-	ClientID     string
-	Scopes       string
-	ClientSecret []byte
-	OAuth        session.OAuthSettings
-	CreatedAtMs  int64
-	UpdatedAtMs  int64
-	Version      int64
-	AutoCreate   bool
-	Enabled      bool
+	ProviderID          string
+	Mode                string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	Scopes              string
+	ClientSecret        []byte
+	OAuth               session.OAuthSettings
+	CASServerURL        string
+	CASSubjectAttribute string
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	AutoCreate          bool
+	Enabled             bool
 }
 
 // ToProviderConfigRow converts a provider into its columns.
@@ -81,9 +84,16 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 		return ProviderConfigRow{}, fmt.Errorf("encode the scopes of sign-in provider %s: %w", p.ID, err)
 	}
 
+	// The column is NOT NULL, and a driver writes a nil slice as NULL.
+	clientSecret := p.SealedSecret
+	if clientSecret == nil {
+		clientSecret = []byte{}
+	}
+
 	return ProviderConfigRow{
 		ProviderID: p.ID, Mode: string(p.Mode), Issuer: p.Issuer, DisplayName: p.DisplayName, ClientID: p.ClientID,
-		Scopes: string(data), ClientSecret: p.SealedSecret, OAuth: p.OAuth, CreatedAtMs: Millis(p.CreatedAt),
+		Scopes: string(data), ClientSecret: clientSecret, OAuth: p.OAuth, CASServerURL: p.CASServerURL,
+		CASSubjectAttribute: p.CASSubjectAttribute, CreatedAtMs: Millis(p.CreatedAt),
 		UpdatedAtMs: Millis(p.UpdatedAt), Version: p.Version, AutoCreate: p.AutoCreate, Enabled: p.Enabled,
 	}, nil
 }
@@ -98,8 +108,10 @@ func FromProviderConfigRow(row ProviderConfigRow) (session.ProviderConfig, error
 	return session.ProviderConfig{
 		CreatedAt: FromMillis(row.CreatedAtMs), UpdatedAt: FromMillis(row.UpdatedAtMs), ID: row.ProviderID,
 		Mode: session.ProviderMode(row.Mode), Issuer: row.Issuer, DisplayName: row.DisplayName, ClientID: row.ClientID,
-		SealedSecret: bytes.Clone(row.ClientSecret), Scopes: scopes, OAuth: row.OAuth, Version: row.Version,
-		AutoCreate: row.AutoCreate, Enabled: row.Enabled,
+		SealedSecret: bytes.Clone(row.ClientSecret), Scopes: scopes, OAuth: row.OAuth, CASServerURL: row.CASServerURL,
+		CASSubjectAttribute: row.CASSubjectAttribute,
+		Version:             row.Version,
+		AutoCreate:          row.AutoCreate, Enabled: row.Enabled,
 	}, nil
 }
 

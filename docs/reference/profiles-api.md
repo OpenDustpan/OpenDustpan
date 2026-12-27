@@ -703,8 +703,10 @@ from the text of the document:
   next save must name fewer. The revisions that the named profiles read do not
   count here. An open counts them.
 
-Each refusal writes an audit entry with the outcome `failure`, or `denied`
-for a missing `profile:open`. The entry names the profile and never a value.
+Each of these refusals writes an audit entry with the outcome `failure`, or
+`denied` for a missing `profile:open`. The entry names the profile and never a
+value. The refusal of a computed name writes no entry: it is an error in the text
+of the document, as an unknown key is.
 An open checks cycles and the depth again, because a later revision of an
 imported profile can make a cycle.
 

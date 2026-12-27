@@ -3,6 +3,7 @@ package runnerpools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // Scope names how a route is protected. Every route declares one explicitly
@@ -259,43 +261,154 @@ func readBody(r *http.Request, limit int64) ([]byte, error) {
 }
 
 func (rt Route) takesKey() bool {
-	return rt.Method == http.MethodPost && (rt.Path == drainPath || rt.Path == retirePath)
+	_, ok := keySpecs()[rt.Method+" "+rt.Path]
+
+	return ok
 }
 
-// keyedControl runs after authorization.
+// keySpec says how a route serves a request with the Idempotency-Key header.
+type keySpec struct {
+	// build makes the answer to store from the result of the write.
+	build func(result any) (idempotency.Answer, error)
+	// secretID is set when the answer holds a secret. The record then keeps
+	// the ID that it returns in place of the answer.
+	secretID func(result any) string
+	// reducing says that the route only reduces access: it is on the list of
+	// reducing routes.
+	reducing bool
+	// onRunner says that the path names a runner.
+	onRunner bool
+}
+
+// keySpecs returns the routes that take the Idempotency-Key header, by the
+// pattern of the route.
+func keySpecs() map[string]keySpec {
+	return map[string]keySpec{
+		apidesc.Pattern(http.MethodPost, poolsPath): {
+			build: poolAnswer(http.StatusCreated), secretID: nil, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPatch, poolPath): {
+			build: poolAnswer(http.StatusOK), secretID: nil, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodDelete, poolPath): {
+			build: emptyAnswer, secretID: nil, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPost, joinTokensPath): {
+			build: joinTokenAnswer, secretID: joinTokenID, reducing: false, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPost, joinTokenPath): {
+			build: emptyAnswer, secretID: nil, reducing: true, onRunner: false,
+		},
+		apidesc.Pattern(http.MethodPost, drainPath): {
+			build: emptyAnswer, secretID: nil, reducing: false, onRunner: true,
+		},
+		apidesc.Pattern(http.MethodPost, retirePath): {
+			build: emptyAnswer, secretID: nil, reducing: true, onRunner: true,
+		},
+	}
+}
+
+// errStoreResult reports a store that passed a result of another type to the
+// function that makes the answer to store.
+var errStoreResult = errors.New("the store passed a result of another type")
+
+// emptyAnswer makes the answer of a write that answers 204 with no body.
+func emptyAnswer(any) (idempotency.Answer, error) {
+	return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}, nil
+}
+
+// poolAnswer returns the function that makes the answer of a pool create or a
+// pool change. The body is the one that writeJSON sends. A pool holds no
+// secret: Helper names a program of the runner.
+func poolAnswer(status int) func(result any) (idempotency.Answer, error) {
+	return func(result any) (idempotency.Answer, error) {
+		p, ok := result.(runner.Pool)
+		if !ok {
+			return idempotency.Answer{}, errStoreResult
+		}
+
+		var body bytes.Buffer
+		if err := json.NewEncoder(&body).Encode(poolOut(&p)); err != nil {
+			return idempotency.Answer{}, fmt.Errorf("encode pool: %w", err)
+		}
+
+		return idempotency.Answer{
+			Status: status, Headers: map[string]string{"Content-Type": "application/json"}, Body: body.Bytes(),
+		}, nil
+	}
+}
+
+// joinTokenAnswer makes the answer of a join token create. It holds the status
+// only, because the answer to send holds the secret, which the server never
+// keeps.
 //
-// Defense in depth: it checks the membership of the runner and that the
-// namespace is writable here, before a replay, which reaches no store write.
-// The first request does not rely on these checks: the handler of the route
-// finds the runner again, and the store checks the fence and the namespace of
-// the runner in the transaction of the write.
+// Defense in depth: the middleware also drops the body of a route with a
+// secretID. This function does not rely on that.
+func joinTokenAnswer(result any) (idempotency.Answer, error) {
+	if _, ok := result.(runner.JoinToken); !ok {
+		return idempotency.Answer{}, errStoreResult
+	}
+
+	return idempotency.Answer{Status: http.StatusCreated, Headers: nil, Body: nil}, nil
+}
+
+// joinTokenID returns the ID of the join token that the write made.
+func joinTokenID(result any) string {
+	t, ok := result.(runner.JoinToken)
+	if !ok {
+		return ""
+	}
+
+	return t.ID
+}
+
+// keyedControl serves a request with the Idempotency-Key header, after
+// authorization. The key of the record holds the principal and the path, which
+// names the namespace.
+//
+// Defense in depth: it checks that the namespace is writable and, when the path
+// names a runner, the membership of the runner. It does so before a replay,
+// which reaches no store write. The first request does not rely on these
+// checks: the handler of the route finds the object again, and the store checks
+// the fence and the namespace of the object in the transaction of the write.
+//
+// It does not look for the pool of the path: a replay of a delete or a rename
+// must give the first answer, and the pool or its old name is gone then.
 func (h *Handler) keyedControl(w http.ResponseWriter, r *http.Request, rt Route, c *call) {
 	ctx := r.Context()
+	spec := keySpecs()[rt.Method+" "+rt.Path]
+
 	if h.idem == nil {
 		h.writeError(ctx, w, rt.Scope, problem.BadRequest(errcode.RequestIdempotencyKeyUnsupported,
 			"this route does not take the Idempotency-Key header: send the request without it"))
+
 		return
 	}
-	if _, err := h.resolveRunner(r, c); err != nil {
-		h.writeError(ctx, w, rt.Scope, err)
-		return
+
+	if spec.onRunner {
+		if _, err := h.resolveRunner(r, c); err != nil {
+			h.writeError(ctx, w, rt.Scope, err)
+
+			return
+		}
 	}
+
 	if _, err := h.writable(r, c); err != nil {
 		h.writeError(ctx, w, rt.Scope, err)
+
 		return
 	}
 
 	handle := h.idem.Handle
-	if rt.Path == retirePath {
+	if spec.reducing {
 		handle = h.idem.HandleReducing
 	}
+
 	// checkAuthorized already read the bounded body. Hash those same bytes.
 	r.Body = io.NopCloser(bytes.NewReader(c.body))
+
 	err := handle(w, r, idempotent.Call{
-		Principal: c.principal.Subject, Required: false, SecretAnswer: nil,
-		Build: func(any) (idempotency.Answer, error) {
-			return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}, nil
-		},
+		Principal: c.principal.Subject, Required: false, SecretAnswer: spec.secretID, Build: spec.build,
 		Serve: func(w http.ResponseWriter, r *http.Request) { rt.Serve(w, r, c) },
 	})
 	if err != nil {
