@@ -462,7 +462,7 @@ A write of a profile that a check in the table refuses writes one entry on the p
 | `refused: the document or one of its reads is not valid` | A stored text does not parse or breaks a rule for new documents. Or an import does not exist or has `merge: false`. Or a login block with a flag reads something outside its document. Or a `$sealed` value does not belong to the profile. Or the server has no stored source for a login block |
 | `refused: the document has a schema version that the server does not read` | A newer server wrote the stored text |
 | `refused: the server cannot use a login block of the document` | The server has no support for a login block of the document |
-| `refused: another profile reads the profile` | A delete of a profile in use |
+| `refused: the profile has attachments or another profile reads it` | A delete of a profile in use |
 | `refused: the deletion protection of the profile is on` | A delete of a protected profile |
 | `refused: no deleted profile has the ID` | A restore of a profile that is live, unknown or purged |
 | `refused: the profile does not agree with the live profiles` | A restore when a live profile has the name, or when the profile reads one that is not live |

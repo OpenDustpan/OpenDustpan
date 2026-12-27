@@ -361,8 +361,10 @@ func checkAttachmentRefusal(t *testing.T, f fixture, before int, id profile.ID, 
 
 	e := lastEntryOf(t, f)
 	if e.Namespace != f.ns || e.Object != identity.NamespaceObject(f.ns).String() ||
-		e.Subject != caller || e.Kind != audit.KindChange || e.Reason != "retire" ||
-		len(e.Changes) != 1 || e.Changes[0].Key != "profile" {
+		e.Subject != caller || e.Kind != audit.KindChange ||
+		e.Reason != "refused: the profile has attachments or another profile reads it" ||
+		len(e.Changes) != 2 || e.Changes[0].Key != "profile" ||
+		e.Changes[1].Key != "given reason" || e.Changes[1].New != "retire" {
 		t.Error("expected a scoped refusal without a purge date")
 	}
 

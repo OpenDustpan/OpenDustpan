@@ -29,7 +29,7 @@ func refusalEntries() map[string]entryWant {
 		flag    = "refused: a change of a flag needs profile:manage"
 		invalid = "refused: the document or one of its reads is not valid"
 		limit   = "refused: the profile passes a limit"
-		inUse   = "refused: another profile reads the profile"
+		inUse   = "refused: the profile has attachments or another profile reads it"
 		live    = "refused: the profile does not agree with the live profiles"
 	)
 

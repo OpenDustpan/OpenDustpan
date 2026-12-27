@@ -34,7 +34,7 @@ func refusalReasons() []refusalClass {
 		{ErrFlagChange, "refused: a change of a flag needs profile:manage"},
 		{ErrUnknownObject, "refused: a source of a login block does not exist, or the caller cannot see it"},
 		{ErrDeletionProtected, "refused: the deletion protection of the profile is on"},
-		{ErrInUse, "refused: another profile reads the profile"},
+		{ErrInUse, "refused: the profile has attachments or another profile reads it"},
 		{ErrImportCycle, "refused: the imports make a cycle"},
 		{ErrProvider, "refused: the server cannot use a login block of the document"},
 		{ErrSchemaVersion, "refused: the document has a schema version that the server does not read"},
