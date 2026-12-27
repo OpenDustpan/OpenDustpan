@@ -630,8 +630,9 @@ runs each tick. The schedule does these steps in this order:
    durable operation of its phase ended with no result for the job, or does not
    exist. A restore of a backup makes jobs of the second kind. A `dispatched`
    job or a `running` job ends `failed`. A `canceling` job ends `canceled`,
-   unless a step that changes resources began. Then it ends `failed`. The
-   `reason` of a job that a restore left is `restored`.
+   unless a step that changes resources, a direct push or the open of a review request began. Then it ends `failed`.
+   The `reason` of a job that a restore left is `restored`. A `canceling` job that
+   ends `canceled` keeps the reason of its cancel.
 2. It ends each job that stays too long in one state, with the state `expired`
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
@@ -719,7 +720,7 @@ launcher gets an error and can send the end of the phase again.
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
-| `reason` | Why a job that ended did end, why a job that plans again did so, or that an approval default added a requirement. The field is not there for a job that the server dispatched or that runs. |
+| `reason` | Why a job that ended did end, or why a job that plans again did so. For a `canceling` job, it says who canceled the job. It can also say that an approval default added a requirement. The field is not there for a job that is `dispatched` or `running`. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |

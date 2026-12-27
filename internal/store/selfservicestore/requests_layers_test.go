@@ -41,6 +41,12 @@ func (p *permissiveTx) Request(
 	return p.req, true, nil
 }
 
+func (p *permissiveTx) RequestByID(
+	context.Context, namespace.Name, string,
+) (selfservicestore.RequestRow, bool, error) {
+	return p.req, true, nil
+}
+
 func (p *permissiveTx) RequestOfUnit(
 	context.Context, identity.Object,
 ) (selfservicestore.RequestRow, bool, error) {
@@ -192,6 +198,39 @@ func layerTx(state selfservice.RevisionState) *permissiveTx {
 			KeyID: "k1", JobVersion: 0, DeadlineAtMs: 1_700_003_600_000, CreatedAtMs: 1, UpdatedAtMs: 1,
 		},
 		wrote: false,
+	}
+}
+
+// TestGetByIDChecksTheRow proves that the shared code alone refuses a row of
+// another namespace or of another request, as if the query had no condition,
+// and that a text that is no request ID opens no transaction.
+func TestGetByIDChecksTheRow(t *testing.T) {
+	t.Parallel()
+
+	store := selfservicestore.NewRequestStore(permissiveRunner{tx: layerTx(selfservice.StateRunning)})
+
+	if got, err := store.GetByID(t.Context(), "payments", "req-1"); err != nil || got.ID != "req-1" {
+		t.Fatalf("GetByID() = %+v, %v, want the request", got, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ns   namespace.Name
+		id   selfservice.RequestID
+	}{
+		{"another namespace", "other", "req-1"},
+		{"another request", "payments", "req-2"},
+	} {
+		if _, err := store.GetByID(t.Context(), tc.ns, tc.id); !errors.Is(err, selfservice.ErrNotFound) {
+			t.Errorf("GetByID(%s) = %v, want ErrNotFound", tc.name, err)
+		}
+	}
+
+	closed := selfservicestore.NewRequestStore(permissiveRunner{tx: nil})
+	for _, id := range []selfservice.RequestID{"", "req-", "req-1/2", "req-%", "x"} {
+		if _, err := closed.GetByID(t.Context(), "payments", id); !errors.Is(err, selfservice.ErrNotFound) {
+			t.Errorf("GetByID(%q) = %v, want ErrNotFound and no transaction", id, err)
+		}
 	}
 }
 

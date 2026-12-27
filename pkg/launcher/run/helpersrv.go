@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,13 +60,15 @@ type helperConfig struct {
 }
 
 // gitCredential is the git credential of one step: the token of the forge
-// connection of the job, for one host. The zero value is no credential.
+// connection of the job, for one repository on one host. The zero value is no credential.
 type gitCredential struct {
 	// host is the one host that gets the token, with its port when the git
 	// address has one.
-	host     string
-	username string
-	token    string
+	host string
+	// repository is the one repository on host that gets the token.
+	repository string
+	username   string
+	token      string
 	// expires is the time after which the helper server gives no token.
 	expires time.Time
 }
@@ -102,6 +105,9 @@ type helperServer struct {
 
 	mu     sync.Mutex
 	counts map[protocol.HelperDeniedReason]int64
+	// refusals are the refused git requests, at most protocol.MaxGitRefusals
+	// entries.
+	refusals []protocol.GitRefusal
 }
 
 // startHelper starts the helper server on listener for the step user id. It
@@ -156,6 +162,7 @@ func startHelperWith(listener *net.UnixListener, cfg helperConfig) (*helperServe
 		stopErr:  nil,
 		mu:       sync.Mutex{},
 		counts:   make(map[protocol.HelperDeniedReason]int64),
+		refusals: nil,
 	}
 
 	go s.acceptLoop()
@@ -346,7 +353,9 @@ func (s *helperServer) readLine(conn net.Conn) ([]byte, error) {
 }
 
 // parseRequest checks one request line: UTF-8, one JSON object with no
-// unknown field, a kind of the allowlist, and a host name.
+// unknown field, a kind of the allowlist, a host name, and a path only where
+// the kind has one. gitAnswer checks the path itself, so that a refused path
+// gets its own reason.
 func parseRequest(line []byte) (helper.Request, error) {
 	var none helper.Request
 
@@ -382,19 +391,25 @@ func parseRequest(line []byte) (helper.Request, error) {
 		return none, fmt.Errorf("%w: the host is not a host name", launcher.ErrHelperRequest)
 	}
 
+	// Only a git request has a path, and a path that is not valid stays in the
+	// helper program.
+	if (req.Path != "" || req.PathInvalid) && (req.Kind != helper.KindGit || req.Path != "" && req.PathInvalid) {
+		return none, fmt.Errorf("%w: the path is not allowed", launcher.ErrHelperRequest)
+	}
+
 	return req, nil
 }
 
 // answer returns the line that answers req. The OpenTofu kind gets the job
 // token, and only for the host of the server. The git kind gets the git
-// credential of the step, and only for the host of that credential. Every
-// other request gets {}.
+// credential of the step, and only for the host and the repository of that
+// credential. Every other request gets no credential.
 func (s *helperServer) answer(req helper.Request) ([]byte, error) {
 	switch req.Kind {
 	case helper.KindOpenTofu:
 		return launcher.OpenTofuAnswer(req.Host, s.server.String(), s.token)
 	case helper.KindGit:
-		return s.gitAnswer(req.Host)
+		return s.gitAnswer(&req)
 	default:
 		return []byte(noCredential), nil
 	}
@@ -403,19 +418,32 @@ func (s *helperServer) answer(req helper.Request) ([]byte, error) {
 // noCredential is the answer line that holds no credential.
 const noCredential = "{}\n"
 
-// gitAnswer returns the line that answers a git request for host. It holds
-// the git credential only when the server has one, host is the host of the
-// credential, and the credential did not expire. The host comparison takes
+// gitAnswer returns the line that answers the git request req. It holds the
+// git credential only when the server has one, the host is the host of the
+// credential, the path names the repository of the credential, and the
+// credential did not expire. A request for the host with another path, or with
+// no path, is refused and kept for the end of the step. The host comparison takes
 // the full host with its port and ignores only the case of ASCII letters: a
 // subdomain, a parent domain, another port or a trailing dot is another host.
 // The job token never goes to git.
-func (s *helperServer) gitAnswer(host string) ([]byte, error) {
+func (s *helperServer) gitAnswer(req *helper.Request) ([]byte, error) {
 	if !s.git.held() {
 		return []byte(noCredential), nil
 	}
 
-	if !strings.EqualFold(host, s.git.host) {
+	if !strings.EqualFold(req.Host, s.git.host) {
 		return []byte(noCredential), nil
+	}
+
+	// Defense in depth: the token of the server reads one repository, so the
+	// Git host refuses another one too. This check stays so that a token with a
+	// wider scope never leaves the launcher for another repository, and so that
+	// the refusal has a record. It comes before the expiry check, so that an
+	// expired credential does not hide a refusal.
+	if reason, repo := s.gitRefusal(req); reason != "" {
+		s.refuseGit(reason, repo)
+
+		return encodeAnswer(helper.Answer{Token: "", Username: "", Refused: reason})
 	}
 
 	// Defense in depth: the server gives a token that the Git host refuses
@@ -426,12 +454,106 @@ func (s *helperServer) gitAnswer(host string) ([]byte, error) {
 		return []byte(noCredential), nil
 	}
 
-	line, err := json.Marshal(helper.Answer{Token: s.git.token, Username: s.git.username})
+	return encodeAnswer(helper.Answer{Token: s.git.token, Username: s.git.username, Refused: ""})
+}
+
+// encodeAnswer returns the line of a git answer.
+func encodeAnswer(a helper.Answer) ([]byte, error) {
+	line, err := json.Marshal(a)
 	if err != nil {
 		return nil, fmt.Errorf("encode the git answer: %w", err)
 	}
 
 	return append(line, '\n'), nil
+}
+
+// gitRefusal returns why the path of req gets no git credential, or an empty
+// reason for the repository of the credential. The second result is the
+// repository of a request for another repository.
+func (s *helperServer) gitRefusal(req *helper.Request) (protocol.GitRefusedReason, string) {
+	if req.PathInvalid {
+		return protocol.GitRefusedPath, ""
+	}
+
+	if req.Path == "" {
+		return protocol.GitRefusedNoPath, ""
+	}
+
+	// Defense in depth: the helper program checks the path too. This check
+	// stays so that a process that writes to the socket itself cannot put
+	// another text in the record of the refusal.
+	repo, ok := helper.RepositoryOf(req.Path)
+	if !ok {
+		return protocol.GitRefusedPath, ""
+	}
+
+	if helper.SameRepository(repo, s.git.repository) {
+		return "", ""
+	}
+
+	// A step can put a token in the path. The record of the refusal goes to the
+	// audit log, so it never holds one.
+	if holdsToken(repo, s.token) || holdsToken(repo, s.git.token) {
+		return protocol.GitRefusedPath, ""
+	}
+
+	return protocol.GitRefusedRepository, repo
+}
+
+// holdsToken reports whether text holds token, in any letter case.
+func holdsToken(text, token string) bool {
+	return token != "" && strings.Contains(strings.ToLower(text), strings.ToLower(token))
+}
+
+// refuseGit keeps one refused git request for the end of the step. A request
+// with the reason and the repository of an earlier one adds to its count. The
+// last entry counts each refusal that has no room, so that a step cannot fill
+// the audit log and no refusal is lost.
+func (s *helperServer) refuseGit(reason protocol.GitRefusedReason, repo string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if countGitRefusal(s.refusals, reason, repo) {
+		return
+	}
+
+	if len(s.refusals) >= protocol.MaxGitRefusals-1 {
+		reason, repo = protocol.GitRefusedMore, ""
+
+		if countGitRefusal(s.refusals, reason, repo) {
+			return
+		}
+	}
+
+	s.refusals = append(s.refusals, protocol.GitRefusal{Reason: reason, Repository: repo, Count: 1})
+}
+
+// countGitRefusal adds one to the entry of list with reason and repo. It
+// returns false when list has no such entry. A count stops at
+// protocol.MaxGitRefusalCount.
+func countGitRefusal(list []protocol.GitRefusal, reason protocol.GitRefusedReason, repo string) bool {
+	for i := range list {
+		if list[i].Reason != reason || !strings.EqualFold(list[i].Repository, repo) {
+			continue
+		}
+
+		if list[i].Count < protocol.MaxGitRefusalCount {
+			list[i].Count++
+		}
+
+		return true
+	}
+
+	return false
+}
+
+// gitRefusals returns the refused git requests, in the order of the first
+// request of each.
+func (s *helperServer) gitRefusals() []protocol.GitRefusal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.refusals)
 }
 
 // deny counts one denial under reason. A count stops at

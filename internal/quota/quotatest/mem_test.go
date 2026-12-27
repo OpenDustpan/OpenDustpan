@@ -235,8 +235,8 @@ func (tx *memTx) Record(_ context.Context, at time.Time, checks []quota.Check) e
 		return &quota.ExceededError{Exceeded: x}
 	}
 
-	for _, c := range checks {
-		tx.requests[c.Key] = append(tx.requests[c.Key], at)
+	for _, key := range quota.KeysOf(checks) {
+		tx.requests[key] = append(tx.requests[key], at)
 	}
 
 	return nil

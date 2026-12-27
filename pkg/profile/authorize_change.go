@@ -15,40 +15,33 @@ type documentChange struct {
 	p             Profile
 	before, after *Document
 	arrived       arrival
+	// stored reports that after is a stored revision, and not a text that the
+	// caller sent.
+	stored bool
 }
 
 // authorizeChange checks the right to make the change c, and returns the flags that
 // it sets or clears. It refuses a login block with a flag that reads something outside
 // its document with ErrInvalid. A routing change needs profile:open, and a flag change needs
-// profile:manage. A refusal writes an audit entry with the outcome denied. Each
+// profile:manage. A refusal writes an audit entry with the outcome denied, and names
+// no part of a stored document for a caller with no profile:read. Each
 // write that replaces a document calls it, so no write has its own rule.
 func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChange) ([]flagChange, error) {
 	reads := readOnce(s.evaluator.Reads)
 	routing := diffRouting(c.before, c.after, c.arrived, reads)
 	flags := flagChanges(c.before, c.after, c.arrived, reads)
 
-	var missing []identity.Action
-
-	for _, need := range []struct {
-		action  identity.Action
-		changes []string
-	}{{identity.ActionProfileManage, flags}, {identity.ActionProfileOpen, routing.changes}} {
-		if len(need.changes) == 0 {
-			continue
-		}
-
-		err := s.requireProfile(ctx, a, c.p.Namespace, c.p.ID, need.action)
-		if err != nil && !errors.Is(err, identity.ErrDenied) {
-			return nil, err
-		}
-
-		if err != nil {
-			missing = append(missing, need.action)
-		}
+	missing, err := s.missingActions(ctx, a, c.p, flags, routing.changes)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(missing) == 0 {
 		if err := c.after.checkFlaggedInputs(reads); err != nil {
+			if c.stored {
+				err = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, err)
+			}
+
 			return nil, err
 		}
 
@@ -60,7 +53,40 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 		refusal = &FlagError{Changes: flags}
 	}
 
+	// A create compares with nothing: each name is in the text that the caller sent.
+	if c.before != nil || c.stored {
+		refusal = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, refusal)
+	}
+
 	return nil, s.refuse(ctx, a, c.p, missing, refusal)
+}
+
+// missingActions returns the actions that the caller lacks for a change of p:
+// profile:manage for a change of flags, then profile:open for a change of routing.
+func (s *Service) missingActions(
+	ctx context.Context, a *Actor, p Profile, flags, routing []string,
+) ([]identity.Action, error) {
+	var missing []identity.Action
+
+	for _, need := range []struct {
+		action  identity.Action
+		changes []string
+	}{{identity.ActionProfileManage, flags}, {identity.ActionProfileOpen, routing}} {
+		if len(need.changes) == 0 {
+			continue
+		}
+
+		err := s.requireProfile(ctx, a, p.Namespace, p.ID, need.action)
+		if err != nil && !errors.Is(err, identity.ErrDenied) {
+			return nil, err
+		}
+
+		if err != nil {
+			missing = append(missing, need.action)
+		}
+	}
+
+	return missing, nil
 }
 
 // flagEntries returns one audit entry for each flag that a change sets or clears.

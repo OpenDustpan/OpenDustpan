@@ -797,6 +797,12 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionProfilePurge,
 	}
 
+	// No built-in role holds these actions: an administrator gives them with a
+	// custom role on purpose.
+	customOnly := []identity.Action{
+		identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
+	}
+
 	// unit:redact is not in the list: the data family holds it, so the site
 	// administrator holds it too, and the loop below fails when it does not.
 	site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
@@ -813,8 +819,29 @@ func checkSiteAdministratorActions(t *testing.T) {
 				continue
 			}
 
-			if !site.Has(a) {
-				t.Errorf("site administrator lacks %s", a)
+			if site.Has(a) == slices.Contains(customOnly, a) {
+				t.Errorf("site administrator holds %s = %v, want the opposite", a, site.Has(a))
+			}
+		}
+	}
+}
+
+// TestNoBuiltInRoleBreaksGatesInError proves that a person gets the break-glass
+// of a gate in error only from a custom role.
+func TestNoBuiltInRoleBreaksGatesInError(t *testing.T) {
+	t.Parallel()
+
+	roles := access.BuiltInRoles()
+	if len(roles) == 0 {
+		t.Fatal("no built-in roles")
+	}
+
+	for _, r := range roles {
+		for _, a := range []identity.Action{
+			identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
+		} {
+			if r.Has(a) {
+				t.Errorf("the built-in role %q holds %s", r.Name, a)
 			}
 		}
 	}
@@ -1450,6 +1477,48 @@ func TestGrantIDsFor(t *testing.T) {
 		got, err := f.authz.GrantIDsFor(t.Context(), tc.p, tc.action, acme)
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("grants of %s (admin %t) = %v, %v; want %v", tc.action, tc.p.Admin, got, err, tc.want)
+		}
+	}
+}
+
+// reversedStore returns the grants of the store in the reversed order.
+type reversedStore struct{ access.Store }
+
+func (s reversedStore) GrantsOn(
+	ctx context.Context, subjects []access.Subject, objects []identity.Object,
+) ([]access.Grant, error) {
+	grants, err := s.Store.GrantsOn(ctx, subjects, objects)
+	slices.Reverse(grants)
+
+	return grants, err
+}
+
+// TestGrantIDsFor_Order proves that the IDs come in order for each order of the
+// store, so that two entries with the same grants hold the same text.
+func TestGrantIDsFor_Order(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	p := f.person(t, "alice")
+	acme := identity.NamespaceObject("acme")
+
+	f.grant(t, prn("alice"), access.RoleViewer, acme)
+	f.grant(t, f.group(t, "ops", "alice"), access.RoleAdmin, acme)
+	f.grant(t, f.group(t, "dev", "alice"), access.RoleViewer, acme)
+
+	reversed := reversedStore{Store: f.store}
+
+	other, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now: nil, Store: reversed, Callers: f.store, Collections: nil, Units: f.store, Principals: f.store,
+	})
+	if err != nil {
+		t.Fatalf("authorizer: %v", err)
+	}
+
+	for name, authz := range map[string]*access.Authorizer{"the store": f.authz, "the reversed store": other} {
+		got, err := authz.GrantIDsFor(t.Context(), p, identity.ActionNamespaceRead, acme)
+		if err != nil || len(got) != 3 || !slices.IsSorted(got) {
+			t.Errorf("grants of %s = %v, %v; want 3 in order", name, got, err)
 		}
 	}
 }
