@@ -71,9 +71,9 @@ A version description holds `namespace`, `blueprint`, `number`,
 `collectionName`. This field is missing when the collection does not exist or
 when the caller cannot read it. The list never has it.
 
-A warning has a `code` and a `message`:
+A warning has a `kind` and a `message`:
 
-| Code | Meaning |
+| Kind | Meaning |
 | --- | --- |
 | `no-collection` | The version names no collection, so a request cannot make a unit from it. |
 

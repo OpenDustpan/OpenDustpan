@@ -39,7 +39,7 @@ type versionAnswer struct {
 }
 
 type warningAnswer struct {
-	Code    string `json:"code"`
+	Kind    string `json:"kind"`
 	Message string `json:"message"`
 }
 
@@ -158,7 +158,7 @@ func TestVersionWithNoCollectionWarns(t *testing.T) {
 
 	got := decodeVersion(t, send(t, env, http.MethodGet, testVersionPath, ""), http.StatusOK)
 	if got.CollectionID != "" || got.CollectionName != "" || len(got.Warnings) != 1 ||
-		got.Warnings[0].Code != "no-collection" || !strings.Contains(got.Warnings[0].Message, "collectionID") {
+		got.Warnings[0].Kind != "no-collection" || !strings.Contains(got.Warnings[0].Message, "collectionID") {
 		t.Fatalf("version = %+v, want the warning no-collection", got)
 	}
 }

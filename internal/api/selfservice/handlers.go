@@ -46,11 +46,11 @@ type versionMetadata struct {
 
 // versionWarning is a fact that stops the use of a version later.
 type versionWarning struct {
-	Code    string `json:"code"`
+	Kind    string `json:"kind"`
 	Message string `json:"message"`
 }
 
-// warningNoCollection is the code of the warning of a version with no
+// warningNoCollection is the kind of the warning of a version with no
 // collection.
 const warningNoCollection = "no-collection"
 
@@ -61,7 +61,7 @@ func warningsOf(b *selfservice.Blueprint) []versionWarning {
 	}
 
 	return []versionWarning{{
-		Code: warningNoCollection,
+		Kind: warningNoCollection,
 		Message: "The version names no collection, so a request cannot make a unit from it." +
 			" Set collectionID in the draft, then publish the draft.",
 	}}
