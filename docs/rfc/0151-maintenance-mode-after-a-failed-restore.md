@@ -19,13 +19,15 @@ A failure before the swap has no such risk, because the live data did not change
 
 ## Options
 
-- **A. Do nothing.** The server leaves the mode after each failure. The tools work again at once, on data that did not pass its checks.
-- **B. Keep the mode after a failure between the swap and the end of the checks.** The mode stays until an administrator ends it, or until a new restore passes its checks. The tools stay closed until a person acts.
-- **C. Keep the mode after each failure.** This also closes the installation after a failure that changed nothing, for example a damaged backup.
+- **A. Do nothing.** The server leaves the mode after each failure. The tools work again at once, and no script changes. No installation stays closed because its server has no `--backup-target` or because the stored ID of the restore is damaged. The cost: the tools work on data that did not pass its checks.
+- **B. Keep the mode after a failure between the swap and the end of the checks.** The mode stays until an administrator ends it, or until a new restore passes its checks. No tool reads data that nobody checked, and a failure that changed nothing does not close the installation. The cost: the tools stay closed until a person acts.
+- **C. Keep the mode after each failure.** This is one simple rule for each failed restore, and a person looks at each one. The cost: it also closes the installation after a failure that changed nothing, for example a damaged backup.
 
 ## Proposal
 
-Option B. The new text of ADR 38 decision 9 is: "The server leaves maintenance mode when the restore ends. After a failure between the swap and the end of the checks of the live data, the mode stays until an administrator ends it or a new restore passes its checks."
+Option B is the recommendation. It closes the installation only when the live data is new and nobody checked it. In that state, wrong state can change real infrastructure, and that is worse than tools that wait for a person. Option A accepts that risk. Option C closes the installation also when the live data did not change.
+
+The new text of ADR 38 decision 9 is: "The server leaves maintenance mode when the restore ends. After a failure between the swap and the end of the checks of the live data, the mode stays until an administrator ends it or a new restore passes its checks."
 
 The rules of option B:
 
@@ -43,7 +45,7 @@ The costs for the owner:
 - After such a failure, an installation stays closed until a person acts, also at night.
 - A script that leaves the mode with an empty body gets 409 in this state. Today it gets 200. The script must read the ID and send it, and a person must decide about the data first.
 - A server that started with no backup target cannot end this mode. `GET` does not name the restore, a leave with no ID answers 409 with the ID, and a leave with the ID answers 503. The way out is a restart with `--backup-target`.
-- In a rolling upgrade, a server of the older version does not know the record of the failure. If it takes the restore over after that record, it ends the operation with `ErrUnknownStep`. The mark that the swap set stays. What happens then depends on the server that ends the row of the restore first. A server of the new version reads the mark and keeps the mode. A server of the older version does not know the mark: it leaves the mode that the restore entered, and the installation opens with data that nobody checked. The mark stays in the row, so the next leave with no ID answers 409. If the older server runs the swap itself, it sets no mark and leaves the mode as today. The operator must start no restore during a rolling upgrade. The guide says so.
+- In a rolling upgrade, a server of the older version does not know the record of the failure. If it takes the restore over after that record, it ends the operation with `ErrUnknownStep`. The mark that the swap set stays. What happens then depends on the server that ends the row of the restore first. A server of the new version reads the mark and keeps the mode. A server of the older version does not know the mark: it leaves the mode that the restore entered, and the installation opens with data that nobody checked. The installation is then in the state `normal`, where a leave answers 200 and changes nothing. The mark stays in the row. It has an effect only after a person enters maintenance mode again: a leave with no ID then answers 409. If the older server runs the swap itself, it sets no mark and leaves the mode as today. The operator must start no restore during a rolling upgrade, and must start no upgrade while a restore runs. The guides say so.
 - The stored ID of the restore that keeps the mode can be damaged. Then the read of the mode, the leave and the enter of the next restore fail. The API has no way out. The server never writes such an ID, so only a write to the database from outside can cause it. An operator must fix the ID in the `restores` table.
 
 ## Open questions

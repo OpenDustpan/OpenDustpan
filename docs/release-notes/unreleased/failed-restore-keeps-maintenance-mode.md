@@ -6,7 +6,10 @@
 - In this state, `POST /api/dustpan/v1/maintenance/leave` needs the ID of the
   restore. A leave with an empty body answers 409 with the code
   `maintenance.restore-unchecked`.
-- What to do: change a script that leaves maintenance mode after a restore. Read
-  `GET /api/dustpan/v1/maintenance`, check the data, and then send the ID. The
-  page `docs/guides/backup-restore-upgrade.md` has the steps.
-- Do not start a restore while nodes of two versions run.
+- What to do: change a script that leaves maintenance mode after a restore. The
+  script first waits until the restore has ended. While the checks run,
+  `GET /api/dustpan/v1/maintenance` names no restore and each leave answers 409.
+  Then read `GET /api/dustpan/v1/maintenance`, check the data, and send the ID.
+  The page `docs/guides/backup-restore-upgrade.md` has the steps.
+- Do not start an upgrade while a restore runs. Do not start a restore while
+  nodes of two versions run.

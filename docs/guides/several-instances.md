@@ -152,7 +152,7 @@ Then the same instance deletes the other attempt directories of the same backup.
 
 ## Roll out a new release
 
-You can replace the instances of one installation one at a time. Do not start a restore before all instances run one version. A release can set a minimum binary version in the schema. An instance with a binary below the minimum must stop writing, because the schema no longer holds what that binary needs.
+You can replace the instances of one installation one at a time. Do not start an upgrade while a restore runs. Do not start a restore before all instances run one version. A release can set a minimum binary version in the schema. An instance with a binary below the minimum must stop writing, because the schema no longer holds what that binary needs.
 
 Each instance writes one row at start-up: its instance ID, the version of its binary and its start time. A clean stop deletes the row. The row is not a lease. Nothing renews it, and nothing reads it to decide that an instance is live. An instance that dies without a clean stop leaves its row.
 

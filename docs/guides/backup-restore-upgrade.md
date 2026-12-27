@@ -487,7 +487,9 @@ After the restore, each person signs in again. That is possible when the
 server leaves maintenance mode:
 
 - When the restore entered maintenance mode, the server leaves the mode when
-  the restore ends.
+  the restore ends. There is one exception: after a failure between the swap and
+  the end of the checks, the mode stays until a person acts. See
+  [A restore that failed after the swap](#a-restore-that-failed-after-the-swap).
 - When an operator entered the mode before the restore, the mode stays, and no
   person can sign in to leave it. Leave the mode with an access token that has
   the action `server:maintenance`, for example a bootstrap admin token:
@@ -915,7 +917,7 @@ A recorded minimum is always `vMAJOR.MINOR.PATCH`. Older binaries refuse a minim
 
 For several nodes, start one new node first. The first new node migrates the database. An older node that still runs does not stop. Its next start fails only when the new schema raised the minimum above its version. Then start the other new nodes.
 
-Do not start a restore while nodes of two versions run. Wait until each node runs the new version. A node of an older version can end the restore of a newer node. It can then leave maintenance mode, also when nobody checked the restored data.
+Do not start an upgrade while a restore runs. Do not start a restore while nodes of two versions run. Wait until each node runs the new version. A node of an older version can end the restore of a newer node. It can then leave maintenance mode, also when nobody checked the restored data.
 
 The project supports no downgrade. There are no down migrations. To go back, restore the backup made before the upgrade through the API. Then start the older binary. When the older binary is below the minimum binary version of the schema, it refuses to start. The error names the binary version and the minimum.
 
