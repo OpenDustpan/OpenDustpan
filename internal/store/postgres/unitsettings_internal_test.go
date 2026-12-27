@@ -318,6 +318,14 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 		"a forbid with no timing":         `UPDATE unit_defaults SET forbid_timing_override = true`,
 		"collection with a bad timing":    `UPDATE collection_defaults SET apply_timing = 'later'`,
 		"collection forbids no timing":    `UPDATE collection_defaults SET apply_timing = '', forbid_timing_override = true`,
+		"defaults of no collection": `DO $$ BEGIN
+			ALTER TABLE collection_defaults DROP CONSTRAINT collection_defaults_collection_id_fkey;
+			UPDATE collection_defaults SET collection_id = 'col-absent';
+		END $$`,
+		"collection defaults at version zero": `DO $$ BEGIN
+			ALTER TABLE collection_defaults DROP CONSTRAINT collection_defaults_version_check;
+			UPDATE collection_defaults SET version = 0;
+		END $$`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

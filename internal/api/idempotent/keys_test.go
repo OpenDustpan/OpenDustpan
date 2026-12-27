@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -208,6 +209,47 @@ func TestIfMatchIsPartOfTheRequest(t *testing.T) {
 	_, err = callWith(t, mw, c, nil)
 	if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
 		t.Errorf("no If-Match: err = %v, want %s", err, idempotent.CodeReused)
+	}
+}
+
+// TestTheObjectIsPartOfTheRequest proves that a key that a request on one object used
+// never answers for another object behind the same path.
+func TestTheObjectIsPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	store := idempotencytest.NewMemory()
+	mw := newMiddleware(t, store, 1<<20)
+	answer := idempotency.Answer{Status: http.StatusOK, Headers: nil, Body: nil}
+	c := idempotent.Call{
+		Principal: caller, Build: builds(answer), SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			finish(t, store, r)
+			idempotent.Write(w, answer)
+		},
+	}
+	send := func(objectID string) (*httptest.ResponseRecorder, error) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/collections/payments", nil)
+		r.Header.Set(idempotent.Header, "key-1")
+
+		rec := httptest.NewRecorder()
+
+		return rec, mw.HandleObject(rec, r, objectID, c)
+	}
+
+	if _, err := send("col-1"); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+
+	again, err := send("col-1")
+	if err != nil || again.Header().Get(idempotent.ReplayedHeader) != "true" {
+		t.Errorf("same object: %v %v, want a replay", err, again.Header())
+	}
+
+	for _, id := range []string{"col-2", ""} {
+		_, err = send(id)
+		if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
+			t.Errorf("object %q: err = %v, want %s", id, err, idempotent.CodeReused)
+		}
 	}
 }
 

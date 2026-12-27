@@ -320,7 +320,7 @@ func (h *Handler) getDefaults(w http.ResponseWriter, r *http.Request, _ identity
 // request stores in place of the defaults at the version of If-Match. The
 // Idempotency-Key header makes a retry safe.
 func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
-	h.putVersioned(w, r, p, func(result any) (idempotency.Answer, error) {
+	h.putVersioned(w, r, p, "", func(result any) (idempotency.Answer, error) {
 		stored, ok := result.(unitsettings.NamespaceDefaults)
 		if !ok {
 			return idempotency.Answer{}, errWritten
@@ -334,9 +334,11 @@ func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity
 
 // putVersioned runs a write of defaults over the version of If-Match. With the
 // Idempotency-Key header it runs store one time for each key, and build makes the stored
-// answer from the result of the write.
+// answer from the result of the write. objectID is the stable ID of an object that the
+// path names, so a key never replays the answer of a deleted object with the same name. It
+// is empty for a namespace, which nobody can delete.
 func (h *Handler) putVersioned(
-	w http.ResponseWriter, r *http.Request, p identity.Principal,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, objectID string,
 	build func(result any) (idempotency.Answer, error),
 	store func(w http.ResponseWriter, r *http.Request, expected int64),
 ) {
@@ -361,7 +363,7 @@ func (h *Handler) putVersioned(
 		return
 	}
 
-	err = h.idem.Handle(w, r, idempotent.Call{
+	err = h.idem.HandleObject(w, r, objectID, idempotent.Call{
 		Principal: p.Subject, Build: build, SecretAnswer: nil, Required: false,
 		Serve: func(w http.ResponseWriter, r *http.Request) { store(w, r, expected) },
 	})
@@ -433,7 +435,7 @@ func (h *Handler) getCollectionDefaults(
 func (h *Handler) putCollectionDefaults(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target,
 ) {
-	h.putVersioned(w, r, p, func(result any) (idempotency.Answer, error) {
+	h.putVersioned(w, r, p, t.obj.CollectionID(), func(result any) (idempotency.Answer, error) {
 		stored, ok := result.(unitsettings.Levels)
 		if !ok {
 			return idempotency.Answer{}, errWritten

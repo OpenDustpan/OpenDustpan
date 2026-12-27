@@ -601,7 +601,7 @@ type fakeCollections struct {
 	collection.Store
 
 	t   *testing.T
-	row collection.Collection
+	row *collection.Collection
 }
 
 func (f fakeCollections) GetCollection(_ context.Context, ref collection.Ref) (collection.Collection, error) {
@@ -613,7 +613,7 @@ func (f fakeCollections) GetCollection(_ context.Context, ref collection.Ref) (c
 		return collection.Collection{}, collection.ErrNotFound
 	}
 
-	return f.row, nil
+	return *f.row, nil
 }
 
 // storedCollection returns a collection row.
@@ -631,7 +631,7 @@ func newCollections(t *testing.T, row *collection.Collection) *collection.Servic
 	}
 
 	svc, err := collection.NewService(collection.Config{
-		Store: fakeCollections{Store: nil, t: t, row: *row}, Namespaces: fakeNamespaces{}, Now: nil,
+		Store: fakeCollections{Store: nil, t: t, row: row}, Namespaces: fakeNamespaces{}, Now: nil,
 	})
 	if err != nil {
 		t.Fatalf("collection service: %v", err)

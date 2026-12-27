@@ -240,13 +240,6 @@ CREATE TABLE checkpoint_supersedes (
     superseded_at_ms bigint NOT NULL
 );
 
-CREATE TABLE collection_members (
-    unit_id text NOT NULL,
-    namespace text NOT NULL,
-    collection_key text NOT NULL,
-    assigned_at_ms bigint NOT NULL
-);
-
 CREATE TABLE collection_defaults (
     collection_id text NOT NULL,
     apply_timing text NOT NULL,
@@ -254,6 +247,13 @@ CREATE TABLE collection_defaults (
     version bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT collection_defaults_version_check CHECK ((version >= 1))
+);
+
+CREATE TABLE collection_members (
+    unit_id text NOT NULL,
+    namespace text NOT NULL,
+    collection_key text NOT NULL,
+    assigned_at_ms bigint NOT NULL
 );
 
 CREATE TABLE collections (

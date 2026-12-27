@@ -220,3 +220,27 @@ func TestKeyedCollectionDefaultsRunOnce(t *testing.T) {
 		t.Errorf("the store wrote %d times, want 1", n)
 	}
 }
+
+// TestKeyedCollectionDefaultsOfANewCollection checks that a key of a write on a deleted
+// collection never answers for the new collection with the same name.
+func TestKeyedCollectionDefaultsOfANewCollection(t *testing.T) {
+	t.Parallel()
+
+	row := storedCollection("acme", "payments", "col-1")
+	r := newRigFull(t, suggester{err: nil}, rigOptions{
+		withoutReplayRecords: false, preMergeApply: false, collection: row, withoutCollections: false,
+	}, fullAccess()...)
+	header := keyedHeader("again-1", `"0"`)
+	body := timingBody("post-merge", false)
+
+	wantStatus(t, r.call(t, http.MethodPut, collectionPath, body, header), http.StatusOK, "")
+
+	row.ID = "col-2"
+
+	again := r.call(t, http.MethodPut, collectionPath, body, header)
+	wantStatus(t, again, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused)
+
+	if again.Header().Get(replayedHeader) != "" || r.store.written() != 1 {
+		t.Fatalf("answer = %s with %d writes, want no replay and one write", again.Body, r.store.written())
+	}
+}

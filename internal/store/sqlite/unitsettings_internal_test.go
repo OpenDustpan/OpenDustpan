@@ -304,14 +304,16 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 	})
 
 	for name, update := range map[string]string{
-		"a body with an unknown executor": `UPDATE unit_settings SET body = '{"executor":"shell"}'`,
-		"a body that is not JSON":         `UPDATE unit_settings SET body = 'nope'`,
-		"a directory that leaves":         `UPDATE unit_settings SET body = '{"codeLocation":{"directory":"/etc"}}'`,
-		"defaults with a bad pool":        `UPDATE unit_defaults SET pool = 'x y'`,
-		"defaults with a bad timing":      `UPDATE unit_defaults SET apply_timing = 'later'`,
-		"a forbid with no timing":         `UPDATE unit_defaults SET forbid_timing_override = 1`,
-		"collection with a bad timing":    `UPDATE collection_defaults SET apply_timing = 'later'`,
-		"collection forbids no timing":    `UPDATE collection_defaults SET apply_timing = '', forbid_timing_override = 1`,
+		"a body with an unknown executor":     `UPDATE unit_settings SET body = '{"executor":"shell"}'`,
+		"a body that is not JSON":             `UPDATE unit_settings SET body = 'nope'`,
+		"a directory that leaves":             `UPDATE unit_settings SET body = '{"codeLocation":{"directory":"/etc"}}'`,
+		"defaults with a bad pool":            `UPDATE unit_defaults SET pool = 'x y'`,
+		"defaults with a bad timing":          `UPDATE unit_defaults SET apply_timing = 'later'`,
+		"a forbid with no timing":             `UPDATE unit_defaults SET forbid_timing_override = 1`,
+		"collection with a bad timing":        `UPDATE collection_defaults SET apply_timing = 'later'`,
+		"collection forbids no timing":        `UPDATE collection_defaults SET apply_timing = '', forbid_timing_override = 1`,
+		"defaults of no collection":           `PRAGMA foreign_keys = OFF; UPDATE collection_defaults SET collection_id = 'col-absent'`,
+		"collection defaults at version zero": `PRAGMA ignore_check_constraints = ON; UPDATE collection_defaults SET version = 0`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -141,6 +141,7 @@ resources, so the body has no field for it.
 | Origin | Meaning |
 | --- | --- |
 | `unit` | The record of the unit sets the field. |
+| `collection-default` | The defaults of the collection of the unit give the field. Only the apply timing can have this origin. |
 | `namespace-default` | The defaults of the namespace give the field. |
 | `built-in-default` | No level sets the field, and the server gives its built-in value. An empty value means that nothing sets the field. |
 
@@ -205,8 +206,8 @@ both collections.
 ## Read
 
 `GET .../settings` answers 200 for a unit with no record too. It then has
-`version` 0, and every field comes from the namespace or from the built-in
-value.
+`version` 0, and every field comes from the collection, from the namespace or from
+the built-in value.
 
 ## Store
 
@@ -264,8 +265,9 @@ and never an argument of a step.
 ## Reset
 
 `DELETE .../settings` deletes the record at the version of `If-Match`. Every
-field then comes from the namespace or from the built-in value. It answers 404
-for a unit with no record. The audit entry has the action `unit-settings-reset`.
+field then comes from the collection, from the namespace or from the built-in value. It
+answers 404 for a unit with no record. The audit entry has the action
+`unit-settings-reset`.
 
 ## Suggestions
 
@@ -290,7 +292,7 @@ It has the same `If-Match` rules as the settings. An example of its body:
 | --- | --- |
 | `pool` | The ID of a pool that runs jobs in the same namespace, or an empty text for none |
 | `applyTiming.value` | `post-merge`, or an empty text for none. The server refuses `pre-merge` for now. |
-| `applyTiming.allowOverride` | `false` to forbid another apply timing in a unit, `true` to allow it |
+| `applyTiming.allowOverride` | `false` to forbid another apply timing in a collection and in a unit, `true` to allow it |
 
 The body must have each of these fields. A body without one of them, or with `null`
 for one, fails with 400 and the code `unit-settings.invalid`, and changes nothing. So
@@ -332,6 +334,10 @@ field:
 
 The audit entry has the action `collection-unit-defaults-changed`, with the old and the
 new value of each default that changed.
+
+An `Idempotency-Key` belongs to one collection. After a collection is deleted and made
+again with the same name, a request with the key of a write on the deleted collection
+fails with 422 and the code `request.idempotency-key-reused`. Send a new key.
 
 The delete of a collection also deletes its defaults, and the audit entry of the delete
 holds the deleted values. A new collection with the same name starts with no defaults.
