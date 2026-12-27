@@ -34,10 +34,10 @@ func swapRollbackAuditOf(setup *restoreServiceSetup) swapRollbackAudit {
 	return got
 }
 
-// runSwapRollbacks starts a restore whose swap fails before its change in
-// each try up to fails, and runs it until it ends or ticks run out. It
+// runSwapRollbacks starts a restore whose swap fails with cause before its
+// change in each try up to fails, and runs it until it ends or ticks run out. It
 // returns the stored row and the count of swap tries.
-func runSwapRollbacks(t *testing.T, fails int) (backup.RestoreRecord, int, swapRollbackAudit) {
+func runSwapRollbacks(t *testing.T, fails int, cause error) (backup.RestoreRecord, int, swapRollbackAudit) {
 	t.Helper()
 
 	setup := newRestoreServiceSetupAt(t, newLeaseClock())
@@ -46,7 +46,7 @@ func runSwapRollbacks(t *testing.T, fails int) (backup.RestoreRecord, int, swapR
 
 	setup.live.swapHook = func(attempt int) error {
 		if attempt <= fails {
-			return errSwapAttempt
+			return cause
 		}
 
 		return nil
@@ -94,7 +94,7 @@ func runSwapRollbacks(t *testing.T, fails int) (backup.RestoreRecord, int, swapR
 func TestRestoreSwapStopsAtRollbackLimit(t *testing.T) {
 	t.Parallel()
 
-	row, tries, audit := runSwapRollbacks(t, backup.MaxSwapRollbacks+5)
+	row, tries, audit := runSwapRollbacks(t, backup.MaxSwapRollbacks+5, errSwapAttempt)
 
 	if row.State != backup.RestoreFailed || row.Error != backup.ErrSwapRollbackLimit.Error() {
 		t.Fatalf("restore = state %q, error %q; want failed with %q", row.State, row.Error,
@@ -116,7 +116,7 @@ func TestRestoreSwapStopsAtRollbackLimit(t *testing.T) {
 func TestRestoreSwapSucceedsBelowRollbackLimit(t *testing.T) {
 	t.Parallel()
 
-	row, tries, audit := runSwapRollbacks(t, backup.MaxSwapRollbacks-1)
+	row, tries, audit := runSwapRollbacks(t, backup.MaxSwapRollbacks-1, errSwapAttempt)
 
 	if row.State != backup.RestoreSucceeded {
 		t.Fatalf("restore = state %q, error %q; want succeeded", row.State, row.Error)
@@ -128,5 +128,27 @@ func TestRestoreSwapSucceedsBelowRollbackLimit(t *testing.T) {
 
 	if audit != (swapRollbackAudit{first: 1, limit: 0}) {
 		t.Fatalf("swap rollback audit entries = %+v, want the first only", audit)
+	}
+}
+
+// TestRestoreNamesALiveFileThatStaysOpen proves that a restore whose live
+// database file is not private in each try ends failed with the text that
+// names the repair, and not with the limit of the swap rollbacks.
+func TestRestoreNamesALiveFileThatStaysOpen(t *testing.T) {
+	t.Parallel()
+
+	for name, cause := range map[string]error{
+		"wide mode": backup.ErrLiveDatabaseWide,
+		"hard link": backup.ErrLiveDatabaseLinked,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			row, _, _ := runSwapRollbacks(t, backup.MaxSwapRollbacks+20, cause)
+
+			if row.State != backup.RestoreFailed || row.Error != cause.Error() {
+				t.Fatalf("restore = state %q, error %q; want failed with %q", row.State, row.Error, cause.Error())
+			}
+		})
 	}
 }
