@@ -87,8 +87,8 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
-		Authorizer:    unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
-		DeletedLimits: newDeletedUnitLimits(cfg, svc.gates.CheckAccess, gates).checkDeletedUnit,
+		Authorizer:    newUnitLimits(cfg, svc.gates),
+		DeletedLimits: newDeletedUnitLimits(cfg, svc.gates, gates).checkDeletedUnit,
 		Gates:         jobGates{snapshots: gates, members: facts},
 		Fences:        jobFences{namespaces: svc.namespaces}, Denials: denials,
 		RefProtected: nil,
@@ -477,25 +477,69 @@ const maxJobUnitIDLength = 128
 
 // unitLimits is the identity.Authorizer of the job service: the access limits
 // hold for an action on a unit, and the grants alone decide an action on any
-// other object. The access limits are conditions on the facts of a unit, and
-// the gate service refuses a limit check for another object with an error
-// that would deny the action on the namespace for every caller. A request
-// that names a pool needs namespace:manage-runners, and no limit can apply to
-// it yet. An action on a deleted unit asks for the namespace here, and
-// deletedUnitLimits checks the limits of the unit.
+// other object. A request that names a pool needs namespace:manage-runners. An
+// action on a deleted unit asks for the namespace here, and deletedUnitLimits
+// checks the limits of the unit.
 type unitLimits struct {
 	grants  identity.Authorizer
 	limited identity.Authorizer
+	known   principalCheck
+}
+
+// principalCheck returns an error for a principal that the policies cannot name or
+// that may not act. The error wraps identity.ErrDenied, or it is the error of a store
+// that does not answer.
+type principalCheck func(ctx context.Context, p identity.Principal) error
+
+// newPrincipalCheck returns the principalCheck over the principals and the jobs of
+// cfg. It makes the checks that the gate service makes for the subject of a call.
+func newPrincipalCheck(cfg *settings) principalCheck {
+	principals := principalStoreOf(cfg)
+	subjects := principalSubjects{principals: principals}
+	claims := newJobClaimSubjects(cfg.jobStore, subjects).withClock(cfg.now)
+
+	return func(ctx context.Context, p identity.Principal) error {
+		if principals == nil {
+			return fmt.Errorf("%w: the server keeps no principals", identity.ErrDenied)
+		}
+
+		// A job token also needs the claim of its job. Any other credential needs
+		// no groups here, so the check reads one record.
+		if p.Credential == identity.CredentialJobToken {
+			_, err := claims.Subject(ctx, p)
+
+			return err
+		}
+
+		_, err := subjects.eligible(ctx, p)
+
+		return err
+	}
+}
+
+// newUnitLimits returns the unitLimits over the authorizer of cfg and gates.
+func newUnitLimits(cfg *settings, gates *gate.Service) unitLimits {
+	return unitLimits{
+		grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, gates), known: newPrincipalCheck(cfg),
+	}
 }
 
 // Authorize implements identity.Authorizer.
 func (a unitLimits) Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	if obj.IsUnit() {
-		return a.limited.Authorize(ctx, p, action, obj)
+	if !obj.IsUnit() {
+		return a.grants.Authorize(ctx, p, action, obj)
 	}
 
-	return a.grants.Authorize(ctx, p, action, obj)
+	if err := a.limited.Authorize(ctx, p, action, obj); err != nil {
+		return err
+	}
+
+	// Defense in depth: the check of the limits refuses a principal that the
+	// policies cannot name only when a limit covers the unit. This check refuses it
+	// in each case, for example an agent or a disabled principal. It does not rely on
+	// the grants, on the authentication or on a stored limit.
+	return a.known(ctx, p)
 }
 
 // ListObjects implements identity.Authorizer. It gives the scope of the
@@ -518,6 +562,7 @@ type deletedUnitLimits struct {
 	units       jobUnits
 	collections collectionLister
 	check       func(ctx context.Context, call gate.AccessCall) error
+	known       principalCheck
 	snapshots   gateSnapshots
 }
 
@@ -529,7 +574,7 @@ type collectionLister interface {
 
 // newDeletedUnitLimits returns the check over the store of cfg.
 func newDeletedUnitLimits(
-	cfg *settings, check func(ctx context.Context, call gate.AccessCall) error, snapshots gateSnapshots,
+	cfg *settings, gates *gate.Service, snapshots gateSnapshots,
 ) deletedUnitLimits {
 	// A nil port refuses: the check then cannot know the facts of the unit.
 	var deleted deletedUnits
@@ -544,7 +589,7 @@ func newDeletedUnitLimits(
 
 	return deletedUnitLimits{
 		deleted: deleted, units: jobUnits{facts: newInventoryFacts(cfg)}, collections: collections,
-		check: check, snapshots: snapshots,
+		check: gates.CheckAccess, known: newPrincipalCheck(cfg), snapshots: snapshots,
 	}
 }
 
@@ -582,7 +627,13 @@ func (l deletedUnitLimits) checkDeletedUnit(
 			return fmt.Errorf("%w: %w", identity.ErrDenied, err)
 		}
 
-		return err
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: see unitLimits.Authorize. The check of the limits
+		// refuses such a principal only when a limit covers the unit.
+		return l.known(ctx, p)
 	}
 
 	// A restore can make the unit live after the caller looked for it. Its own

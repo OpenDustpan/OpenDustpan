@@ -31,7 +31,7 @@ func TestGateConfigServiceRunsTheStepCheck(t *testing.T) {
 		t.Fatalf("namespace.NewService() = %v", err)
 	}
 
-	svc, err := newGateConfigService(cfg, namespaces, nil)
+	svc, err := newGateConfigService(cfg, namespaces, nil, nil)
 	if err != nil {
 		t.Fatalf("newGateConfigService() = %v", err)
 	}

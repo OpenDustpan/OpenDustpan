@@ -72,6 +72,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"an unknown reservation is ErrNotFound", testUnknown},
 		{"a reservation after its end time counts no more", testExpired},
 		{"requests count in their window only", testRecord},
+		{"two limits of one key each count the key one time", testTwoLimitsOfOneKey},
 		{"a record of a key that is not a requests key is ErrInvalid", testRecordInvalidKind},
 		{"a transaction that fails keeps no reservation and no request", testRollback},
 		{"a refused reservation records no request", testRefusedReserveRecordsNothing},
@@ -525,6 +526,43 @@ func testRecord(t *testing.T, h Harness, fence namespace.Fence) {
 
 	if u := usage(t, h, t0().Add(2*time.Hour), g)[0]; u.Requests != 1 {
 		t.Fatalf("Usage(group) = %+v, want 1 request", u)
+	}
+}
+
+// testTwoLimitsOfOneKey proves that two windows, or two maximums, of one key do
+// not add up: each limit sees the usage of the key in its own window.
+func testTwoLimitsOfOneKey(t *testing.T, h Harness, fence namespace.Fence) {
+	t.Helper()
+
+	short := quota.Check{Key: requestKey(), Window: time.Hour, Max: 2}
+	long := quota.Check{Key: requestKey(), Window: 24 * time.Hour, Max: 3}
+
+	for i, at := range []time.Duration{0, time.Minute, 2 * time.Hour} {
+		if err := record(t, h, fence, t0().Add(at), short, long); err != nil {
+			t.Fatalf("Record(%d) = %v", i, err)
+		}
+	}
+
+	at := t0().Add(2*time.Hour + time.Minute)
+
+	exceeded, ok := errors.AsType[*quota.ExceededError](record(t, h, fence, at, short, long))
+	if !ok || len(exceeded.Exceeded) != 1 || exceeded.Exceeded[0].Max != long.Max || exceeded.Exceeded[0].Used != 3 {
+		t.Fatalf("Record(fourth) = %+v, want only the long window at 3 of 3", exceeded)
+	}
+
+	units := quota.Key{Namespace: ns, Blueprint: "postgres", Kind: quota.KindUnits, Scope: "namespace"}
+	low, high := quota.Check{Key: units, Window: 0, Max: 2}, quota.Check{Key: units, Window: 0, Max: 4}
+
+	for i, id := range []quota.ReservationID{"res-1", "res-2"} {
+		if _, err := reserve(t, h, fence, reservation(id, units), high, low); err != nil {
+			t.Fatalf("Reserve(%d) = %v", i, err)
+		}
+	}
+
+	_, err := reserve(t, h, fence, reservation("res-3", units), high, low)
+	if exceeded, ok = errors.AsType[*quota.ExceededError](err); !ok || len(exceeded.Exceeded) != 1 ||
+		exceeded.Exceeded[0].Max != low.Max {
+		t.Fatalf("Reserve(third) = %v, want only the limit of 2", err)
 	}
 }
 
