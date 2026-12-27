@@ -780,7 +780,12 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
 
-	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}); err != nil {
+	routed, err := notifications.Subscriptions(ctx, d.Scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err := deliveries.Enqueue(ctx, acme.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery %s: %v", d.ID, err)
 	}
 

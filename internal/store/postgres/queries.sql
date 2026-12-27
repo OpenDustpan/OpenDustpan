@@ -2620,6 +2620,12 @@ WHERE m.group_id = @group_id AND m.removed_at_ms IS NULL
   AND p.subject COLLATE "C" >= @low::text
   AND (@high::text = '' OR p.subject COLLATE "C" < @high::text);
 
+-- name: CountProviderMembersOfGroup :one
+-- The current memberships of one group that an identity provider manages,
+-- active or suspended: each source except local.
+SELECT COUNT(*) FROM group_members
+WHERE group_id = $1 AND source <> 'local' AND removed_at_ms IS NULL;
+
 -- name: CountActiveBreakGlassMembers :one
 -- The break-glass persons that are active members of one group. The floor
 -- guard of a group write counts the accounts of a scope only when this is not
@@ -7234,6 +7240,14 @@ FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 WHERE s.id = sqlc.arg(id);
 
+-- name: GetNotificationSubscriptionVersionForShare :one
+-- Locks the row, so a write of the subscription waits for the transaction that
+-- stores a delivery of it.
+SELECT scope, version
+FROM notification_subscriptions
+WHERE id = sqlc.arg(id)
+FOR SHARE;
+
 -- name: ListNotificationSubscriptions :many
 SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version
@@ -7285,11 +7299,13 @@ WHERE notification_subscriptions.id = sqlc.arg(id) AND notification_subscription
 DELETE FROM notification_deliveries
 WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
 
--- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+-- name: SkipPendingNotificationDeliveriesOfSink :exec
+-- The sink of the delivery decides, not its subscription: the subscription can
+-- send to another sink now and come back later.
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = sqlc.arg(delivered_at_ms), owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
+WHERE scope = sqlc.arg(scope) AND sink_id = sqlc.arg(sink_id) AND state = 'pending';
 
 -- name: GetNotificationDelivery :one
 SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,

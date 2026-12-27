@@ -3,6 +3,8 @@ package job
 import (
 	"fmt"
 	"slices"
+
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // DefaultPhases returns the phases of a job of op through k:
@@ -205,6 +207,114 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 	return ev, ""
 }
 
+// ChangeBegan reports whether a phase of j up to the current one can have changed
+// something. It reads only the step records of the server, and never what an executor says
+// about its end. It fails closed: beside a recorded change, a phase other than a plan
+// phase with no record of a step and a job with no current phase count as a change. So a
+// deliver phase always counts.
+func (j *Job) ChangeBegan() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return true
+	}
+
+	if _, ok := j.recordedChange(); ok {
+		return true
+	}
+
+	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool {
+		// An executor said that this phase ended, so a phase that can change resources or
+		// deliver a commit has a record of its first step. With no record, nobody knows
+		// what ran. A deliver phase counts also with a record.
+		return p.Kind == PhaseDeliver || p.Kind != PhasePlan && len(p.Steps) == 0
+	})
+}
+
+// recordedChange returns the first recorded step of j that can have changed something, and
+// false when no record tells of one. A step that changes resources counts, and each step of
+// a deliver phase, a step that the job does not have, a recorded delivery and a direct push
+// that began. The commit of a review request does not count: it is only on the branch of the
+// job, and the cleanup of an ended job handles that branch (NeedsAbandon). The open of the
+// review request counts, because a person can merge it at once.
+func (j *Job) recordedChange() (string, bool) {
+	if j.Delivery != nil || j.pushUnknown() {
+		return WriteBackStepCommit, true
+	}
+
+	for i := range j.Phases[:min(max(j.Current+1, 0), len(j.Phases))] {
+		p := &j.Phases[i]
+
+		for k := range p.Steps {
+			name := p.Steps[k].Name
+			if p.Kind == PhaseDeliver && j.ownBranchStep(name) {
+				continue
+			}
+
+			if s, ok := stepNamed(j.Spec.Steps, name); !ok || s.ChangesResources || p.Kind == PhaseDeliver {
+				return name, true
+			}
+		}
+	}
+
+	return "", false
+}
+
+// ownBranchStep reports whether name is the commit of a review request, which is only on the
+// branch of the job. A direct push writes the branch of a person. With no intent the
+// cleanup does not know the branch, so the step counts as a change.
+func (j *Job) ownBranchStep(name string) bool {
+	return j.Spec.Delivery == DeliveryReviewRequest && j.Intent != nil && name == WriteBackStepCommit
+}
+
+// afterRelease returns the event of a phase of j whose claim ended with no end write and
+// with no takeover, from the result ev and why of AfterLostClaim. A canceling job takes a
+// stricter rule: its state canceled says that nothing changed, so a direct push that began and a
+// step that the job does not have fail the phase too. A running job waits for the next
+// claim, which looks for the commit. A recorded delivery is what happened, so the job then
+// waits for the state version.
+func (j *Job) afterRelease(ev Event, why string) (Event, string) {
+	if ev == EventPhaseFailed || j.State != StateCanceling {
+		return ev, why
+	}
+
+	if j.deliveredNow() {
+		return EventDelivered, ""
+	}
+
+	name, ok := j.recordedChange()
+	if !ok {
+		return ev, why
+	}
+
+	if unknown := j.deliveryUnknown(); unknown != "" {
+		return EventPhaseFailed, unknown
+	}
+
+	return EventPhaseFailed, fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
+		"change: read the state of the unit and its repository before you start a new job", name)
+}
+
+// failedPhase returns the event and the reason of a phase of j that its executor reports
+// as failed with message, which is untrusted text. A stopped tool reports a failure too. So a cancel before any
+// change is what happened, and the job ends canceled. A recorded delivery is what happened
+// too. The operation of a canceled phase does not keep the message.
+func (j *Job) failedPhase(message string) (Event, string) {
+	switch {
+	case j.State != StateCanceling:
+		return EventPhaseFailed, message
+	case j.deliveredNow():
+		return EventDelivered, ""
+	case !j.ChangeBegan():
+		return EventRelease, message
+	}
+
+	if unknown := j.deliveryUnknown(); unknown != "" {
+		// The text to search for comes first, so a long message cannot cut it.
+		return EventPhaseFailed, cutRunes(unknown+" The executor said: "+logText(message), audit.MaxReasonLen)
+	}
+
+	return EventPhaseFailed, message
+}
+
 // stepNamed returns the step called name, and false when steps has none.
 func stepNamed(steps []Step, name string) (*Step, bool) {
 	i := slices.IndexFunc(steps, func(s Step) bool { return s.Name == name })
@@ -220,18 +330,19 @@ func stepNamed(steps []Step, name string) (*Step, bool) {
 const ReasonRestored = "restored"
 
 // AfterOperationEnded returns the event that a reconcile schedule applies to
-// the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is dispatched, running or
-// canceling while the durable operation of its current phase ended with no
-// Finish, or does not exist (o.Missing, after a restore). Store.Orphans
+// the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is
+// dispatched, running or canceling while the durable operation of its current phase ended
+// with no Finish, or does not exist (o.Missing, after a restore). Store.Orphans
 // returns such jobs. The rule:
 //   - Dispatched: EventPhaseFailed. No executor saw the phase.
-//   - Running or canceling: the rule of AfterLostClaim with EventRelease.
-//     A step that changes resources and began under any claim fails the
-//     phase. Else a canceling job ends canceled (EventRelease), and a
-//     running job fails, because its operation cannot run again.
+//   - Running: EventPhaseFailed, because its operation cannot run again.
+//   - Canceling: EventPhaseFailed when AfterLostClaim or Job.afterRelease finds a change
+//     that began under any claim. EventDelivered when the phase recorded its delivery.
+//     Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
-// began. It returns ErrTransition for a job in another state.
+// began. It is empty for EventDelivered, as for each other end after a delivery. It returns ErrTransition for a job in
+// another state.
 func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	j := &o.Job
 
@@ -253,12 +364,12 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 		records = j.Phases[j.Current].Steps
 	}
 
-	ev, why := AfterLostClaim(j.Spec.Steps, records, EventRelease)
+	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, records, EventRelease))
 	switch {
 	case ev == EventPhaseFailed:
 		return ev, why, nil
-	case j.State == StateCanceling && j.pushUnknown():
-		return EventRelease, reasonPushUnknown(j.ID), nil
+	case ev == EventDelivered:
+		return ev, "", nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:

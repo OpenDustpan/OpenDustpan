@@ -4225,7 +4225,12 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		svc.SetAccessLimits(cfg.accessLimits.svc)
 	}
 
-	return svc, nil
+	fresh, err := tokenFreshGuardOf(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("access service freshness: %w", err)
+	}
+
+	return svc.WithTrustDecisions(fresh), nil
 }
 
 // newIdentityServices builds the role and grant service and the access

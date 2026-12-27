@@ -749,7 +749,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider or full sync is on.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -968,7 +968,7 @@ _Avoid_: Notification target, notification channel
 _Copy says_: "notification destination", and for a chat webhook "Slack channel" or the same pattern for another platform. Never write "sink" in copy.
 
 **Signing key**:
-The secret of a webhook sink. The server makes it when a person creates the sink: 32 random bytes, written as 64 hex digits. The server answers it once, in the answer of the create. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
+The secret of a webhook sink. The server makes it when a person creates the sink or adds a second key: 32 random bytes, written as 64 hex digits. The server answers it once, in that answer. A sink has one or two keys, and with two keys each request has one signature of each key. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
 _Avoid_: Webhook secret, signing secret (the code uses "signing secret" for the value of a key)
 
 **Test message**:

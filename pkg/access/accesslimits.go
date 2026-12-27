@@ -42,24 +42,38 @@ func (s *Service) allowed(
 	return s.accessLimits.ProbeLimits(ctx, p, action, obj)
 }
 
+// installationLimit returns the refusal of the access limits for action on the
+// installation, or nil. A check in a write transaction calls it before the
+// transaction: the limits have their own connection.
+func (s *Service) installationLimit(ctx context.Context, p identity.Principal, action identity.Action) error {
+	if s.accessLimits == nil {
+		return nil
+	}
+
+	return s.accessLimits.ProbeLimits(ctx, p, action, identity.ServerObject())
+}
+
 // snapshotLimits reads the limits that a check in a write transaction needs,
 // before the transaction: the limits have their own connection. A limit that
-// changes during the wait for the write is not visible to the check.
-func (s *Service) snapshotLimits(ctx context.Context, caller identity.Principal) {
+// changes during the wait for the write is not visible to the check. It reads
+// them for server:manage-access and for each action of more.
+func (s *Service) snapshotLimits(ctx context.Context, caller identity.Principal, more ...identity.Action) {
 	if s.accessLimits == nil {
 		return
 	}
 
-	action, obj := identity.ActionServerManageAccess, identity.ServerObject()
-	s.accessLimits = limitSnapshot{
-		subject: caller.Subject, err: s.accessLimits.ProbeLimits(ctx, caller, action, obj),
+	answers := map[identity.Action]error{}
+	for _, action := range append([]identity.Action{identity.ActionServerManageAccess}, more...) {
+		answers[action] = s.accessLimits.ProbeLimits(ctx, caller, action, identity.ServerObject())
 	}
+
+	s.accessLimits = limitSnapshot{subject: caller.Subject, answers: answers}
 }
 
-// limitSnapshot is the answer of the access limits for one caller and
-// server:manage-access on the installation. It refuses each other question.
+// limitSnapshot holds the answers of the access limits for one caller and some
+// actions on the installation. It refuses each other question.
 type limitSnapshot struct {
-	err     error
+	answers map[identity.Action]error
 	subject string
 }
 
@@ -67,9 +81,10 @@ type limitSnapshot struct {
 func (l limitSnapshot) ProbeLimits(
 	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	if p.Subject != l.subject || action != identity.ActionServerManageAccess || !obj.IsServer() {
+	answer, read := l.answers[action]
+	if !read || p.Subject != l.subject || !obj.IsServer() {
 		return fmt.Errorf("%w: %s on %q", errLimitNotRead, action, obj.String())
 	}
 
-	return l.err
+	return answer
 }

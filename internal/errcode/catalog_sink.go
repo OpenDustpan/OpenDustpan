@@ -21,10 +21,18 @@ const (
 	SinkNoSender = "sink.no-sender"
 	// SinkNoURL means that the notification destination has no URL that the server can use.
 	SinkNoURL = "sink.no-url"
+	// SinkNoSigningKeys means that the kind of the notification destination has no signing keys.
+	SinkNoSigningKeys = "sink.no-signing-keys"
 	// SinkNotFound means that the notification destination does not exist.
 	SinkNotFound = "sink.not-found"
 	// SinkPlatformHost means that the URL of the notification destination names a host of the platform.
 	SinkPlatformHost = "sink.platform-host"
+	// SinkSigningKeyLast means that the signing key is the only one of the notification destination.
+	SinkSigningKeyLast = "sink.signing-key-last"
+	// SinkSigningKeyLimit means that the notification destination has two signing keys, which is the limit.
+	SinkSigningKeyLimit = "sink.signing-key-limit"
+	// SinkSigningKeyNotFound means that the notification destination has no signing key with the ID.
+	SinkSigningKeyNotFound = "sink.signing-key-not-found"
 	// SinkSubscriptionConflict means that the subscription changed since the caller read it.
 	SinkSubscriptionConflict = "sink.subscription-conflict"
 	// SinkSubscriptionInvalid means that the subscription is not valid.
@@ -61,10 +69,26 @@ func sinkSpecs() []Spec {
 		{Code: SinkInvalid, Meaning: "the notification destination is not valid", Args: nil},
 		{Code: SinkNoSender, Meaning: "the server cannot send to this kind of notification destination", Args: nil},
 		{Code: SinkNoURL, Meaning: "the notification destination has no URL that the server can use", Args: nil},
+		{Code: SinkNoSigningKeys, Meaning: "the kind of the notification destination has no signing keys", Args: nil},
 		{Code: SinkNotFound, Meaning: "the notification destination does not exist", Args: nil},
 		{
 			Code:    SinkPlatformHost,
 			Meaning: "the URL of the notification destination names a host of the platform",
+			Args:    nil,
+		},
+		{
+			Code:    SinkSigningKeyLast,
+			Meaning: "the signing key is the only one of the notification destination",
+			Args:    nil,
+		},
+		{
+			Code:    SinkSigningKeyLimit,
+			Meaning: "the notification destination has two signing keys, which is the limit",
+			Args:    nil,
+		},
+		{
+			Code:    SinkSigningKeyNotFound,
+			Meaning: "the notification destination has no signing key with the ID",
 			Args:    nil,
 		},
 		{

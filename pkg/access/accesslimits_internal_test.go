@@ -17,7 +17,7 @@ func TestLimitSnapshotAnswersOneQuestion(t *testing.T) {
 
 	root.Subject, other.Subject = "root", "other"
 	manage, server := identity.ActionServerManageAccess, identity.ServerObject()
-	s := limitSnapshot{subject: "root", err: nil}
+	s := limitSnapshot{subject: "root", answers: map[identity.Action]error{identity.ActionServerManageAccess: nil}}
 
 	if err := s.ProbeLimits(t.Context(), root, manage, server); err != nil {
 		t.Fatalf("the question of the snapshot = %v, want nil", err)

@@ -2657,6 +2657,20 @@ func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsPara
 	return count, err
 }
 
+const countProviderMembersOfGroup = `-- name: CountProviderMembersOfGroup :one
+SELECT COUNT(*) FROM group_members
+WHERE group_id = $1 AND source <> 'local' AND removed_at_ms IS NULL
+`
+
+// The current memberships of one group that an identity provider manages,
+// active or suspended: each source except local.
+func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countProviderMembersOfGroup, groupID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPurgedImport = `-- name: CountPurgedImport :one
 SELECT COUNT(*)
 FROM imports_purged
@@ -11821,6 +11835,27 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 		&i.CreatedBy,
 		&i.Version,
 	)
+	return i, err
+}
+
+const getNotificationSubscriptionVersionForShare = `-- name: GetNotificationSubscriptionVersionForShare :one
+SELECT scope, version
+FROM notification_subscriptions
+WHERE id = $1
+FOR SHARE
+`
+
+type GetNotificationSubscriptionVersionForShareRow struct {
+	Scope   string
+	Version int64
+}
+
+// Locks the row, so a write of the subscription waits for the transaction that
+// stores a delivery of it.
+func (q *Queries) GetNotificationSubscriptionVersionForShare(ctx context.Context, id string) (GetNotificationSubscriptionVersionForShareRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationSubscriptionVersionForShare, id)
+	var i GetNotificationSubscriptionVersionForShareRow
+	err := row.Scan(&i.Scope, &i.Version)
 	return i, err
 }
 
@@ -33812,21 +33847,23 @@ func (q *Queries) ShredItemKey(ctx context.Context, arg ShredItemKeyParams) (int
 	return result.RowsAffected(), nil
 }
 
-const skipPendingNotificationDeliveriesOfSubscription = `-- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+const skipPendingNotificationDeliveriesOfSink = `-- name: SkipPendingNotificationDeliveriesOfSink :exec
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = $1, owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = $2 AND subscription_id = $3 AND state = 'pending'
+WHERE scope = $2 AND sink_id = $3 AND state = 'pending'
 `
 
-type SkipPendingNotificationDeliveriesOfSubscriptionParams struct {
-	DeliveredAtMs  int64
-	Scope          string
-	SubscriptionID string
+type SkipPendingNotificationDeliveriesOfSinkParams struct {
+	DeliveredAtMs int64
+	Scope         string
+	SinkID        string
 }
 
-func (q *Queries) SkipPendingNotificationDeliveriesOfSubscription(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSubscription, arg.DeliveredAtMs, arg.Scope, arg.SubscriptionID)
+// The sink of the delivery decides, not its subscription: the subscription can
+// send to another sink now and come back later.
+func (q *Queries) SkipPendingNotificationDeliveriesOfSink(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSinkParams) error {
+	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSink, arg.DeliveredAtMs, arg.Scope, arg.SinkID)
 	return err
 }
 
