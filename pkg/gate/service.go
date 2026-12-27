@@ -443,6 +443,62 @@ func (s *Service) ProbeAccess(ctx context.Context, call AccessCall) error {
 	return s.decideAccess(ctx, call, recordNothing)
 }
 
+// LimitsAllow returns nil when no access limit refuses p the action on obj. A
+// refusal wraps identity.ErrDenied and has a decision record.
+func (s *Service) LimitsAllow(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return limitDenial(s.CheckAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj}))
+}
+
+// ProbeLimits gives the answer of LimitsAllow and writes no decision record.
+func (s *Service) ProbeLimits(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return limitDenial(s.ProbeAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj}))
+}
+
+// jobTokenWrite applies the job model to a write at state.write with a job
+// token. It returns nil when the job model allows the write, and an error
+// that wraps identity.ErrDenied when it refuses it. The gates decide an
+// allowed write after it.
+//
+// It compares the stable IDs. A name is a label: a rename of the unit keeps the
+// job, and a new unit with the old name is not the unit of the job. A unit that the
+// source does not know is no unit of the job.
+//
+// Defense in depth: the authorization rule of job tokens compares the stable ID
+// too. This check does not rely on it.
+func (s *Service) jobTokenWrite(ctx context.Context, c Change) error {
+	job := c.Subject.Job
+	if job == nil {
+		return fmt.Errorf("%w: a job token with no job writes no state", identity.ErrDenied)
+	}
+
+	for i := range c.Units {
+		read, err := s.unitOf(ctx, c.Units[i])
+		if err != nil {
+			return fmt.Errorf("unit of the write of job %s: %w", job.Job, err)
+		}
+
+		held := func(j identity.Object) bool { return sameUnitID(j, read.info.Current) }
+		// The current reference of an unknown unit has no stable ID, so no unit of
+		// the job matches it.
+		if !slices.ContainsFunc(job.Units, held) {
+			return fmt.Errorf("%w: job %s does not hold the unit %q", identity.ErrDenied, job.Job, c.Units[i].String())
+		}
+	}
+
+	if !job.PassedApply && !c.PlanLock {
+		return fmt.Errorf(
+			"%w: phase %s of job %s did not pass change.apply, and writes only the lock of its plan",
+			identity.ErrDenied, job.Phase, job.Job,
+		)
+	}
+
+	return nil
+}
+
 // limitedAuthorizer is the identity.Authorizer that LimitedAuthorizer gives.
 type limitedAuthorizer struct {
 	inner identity.Authorizer
@@ -584,62 +640,6 @@ func ProbeLimits(
 ) error {
 	if limited, ok := authz.(limitedAuthorizer); ok {
 		return limited.svc.ProbeLimits(ctx, p, action, obj)
-	}
-
-	return nil
-}
-
-// LimitsAllow returns nil when no access limit refuses p the action on obj. A
-// refusal wraps identity.ErrDenied and has a decision record.
-func (s *Service) LimitsAllow(
-	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
-) error {
-	return limitDenial(s.CheckAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj}))
-}
-
-// ProbeLimits gives the answer of LimitsAllow and writes no decision record.
-func (s *Service) ProbeLimits(
-	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
-) error {
-	return limitDenial(s.ProbeAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj}))
-}
-
-// jobTokenWrite applies the job model to a write at state.write with a job
-// token. It returns nil when the job model allows the write, and an error
-// that wraps identity.ErrDenied when it refuses it. The gates decide an
-// allowed write after it.
-//
-// It compares the stable IDs. A name is a label: a rename of the unit keeps the
-// job, and a new unit with the old name is not the unit of the job. A unit that the
-// source does not know is no unit of the job.
-//
-// Defense in depth: the authorization rule of job tokens compares the stable ID
-// too. This check does not rely on it.
-func (s *Service) jobTokenWrite(ctx context.Context, c Change) error {
-	job := c.Subject.Job
-	if job == nil {
-		return fmt.Errorf("%w: a job token with no job writes no state", identity.ErrDenied)
-	}
-
-	for i := range c.Units {
-		read, err := s.unitOf(ctx, c.Units[i])
-		if err != nil {
-			return fmt.Errorf("unit of the write of job %s: %w", job.Job, err)
-		}
-
-		held := func(j identity.Object) bool { return sameUnitID(j, read.info.Current) }
-		// The current reference of an unknown unit has no stable ID, so no unit of
-		// the job matches it.
-		if !slices.ContainsFunc(job.Units, held) {
-			return fmt.Errorf("%w: job %s does not hold the unit %q", identity.ErrDenied, job.Job, c.Units[i].String())
-		}
-	}
-
-	if !job.PassedApply && !c.PlanLock {
-		return fmt.Errorf(
-			"%w: phase %s of job %s did not pass change.apply, and writes only the lock of its plan",
-			identity.ErrDenied, job.Phase, job.Job,
-		)
 	}
 
 	return nil
