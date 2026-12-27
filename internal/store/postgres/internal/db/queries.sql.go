@@ -1374,6 +1374,17 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 	return i, err
 }
 
+const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
+UPDATE audit_chain_state SET entered_maintenance = false WHERE id = 1 AND entered_maintenance
+`
+
+// Clears the note that the chain entered maintenance mode, at the start and at
+// the end of a stay in maintenance mode.
+func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearAuditChainMaintenanceNote)
+	return err
+}
+
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows
 UPDATE git_host_connections
 SET is_default = false, version = version + 1, updated_at_ms = GREATEST($1, git_host_connections.created_at_ms)
@@ -27810,6 +27821,20 @@ func (q *Queries) LockAuditChainState(ctx context.Context) (int16, error) {
 	var id int16
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockAuditChainWait = `-- name: LockAuditChainWait :one
+SELECT pending FROM audit_chain_state WHERE id = 1 FOR UPDATE
+`
+
+// Whether a change of the audit chain waits, with the row locked until the end
+// of the transaction, so that a wait which starts at the same time commits
+// before this read or after the transaction.
+func (q *Queries) LockAuditChainWait(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainWait)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
 }
 
 const lockBlobDeleteLeaseExclusive = `-- name: LockBlobDeleteLeaseExclusive :exec
