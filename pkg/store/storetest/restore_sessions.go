@@ -129,6 +129,7 @@ func startPersonSession(t *testing.T, sessions session.Store, id string) {
 	ses := session.Session{
 		CreatedAt: now(), LastSeenAt: now(), AuthTime: now(), EndedAt: time.Time{}, ID: id, PrincipalID: "prn-ses",
 		Provider: "corp-idp", EndReason: "", SourceIP: "192.0.2.12", UserAgent: "storetest", Generation: 1,
+		SignInReason: "",
 	}
 
 	entry := ServerChange(now(), "session:"+id)
