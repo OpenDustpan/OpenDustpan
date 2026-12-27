@@ -1862,6 +1862,27 @@ func (q *Queries) CountNameLocks(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countNamespacePrincipals = `-- name: CountNamespacePrincipals :one
+SELECT COUNT(*) FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) >= CAST(?1 AS TEXT)
+  AND (CAST(?2 AS TEXT) = '' OR COALESCE(p.name, p.subject) < ?2)
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = ?3)
+`
+
+type CountNamespacePrincipalsParams struct {
+	Low       string
+	High      string
+	Namespace string
+}
+
+func (q *Queries) CountNamespacePrincipals(ctx context.Context, arg CountNamespacePrincipalsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countNamespacePrincipals, arg.Low, arg.High, arg.Namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countNamespaces = `-- name: CountNamespaces :one
 SELECT COUNT(*)
 FROM namespaces
@@ -2246,16 +2267,14 @@ WHERE deleted_at_ms IS NULL
   AND subject >= ?1
   AND (CAST(?2 AS TEXT) = '' OR subject < ?2)
   AND (CAST(?3 AS TEXT) = '' OR kind = ?3)
-  AND (CAST(?4 AS TEXT) = '' OR namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = ?4))
-  AND (CAST(?5 AS INTEGER) = 0 OR namespace_id IS NULL)
-  AND (CAST(?6 AS TEXT) = '' OR source = ?6)
+  AND (CAST(?4 AS INTEGER) = 0 OR namespace_id IS NULL)
+  AND (CAST(?5 AS TEXT) = '' OR source = ?5)
 `
 
 type CountPrincipalsParams struct {
 	Low              string
 	High             string
 	Kind             string
-	Namespace        string
 	InstallationOnly int64
 	Source           string
 }
@@ -2265,7 +2284,6 @@ func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams
 		arg.Low,
 		arg.High,
 		arg.Kind,
-		arg.Namespace,
 		arg.InstallationOnly,
 		arg.Source,
 	)
@@ -3693,9 +3711,10 @@ func (q *Queries) CreatePlacementRule(ctx context.Context, arg CreatePlacementRu
 }
 
 const createPrincipal = `-- name: CreatePrincipal :execrows
-INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass, name)
 VALUES (?1, ?2, ?3, ?4, ?5,
-  ?6, ?7, (CASE WHEN CAST(?8 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = ?8), '') END), ?9)
+  ?6, ?7, (CASE WHEN CAST(?8 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = ?8), '') END), ?9,
+  NULLIF(CAST(?10 AS TEXT), ''))
 ON CONFLICT DO NOTHING
 `
 
@@ -3709,6 +3728,7 @@ type CreatePrincipalParams struct {
 	UpdatedAtMs int64
 	Namespace   string
 	BreakGlass  bool
+	Name        string
 }
 
 func (q *Queries) CreatePrincipal(ctx context.Context, arg CreatePrincipalParams) (int64, error) {
@@ -3722,6 +3742,7 @@ func (q *Queries) CreatePrincipal(ctx context.Context, arg CreatePrincipalParams
 		arg.UpdatedAtMs,
 		arg.Namespace,
 		arg.BreakGlass,
+		arg.Name,
 	)
 	if err != nil {
 		return 0, err
@@ -11759,7 +11780,7 @@ func (q *Queries) GetPlacementRule(ctx context.Context, arg GetPlacementRulePara
 
 const getPrincipal = `-- name: GetPrincipal :one
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = ? AND p.deleted_at_ms IS NULL
 `
@@ -11775,6 +11796,7 @@ type GetPrincipalRow struct {
 	DisabledAtMs sql.NullInt64
 	Namespace    string
 	BreakGlass   bool
+	Name         string
 	GroupCount   int64
 }
 
@@ -11792,16 +11814,18 @@ func (q *Queries) GetPrincipal(ctx context.Context, id string) (GetPrincipalRow,
 		&i.DisabledAtMs,
 		&i.Namespace,
 		&i.BreakGlass,
+		&i.Name,
 		&i.GroupCount,
 	)
 	return i, err
 }
 
-const getPrincipalBySubject = `-- name: GetPrincipalBySubject :one
+const getPrincipalBySubject = `-- name: GetPrincipalBySubject :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject = ?1 AND p.deleted_at_ms IS NULL
+LIMIT 2
 `
 
 type GetPrincipalBySubjectRow struct {
@@ -11815,26 +11839,45 @@ type GetPrincipalBySubjectRow struct {
 	DisabledAtMs sql.NullInt64
 	Namespace    string
 	BreakGlass   bool
+	Name         string
 	GroupCount   int64
 }
 
-func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) (GetPrincipalBySubjectRow, error) {
-	row := q.db.QueryRowContext(ctx, getPrincipalBySubject, subject)
-	var i GetPrincipalBySubjectRow
-	err := row.Scan(
-		&i.ID,
-		&i.Subject,
-		&i.DisplayName,
-		&i.Kind,
-		&i.Source,
-		&i.CreatedAtMs,
-		&i.UpdatedAtMs,
-		&i.DisabledAtMs,
-		&i.Namespace,
-		&i.BreakGlass,
-		&i.GroupCount,
-	)
-	return i, err
+// Reads two rows at most, so that the adapter refuses a subject of two principals.
+func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) ([]GetPrincipalBySubjectRow, error) {
+	rows, err := q.db.QueryContext(ctx, getPrincipalBySubject, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetPrincipalBySubjectRow
+	for rows.Next() {
+		var i GetPrincipalBySubjectRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.DisplayName,
+			&i.Kind,
+			&i.Source,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DisabledAtMs,
+			&i.Namespace,
+			&i.BreakGlass,
+			&i.Name,
+			&i.GroupCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getPrincipalDisableTarget = `-- name: GetPrincipalDisableTarget :one
@@ -14107,30 +14150,48 @@ func (q *Queries) GetTempAdmin(ctx context.Context, principalID string) (TempAdm
 	return i, err
 }
 
-const getTempAdminBySubject = `-- name: GetTempAdminBySubject :one
+const getTempAdminBySubject = `-- name: GetTempAdminBySubject :many
 SELECT t.principal_id, t.subject, t.expires_at_ms, t.created_at_ms, t.created_by, t.reason, t.ended_at_ms, t.review_opened_at_ms
 FROM temp_admins t
 JOIN principals p ON p.id = t.principal_id
 WHERE p.subject = ? AND p.deleted_at_ms IS NULL
+LIMIT 2
 `
 
 // Answers the record of the live principal with the subject. A record of a
 // deleted principal never answers, so a new person with a reused subject
-// is not the old temporary administrator.
-func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) (TempAdmin, error) {
-	row := q.db.QueryRowContext(ctx, getTempAdminBySubject, subject)
-	var i TempAdmin
-	err := row.Scan(
-		&i.PrincipalID,
-		&i.Subject,
-		&i.ExpiresAtMs,
-		&i.CreatedAtMs,
-		&i.CreatedBy,
-		&i.Reason,
-		&i.EndedAtMs,
-		&i.ReviewOpenedAtMs,
-	)
-	return i, err
+// is not the old temporary administrator. Reads two rows at most, so that the
+// adapter refuses a subject of two principals.
+func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) ([]TempAdmin, error) {
+	rows, err := q.db.QueryContext(ctx, getTempAdminBySubject, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TempAdmin
+	for rows.Next() {
+		var i TempAdmin
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.Subject,
+			&i.ExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.CreatedBy,
+			&i.Reason,
+			&i.EndedAtMs,
+			&i.ReviewOpenedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getTrigger = `-- name: GetTrigger :one
@@ -22087,7 +22148,7 @@ func (q *Queries) ListGroupMappings(ctx context.Context, arg ListGroupMappingsPa
 
 const listGroupMembers = `-- name: ListGroupMembers :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
   m.suspended_at_ms AS member_suspended_at_ms, m.pinned AS member_pinned
@@ -22119,6 +22180,7 @@ type ListGroupMembersRow struct {
 	DisabledAtMs        sql.NullInt64
 	Namespace           string
 	BreakGlass          bool
+	Name                string
 	GroupCount          int64
 	AddedAtMs           int64
 	MemberSource        string
@@ -22154,6 +22216,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersPara
 			&i.DisabledAtMs,
 			&i.Namespace,
 			&i.BreakGlass,
+			&i.Name,
 			&i.GroupCount,
 			&i.AddedAtMs,
 			&i.MemberSource,
@@ -23919,6 +23982,88 @@ func (q *Queries) ListNameLocks(ctx context.Context, arg ListNameLocksParams) ([
 	return items, nil
 }
 
+const listNamespacePrincipals = `-- name: ListNamespacePrincipals :many
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
+FROM principals p
+WHERE p.deleted_at_ms IS NULL
+  AND COALESCE(p.name, p.subject) > CAST(?1 AS TEXT)
+  AND COALESCE(p.name, p.subject) >= CAST(?2 AS TEXT)
+  AND (CAST(?3 AS TEXT) = '' OR COALESCE(p.name, p.subject) < ?3)
+  AND p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = ?4)
+ORDER BY COALESCE(p.name, p.subject)
+LIMIT ?5
+`
+
+type ListNamespacePrincipalsParams struct {
+	After     string
+	Low       string
+	High      string
+	Namespace string
+	RowLimit  int64
+}
+
+type ListNamespacePrincipalsRow struct {
+	ID           string
+	Subject      string
+	DisplayName  string
+	Kind         string
+	Source       string
+	CreatedAtMs  int64
+	UpdatedAtMs  int64
+	DisabledAtMs sql.NullInt64
+	Namespace    string
+	BreakGlass   bool
+	Name         string
+	GroupCount   int64
+}
+
+// The key of the list is the name, and the subject for a principal with no
+// name. The index principals_namespace_name makes the key unique in the
+// namespace, so a cursor never skips a principal.
+func (q *Queries) ListNamespacePrincipals(ctx context.Context, arg ListNamespacePrincipalsParams) ([]ListNamespacePrincipalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNamespacePrincipals,
+		arg.After,
+		arg.Low,
+		arg.High,
+		arg.Namespace,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNamespacePrincipalsRow
+	for rows.Next() {
+		var i ListNamespacePrincipalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.DisplayName,
+			&i.Kind,
+			&i.Source,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DisabledAtMs,
+			&i.Namespace,
+			&i.BreakGlass,
+			&i.Name,
+			&i.GroupCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNamespaces = `-- name: ListNamespaces :many
 SELECT name, primary_installation, failover_version, created_at_ms, allow_forced_writes, allow_unlocked_writes, id
 FROM namespaces
@@ -25224,7 +25369,7 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 
 const listPrincipals = `-- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
-  p.break_glass,
+  p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
 WHERE p.deleted_at_ms IS NULL
@@ -25232,11 +25377,10 @@ WHERE p.deleted_at_ms IS NULL
   AND p.subject >= ?2
   AND (CAST(?3 AS TEXT) = '' OR p.subject < ?3)
   AND (CAST(?4 AS TEXT) = '' OR p.kind = ?4)
-  AND (CAST(?5 AS TEXT) = '' OR p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = ?5))
-  AND (CAST(?6 AS INTEGER) = 0 OR p.namespace_id IS NULL)
-  AND (CAST(?7 AS TEXT) = '' OR p.source = ?7)
+  AND (CAST(?5 AS INTEGER) = 0 OR p.namespace_id IS NULL)
+  AND (CAST(?6 AS TEXT) = '' OR p.source = ?6)
 ORDER BY p.subject
-LIMIT ?8
+LIMIT ?7
 `
 
 type ListPrincipalsParams struct {
@@ -25244,7 +25388,6 @@ type ListPrincipalsParams struct {
 	Low              string
 	High             string
 	Kind             string
-	Namespace        string
 	InstallationOnly int64
 	Source           string
 	RowLimit         int64
@@ -25261,6 +25404,7 @@ type ListPrincipalsRow struct {
 	DisabledAtMs sql.NullInt64
 	Namespace    string
 	BreakGlass   bool
+	Name         string
 	GroupCount   int64
 }
 
@@ -25270,7 +25414,6 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 		arg.Low,
 		arg.High,
 		arg.Kind,
-		arg.Namespace,
 		arg.InstallationOnly,
 		arg.Source,
 		arg.RowLimit,
@@ -25293,6 +25436,7 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 			&i.DisabledAtMs,
 			&i.Namespace,
 			&i.BreakGlass,
+			&i.Name,
 			&i.GroupCount,
 		); err != nil {
 			return nil, err

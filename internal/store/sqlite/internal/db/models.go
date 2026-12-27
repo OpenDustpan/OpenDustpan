@@ -1235,6 +1235,7 @@ type Principal struct {
 	LastSignInAtMs sql.NullInt64
 	NamespaceID    sql.NullString
 	BreakGlass     bool
+	Name           sql.NullString
 }
 
 type PrincipalGroup struct {
