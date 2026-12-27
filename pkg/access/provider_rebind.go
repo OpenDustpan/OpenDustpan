@@ -55,7 +55,7 @@ func (s *Service) ProviderRebindCheck(
 // ErrProviderReach reports a change of a sign-in provider whose people hold
 // actions that the caller does not hold.
 var ErrProviderReach = errors.New("the people of the sign-in provider hold actions that you do not hold, " +
-	"so ask a site administrator to change the directory")
+	"so ask a site administrator to make this change")
 
 // ErrProviderReachUnknown reports a change of a sign-in provider whose people
 // have a reach that the server cannot read or compare.
