@@ -1,8 +1,9 @@
 ### A database gap no longer ends background operations
 
 - When the server cannot reach the database, a backup, a restore, a store check
-  or a scheduled job waits and runs again. The gap does not count as a failed
-  attempt or as a crash. `docs/reference/code-rules.md` lists the exceptions.
+  or another background operation waits and runs again. The gap does not count
+  as a failed attempt or as a crash. `docs/reference/code-rules.md` lists the
+  exceptions, for example the sweeps that go on at their next tick.
 - A step that returns only after its claim ended, 20 times with no recorded step
   between them, ends its operation failed. The answers of a backup and of its
   check have the new field `livingExpiryCount`.

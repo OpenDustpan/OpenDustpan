@@ -624,10 +624,15 @@ records `unit:write` with outcome `denied` in the audit log.
 - A step that fails because the database cannot be reached
   (`namespace.ErrUnreachable`) gives its attempt back. The server counts no
   failure, and the operation runs again. This holds for every background
-  operation, with one exception. The warning about the last permanent
-  administrator does not run again after a gap: the next tick of
-  its schedule does the work, so that one tick writes at most one audit entry for
-  each person. A statement timeout, a server that refuses more connections and a
+  operation that runs again after an error. These jobs are the exceptions:
+  - The warning that a temporary administrator expires as the last site
+    administrator does not run again after a gap. The next tick of its schedule
+    does the work, so that one tick writes at most one audit entry for each person.
+  - The warning that a token expires counts a gap as a failure. When the server
+    cannot read the permissions of the job in a gap, the job ends failed at once.
+    The next tick of its schedule does the work.
+  - A sweep that runs on a schedule stops, and its next tick does the rest.
+- A statement timeout, a server that refuses more connections and a
   full connection pool count as a failure, and at 5 failures the operation ends
   failed. A pool can be full because its connections stopped answering in a gap.
   A step that waits 30 seconds for such a pool counts as a failure too.
