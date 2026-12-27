@@ -49,7 +49,7 @@ func planPhase() job.Phase {
 		Approvals:    nil,
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
-		Refusals:     0,
+		Refusals:     nil,
 		Decision:     nil,
 	}
 }

@@ -105,6 +105,21 @@ func jobActionsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 		Check:     codeCheck("job.person-needed"),
 	})
 
+	// The key reaches the service: a server that keeps no answers refuses it with 400,
+	// and a refusal keeps no answer.
+	for range 2 {
+		env.APIStepWithHeaders(ctx, t, e2e.APIStepSpec{
+			UserAgent: jobActionsAgent,
+			Name:      "refuse the start of an apply with an Idempotency-Key",
+			Method:    http.MethodPost,
+			Path:      path + "/apply-starts",
+			Body:      `{"decision":"gdr-abcdefghijklmnopqrst"}`,
+			Want:      http.StatusForbidden,
+			Scheme:    "",
+			Check:     codeCheck("job.person-needed"),
+		}, map[string]string{"Idempotency-Key": "e2e-apply-start-1"})
+	}
+
 	checkCanceled := func(body string) error {
 		var doc jobDoc
 		if err := json.Unmarshal([]byte(body), &doc); err != nil {

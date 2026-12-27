@@ -49,6 +49,8 @@ func planDecisionCases() []suiteCase {
 		{"a new cause of the wait gets one entry", testReconcileHoldNewCause},
 		{"a person starts the apply after a warn, and a new plan drops the start", testStartPlan},
 		{"the store refuses a start that does not answer the warn", testStartPlanInvalid},
+		{"a start with a key keeps its answer", testStartPlanKeepsTheAnswer},
+		{"a start that changes nothing keeps no answer", testStartPlanKeepsNoAnswer},
 		{"a start after a warn of a unit that is gone", testStartPlanUnitGone},
 		{"a start by a dev subject starts nothing on a production installation", testStartPlanDevSubject},
 		{"the reconcile records the refusal when it cannot show the wait", testReconcileHoldFails},
@@ -634,6 +636,9 @@ func testReconcileHoldNewCause(t *testing.T, h Harness) {
 
 // warned returns x with a warn as the decision of its job, and the success entry
 // and the start of a person that answer it.
+// warnStarter is the person who starts an apply after a warn.
+const warnStarter = "carol"
+
 func warned(t *testing.T, h Harness, x *planRig) job.PlanStart {
 	t.Helper()
 
@@ -645,10 +650,10 @@ func warned(t *testing.T, h Harness, x *planRig) job.PlanStart {
 	}
 
 	x.q = jobOf(t, h, x.q.ID)
-	x.e.Subject = "carol"
+	x.e.Subject = warnStarter
 
 	return job.PlanStart{
-		Decision: x.q.Phases[1].Decision.Record, Subject: "carol", PrincipalID: "prn-carol", At: time.Time{},
+		Decision: x.q.Phases[1].Decision.Record, Subject: warnStarter, PrincipalID: "prn-carol", At: time.Time{},
 	}
 }
 
