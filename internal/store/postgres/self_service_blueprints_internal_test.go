@@ -30,7 +30,7 @@ func selfServiceTestBlueprint(name string) selfservice.Blueprint {
 			Git: nil, Default: selfservice.HomeOpenDustpan, Homes: []selfservice.HomeKind{selfservice.HomeOpenDustpan},
 		},
 		Name: name, Title: "PostgreSQL", Description: "", Tool: "opentofu", ExprVersion: "v1.17.8",
-		UnitName: "'databases/' + request.name", SourcePrincipal: "",
+		UnitName: "'databases/' + request.name", SourcePrincipal: "", CollectionID: "col-databases",
 		Inputs: []selfservice.Input{{
 			Choice: nil, Name: "size", Title: "", Description: "", Type: selfservice.TypeString, Maps: "instance_size",
 			Default: json.RawMessage(`"small"`), Validate: nil, Required: false,
