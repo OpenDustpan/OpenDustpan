@@ -327,7 +327,7 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
-	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, s.currentSignInFacts(), func(q *db.Queries) error {
 		// Defense in depth: a caller can bypass the handler and the service.
 		// Check the stored flag before the generic write in this transaction.
 		row, err := disableTarget(ctx, q, id)
@@ -517,7 +517,7 @@ func (s *Store) endRecordTx(
 ) func(q *db.Queries) error {
 	at := codec.Millis(e.At)
 
-	return guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return guardSiteAdministrator(ctx, s.currentSignInFacts(), func(q *db.Queries) error {
 		n, err := end.record(q, at)
 		if err != nil {
 			return fmt.Errorf("end record: %w", err)
@@ -816,7 +816,7 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	return s.inBreakGlassGroupTx(
 		ctx,
 		e,
-		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.currentSignInFacts(), func(q *db.Queries) error {
 			if err := localGroup(ctx, q, groupID); err != nil {
 				return err
 			}
@@ -1180,7 +1180,19 @@ func countSiteAdministrators(
 }
 
 // SetSignInFacts sets the values of the configuration that decide who can sign
-// in. The server sets them once, before the store serves a request. With no
-// facts, a person of a provider of the configuration does not count as a site
-// administrator that can sign in.
-func (s *Store) SetSignInFacts(facts signinpath.Facts) { s.signInFacts = facts }
+// in. The server sets them before it serves a request. With no facts, a person
+// of a provider of the configuration does not count as a site administrator that
+// can sign in. More than one server can use the store in one process, so the
+// call is safe beside each other method. The last value wins.
+func (s *Store) SetSignInFacts(facts signinpath.Facts) { s.signInFacts.Store(&facts) }
+
+// currentSignInFacts returns the values that SetSignInFacts set last. A write
+// reads them one time, so the counts before and after its change use the same
+// values.
+func (s *Store) currentSignInFacts() signinpath.Facts {
+	if facts := s.signInFacts.Load(); facts != nil {
+		return *facts
+	}
+
+	return signinpath.NewFacts(nil, nil)
+}
