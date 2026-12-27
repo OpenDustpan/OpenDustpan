@@ -14,6 +14,7 @@
 ## 2. Definition of done
 
 - [x] 2.0 Implement the pure renderer, the rule of the summary check and the unit checks in `internal/planreport`. They have no caller in the server yet. Check: `go test ./internal/planreport` passes.
+- [x] 2.0a Implement the apply timing for the namespace and the unit: the resolution, the refusal of a forbidden override, the audit entries, the stores, the backup and the API. The server refuses pre-merge until the change `pre-merge-apply-option` can use it. The collection level is not built. Check: `go test ./pkg/unitsettings/... ./internal/unitsettingssvc ./internal/api/settings` passes.
 - [ ] 2.1 Implement the report service, GitHub adapter and timing setting. Check: go test ./pkg/reviewrequest/... ./pkg/forge/... ./pkg/unitsettings/... passes.
 - [ ] 2.2 Wire the settings routes and the route that matches a review request again, with their authorization actions, and the webhook intake. Check: The route test passes with an action on each route.
 - [ ] 2.3 Add the e2e step in e2e/report_plans_on_review_request_test.go (NEW) with the fake GitHub API: three units, one push, one second push, then PUT to /api/dustpan/v1/namespaces/{namespace}/settings with an access token of a principal that holds the settings manage grant. BLOCKED by the push-to-plan item (start-plan-on-push-review) for the plan results. Check: make e2e shows one summary check, three unit checks and one edited comment.
