@@ -53,6 +53,7 @@ and the code `request.idempotency-key-unsupported`.
 | `pathsOrigin` | For `review-request-push`: the source of `paths`. `trigger`: the trigger sets them. `unit`: the directory of the [unit settings](unit-settings-api.md). `built-in-default`: no directory is set, and the path is `.`, the root of the repository. |
 | `enabled` | `false` for a trigger that starts nothing |
 | `lastSaver` | The subject of the person who saved the trigger last |
+| `deliveryHidden` | Only in the answer to the GET of one `follows` trigger: `true` when the server found no proof that you can read the source. You do not hold `unit:read` on it, it no longer exists, or the server could not do the check. The answer does not tell which one. The server omits the field in all other cases. The field does not tell you if a delivery exists. |
 | `runAsPrincipal` | Stable ID of the selected service principal. The server omits it if the trigger has no service or you lack `principal:manage-tokens` on it. |
 | `needsNewSave` | `true` when the last saver no longer holds the actions of a start, or no longer holds `unit:read` on the source of a `follows` trigger. Also `true` when the source of a `follows` trigger no longer exists. Such a trigger starts no plan. Save the trigger again. |
 
@@ -86,6 +87,12 @@ The optional body has `reason` (at most 200 characters) and `location`
 (`repository`, `ref`, and optionally `connection`, `directory` and `revision`).
 The answer is `{"job": {"id": "job-..."}}` and a `Location` header with the path
 of the job.
+
+The server writes a denied audit entry for each fire that a permission, a
+policy, a gate, a freeze, the job limit or a missing runner pool refuses. It writes one also for a
+`repository` that is not valid, such as a URL with credentials. The entry has the
+same reason as the entry of a refused [job start](jobs-api.md), and never the
+repository. Repeated refusals can share one entry.
 
 ## Errors
 

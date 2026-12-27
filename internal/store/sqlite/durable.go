@@ -60,7 +60,7 @@ var errUnknownDurableState = errors.New("durable operation row has an unknown st
 // db.DurableOperation.
 const durableColumns = `SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
-	`updated_at_ms, required_labels`
+	`updated_at_ms, required_labels, avoid_owners, avoid_until_ms`
 
 // ErrStepTransactionBound reports a step transaction that stayed open past
 // the bound of the store and rolled back. The write of the step changed
@@ -442,9 +442,10 @@ func durableClaimQuery(req durable.ClaimRequest, now int64, labels string) (stri
 // durableClaimFilter selects the operations that req
 // allows and that can run at now: a pending operation whose not_before_ms
 // passed, or a running operation whose claim expired. The labels of req must
-// hold each required label of the operation with the same value. The kinds
-// of req, the version limit of each kind and the labels of req, as one JSON
-// object, are bind parameters.
+// hold each required label of the operation with the same value. An operation
+// that must go to another owner than the one of req first is left out until its
+// avoid_until_ms. The kinds of req, the version limit of each kind, the labels
+// of req, as one JSON object, and its owner are bind parameters.
 func durableClaimFilter(req durable.ClaimRequest, now int64, labels string) (string, []any) {
 	kinds := make([]string, 0, len(req.Kinds))
 	var args []any
@@ -462,7 +463,7 @@ func durableClaimFilter(req durable.ClaimRequest, now int64, labels string) (str
 		args = append(args, string(kind), limit)
 	}
 
-	args = append(args, now, now, labels)
+	args = append(args, now, now, labels, now, req.Owner)
 
 	// A required label that the claim does not hold with the same value
 	// keeps the operation for another claimer. The match runs in the
@@ -473,7 +474,9 @@ func durableClaimFilter(req durable.ClaimRequest, now int64, labels string) (str
 		" AND ((state = 'pending' AND not_before_ms <= ?)" +
 		" OR (state = 'running' AND claim_expires_at_ms <= ?))" +
 		" AND NOT EXISTS (SELECT 1 FROM json_each(durable_operations.required_labels) AS r" +
-		" WHERE NOT EXISTS (SELECT 1 FROM json_each(?) AS h WHERE h.key = r.key AND h.value = r.value))"
+		" WHERE NOT EXISTS (SELECT 1 FROM json_each(?) AS h WHERE h.key = r.key AND h.value = r.value))" +
+		" AND NOT (avoid_until_ms > ? AND EXISTS (SELECT 1 FROM json_each(durable_operations.avoid_owners) AS a" +
+		" WHERE a.value = ?))"
 
 	return query, args
 }
@@ -546,6 +549,16 @@ func (o *DurableOperations) Release(ctx context.Context, c durable.Claim) error 
 	return o.store.endAttempt(ctx, c, releaseEnd, o.store.inControlTx)
 }
 
+// ReleaseAvoiding implements durable.Store.
+func (o *DurableOperations) ReleaseAvoiding(ctx context.Context, c durable.Claim, a durable.Avoidance) error {
+	rule, err := avoidingReleaseEnd(a)
+	if err != nil {
+		return err
+	}
+
+	return o.store.endAttempt(ctx, c, rule, o.store.inControlTx)
+}
+
 // ReleaseAtDeadline implements durable.Store.
 func (o *DurableOperations) ReleaseAtDeadline(ctx context.Context, c durable.Claim) error {
 	return o.store.endAttempt(ctx, c, deadlineReleaseEnd, o.store.inControlTx)
@@ -615,6 +628,31 @@ func releaseEnd(row db.DurableOperation, now int64) (db.DurableOperation, error)
 	row.DeadlineReleases = 0
 
 	return clearClaim(row, now), nil
+}
+
+// avoidingReleaseEnd returns the rule of durable.Store.ReleaseAvoiding with a:
+// the end of Release, with the owners of a.
+func avoidingReleaseEnd(a durable.Avoidance) (endRule, error) {
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+
+	owners, err := json.Marshal(append([]string{}, a.Owners...))
+	if err != nil {
+		return nil, fmt.Errorf("encode avoided owners: %w", err)
+	}
+
+	return func(row db.DurableOperation, now int64) (db.DurableOperation, error) {
+		row, err := releaseEnd(row, now)
+		if err != nil {
+			return row, err
+		}
+
+		row.AvoidOwners = string(owners)
+		row.AvoidUntilMs = now + durationMs(a.For)
+
+		return row, nil
+	}, nil
 }
 
 // deadlineReleaseEnd is the rule of durable.Store.ReleaseAtDeadline: the end
@@ -1054,6 +1092,8 @@ func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.
 	row.State, row.NotBeforeMs = string(durable.StatePending), now
 	row.Expiries, row.DeadlineReleases, row.Failures, row.LastError = 0, 0, 0, ""
 	row.CancelRequested, row.CancelRequestedAtMs = false, 0
+	// The refusals of the run before do not count for the next run.
+	row.AvoidOwners, row.AvoidUntilMs = "[]", 0
 
 	return durable.Kind(row.Kind), true, writeDurable(ctx, q, row)
 }
@@ -1074,6 +1114,8 @@ func writeDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) e
 		CancelRequestedAtMs: row.CancelRequestedAtMs,
 		NotBeforeMs:         row.NotBeforeMs,
 		UpdatedAtMs:         row.UpdatedAtMs,
+		AvoidOwners:         row.AvoidOwners,
+		AvoidUntilMs:        row.AvoidUntilMs,
 		ID:                  row.ID,
 	})
 	if err != nil {
@@ -1083,8 +1125,7 @@ func writeDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) e
 	return nil
 }
 
-// clearClaim removes the claim of row at now. The token stays, so the next
-// claim gets a higher one.
+// clearClaim removes the claim of row at now. The token stays, so the next claim gets a higher one.
 func clearClaim(row db.DurableOperation, now int64) db.DurableOperation {
 	row.ClaimOwner = sql.NullString{String: "", Valid: false}
 	row.ClaimExpiresAtMs = sql.NullInt64{Int64: 0, Valid: false}
@@ -1213,6 +1254,8 @@ func queryDurableRows(ctx context.Context, tx *sql.Tx, query string, args []any)
 			&row.CreatedAtMs,
 			&row.UpdatedAtMs,
 			&row.RequiredLabels,
+			&row.AvoidOwners,
+			&row.AvoidUntilMs,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("read durable operation: %w", err)

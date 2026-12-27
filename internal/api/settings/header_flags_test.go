@@ -24,7 +24,7 @@ func probeOf(method, target, body, etag string) headertest.Scenario {
 			t.Fatalf("seed the record = %d: %s", rec.Code, rec.Body.String())
 		}
 
-		rec := r.call(t, http.MethodPut, defaultsPath, `{"pool":"`+poolJobs+`"}`, ifMatch(`"0"`))
+		rec := r.call(t, http.MethodPut, defaultsPath, poolDefaults(poolJobs), ifMatch(`"0"`))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("seed the defaults = %d: %s", rec.Code, rec.Body.String())
 		}
@@ -63,7 +63,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"resetUnitSettings":          probeOf(http.MethodDelete, settingsPath, "", `"1"`),
 		"getUnitSettingsSuggestions": probeOf(http.MethodGet, suggestionsPath, "", ""),
 		"getUnitDefaults":            probeOf(http.MethodGet, defaultsPath, "", `"1"`),
-		"replaceUnitDefaults":        probeOf(http.MethodPut, defaultsPath, `{"pool":""}`, `"1"`),
+		"replaceUnitDefaults":        probeOf(http.MethodPut, defaultsPath, poolDefaults(""), `"1"`),
 		"bulkReplaceUnitSettings": probeOf(http.MethodPost, bulkPath,
 			`{"units":[{"id":"`+netID+`","version":1}],"settings":`+changed+`}`, ""),
 	}

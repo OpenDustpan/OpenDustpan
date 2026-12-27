@@ -263,6 +263,12 @@ The delete is refused in these cases:
 | The last site administrator | `409` | `access.last-site-administrator` |
 | A subject with the prefix `system:namespace-service:` | `400` | `principal.reserved-subject` |
 
+The server counts a site administrator for this rule only when the person can
+sign in and the role has no end. A temporary administrator, a break-glass
+account with no passkey and a person of a disabled sign-in provider never
+count as the last one that can sign in. Give the role to a second person that
+can sign in first. See [Site administrators](../reference/code-rules.md#site-administrators).
+
 The refusal of the last site administrator writes an audit entry with the
 outcome `failure` and the reason `access.last-site-administrator`.
 
@@ -315,7 +321,8 @@ A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
 group protected. A disabled principal of the installation counts: the group
 holds a grant on a principal of the installation, and the server can enable
-the principal again. This classification is one of the
+the principal again. A disabled service principal in `actAs` counts too, at
+each place in the list. This classification is one of the
 [code rules](../reference/code-rules.md) that no grant, setting or
 administrator can change.
 
@@ -328,6 +335,7 @@ can see why the group is protected:
 | `action` | The action that the grant gives. When the grant gives a sensitive action and a data action, it is the sensitive one. |
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
+| `disabledPrincipals` | The IDs of the disabled service principals that the group acts as, on any path, and that you may read with `server:read-principals`. They give nothing now. The server can enable them again, so the flag and the check of a member add count them. |
 
 `protectedBy` is `null` when the group is not protected. It is also `null`
 when you may not read the cause: to see the cause, you need
@@ -477,7 +485,7 @@ protected, it suspends the membership, and the reason is
 suspended membership, also when the claims name the group again. The
 suspension counts for the [mass removal alert](#the-mass-removal-alert), as an
 ended membership does. The server keeps the last site administrator: when a
-suspension would leave no site administrator, the membership stays active and
+suspension would leave no site administrator that can sign in, the membership stays active and
 the server writes `group-claim:refuse-member` with the reason
 `the removal would leave no site administrator`.
 
