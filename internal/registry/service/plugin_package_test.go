@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -48,6 +49,20 @@ func newPackageEnvWith(
 ) packageEnv {
 	t.Helper()
 
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: authz, grants: nil}, states)
+}
+
+// packageParts are the ports that a test of the plugin packages replaces.
+type packageParts struct {
+	signer *pluginurl.Signer
+	authz  service.Authorizer
+	grants service.GrantNamer
+}
+
+// newPackageEnvOf returns a service with parts over the releases states.
+func newPackageEnvOf(t *testing.T, parts packageParts, states map[string]registry.State) packageEnv {
+	t.Helper()
+
 	dir, err := blobfs.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -69,8 +84,9 @@ func newPackageEnvWith(
 	cfg := configAudit(store, dir, ns, fixtureNow(),
 		auditSinks{aud: aud, logger: slog.New(slog.DiscardHandler), onFail: func() {}})
 
-	cfg.PluginURLs = signer
-	cfg.Authorizer = authz
+	cfg.PluginURLs = parts.signer
+	cfg.Authorizer = parts.authz
+	cfg.GrantNames = parts.grants
 
 	svc, err := service.New(cfg)
 	if err != nil {
@@ -178,6 +194,119 @@ func requireIssueChanges(t *testing.T, changes []audit.Change, u pluginurl.URL) 
 		byKey["registry.urlExpiresAt"] != u.ExpiresAt.UTC().Format(time.RFC3339) {
 		t.Fatalf("changes = %v", byKey)
 	}
+}
+
+// fakeGrantNames names ids, or fails with err. It records the last question.
+type fakeGrantNames struct {
+	ids []string
+	err error
+
+	action identity.Action
+	object identity.Object
+}
+
+func grantsNamed(ids ...string) *fakeGrantNames {
+	return &fakeGrantNames{ids: ids, err: nil, action: "", object: identity.ServerObject()}
+}
+
+func (g *fakeGrantNames) GrantIDsFor(
+	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+) ([]string, error) {
+	g.action, g.object = action, obj
+
+	return g.ids, g.err
+}
+
+// changeOf returns the new value of the change key of e.
+func changeOf(e *audit.Entry, key string) string {
+	for _, c := range e.Changes {
+		if c.Key == key {
+			return c.New
+		}
+	}
+
+	return ""
+}
+
+// TestResolvePluginPackage_GrantsAudited proves that the issue entry says why
+// the principal may read: the grants that give the read action, the
+// administrator, or no stored grant.
+func TestResolvePluginPackage_GrantsAudited(t *testing.T) {
+	t.Parallel()
+
+	req := service.PluginPackageRequest{Namespace: "acme", Name: "payments", Version: "1.0.0"}
+
+	for name, tc := range map[string]struct {
+		grants *fakeGrantNames
+		admin  bool
+		want   string
+	}{
+		"two grants":       {grantsNamed("grt-a", "grt-b"), false, "grt-a,grt-b"},
+		"an administrator": {grantsNamed(), true, "administrator"},
+		"no stored grant":  {grantsNamed(), false, "none"},
+		"no grant store":   {nil, false, "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPackageEnvGrants(t, tc.grants)
+			c := callerOf("alice")
+			c.Principal.Admin = tc.admin
+
+			if _, err := e.svc.ResolvePluginPackage(t.Context(), c, req); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := changeOf(&e.aud.entries[len(e.aud.entries)-1], "registry.readGrants"); got != tc.want {
+				t.Fatalf("grants of the entry = %q, want %q", got, tc.want)
+			}
+
+			if tc.grants != nil && !tc.admin && (tc.grants.action != identity.ActionRegistryRead ||
+				tc.grants.object != identity.NamespaceObject("acme")) {
+				t.Fatalf("asked for the grants of %s on %s", tc.grants.action, tc.grants.object)
+			}
+		})
+	}
+}
+
+// TestResolvePluginPackage_GrantsUnreadable proves that no URL goes out when
+// the grants cannot be read, and that a failure entry records it.
+func TestResolvePluginPackage_GrantsUnreadable(t *testing.T) {
+	t.Parallel()
+
+	failing := grantsNamed()
+	failing.err = errGrantsDown
+
+	e := newPackageEnvGrants(t, failing)
+
+	got, err := e.resolve(t, "1.0.0")
+	if !errors.Is(err, registry.ErrAuthorizeFailed) || errors.Is(err, errGrantsDown) || got.URL.Token != "" {
+		t.Fatalf("resolve with no readable grants = %+v, %v; want ErrAuthorizeFailed with no cause", got, err)
+	}
+
+	last := e.aud.entries[len(e.aud.entries)-1]
+	if last.Outcome != audit.OutcomeFailure || last.Reason != "the grants of the principal cannot be read" {
+		t.Fatalf("last entry = %+v, want the failure", last)
+	}
+}
+
+// newPackageEnvGrants returns a service with a signer and the grant port
+// grants, which may be nil, over one published version.
+func newPackageEnvGrants(t *testing.T, grants *fakeGrantNames) packageEnv {
+	t.Helper()
+
+	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var namer service.GrantNamer
+	if grants != nil {
+		namer = grants
+	}
+
+	return newPackageEnvOf(t, packageParts{signer: signer, authz: testAuthz{deny: nil}, grants: namer},
+		map[string]registry.State{"1.0.0": registry.Published})
 }
 
 func TestResolvePluginPackage_NoSigner(t *testing.T) {
@@ -316,21 +445,14 @@ func TestOpenSignedPluginArchive_NamespaceMadeAgain(t *testing.T) {
 	t.Parallel()
 
 	e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
-	addr := registry.Address{Namespace: "acme", Kind: registry.KindPlugin, Name: "payments", System: ""}
-
-	rel := e.store.releases[relKey(addr, "1.0.0")]
-	rel.Archives = append(rel.Archives, registry.Archive{
-		Platform: "linux_amd64", FileName: "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz",
-		SHA256: strings.Repeat("a", 64), Size: 1, H1: "",
-	})
-	e.store.releases[relKey(addr, "1.0.0")] = rel
+	e.addArchive()
 
 	pkg, err := e.resolve(t, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	v, err := e.svc.VerifyPluginURL(t.Context(), pkg.URL.Token, "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz")
+	v, err := e.svc.VerifyPluginURL(t.Context(), pkg.URL.Token, packageArchive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,4 +463,105 @@ func TestOpenSignedPluginArchive_NamespaceMadeAgain(t *testing.T) {
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("open in a namespace that was made again = %v, want ErrNotFound", err)
 	}
+
+	denied := e.aud.serverEntries()
+	if len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied || denied[0].Subject != "alice" ||
+		changeOf(&denied[0], "registry.urlIssuance") != pkg.URL.IssuanceID ||
+		changeOf(&denied[0], "registry.urlKeyId") != pkg.URL.KeyID ||
+		changeOf(&denied[0], "registry.readGrants") != "none" {
+		t.Fatalf("denied entries = %+v, want one that names the URL and its grants", denied)
+	}
+}
+
+// otherAddressStore lists the releases of another namespace, as a store that
+// ignores a part of the address does.
+type otherAddressStore struct{ *memStore }
+
+func (s otherAddressStore) List(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	releases, err := s.memStore.List(ctx, addr)
+	for i := range releases {
+		releases[i].Address.Namespace = "beta"
+	}
+
+	return releases, err
+}
+
+// TestResolvePluginPackage_AnotherAddress proves that the service signs no URL
+// for a release at an address that the request does not name.
+func TestResolvePluginPackage_AnotherAddress(t *testing.T) {
+	t.Parallel()
+
+	dir, err := blobfs.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { closeQuietly(dir) })
+
+	signer, err := pluginurl.NewSigner(sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(), fixtureNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := newPackageEnv(t, map[string]registry.State{"1.0.0": registry.Published})
+	cfg := configAudit(e.store, dir, e.ns, fixtureNow(),
+		auditSinks{aud: e.aud, logger: slog.New(slog.DiscardHandler), onFail: func() {}})
+	cfg.Store, cfg.PluginURLs = otherAddressStore{e.store}, signer
+
+	e.svc, err = service.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = e.resolve(t, "1.0.0"); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("resolve of a release at another address = %v, want ErrNotFound", err)
+	}
+
+	if n := len(e.aud.entries); n != 1 || e.aud.entries[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denied entry", e.aud.entries)
+	}
+}
+
+// TestOpenSignedPluginArchive_GrantsUnreadable proves that no archive opens
+// when the grants cannot be read at the download.
+func TestOpenSignedPluginArchive_GrantsUnreadable(t *testing.T) {
+	t.Parallel()
+
+	grants := grantsNamed("grt-a")
+	e := newPackageEnvGrants(t, grants)
+	e.addArchive()
+
+	pkg, err := e.resolve(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := e.svc.VerifyPluginURL(t.Context(), pkg.URL.Token, packageArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grants.err = errGrantsDown
+
+	archive, _, err := e.svc.OpenSignedPluginArchive(t.Context(), v, callerOf("anyone").By)
+	if !errors.Is(err, registry.ErrAuthorizeFailed) || archive != nil {
+		t.Fatalf("open with no readable grants = %v, want ErrAuthorizeFailed", err)
+	}
+
+	last := e.aud.entries[len(e.aud.entries)-1]
+	if last.Outcome != audit.OutcomeFailure || changeOf(&last, "registry.urlIssuance") != pkg.URL.IssuanceID {
+		t.Fatalf("last entry = %+v, want the failure that names the URL", last)
+	}
+}
+
+const packageArchive = "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz"
+
+// addArchive gives version 1.0.0 an archive with no blob.
+func (e packageEnv) addArchive() {
+	addr := registry.Address{Namespace: "acme", Kind: registry.KindPlugin, Name: "payments", System: ""}
+	rel := e.store.releases[relKey(addr, "1.0.0")]
+	rel.Archives = append(rel.Archives, registry.Archive{
+		Platform: "linux_amd64", FileName: packageArchive, SHA256: strings.Repeat("a", 64), Size: 1, H1: "",
+	})
+	e.store.releases[relKey(addr, "1.0.0")] = rel
 }
