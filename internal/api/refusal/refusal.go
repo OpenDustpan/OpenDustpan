@@ -402,7 +402,7 @@ func (r *Recorder) RecordVersion(
 
 	var decision denylimit.Decision
 	if hint.ByClient {
-		decision = r.limiter.AllowClient(key, clientNetwork(clientip.String(req)), d.Window)
+		decision = r.limiter.AllowClient(key, ClientNetwork(clientip.String(req)), d.Window)
 	} else {
 		decision = r.limiter.AllowWindow(key, d.Window)
 	}
@@ -444,10 +444,10 @@ func (r *Recorder) RecordVersion(
 // text of such an address is request text, so all of them count as one network.
 const unparsedNetwork = "@unparsed"
 
-// clientKey returns the text of the client of the key: an IPv4 address in full,
+// ClientKey returns the text of the client of the key: an IPv4 address in full,
 // an IPv6 address as its /64 prefix, and for an address that does not parse the
 // cleaned and bounded text. addr is the answer of clientip.String.
-func clientKey(addr string) string {
+func ClientKey(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return Clean(addr, maxSubjectBytes)
@@ -456,10 +456,10 @@ func clientKey(addr string) string {
 	return clientip.Client(parsed)
 }
 
-// clientNetwork returns the network of the client for the aggregate key: an IPv4
+// ClientNetwork returns the network of the client for the aggregate key: an IPv4
 // /24 or an IPv6 /48. An address that does not parse gives unparsedNetwork. addr
 // is the answer of clientip.String.
-func clientNetwork(addr string) string {
+func ClientNetwork(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return unparsedNetwork
@@ -534,7 +534,7 @@ func (r *Recorder) limiterKey(
 ) denylimit.Key {
 	principal := Clean(p.Subject, maxSubjectBytes)
 	if hint.ByClient {
-		principal = clientKey(clientip.String(req))
+		principal = ClientKey(clientip.String(req))
 	}
 
 	kind := r.keyKind(d.Object)
@@ -592,7 +592,7 @@ func (r *Recorder) writeAll(ctx context.Context, pending []denylimit.Pending) {
 // target is the scope of one refusal: the key for the limiter, and the
 // namespace when the scope is one that exists.
 type target struct {
-	key string
+	key namespace.Name
 	// ns is set when the scope is a namespace that exists.
 	ns *namespace.Namespace
 	// unknown is true when the namespace does not exist.
@@ -606,7 +606,7 @@ type target struct {
 // not exist is one fixed value, so the names that a caller makes up do not make
 // keys.
 func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
-	t := target{key: scope.String(), ns: nil, unknown: false, about: ""}
+	t := target{key: scope, ns: nil, unknown: false, about: ""}
 
 	if scope == audit.ServerScope || r.namespaces == nil {
 		return t
@@ -622,7 +622,7 @@ func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
 	default:
 		// Another error: the append reads the namespace again and reports it.
 		// The raw scope is request text, so the key holds a cleaned, bounded copy.
-		t.key = Clean(scope.String(), maxSubjectBytes)
+		t.key = namespace.Name(Clean(scope.String(), maxSubjectBytes))
 	}
 
 	return t
@@ -849,7 +849,7 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 		return overflowEntry(pending.Suppressed)
 	}
 
-	scope := namespace.Name(pending.Key.Scope)
+	scope := pending.Key.Scope
 	if pending.Key.Scope == unknownScope || pending.Key.Scope == denylimit.AggregateMark {
 		scope = audit.ServerScope
 	}

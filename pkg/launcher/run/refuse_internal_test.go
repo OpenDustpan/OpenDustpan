@@ -73,6 +73,8 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				logStateStopped: false,
 				signalErr:       nil,
 				renewSent:       time.Time{},
+				beganChange:     false,
+				taken:           false,
 				endWork:         nil,
 				events:          make(chan struct{}, 1),
 				changed:         nil,
@@ -83,10 +85,12 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				stepRoot:        "",
 				stepDirPath:     "",
 				helperDenials:   nil,
+				gitRefusals:     nil,
 				stepRootDir:     nil,
 				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
+				resourcesLeft:   nil,
 			}
 
 			if tt.lost {
@@ -249,6 +253,8 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		logStateStopped: false,
 		signalErr:       nil,
 		renewSent:       time.Time{},
+		beganChange:     false,
+		taken:           false,
 		endWork:         nil,
 		events:          make(chan struct{}, 1),
 		checkout:        "",
@@ -258,9 +264,11 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		stepRoot:        "",
 		stepDirPath:     "",
 		helperDenials:   nil,
+		gitRefusals:     nil,
 		stepRootDir:     nil,
 		stepDirInfo:     nil,
 		procFS:          nil,
 		sandboxErr:      nil,
+		resourcesLeft:   nil,
 	}
 }

@@ -96,7 +96,8 @@ func emptyAnswers() []string {
 // example a label, a reason or the value of an environment variable of a
 // step. startJob and fireTrigger store no answer: the job holds the key, and
 // the replay reads the job. A write of the gate configuration answers the stored
-// object as the read of that object does: policy text, names and globs.
+// object as the read of that object does: policy text, names and globs. A change of
+// a sharing rule answers the names of outputs, also of secret ones, and never a value.
 func fullAnswers() []string {
 	return []string{
 		"addRegistryKey",
@@ -118,10 +119,13 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"replaceCollectionSharingRule",
+		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
 		"replaceNotificationSubscription",
 		"replaceUnitDefaults",
 		"replaceUnitSettings",
+		"replaceUnitSharingRule",
 		"restoreProfile",
 		"retractProfileRevision",
 		"rollbackProfile",

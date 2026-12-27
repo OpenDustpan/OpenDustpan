@@ -502,7 +502,10 @@ type Step struct {
 	Timeout          Duration          `json:"timeout"`
 	AllowFailure     bool              `json:"allowFailure,omitempty"`
 	ChangesResources bool              `json:"changesResources,omitempty"`
-	Outputs          []Output          `json:"outputs,omitempty"`
+	// CountResources is true for the step after which the launcher counts the
+	// resources that a destroy left in the state. See Finish.ResourcesLeft.
+	CountResources bool     `json:"countResources,omitempty"`
+	Outputs        []Output `json:"outputs,omitempty"`
 }
 
 // Output is one file that a step leaves.
@@ -562,11 +565,15 @@ type CredentialsResponse struct {
 // in the git credential mode forge. Token reads only the repository of the
 // code location of the job, and it expires at ExpiresAt, at most one hour
 // after the server made it. The launcher gives Username and Token to git
-// only for Host, and only over HTTPS.
+// only for Host and Repository, and only over HTTPS.
 type GitCredential struct {
 	// Host is the host of the git address of the repository, with its port
 	// when the address has one.
 	Host string `json:"host"`
+	// Repository is the path of the git address of the repository on Host,
+	// with no slash at its start and no ".git" at its end, for example
+	// "acme/infra". The launcher refuses a git request for another path.
+	Repository string `json:"repository"`
 	// Username is the user name that the Git host expects with Token.
 	Username string `json:"username"`
 	// Token is the secret. The launcher masks it in the log.
@@ -705,6 +712,58 @@ type StepEnd struct {
 	// HelperDenials counts the requests that the helper socket of the step
 	// refused, one entry for each reason with a count above 0.
 	HelperDenials []HelperDenial `json:"helperDenials,omitempty"`
+	// GitRefusals are the git requests of the step that the launcher refused
+	// for their repository, at most MaxGitRefusals entries. The server writes
+	// one audit entry for each.
+	GitRefusals []GitRefusal `json:"gitRefusals,omitempty"`
+}
+
+// GitRefusedReason is why the launcher gave no git credential to a git
+// request for the host of the credential.
+type GitRefusedReason string
+
+// The reasons of a refused git request.
+const (
+	// GitRefusedNoPath is a request that names no repository: git sends the
+	// path only with the setting credential.useHttpPath.
+	GitRefusedNoPath GitRefusedReason = "git-no-path"
+	// GitRefusedPath is a request whose path is not a repository path.
+	GitRefusedPath GitRefusedReason = "git-path-invalid"
+	// GitRefusedRepository is a request for a repository that is not the
+	// repository of the credential.
+	GitRefusedRepository GitRefusedReason = "git-other-repository"
+	// GitRefusedMore counts the refusals that have no entry of their own,
+	// because the step end holds MaxGitRefusals entries.
+	GitRefusedMore GitRefusedReason = "git-more-refusals"
+)
+
+// GitRefusedReasons returns each reason of a refused git request, in a fixed
+// order.
+func GitRefusedReasons() []GitRefusedReason {
+	return []GitRefusedReason{GitRefusedNoPath, GitRefusedPath, GitRefusedRepository, GitRefusedMore}
+}
+
+// Limits of the refused git requests of one step end.
+const (
+	// MaxGitRepository is the longest repository path of a git request or of a
+	// git credential, in bytes. The launcher and the server have this one limit.
+	MaxGitRepository = 1 << 10
+	// MaxGitRefusals is the most entries of GitRefusals. The last one has the
+	// reason GitRefusedMore when the step made more different refusals.
+	MaxGitRefusals = 16
+	// MaxGitRefusalCount is the largest count of one entry.
+	MaxGitRefusalCount = 1<<31 - 1
+)
+
+// GitRefusal is the refused git requests of a step with one reason and one
+// repository.
+type GitRefusal struct {
+	Reason GitRefusedReason `json:"reason"`
+	// Repository is the repository that git asked for. Only the reason
+	// GitRefusedRepository has it.
+	Repository string `json:"repository,omitempty"`
+	// Count is the number of requests, 1 or more.
+	Count int64 `json:"count"`
 }
 
 // HelperDeniedReason is why the helper socket of a step refused a connection,
@@ -832,6 +891,27 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
+	// ResourcesLeft is the count of the managed resources that the launcher made in
+	// the state after a destroy. It is absent when the launcher did not count, which
+	// is different from the count 0.
+	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+	// LeaseLost is true when the launcher counted the claim as lost before
+	// this report and ended its steps. The claim can still be live on the
+	// server, because the answer to a renewal can get lost. The last state
+	// write of the step can be missing then. The server does not read this field
+	// yet. While the claim is live, the server takes the result as a normal one,
+	// and the apply claims of the job end with the job. A state lock that the step
+	// still holds stays, as after each job.
+	LeaseLost bool `json:"leaseLost,omitempty"`
+}
+
+// ResourcesLeft is a count of the managed resources in one state.
+type ResourcesLeft struct {
+	// Count is the number of the resources. The server refuses a report without it.
+	Count *int64 `json:"count"`
+	// State names the state that the launcher counted: the SHA-256 of its serial, a
+	// slash and its lineage, in lower case hexadecimal.
+	State string `json:"state"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of

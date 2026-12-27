@@ -332,7 +332,7 @@ func (a allowlistAudit) record(ctx context.Context, r *http.Request, denial allo
 
 	key := denylimit.Key{
 		Principal: denial.Address.String(), Action: allowlistDenyAction,
-		Kind: string(denial.Scope), Scope: string(audit.ServerScope),
+		Kind: string(denial.Scope), Scope: audit.ServerScope,
 	}
 
 	decision := denylimit.Decision{Write: true, Suppressed: 0, Overflow: false, Network: "", First: "", Flush: nil}

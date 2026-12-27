@@ -5716,6 +5716,7 @@ const deleteOutputSharingRule = `-- name: DeleteOutputSharingRule :execrows
 DELETE FROM output_sharing_rules
 WHERE namespace = $1 AND id = $2
     AND producer_kind = $3 AND producer_id = $4
+    AND version = $5
 `
 
 type DeleteOutputSharingRuleParams struct {
@@ -5723,15 +5724,19 @@ type DeleteOutputSharingRuleParams struct {
 	ID           string
 	ProducerKind string
 	ProducerID   string
+	Version      int64
 }
 
-// Removes the rule only when its producer is the producer of the call.
+// Removes the rule only when its producer is the producer of the call, and only
+// at the version that the caller read. So the audit entry names what the removed
+// rule shared.
 func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputSharingRuleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOutputSharingRule,
 		arg.Namespace,
 		arg.ID,
 		arg.ProducerKind,
 		arg.ProducerID,
+		arg.Version,
 	)
 	if err != nil {
 		return 0, err
@@ -13486,6 +13491,67 @@ type GetSelfServiceRequestRow struct {
 func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceRequestParams) (GetSelfServiceRequestRow, error) {
 	row := q.db.QueryRow(ctx, getSelfServiceRequest, arg.Namespace, arg.Blueprint, arg.Name)
 	var i GetSelfServiceRequestRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.ID,
+		&i.Blueprint,
+		&i.Name,
+		&i.HomeJson,
+		&i.Ensure,
+		&i.UnitName,
+		&i.UnitTool,
+		&i.UnitID,
+		&i.QuotaScopesJson,
+		&i.LastRevision,
+		&i.AppliedRevision,
+		&i.Version,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.UnitCurrentName,
+	)
+	return i, err
+}
+
+const getSelfServiceRequestByID = `-- name: GetSelfServiceRequestByID :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.id = $2
+`
+
+type GetSelfServiceRequestByIDParams struct {
+	Namespace string
+	ID        string
+}
+
+type GetSelfServiceRequestByIDRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+// The namespace is a condition, so an ID of another namespace finds no row.
+func (q *Queries) GetSelfServiceRequestByID(ctx context.Context, arg GetSelfServiceRequestByIDParams) (GetSelfServiceRequestByIDRow, error) {
+	row := q.db.QueryRow(ctx, getSelfServiceRequestByID, arg.Namespace, arg.ID)
+	var i GetSelfServiceRequestByIDRow
 	err := row.Scan(
 		&i.Namespace,
 		&i.ID,
@@ -23668,9 +23734,25 @@ func (q *Queries) ListJournalSequences(ctx context.Context, arg ListJournalSeque
 
 const listLastSiteAdministratorExpiries = `-- name: ListLastSiteAdministratorExpiries :many
 WITH admins AS (
-  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms
+  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
+    (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND NOT lu.demo)))
+      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND NOT lu.demo)
+        AND $3::text = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
+        AND CASE WHEN $4::text <> '' THEN $4::text <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = $5::text AND st.key = $6::text AND st.value = 'false') END)
+      OR (NOT (p.break_glass) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND strpos(p.subject, ':') > 1
+        AND (strpos($3::text, chr(10) || split_part(p.subject, ':', 1) || chr(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    ) AS can_sign_in
   FROM principals p
-  JOIN grants g ON g.role = $3 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+  JOIN grants g ON g.role = $7 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
     AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
       OR (g.subject_kind = 'group' AND EXISTS (
         SELECT 1 FROM group_members m
@@ -23690,6 +23772,8 @@ WHERE t.ended_at_ms IS NULL AND t.expires_at_ms > $1::bigint AND t.expires_at_ms
   AND NOT EXISTS (
     SELECT 1 FROM admins a
     WHERE (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > t.expires_at_ms)
+      AND NOT a.conditional
+      AND (a.can_sign_in OR EXISTS (SELECT 1 FROM temp_admins own WHERE own.principal_id = a.principal_id))
       AND NOT EXISTS (
         SELECT 1 FROM temp_admins o
         WHERE o.principal_id = a.principal_id
@@ -23698,20 +23782,36 @@ ORDER BY t.expires_at_ms, t.principal_id
 `
 
 type ListLastSiteAdministratorExpiriesParams struct {
-	NowMs   int64
-	UntilMs int64
-	Role    string
+	NowMs               int64
+	UntilMs             int64
+	ConfiguredProviders string
+	StaticPassword      string
+	ServerScope         string
+	PasswordSetting     string
+	Role                string
 }
 
 // The records of temporary administrators that end after now and at or before
 // until, whose person is a site administrator now, and after whose expiry no
 // other person is one. The holders of CountSiteAdministrators have the same
-// rule for who is a site administrator. It does not ask whether the person can
-// sign in. A person does not count after the expiry of the record
-// when the own temporary record of the person ended or ends by then, or when
-// the grant of the person ends by then.
+// rule for who is a site administrator. A person does not count after the
+// expiry of the record when the own temporary record of the person ended or ends
+// by then, when the grant of the person ends by then or has a condition, or when
+// the person cannot sign in. can_sign_in is the sign-in part of lasting in
+// CountSiteAdministrators: change both together. A temporary administrator needs
+// no sign-in, because the host command gives it a token. The query does not read
+// the token: a temporary administrator with a revoked token still counts, and its
+// own expiry gives a warning later.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
-	rows, err := q.db.Query(ctx, listLastSiteAdministratorExpiries, arg.NowMs, arg.UntilMs, arg.Role)
+	rows, err := q.db.Query(ctx, listLastSiteAdministratorExpiries,
+		arg.NowMs,
+		arg.UntilMs,
+		arg.ConfiguredProviders,
+		arg.StaticPassword,
+		arg.ServerScope,
+		arg.PasswordSetting,
+		arg.Role,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -27165,6 +27265,52 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 			return nil, err
 		}
 		items = append(items, content_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStateOwners = `-- name: ListStateOwners :many
+SELECT w.id, w.namespace, n.id AS namespace_id, CAST(COALESCE(w.deleted_name, w.name) AS TEXT) AS name,
+       (w.deleted_at_ms IS NOT NULL)::bool AS deleted
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id = ANY($1::text[])
+`
+
+type ListStateOwnersRow struct {
+	ID          string
+	Namespace   string
+	NamespaceID string
+	Name        string
+	Deleted     bool
+}
+
+// The workspaces of state versions for the backup, live and deleted: a backup
+// holds the state of a deleted workspace until its retention period ends. No
+// other read may use this query, because each other read hides a deleted
+// workspace.
+func (q *Queries) ListStateOwners(ctx context.Context, ids []string) ([]ListStateOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listStateOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStateOwnersRow
+	for rows.Next() {
+		var i ListStateOwnersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.NamespaceID,
+			&i.Name,
+			&i.Deleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -30827,67 +30973,6 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 			&i.Workspace.LastReleaseKind,
 			&i.Workspace.LastReleaseAtMs,
 			&i.NamespaceID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const readWorkspacesByID = `-- name: ReadWorkspacesByID :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
-       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
-FROM workspaces AS w
-JOIN namespaces AS n ON n.name = w.namespace
-WHERE w.id = ANY($1::text[]) AND num_nulls(w.deleted_at_ms) = 1
-`
-
-type ReadWorkspacesByIDRow struct {
-	Workspace    Workspace
-	NamespaceID  string
-	InCollection bool
-}
-
-// The live check is num_nulls(deleted_at_ms) = 1, as in ReadWorkspaceByID.
-func (q *Queries) ReadWorkspacesByID(ctx context.Context, ids []string) ([]ReadWorkspacesByIDRow, error) {
-	rows, err := q.db.Query(ctx, readWorkspacesByID, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ReadWorkspacesByIDRow
-	for rows.Next() {
-		var i ReadWorkspacesByIDRow
-		if err := rows.Scan(
-			&i.Workspace.ID,
-			&i.Workspace.Namespace,
-			&i.Workspace.Name,
-			&i.Workspace.Revision,
-			&i.Workspace.LockID,
-			&i.Workspace.LockHolder,
-			&i.Workspace.LockReason,
-			&i.Workspace.LockTokenID,
-			&i.Workspace.LockJobID,
-			&i.Workspace.LockedAtMs,
-			&i.Workspace.CurrentStateVersionID,
-			&i.Workspace.StateGeneration,
-			&i.Workspace.CreatedAtMs,
-			&i.Workspace.UpdatedAtMs,
-			&i.Workspace.AllowForcedWrites,
-			&i.Workspace.AllowUnlockedWrites,
-			&i.Workspace.DeletedAtMs,
-			&i.Workspace.DeletedName,
-			&i.Workspace.LastReleaseLockID,
-			&i.Workspace.LastReleaseHolder,
-			&i.Workspace.LastReleaseBy,
-			&i.Workspace.LastReleaseKind,
-			&i.Workspace.LastReleaseAtMs,
-			&i.NamespaceID,
-			&i.InCollection,
 		); err != nil {
 			return nil, err
 		}

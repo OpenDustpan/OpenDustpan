@@ -210,7 +210,7 @@ func emptyEnd() protocol.StepEnd {
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 }
 
@@ -253,7 +253,9 @@ func TestOpenAndCalls(t *testing.T) {
 
 			return err
 		},
-		func() error { return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: ""}) },
+		func() error {
+			return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false})
+		},
 	}
 
 	for i, call := range calls {
@@ -386,7 +388,7 @@ func TestErrorsMapToSentinels(t *testing.T) {
 
 			sess := open(t, newFake(t, opened(t, answer)))
 
-			failed := protocol.Finish{Succeeded: false, Message: ""}
+			failed := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
 			if err := sess.Finish(t.Context(), failed); !errors.Is(err, tc.want) {
 				t.Fatalf("Finish = %v, want %v", err, tc.want)
 			}
