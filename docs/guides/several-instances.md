@@ -405,7 +405,7 @@ The limit of 20 covers a step that returns late, after its claim ended. It does 
 
 In the second case, another instance can claim the operation. It hangs too while the cause stays.
 
-To end the step, fix the cause, then restart the process. The process may not end on `SIGTERM` while the step hangs. End it with `SIGKILL` then. The next claim runs the step again. When the cause stays, that step hangs too.
+To end the step, remove the cause, then restart the process. The process may not end on `SIGTERM` while the step hangs. End it with `SIGKILL` then. The next claim runs the step again. When the cause stays, that step hangs too.
 
 ### How long a CLI command retries
 
