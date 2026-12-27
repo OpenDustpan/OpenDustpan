@@ -41,16 +41,16 @@ func (e *Env) AddDestroyPhase(ctx context.Context, tb testing.TB, id string) {
 }
 
 // ChangeToApplyPhase makes the one plan phase of the stored job id an apply
-// phase, with its steps, with direct SQL in the database of the server. A runner
-// that then claims the job holds an apply phase at once. The test of maintenance
-// mode uses it before a runner claims the job.
+// phase, with its steps, with direct SQL in the database of the server. It keeps
+// the operation of an already claimed phase so the maintenance test can model
+// an apply in progress from an earlier server.
 func (e *Env) ChangeToApplyPhase(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
 	e.editStoredJob(ctx, tb, id, jobEdit{
 		unitID: "",
 		body: func(stored string) string {
-			doc := decodeJobBody(tb, applyJobBody(tb, stored))
+			doc := decodeJobBody(tb, applyJobBody(tb, stored, applyWord))
 
 			spec, specOK := doc["spec"].(map[string]any)
 			phases, phasesOK := doc["phases"].([]any)

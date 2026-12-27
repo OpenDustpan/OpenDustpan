@@ -54,7 +54,11 @@ func maintenanceWithAnApply(t *testing.T, env *e2e.Env) {
 		backupID = runBackupCommand(ctx, t, env)
 	}
 
-	c := claimAPhaseOf(t, env, func(id string) { env.ChangeToApplyPhase(ctx, t, id) })
+	// This server refuses new apply claims while their prerequisites are
+	// missing. Model an existing apply by changing the stored phase after
+	// the runner has claimed a plan. The runner keeps its live lease.
+	c := claimAPhase(t, env)
+	env.ChangeToApplyPhase(ctx, t, c.job)
 	name := "job " + c.job + " of opentofu:" + e2e.Namespace + "/" + jobsUnit + " (phase apply)"
 
 	status, _, body := enterMaintenance(ctx, t, env, "")
