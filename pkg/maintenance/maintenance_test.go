@@ -740,6 +740,7 @@ func newFixtureWith(
 		Stacks:     stacks,
 		Updates:    updates,
 		Workspaces: workspaces,
+		Jobs:       nil,
 		Hold:       nil,
 	})
 	if err != nil {
@@ -922,6 +923,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 		Stacks:     stacks,
 		Updates:    updates,
 		Workspaces: workspaces,
+		Jobs:       nil,
 		Hold:       nil,
 	}
 
@@ -1003,6 +1005,7 @@ func TestLeaveRefusedWhileHeld(t *testing.T) {
 		Stacks:     f.stackSvc,
 		Updates:    f.updateSvc,
 		Workspaces: f.workspaceSvc,
+		Jobs:       nil,
 		Hold: func(context.Context) (bool, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1752,6 +1755,7 @@ func TestTwoInstancesKeepForceEnter(t *testing.T) {
 		Stacks:     f.stackSvc,
 		Updates:    f.updateSvc,
 		Workspaces: f.workspaceSvc,
+		Jobs:       nil,
 		Hold:       nil,
 	})
 	if err != nil {

@@ -243,8 +243,10 @@ would be lost. Reads of the installation API, the maintenance routes and the
 backup and restore routes stay available. The server leaves maintenance mode
 when the restore ends, also after a failure or a cancel. A maintenance mode
 that an operator entered before the restore stays. The server does not enter
-maintenance mode while an update or a run is active, unless the request sets
-`--force`, which cancels them first and names them. If work starts during a
+maintenance mode while an update, a run or a job that changes resources is
+active, unless the request sets `--force`. With `--force`, the server cancels
+the updates and the runs first and names them. It does not stop the jobs. See
+[Jobs and maintenance mode](#jobs-and-maintenance-mode). If work starts during a
 forced enter, the server tries again and cancels that work too, up to three
 attempts. If work keeps starting, the server answers 409 and stays in normal
 mode. The answer names the work that blocked the enter and, in `canceled`, the
@@ -285,6 +287,53 @@ cancel ends the update as canceled and builds its checkpoint from the journal,
 as for any update whose lease ran out. When the restore expired at least one
 lease, the audit log holds one entry of the restore that gives the count of the
 expired leases.
+
+### Jobs and maintenance mode
+
+In maintenance mode, a runner cannot renew the claim of its job and cannot send
+a result. When the claim ends, the launcher stops the tool of the job at once.
+An apply that stops in this way can leave resources that are not in the state,
+and the job loses its result.
+
+So an enter without force, and a restore without `--force`, stop while a job
+changes resources. The answer is 409 with the error code
+`maintenance.active-work`. A restore ends as failed with the same text. The text
+names each job with its unit and its phase:
+
+```text
+cannot enter maintenance mode while work is active: job job-abc of opentofu:acme/network (phase apply); wait until each job ends, or cancel it and wait for its end. With force, the server goes on while the jobs run, and a job can then lose its result and its state
+```
+
+These jobs count:
+
+- A job that a runner or the server has claimed, in a phase that changes
+  resources, the state or the code in git: `apply` or `deliver`.
+- Such a job while its cancel runs, and after its runner stopped. It counts until
+  the server stores the end of the job.
+- A running job whose record the server cannot read. The answer has only its ID.
+
+A plan and a job that no runner has claimed do not count. They change nothing, and
+no runner gets a job in maintenance mode.
+
+To enter maintenance mode with no risk for a job:
+
+1. Stop new changes. Create a [change freeze](freeze.md) on each namespace that
+   has jobs. A phase that runs already goes on to its end. As an alternative,
+   [drain each runner](runner-pools.md#drain-a-runner). There is no one switch
+   for all namespaces.
+2. Wait until the running jobs end. Or [cancel](jobs.md#cancel-a-job) a job, and
+   wait until the job has ended.
+3. Enter maintenance mode, or start the restore, without force. If the answer
+   still names a job, do step 2 again.
+4. After you leave maintenance mode, end each freeze or each drain.
+
+Use `force` only when a job hangs and nobody can cancel it. The server then goes
+on while the job runs. The answer names each such job in `jobsLeft`, and the audit
+log has an entry in `@server` that names them. Examine the infrastructure and the
+state of each named unit before you start a new job on it. When the server
+cannot read the jobs, `jobsLeft` says that the jobs are unknown.
+
+### Limits of a restore
 
 The server checks the key that it started with before it writes anything. The
 `opendustpan restore` command does not read `DUSTPAN_KEY_ENCRYPTION_KEY`. When
@@ -370,7 +419,8 @@ does not add the missing data. If you ran such a restore:
    maintenance mode during that restore. See
    [Find the entries that a restore replaced](#find-the-entries-that-a-restore-replaced).
 2. Upgrade the server.
-3. Enter maintenance mode. A write between the backup and the restore of the
+3. Enter maintenance mode. The server refuses while
+   [a job changes resources](#jobs-and-maintenance-mode). A write between the backup and the restore of the
    next step is lost, and maintenance mode refuses such a write.
 4. Make a new backup and restore it. The restore makes the missing data again,
    and you keep the writes from before this backup.
@@ -456,7 +506,7 @@ A runner that joined after the backup is not in the data after the restore. When
 
 **A restore into an empty installation is the exception.** The server is empty when it holds no namespace and no earlier restore replaced its data. It cannot know what ended after the backup, so each runner and each open join token of the backup is active again. The restore then has the warning `restored-runners-active`, and `activeRunners` and `openJoinTokens` give the counts. The audit log has one entry `restore:keep-runners-active`. Do these steps:
 
-1. Enter maintenance mode before you start the restore. A runner gets no job while it is on, and the restore does not end it.
+1. Enter maintenance mode before you start the restore. A runner gets no job while it is on, and the restore does not end it. The server refuses while [a job changes resources](#jobs-and-maintenance-mode).
 2. Find what ended after the backup. Read the audit log of the old server, or the copy at your audit sink. Look for the entries of `namespace:manage-runners` after the start of the backup. When you have neither, treat each runner as ended.
 3. List the runners and the join tokens of each pool.
 4. Retire each runner that ended after the backup. Drain again each runner that somebody drained after it. Retire also each runner that got another key after it, because its old key works again. Revoke each open join token.

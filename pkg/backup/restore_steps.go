@@ -448,10 +448,14 @@ const refusalAccessMismatch = "the backup was refused: it does not agree with th
 	"which this restore keeps; read the restore for the namespaces"
 
 // refusalReason returns the reason of the end entry of a restore that cause
-// stopped: the text of the rule when a rule refused the backup, and empty for
-// any other cause. The text is a server constant, so it holds nothing from
-// the backup.
+// stopped: the text of the rule when a rule refused the backup or the start,
+// and empty for any other cause. The text holds nothing from the backup: it is
+// a server constant, or it names the active work of the live data.
 func refusalReason(cause error) string {
+	if active, ok := errors.AsType[*maintenance.ActiveWorkError](cause); ok {
+		return shortReason(active.Error())
+	}
+
 	if errors.Is(cause, localuser.ErrNoSignInPath) {
 		return "the backup was refused: " + localuser.ErrNoSignInPath.Error()
 	}
@@ -462,6 +466,19 @@ func refusalReason(cause error) string {
 	}
 
 	return ""
+}
+
+// shortReason cuts text to the longest reason that an audit entry holds. The
+// row of the restore keeps the full text.
+func shortReason(text string) string {
+	const more = "..."
+
+	runes := []rune(text)
+	if len(runes) <= audit.MaxReasonLen {
+		return text
+	}
+
+	return string(runes[:audit.MaxReasonLen-len(more)]) + more
 }
 
 // cleanAfterFailure deletes the temporary blob keys of the claim token of sc
@@ -858,6 +875,10 @@ func (s *RestoreService) stepEnter(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("enter maintenance mode for restore %s: %w", in.ID, err)
 	}
 
+	if recordErr := s.recordLeftJobs(ctx, in, sc.Fence, res.Left); recordErr != nil {
+		return nil, recordErr
+	}
+
 	_, err = s.live.ConfirmRestoreMaintenance(ctx, sc.Fence, in.ID, maintenance.StateMaintenance, canceled)
 	if err != nil {
 		return nil, fmt.Errorf("confirm maintenance mode for restore %s: %w", in.ID, err)
@@ -878,6 +899,7 @@ func (s *RestoreService) enterOrRecheck(
 	if err != nil {
 		return maintenance.EnterResult{
 			Canceled: nil,
+			Left:     nil,
 		}, fmt.Errorf(
 			"read the maintenance flag of restore %s: %w",
 			id,
@@ -893,6 +915,7 @@ func (s *RestoreService) enterOrRecheck(
 	if err != nil {
 		return maintenance.EnterResult{
 			Canceled: nil,
+			Left:     nil,
 		}, fmt.Errorf(
 			"read the installation state for restore %s: %w",
 			id,
@@ -1825,6 +1848,35 @@ func (w restoreWriter) Check(ctx context.Context, unit string) error {
 // Actor implements maintenance.StateWriter.
 func (w restoreWriter) Actor() string {
 	return "restore " + w.id.String() + " claim token " + strconv.FormatInt(w.fence.Token, 10)
+}
+
+// maxLeftJobs bounds the jobs that the audit log names for one enter. The
+// last event of a longer list holds the count of the others.
+const maxLeftJobs = 100
+
+// recordLeftJobs stores an audit event of the restore for each job that a
+// forced enter left, and writes one log line for each. The events survive the
+// swap, which replaces the audit log and the jobs. A second call with the same
+// jobs changes nothing.
+func (s *RestoreService) recordLeftJobs(
+	ctx context.Context, in restoreInput, fence durable.StepFence, left []string,
+) error {
+	names := left
+	if len(left) > maxLeftJobs {
+		names = append(slices.Clone(left[:maxLeftJobs]), strconv.Itoa(len(left)-maxLeftJobs)+" more jobs")
+	}
+
+	for _, name := range names {
+		s.logger.WarnContext(ctx, "restore goes on while a job changes resources",
+			slog.String("restore_id", in.ID.String()), slog.Int64("token", fence.Token), slog.String("job", name))
+
+		object := "restore " + in.ID.String() + " with force went on; the result and the state can be lost of: " + name
+		if err := s.live.RecordRestoreEvent(ctx, fence, in.ID, object); err != nil {
+			return fmt.Errorf("record a job that restore %s left: %w", in.ID, err)
+		}
+	}
+
+	return nil
 }
 
 // logCanceled writes one log line for each unit of work that an enter of the

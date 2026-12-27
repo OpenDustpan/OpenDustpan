@@ -50,9 +50,10 @@ type RestoreMaintenance interface {
 	// Get returns the installation state.
 	Get(ctx context.Context) (maintenance.State, error)
 	// EnterWith moves the installation to maintenance mode through the
-	// writer of opts. While an update or a run is active it reports
-	// maintenance.ErrActiveWork naming each one, unless opts.Force cancels
-	// them first.
+	// writer of opts. While an update, a run or a job that changes resources
+	// is active it reports maintenance.ErrActiveWork naming each one.
+	// opts.Force cancels the updates and the runs first, and leaves the jobs,
+	// which the result names.
 	EnterWith(ctx context.Context, opts maintenance.EnterOptions) (maintenance.EnterResult, error)
 	// RecheckWith lists the active work again for a restore that entered
 	// maintenance mode and lost its claim before its confirm.

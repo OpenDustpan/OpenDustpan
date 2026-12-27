@@ -45,7 +45,7 @@ func (m StateMaintenance) Get(ctx context.Context) (maintenance.State, error) {
 func (m StateMaintenance) EnterWith(
 	ctx context.Context, opts maintenance.EnterOptions,
 ) (maintenance.EnterResult, error) {
-	none := maintenance.EnterResult{Canceled: nil}
+	none := maintenance.EnterResult{Canceled: nil, Left: nil}
 
 	state, err := m.Get(ctx)
 	if err != nil || state == maintenance.StateMaintenance {
@@ -62,10 +62,10 @@ func (m StateMaintenance) EnterWith(
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
 func (StateMaintenance) RecheckWith(ctx context.Context, _ maintenance.EnterOptions) (maintenance.EnterResult, error) {
 	if err := ctx.Err(); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("list the active work: %w", err)
+		return maintenance.EnterResult{Canceled: nil, Left: nil}, fmt.Errorf("list the active work: %w", err)
 	}
 
-	return maintenance.EnterResult{Canceled: nil}, nil
+	return maintenance.EnterResult{Canceled: nil, Left: nil}, nil
 }
 
 // LeaveWith implements backup.RestoreMaintenance.

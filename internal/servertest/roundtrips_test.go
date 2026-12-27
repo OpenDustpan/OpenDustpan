@@ -2406,7 +2406,8 @@ func restoreModel() costModel {
 			profileReferenceTrips -
 			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
+			endedSessionsTrips + keptRunnerTrips + leaveChainTrips +
+			activeJobScanTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2453,6 +2454,12 @@ const restoredSignInPathTrips = 1
 // installation with 3 statements before, and now reads the running updates
 // of the namespace with one statement. The count does not grow with the units.
 const maintenanceScanSavedTrips = 6
+
+// activeJobScanTrips is the change in the fixed part for the jobs that change
+// resources: each of the 2 scans of a restore reads them with one statement in
+// a read transaction, which is 3 round trips. The count grows only with the
+// pages of the active jobs, and this test has no job.
+const activeJobScanTrips = 6
 
 // replaySearchPathTrips is the change in the fixed part for the search path of
 // the replay of the revocation journal: it reads the search path of the

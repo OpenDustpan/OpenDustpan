@@ -1,12 +1,14 @@
 package server
 
-// Maintenance routes of the installation API (ADR 38 decision 4): read the
+// Maintenance routes of the installation API: read the
 // installation state, enter maintenance mode, and leave it.
 //
 // GET /api/dustpan/v1/maintenance answers the state (normal or maintenance).
 // POST /api/dustpan/v1/maintenance/enter moves to maintenance mode: while an
-// update or a run is active it answers 409 naming each one, unless the body
-// sets force, which cancels them first and names them in the answer.
+// update, a run or a job that changes resources is active it answers 409 naming
+// each one, unless the body sets force. Force cancels the updates and the runs
+// first and names them in the answer. It stops no job, and names each job that
+// can lose its result.
 // POST /api/dustpan/v1/maintenance/leave moves back to normal operation.
 //
 // All three need the action server:maintenance on the installation (@server).
@@ -19,10 +21,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
@@ -47,9 +52,10 @@ const maxEnterBodyBytes = 4 << 10
 type Maintenance interface {
 	// Get returns the installation state.
 	Get(ctx context.Context) (maintenance.State, error)
-	// Enter moves the installation to maintenance mode. While an update or
-	// a run is active it reports maintenance.ErrActiveWork naming each one,
-	// unless force cancels them first. Work that starts during a forced
+	// Enter moves the installation to maintenance mode. While an update, a run
+	// or a job that changes resources is active it reports
+	// maintenance.ErrActiveWork naming each one. Force cancels the updates and
+	// the runs first, and leaves the jobs, which the result names. Work that starts during a forced
 	// enter makes it report the same error; a retry cancels that work.
 	Enter(ctx context.Context, force bool) (maintenance.EnterResult, error)
 	// Leave moves the installation back to normal operation.
@@ -62,16 +68,20 @@ type maintenanceStateResponse struct {
 }
 
 // enterMaintenanceRequest asks to enter maintenance mode. Force cancels the
-// active updates and runs first and names them in the answer.
+// active updates and runs first and names them in the answer. It stops no job:
+// the answer names each job that changes resources and still runs.
 type enterMaintenanceRequest struct {
 	Force bool `json:"force"`
 }
 
-// enterMaintenanceResponse answers an enter: the state and the unit
-// references it canceled, empty when it canceled none.
+// enterMaintenanceResponse answers an enter: the state, the unit references
+// it canceled, empty when it canceled none, and the jobs that
+// changed resources when a forced enter went on, empty when there is none.
+// Each of these jobs can lose its result and its state.
 type enterMaintenanceResponse struct {
 	State    string   `json:"state"`
 	Canceled []string `json:"canceled"`
+	JobsLeft []string `json:"jobsLeft"`
 }
 
 // enterRefusedResponse answers an enter that gave up with work that kept
@@ -102,12 +112,13 @@ func (h *Handler) getMaintenance(
 }
 
 // enterMaintenance moves the installation to maintenance mode. An empty body
-// means no force. While an update or a run is active it answers 409 naming
-// each one; with force it cancels them first and names them in the answer.
+// means no force. While an update, a run or a job that changes resources is
+// active it answers 409 naming each one. With force it cancels the updates and
+// the runs first, and names them and the jobs that still run in the answer.
 // When work keeps starting and a forced enter gives up, the 409 also lists
 // the work it canceled.
 func (h *Handler) enterMaintenance(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
 	ctx := r.Context()
 
@@ -130,10 +141,53 @@ func (h *Handler) enterMaintenance(
 		canceled = []string{}
 	}
 
+	left := res.Left
+	if left == nil {
+		left = []string{}
+	}
+
+	if req.Force {
+		h.appendForcedEnter(r, p, left)
+	}
+
 	h.writeJSON(ctx, w, http.StatusOK, enterMaintenanceResponse{
 		State:    maintenance.StateMaintenance.String(),
 		Canceled: canceled,
+		JobsLeft: left,
 	})
+}
+
+// maxJobsInEntry bounds the jobs that the entry of a forced enter names. One
+// more line of a longer list holds the count of the others.
+const maxJobsInEntry = 100
+
+// appendForcedEnter writes the entry of a forced enter: who asked, from where,
+// and each job that can lose its result, as one change with one job on each
+// line. A lost entry does not change the answer: the server logs the loss and
+// counts it on the failure metric.
+func (h *Handler) appendForcedEnter(r *http.Request, p identity.Principal, left []string) {
+	entry := callerEntry(r, p, identity.ActionServerMaintenance)
+	entry.At = h.now().UTC()
+	entry.Namespace = audit.ServerScope
+	entry.Kind = audit.KindChange
+	entry.Outcome = audit.OutcomeSuccess
+	entry.Object = audit.ServerScope.String()
+	entry.Reason = "maintenance mode started with force"
+
+	names := left
+	if len(left) > maxJobsInEntry {
+		names = append(slices.Clone(left[:maxJobsInEntry]), strconv.Itoa(len(left)-maxJobsInEntry)+" more jobs")
+	}
+
+	if len(names) > 0 {
+		entry.Changes = append(entry.Changes, audit.Change{
+			Key: "jobsLeft", Old: nil, New: strings.Join(names, "\n"), Layer: "", TakesEffect: "",
+		})
+	}
+
+	if _, err := h.audit.AppendServer(r.Context(), entry); err != nil {
+		h.failAudit(r.Context())
+	}
 }
 
 // writeEnterError answers a failed enter. A forced enter that canceled work

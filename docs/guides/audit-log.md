@@ -772,6 +772,11 @@ The approval then does not change the state of the chain, and it writes no entry
 The server can stay in maintenance mode while a change waits.
 Read the state again before you repeat the approval.
 
+The server does not enter maintenance mode while an update, a run or [a job that changes resources](backup-restore-upgrade.md#jobs-and-maintenance-mode) is active.
+At start, it then serves the tools until the approval.
+An approval in that time answers 409 with the error code `maintenance.active-work` and names the work.
+Wait until the work ends, then approve again.
+
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.
 

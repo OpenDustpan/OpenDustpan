@@ -174,7 +174,7 @@ func restoreStreamedBackup(
 		order:        order,
 		state:        maintenance.StateNormal,
 		held:         false,
-		cancelScript: nil,
+		cancelScript: nil, left: nil,
 	}
 	backupRegs := newFakeRegistry()
 	blobs := newMemStore()

@@ -3323,12 +3323,19 @@
             },
             "type": "array"
           },
+          "jobsLeft": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "state": {
             "type": "string"
           }
         },
         "required": [
           "canceled",
+          "jobsLeft",
           "state"
         ],
         "type": "object"
