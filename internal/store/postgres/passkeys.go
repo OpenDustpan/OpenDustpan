@@ -273,6 +273,7 @@ func (t passkeyTx) CreatePrincipal(ctx context.Context, p principal.Principal) (
 		UpdatedAtMs: codec.Millis(p.UpdatedAt),
 		Namespace:   p.Namespace.String(),
 		BreakGlass:  p.BreakGlass,
+		Name:        p.Name(),
 	})
 
 	return n, passkeyErr(err)

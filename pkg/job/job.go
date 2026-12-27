@@ -468,8 +468,9 @@ type Job struct {
 	NamespaceID namespace.ID
 	Spec        Spec
 	State       State
-	// Wait tells why a queued job does not dispatch now. It is empty when
-	// the job is not queued, or when nothing holds it.
+	// Wait tells why a queued job does not dispatch now, or why a dispatched
+	// write-back job waits. It is empty in every other state, and when nothing
+	// holds the job.
 	Wait WaitReason
 	// WaitsFor names what holds a queued job: the ID of the other job or of the
 	// change freeze, or the kind of the object with the manual lock (unit,
@@ -526,6 +527,9 @@ type Job struct {
 	// delivered commit. A durable operation of KindVerify sets it after the
 	// state write, through the forge.
 	Verification Verification
+	// VerificationNote says how the server came to Verification. It is nil before the
+	// result.
+	VerificationNote *VerificationNote
 	// IdempotencyKey is the key of the start. Two starts with one key give
 	// one job.
 	IdempotencyKey string
@@ -539,7 +543,8 @@ type Job struct {
 	Version   int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// StateChangedAt is the time of the last change of State. UpdatedAt also
+	// StateChangedAt is the time of the last change of State, or of the record of a
+	// merge, which starts the wait for the state version again. UpdatedAt also
 	// moves for a write that keeps the state, so only this time tells how long
 	// the job has been in its state. The reconcile schedule reads it for the
 	// queue, dispatch and state timeouts.
@@ -569,6 +574,8 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
+	// Waits counts the claims that Claimer.Postpone gave back.
+	Waits int
 	// Refusals are the claims that a runner refused for this phase, the
 	// oldest first. The refusal number MaxRefusals fails the phase.
 	Refusals []Refusal
@@ -756,20 +763,22 @@ const (
 	// VerificationPending: the job closed, and the verify operation has not
 	// asked the forge yet.
 	VerificationPending Verification = "pending"
-	// VerificationVerified: the commit of the state version contains the
-	// delivered commit.
+	// VerificationVerified: the commit of the state version holds the change of the job.
+	// VerificationNote names the rule that showed it.
 	VerificationVerified Verification = "verified"
 	// VerificationUnverified: the state version reported no commit, or a
-	// commit that does not contain the delivered commit. The console shows
+	// commit that does not hold the change of the job. The console shows
 	// it.
 	VerificationUnverified Verification = "unverified"
+	// VerificationUnknown: the Git host gave no answer, so the server does not know.
+	VerificationUnknown Verification = "unknown"
 )
 
 // Valid reports whether v is one of the verification results of this
 // package. VerificationNone, the empty result, is one of them.
 func (v Verification) Valid() bool {
 	switch v {
-	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified:
+	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified, VerificationUnknown:
 		return true
 	default:
 		return false

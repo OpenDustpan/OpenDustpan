@@ -82,6 +82,9 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 			return nil
 		}
 
+		// The trees of one open share a budget.
+		tree.paths.left -= MaxOpenPaths - src.paths.left
+
 		if err := tree.merge(t.Context(), src, p); err != nil {
 			return failedOpen(t, err)
 		}
@@ -105,6 +108,7 @@ func nullTree(t *testing.T, f nullForm, secret any, imports ...*profileTree) *pr
 		}
 
 		own = treeOf(t, leaf)
+		tree.paths.left -= MaxOpenPaths - own.paths.left
 	}
 
 	if err := tree.merge(t.Context(), own, p); err != nil {
@@ -165,6 +169,9 @@ func planView(tree *profileTree) map[string]any {
 		out["all the values"] = value
 	}
 
+	// An open that takes one path more for one value of the secret can fail at the limit
+	// for this value only.
+	out["paths left"] = tree.paths.left
 	out["open"] = openAnswer(tree, nil)
 	for _, key := range []string{"m", "m.x", "m.x.y", "m.x.z"} {
 		out["open "+key] = openAnswer(tree, map[string][]string{key: strings.Split(key, ".")})
@@ -232,7 +239,7 @@ func openMixed(t *testing.T, forms []nullForm, secret any) map[string]any {
 // TestAPlanSeesNothingOfAWriteSecret opens each combination of a few documents three
 // times. The secret is a write secret and a never-store secret. It gives a null, a text
 // and a map. A plan must see the same values each time, and each open must give the same
-// answer.
+// answer and take the same number of paths from its budget.
 func TestAPlanSeesNothingOfAWriteSecret(t *testing.T) {
 	t.Parallel()
 

@@ -134,7 +134,7 @@ func principalColumns() []Column {
 		table(
 			backup.TablePrincipals,
 			none(ownID, "id"),
-			none(ownData, "subject", "display_name", "kind", "source", "break_glass"),
+			none(ownData, "subject", "name", "display_name", "kind", "source", "break_glass"),
 			none(timeText, "created_at_ms", "updated_at_ms", "deleted_at_ms", "disabled_at_ms", "last_active_at_ms",
 				"last_sign_in_at_ms"),
 			refs(NamespaceID, "the namespace that owns the principal", "namespace_id"),

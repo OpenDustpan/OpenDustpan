@@ -608,6 +608,8 @@ func portableSpec() []PortableTable {
 				{Name: "principal_kind", Kind: KindText},
 				{Name: portColJobID, Kind: KindText},
 				{Name: portColReason, Kind: KindText},
+				{Name: "subject_name", Kind: KindText},
+				{Name: "subject_namespace", Kind: KindText},
 			},
 		},
 		{
@@ -627,6 +629,7 @@ func portableSpec() []PortableTable {
 				{Name: "last_sign_in_at_ms", Kind: KindTime},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: "break_glass", Kind: KindBool},
+				{Name: portColName, Kind: KindText},
 			},
 		},
 		{
