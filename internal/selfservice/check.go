@@ -50,6 +50,9 @@ const (
 	FailureTool FailureCode = "tool"
 	// FailureUnitName is a unit name that the tool refuses or that a unit has.
 	FailureUnitName FailureCode = "unit-name"
+	// FailureCollection is a create from a blueprint that names no collection, or
+	// one that does not exist.
+	FailureCollection FailureCode = "collection"
 	// FailureRestored is the failure of a revision that a restore ended. Its
 	// message is RestoredMessage.
 	FailureRestored FailureCode = "restored"
