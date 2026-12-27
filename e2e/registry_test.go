@@ -411,16 +411,7 @@ func (sc *registryScenario) installByID(ctx context.Context, t *testing.T) {
 func (sc *registryScenario) publishByID(ctx context.Context, t *testing.T) {
 	t.Helper()
 
-	status, body, err := sc.env.ServerAPIStatus(ctx, http.MethodPost, "/api/server/namespaces", `{"name":"Team_A"}`)
-	if err != nil || status != http.StatusCreated {
-		t.Fatalf("create namespace: status %d", status)
-	}
-
-	var ns listedNamespace
-	if err = json.Unmarshal([]byte(body), &ns); err != nil || ns.ID == "" || ns.Name != "Team_A" {
-		t.Fatal("missing namespace identity")
-	}
-
+	ns := createRegistryTeam(ctx, t, sc.env)
 	team := *sc
 	team.api.base = "/api/dustpan/v1/namespaces/Team_A/registry"
 	team.api.addKey(ctx, t, sc.signer)
@@ -808,4 +799,19 @@ func (sc *registryScenario) checkRefusedList(name string) func(e2e.Result) error
 
 		return fmt.Errorf("%w: init never asked for the version list", errUnexpected)
 	}
+}
+
+func createRegistryTeam(ctx context.Context, t *testing.T, env *e2e.Env) listedNamespace {
+	t.Helper()
+	status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/server/namespaces", `{"name":"Team_A"}`)
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("create namespace: status %d", status)
+	}
+
+	var ns listedNamespace
+	if err = json.Unmarshal([]byte(body), &ns); err != nil || ns.ID == "" || ns.Name != "Team_A" {
+		t.Fatal("missing namespace identity")
+	}
+
+	return ns
 }
