@@ -1,12 +1,16 @@
 package profiletest_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 const (
@@ -84,5 +88,64 @@ func TestRollbackKeepsAFaultOfTheSeal(t *testing.T) {
 
 	if n := len(f.m.entries[f.ns]) - before; n != 0 {
 		t.Errorf("new entries = %d, want none", n)
+	}
+}
+
+// decryptFault fails each Decrypt with err.
+type decryptFault struct {
+	scopedSealer
+
+	err error
+}
+
+func (f decryptFault) Decrypt(context.Context, secret.Scope, [][]byte) ([][]byte, error) {
+	return nil, f.err
+}
+
+// TestKeyFaultIsNoRefusal rolls back to a $sealed value and saves one on a server with
+// no key and with another key. The document can be good, so the error is no
+// ErrInvalid and no entry says that the server refused the document.
+func TestKeyFaultIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{secret.ErrKeyNotConfigured, secret.ErrWrapperMismatch} {
+		f := newSourceFixture(t)
+		old := f.storeRevision(t, foreignSealedDoc)
+		newest := f.storeRevision(t, importDoc())
+		f.svc = withSealer(t, f.openFixture, decryptFault{
+			scopedSealer: scopedSealer{}, err: fmt.Errorf("%w: %w", secret.ErrDecrypt, cause),
+		})
+		before := len(f.m.entries[f.ns])
+
+		_, rollback := f.rollback(t, newest, old)
+		_, save := saveAs(t, f.openFixture, "author", "app", foreignSealedDoc)
+
+		for name, err := range map[string]error{"rollback": rollback, "save": save} {
+			if !errors.Is(err, cause) || errors.Is(err, profile.ErrInvalid) {
+				t.Errorf("%s = %v, want only the fault %v", name, err, cause)
+			}
+		}
+
+		if n := len(f.m.entries[f.ns]) - before; n != 0 {
+			t.Errorf("new entries = %d, want none", n)
+		}
+	}
+}
+
+// TestRefusedSourceOfASaveNamesTheRevision saves a block whose source the caller cannot
+// read. The entry names the revision that the save replaces.
+func TestRefusedSourceOfASaveNamesTheRevision(t *testing.T) {
+	t.Parallel()
+
+	f := newSourceFixture(t)
+	latest := f.storeRevision(t, importDoc())
+
+	if _, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]")); err == nil {
+		t.Fatal("save = nil, want a refusal of the source")
+	}
+
+	e := lastEntry(t, f.openFixture)
+	if e.Version != strconv.Itoa(latest) || !strings.HasPrefix(e.Reason, "refused: a source") {
+		t.Errorf("entry with version %q and reason %q, want revision %d and the source", e.Version, e.Reason, latest)
 	}
 }

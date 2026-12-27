@@ -434,7 +434,7 @@ The server writes the entry also when the client closes the connection. A write 
 
 ### Refused writes of a profile
 
-A refused write of a profile writes one entry on the profile. The `outcome` is `denied` when the caller lacks a permission on the change or on a source, else `failure`. The entry has a fixed `reason`, because a person who reads the audit log can lack `profile:read`. The reason names no login block, no value and no other profile. The change `source` of an entry is the one exception: it names the stack or workspace that a check refused.
+A write of a profile that a check in the table refuses writes one entry on the profile. The `outcome` is `denied` when the caller lacks a permission on the change or on a source, else `failure`. The entry has a fixed `reason`, because a person who reads the audit log can lack `profile:read`. The reason names no login block, no value and no other profile. The change `source` of an entry is the one exception: it names the stack or workspace that a check refused.
 
 | `reason` | Cause |
 |---|---|
@@ -444,11 +444,8 @@ A refused write of a profile writes one entry on the profile. The `outcome` is `
 | `refused: a source of a login block does not exist, or the caller cannot see it` | A block names a stack or workspace that the server does not find for this caller |
 | `refused: the imports make a cycle` | The profile would read itself through its imports |
 | `refused: the profile passes a limit` | The document is too large, or its imports are too many or too deep |
-| `refused: the document or one of its reads is not valid` | A stored text does not parse or breaks a rule for new documents. Or an import does not exist or has `merge: false`. Or a login block with a flag reads something outside its document |
+| `refused: the document or one of its reads is not valid` | A stored text does not parse or breaks a rule for new documents. Or an import does not exist or has `merge: false`. Or a login block with a flag reads something outside its document. Or a `$sealed` value does not belong to the profile. Or the server has no stored source for a login block |
 | `refused: the document has a schema version that the server does not read` | A newer server wrote the stored text |
-| `refused: the document has a reference that is not valid` | An expression of the document names something that does not exist |
-| `refused: the document changes a final value` | The document sets a value that an import marks as final |
-| `refused: the document breaks a rule of $neverStore` | A value with `$neverStore` is in a place where the server would store it |
 | `refused: the server cannot use a login block of the document` | The server has no support for a login block of the document |
 | `refused: another profile reads the profile` | A delete of a profile in use |
 | `refused: the deletion protection of the profile is on` | A delete of a protected profile |
@@ -456,11 +453,16 @@ A refused write of a profile writes one entry on the profile. The `outcome` is `
 | `refused: the profile does not agree with the live profiles` | A restore when a live profile has the name, or when the profile reads one that is not live |
 | `refused: a check of the server did not answer` | A check failed with an error that is not a refusal |
 
-To find the block or the import, use `objectID` and `version`. `objectID` is the ID of the profile. `version` is the stored revision to look at. For a rollback, a tag or a retract, it is the target. For a save, it is the revision that the save replaces. When the text of another stored revision does not parse, it is that revision. A create, a delete and a restore have no `version`. A person with `profile:read` reads that revision, or sends the request again: the answer then names the cause.
+To find the block or the import, use `objectID` and `version`. `objectID` is the ID of the profile. `version` is the stored revision to look at. For a rollback, it is the revision to go back to. For a tag, it is the revision that the tag moves to. For a retract, it is the replacement. For a save, it is the revision that the save replaces. When the text of another stored revision does not parse, it is that revision. A create, a delete and a restore have no `version`. A person with `profile:read` can read that revision. The answer to the request names the cause for that person, except for a rollback to a text that breaks a rule for new documents.
 
 A refused delete or restore keeps the reason that the person gave as the change `given reason`.
 
-An error in a text that the caller sent writes no entry, for example a save with a key that does not exist. The answer names the error, and nothing is stored.
+These refusals write no entry, and the answer names the cause:
+
+- An error in the text that the caller sent, for example an unknown key. An import, a source or a flagged login block that a check refuses does write an entry.
+- A create with a name that a live profile has.
+- A write with an `If-Match` that does not match the newest revision.
+- A rollback to a retracted revision or to a revision that does not exist, and a second retract of a revision.
 
 ### The limit on repeated denials
 

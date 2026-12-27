@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -582,6 +583,17 @@ func TestRollbackUnitOutputs(t *testing.T) {
 	}
 }
 
+// checkStoredEntry checks that the last entry says that the text of revision number is
+// not valid.
+func checkStoredEntry(t *testing.T, f openFixture, name string, number int) {
+	t.Helper()
+
+	e := lastEntry(t, f)
+	if e.Version != strconv.Itoa(number) || e.Reason != "refused: the document or one of its reads is not valid" {
+		t.Errorf("%s: entry with version %q and reason %q, want revision %d", name, e.Version, e.Reason, number)
+	}
+}
+
 // TestRollbackRefusesATextWithNoSource rolls back to revisions whose stored
 // sources are not those of the text, as a save of an older server wrote them.
 func TestRollbackRefusesATextWithNoSource(t *testing.T) {
@@ -632,6 +644,8 @@ func TestRollbackRefusesATextWithNoSource(t *testing.T) {
 
 		// The caller did not send the text, so the refusal has an entry too.
 		if badText[name] {
+			checkStoredEntry(t, f.openFixture, name, old)
+
 			n := len(f.m.entries[f.ns])
 			if n != before+1 || !strings.Contains(err.Error(), "a rule for new documents") {
 				t.Errorf("%s: %d new audit entries and the error %v, want one and the rule", name, n-before, err)

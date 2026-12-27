@@ -208,10 +208,11 @@ func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Sett
 // The reason that the caller gave moves to a change of the entry.
 func (s *Service) refuseLifecycle(ctx context.Context, e audit.Entry, err error) error {
 	if given := e.Reason; given != "" {
-		// Defense in depth: the delete and the restore check the reason first, and the
-		// audit store checks only the reason of an entry, not the text of a change. This
-		// check stays so that a new caller cannot store a text that is too long or that
-		// has a hidden character. It does not rely on the callers.
+		// Defense in depth: the delete and the restore check the reason first. The audit
+		// store lets a change hold a longer text with line breaks, and refuses the whole
+		// entry for another hidden character. This check stays so that a new caller cannot
+		// store such a text or lose the entry. It does not rely on the callers or on the
+		// audit store.
 		if audit.ValidateReason(given) != nil {
 			given = givenReasonLeftOut
 		}

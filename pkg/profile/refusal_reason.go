@@ -16,8 +16,9 @@ const keyGivenReason = "given reason"
 const givenReasonLeftOut = "left out: the text is not a valid reason"
 
 const (
-	reasonSource = "refused: a source of a login block needs unit:read-outputs"
-	reasonFault  = "refused: a check of the server did not answer"
+	reasonSource  = "refused: a source of a login block needs unit:read-outputs"
+	reasonInvalid = "refused: the document or one of its reads is not valid"
+	reasonFault   = "refused: a check of the server did not answer"
 )
 
 // refusalClass is a class of refusal with the reason of its audit entry.
@@ -36,14 +37,15 @@ func refusalReasons() []refusalClass {
 		{ErrInUse, "refused: another profile reads the profile"},
 		{ErrImportCycle, "refused: the imports make a cycle"},
 		{ErrProvider, "refused: the server cannot use a login block of the document"},
-		{ErrNeverStore, "refused: the document breaks a rule of $neverStore"},
-		{ErrFinal, "refused: the document changes a final value"},
-		{ErrReference, "refused: the document has a reference that is not valid"},
 		{ErrSchemaVersion, "refused: the document has a schema version that the server does not read"},
 		{ErrLimit, "refused: the profile passes a limit"},
 		{ErrNotFound, "refused: no deleted profile has the ID"},
 		{ErrConflict, "refused: the profile does not agree with the live profiles"},
-		{ErrInvalid, "refused: the document or one of its reads is not valid"},
+		{ErrInvalid, reasonInvalid},
+		// Only an open gives these three errors now.
+		{ErrNeverStore, reasonInvalid},
+		{ErrFinal, reasonInvalid},
+		{ErrReference, reasonInvalid},
 		// Last, because a change of a flag wraps a denial too.
 		{identity.ErrDenied, "refused: a change of the routing or a new read needs profile:open"},
 	}
