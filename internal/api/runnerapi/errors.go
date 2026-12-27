@@ -49,7 +49,12 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	default:
 	}
 
-	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: ""})
+	reason := ""
+	if lateResult(err) {
+		reason = lateReason(err)
+	}
+
+	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: reason})
 }
 
 // writeRefusal logs a refusal and answers it. It is the one place that answers a
