@@ -103,7 +103,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.readRoute(historyPath, read, h.history),
 		keyedRoute(keyedSpec{
 			method: http.MethodPost, path: redeliverPath, actions: manage, serve: h.redeliver,
-			answer: deletedAnswer, secret: nil,
+			answer: h.redeliveredAnswer, secret: nil,
 		}),
 	}
 }

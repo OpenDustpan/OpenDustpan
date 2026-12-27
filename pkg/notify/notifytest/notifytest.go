@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -787,6 +788,37 @@ func abandon(t *testing.T, h Harness, fence namespace.Fence, scope namespace.Nam
 	}
 }
 
+// checkRedelivery checks that got is the stored delivery, pending again, and that sink
+// is its stored sink.
+func checkRedelivery(t *testing.T, h Harness, got notify.Delivery, sink notify.Sink) {
+	t.Helper()
+
+	want := mustDelivery(t, h, got.ID)
+	if want.State != notify.DeliveryPending || want.Attempts != 0 || want.Redeliveries != 1 {
+		t.Fatalf("the stored delivery after Redeliver = %+v, want pending, with one manual redelivery", want)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Redeliver returned the delivery %+v, want the stored one %+v", got, want)
+	}
+
+	sinks, err := h.Sinks.Sinks(t.Context(), scopeFor(shop))
+	if err != nil {
+		t.Fatalf("Sinks: %v", err)
+	}
+
+	for i := range sinks {
+		if sinks[i].ID == want.Sink && reflect.DeepEqual(sink, sinks[i]) {
+			return
+		}
+	}
+
+	t.Fatalf("Redeliver returned the sink %+v, want %s of %+v", sink, want.Sink, sinks)
+}
+
+// redeliverErr returns the error of a redelivery, for a case that needs no result.
+func redeliverErr(_ notify.Delivery, _ notify.Sink, err error) error { return err }
+
 func testRedeliver(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -795,10 +827,14 @@ func testRedeliver(t *testing.T, h Harness) {
 	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 	abandon(t, h, fence, shop)
 
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", now().Add(notify.RetryWait(1)), fence, manage())
+	stored, sink, err := h.Deliveries.Redeliver(
+		t.Context(), "dlv-1", now().Add(notify.RetryWait(1)), fence, manage(),
+	)
 	if err != nil {
 		t.Fatalf("Redeliver: %v", err)
 	}
+
+	checkRedelivery(t, h, stored, sink)
 
 	entries := entriesOf(t, h)
 	last := entries[len(entries)-1]
@@ -812,7 +848,7 @@ func testRedeliver(t *testing.T, h Harness) {
 		t.Fatalf("Claim after Redeliver = %+v, want one pending with no attempts", got)
 	}
 
-	err = h.Deliveries.Redeliver(t.Context(), "dlv-none", now(), fence, manage())
+	err = redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-none", now(), fence, manage()))
 	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("Redeliver unknown: err = %v, want ErrNotFound", err)
 	}
@@ -837,7 +873,7 @@ func testRedeliverEntry(t *testing.T, h Harness) {
 	forged := manage()
 	forged.Changes = []audit.Change{change("cause", "test"), change("sink", "snk-forged")}
 
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, forged)
+	err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, forged))
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("Redeliver with a forged sink: err = %v, want ErrInvalid", err)
 	}
@@ -849,7 +885,7 @@ func testRedeliverEntry(t *testing.T, h Harness) {
 	e := manage()
 	e.Changes = []audit.Change{change("cause", "test")}
 
-	if err = h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, e); err != nil {
+	if err = redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, e)); err != nil {
 		t.Fatalf("Redeliver: %v", err)
 	}
 
@@ -966,7 +1002,7 @@ func checkRedeliverTooSoon(t *testing.T, h Harness, fence namespace.Fence, id st
 
 	before := mustDelivery(t, h, id)
 	entries := entriesOf(t, h)
-	checkTooSoonWait(t, h.Deliveries.Redeliver(t.Context(), id, at, fence, manage()))
+	checkTooSoonWait(t, redeliverErr(h.Deliveries.Redeliver(t.Context(), id, at, fence, manage())))
 	checkDeliveryUnchanged(t, mustDelivery(t, h, id), before)
 
 	if got := len(entriesOf(t, h)); got != len(entries) {
@@ -979,7 +1015,7 @@ func checkRedeliverTooSoon(t *testing.T, h Harness, fence namespace.Fence, id st
 func checkRedeliverAccepted(t *testing.T, h Harness, fence namespace.Fence, id string, at time.Time) {
 	t.Helper()
 
-	if err := h.Deliveries.Redeliver(t.Context(), id, at, fence, manage()); err != nil {
+	if err := redeliverErr(h.Deliveries.Redeliver(t.Context(), id, at, fence, manage())); err != nil {
 		t.Fatalf("Redeliver = %v, want no error", err)
 	}
 
@@ -1068,7 +1104,7 @@ func testRedeliverLimit(t *testing.T, h Harness) {
 	entries := entriesOf(t, h)
 
 	// The delivery is also too soon for a redelivery: the limit comes first.
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", stopAt, fence, manage())
+	err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", stopAt, fence, manage()))
 	if !errors.Is(err, notify.ErrRedeliverLimit) {
 		t.Fatalf("Redeliver at the limit: err = %v, want ErrRedeliverLimit", err)
 	}
@@ -1599,7 +1635,7 @@ func testRedeliverPending(t *testing.T, h Harness) {
 	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 	claim(t, h, fence, now(), 1)
 
-	err := h.Deliveries.Redeliver(t.Context(), "dlv-1", now(), fence, manage())
+	err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", now(), fence, manage()))
 	if !errors.Is(err, notify.ErrConflict) {
 		t.Fatalf("Redeliver of a pending delivery: err = %v, want ErrConflict", err)
 	}
@@ -1859,7 +1895,7 @@ func writes() []write {
 			return h.Deliveries.Record(ctx, f, attempt(d, now()))
 		}, checkDelivery(notify.DeliveryPending, owner), notify.ErrNotFound},
 		{"Redeliver", abandonedIn, func(ctx context.Context, h Harness, f namespace.Fence, s namespace.Name) error {
-			return h.Deliveries.Redeliver(ctx, "dlv-1", now().Add(notify.RetryWait(1)), f, entry(s))
+			return redeliverErr(h.Deliveries.Redeliver(ctx, "dlv-1", now().Add(notify.RetryWait(1)), f, entry(s)))
 		}, checkDelivery(notify.DeliveryAbandoned, ""), notify.ErrNotFound},
 	}
 }

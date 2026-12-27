@@ -62,18 +62,22 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	}
 
 	if len(refs) > 0 {
-		return s.refuseLifecycle(ctx, e,
-			s.hideNames(ctx, a, t.Namespace, p.ID, &InUseError{Profile: p.Name, Referrers: refs}))
+		inUse := &InUseError{Profile: p.Name, Referrers: refs, Attached: nil, AttachedCount: 0}
+
+		return s.refuseLifecycle(ctx, e, s.hideNames(ctx, a, t.Namespace, p.ID, inUse))
 	}
 
 	d := Deletion{Namespace: t.Namespace, ID: p.ID, Latest: in.IfLatest, PurgeAfter: e.At.Add(s.retention)}
-	e.Changes = append(e.Changes, audit.Change{
+	success := e
+	success.Changes = append(success.Changes, audit.Change{
 		Key: "purgeAfter", Old: nil, New: d.PurgeAfter.UTC().Format(time.RFC3339), Layer: "", TakesEffect: "",
 	})
 
-	if err = s.store.Delete(ctx, d, fence, []audit.Entry{e}); err != nil {
+	if err = s.store.Delete(ctx, d, fence, []audit.Entry{success}); err != nil {
 		if errors.Is(err, ErrInUse) || errors.Is(err, ErrDeletionProtected) {
-			return s.refuseLifecycle(ctx, e, s.hideNames(ctx, a, t.Namespace, p.ID, err))
+			err = s.hideNames(ctx, a, t.Namespace, p.ID, err)
+
+			return s.refuseLifecycle(ctx, e, s.readableAttached(ctx, a, t.Namespace, err))
 		}
 
 		return fmt.Errorf("delete profile %s: %w", p.Name, err)
@@ -87,6 +91,43 @@ func (s *Service) Delete(ctx context.Context, a *Actor, t Target, in Removal) er
 	})
 
 	return nil
+}
+
+// readableAttached returns err with only the attached objects that a may read. A
+// check that cannot answer leaves the object out.
+func (s *Service) readableAttached(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
+	inUse, ok := errors.AsType[*InUseError](err)
+	if !ok {
+		return err
+	}
+
+	shown := *inUse
+	shown.Attached = nil
+
+	for i := range inUse.Attached {
+		o := &inUse.Attached[i]
+		// Defense in depth: do not rely on the store to scope each object or supply its stable ID.
+		if _, _, keyErr := AttachmentObjectKey(*o); keyErr != nil || o.Namespace() != ns {
+			continue
+		}
+
+		var action identity.Action
+
+		switch {
+		case o.IsUnit():
+			action = identity.ActionUnitRead
+		case o.IsCollection():
+			action = identity.ActionCollectionRead
+		default:
+			action = identity.ActionNamespaceRead
+		}
+
+		if s.requireOn(ctx, a, *o, action) == nil {
+			shown.Attached = append(shown.Attached, *o)
+		}
+	}
+
+	return &shown
 }
 
 // Restore brings back the deleted profile id of the namespace ns within its

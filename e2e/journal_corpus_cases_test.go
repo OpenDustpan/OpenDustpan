@@ -103,6 +103,53 @@ NewComp("mig")
 	return run
 }
 
+// corpusThingClass lets a Python program make the resource of corpusThing.
+const corpusThingClass = `import asyncio
+
+
+class Thing(pulumi.CustomResource):
+    def __init__(self, name, props, opts=None):
+        super().__init__("corpus:index:Thing", name, props, opts)
+
+
+`
+
+// corpusMigrationAfterRefresh returns the case of a migration after a refresh. The
+// setup makes a, then b, which depends on a, and the component. The update finds
+// that a is gone, fails to create it again, and then migrates the component. It
+// never names b, so b still depends on the removed a when the engine checks the
+// migrated state. The program waits, so that the refresh of a comes before the
+// migration.
+func corpusMigrationAfterRefresh() corpusCase {
+	program := func(text, class, start string) string {
+		text = strings.Replace(text, "class "+class, corpusThingClass+"class "+class, 1)
+
+		return strings.Replace(text, class+"(\"mig\")\n", start, 1)
+	}
+
+	update := corpusUp(program(migrationProgramV2, "NewComp", `a = Thing("a", {"value": "one", "fail": True})
+
+
+async def wait():
+    await asyncio.sleep(4)
+
+
+pulumi.Output.from_input(wait()).apply(lambda _: NewComp("mig"))
+`), "--refresh", "--run-program", "--continue-on-error")
+	update.python = true
+	update.fail = true
+
+	setup := corpusPython(program(migrationProgramV1, "OldComp", `a = Thing("a", {"value": "one"})
+b = Thing("b", {"value": "one"}, pulumi.ResourceOptions(depends_on=[a]))
+OldComp("mig")
+`))
+
+	return corpusCase{
+		name: "state-migration-after-refresh", since: corpusMigrationSince, setup: []corpusRun{setup},
+		update: corpusAfter(update, "a"),
+	}
+}
+
 // corpusCommand returns a command that runs program.
 func corpusCommand(program string, args ...string) corpusRun {
 	return corpusRun{
@@ -403,6 +450,7 @@ func corpusCases(extension string) []corpusCase {
 			name: "state-migration-failed", since: corpusMigrationSince, setup: setup(corpusPython(migrationProgramV1)),
 			update: corpusFailedMigration(),
 		},
+		corpusMigrationAfterRefresh(),
 	}
 }
 
