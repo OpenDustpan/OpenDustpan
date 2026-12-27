@@ -69,6 +69,22 @@ func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
 	return m.addUnit(t, tool, namespace.Name(ns), name).object
 }
 
+// deleteUnit keeps the unit in m.units, as a store keeps the row of a deleted
+// unit for a restore.
+func (m *mem) deleteUnit(t *testing.T, unit identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u, ok := m.units[unit.UnitID()]
+	if !ok {
+		t.Fatalf("delete of the unknown unit %s", unit)
+	}
+
+	u.deleted = true
+}
+
 // purgeUnit removes the unit and its attachments.
 func (m *mem) purgeUnit(t *testing.T, unit identity.Object) {
 	t.Helper()
@@ -121,13 +137,7 @@ func withMemUnits(m *mem, s profiletest.Store) profiletest.Store {
 
 		return coll
 	}
-	s.DeleteUnit = func(t *testing.T, unit identity.Object) {
-		t.Helper()
-		m.mu.Lock()
-		defer m.mu.Unlock()
-
-		m.units[unit.UnitID()].deleted = true
-	}
+	s.DeleteUnit = m.deleteUnit
 	s.PurgeUnit = m.purgeUnit
 	s.RemakeCollection = func(t *testing.T, ns namespace.Name, name string) identity.Object {
 		t.Helper()

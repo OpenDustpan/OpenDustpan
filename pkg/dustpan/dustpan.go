@@ -1051,6 +1051,8 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	setSignInFacts(cfg)
+
 	if cacheErr := wrapBlobCache(cfg); cacheErr != nil {
 		return nil, cacheErr
 	}
@@ -1853,6 +1855,11 @@ func newProfileAPIs(
 		profileOutbox = nil
 	}
 
+	deletedUnits, hasDeleted := cfg.inventoryReader.(inventory.DeletedReader)
+	if !hasDeleted {
+		deletedUnits = nil
+	}
+
 	profiles, err := newProfileHandler(profileInputs{
 		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
 		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
@@ -1862,6 +1869,7 @@ func newProfileAPIs(
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutbox,
+		units: jobUnits{facts: newInventoryFacts(cfg)}, deletedUnits: deletedUnits,
 	})
 	if err != nil {
 		return profileAPIs{}, err

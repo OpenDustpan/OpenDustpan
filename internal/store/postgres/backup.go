@@ -38,6 +38,8 @@ const pgMD5Len = 16
 const (
 	pgColArrival     = "arrival"
 	pgColUnitID      = "unit_id"
+	pgColUnitTool    = "unit_tool"
+	pgColRequestID   = "request_id"
 	pgColSecret      = "secret"
 	pgColNameKey     = "name_key"
 	pgColCreatedAtMs = "created_at_ms"
@@ -465,7 +467,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				pgColNamespace, pgColSequence, pgColSubject, "idp_subject", "token_id", "action",
 				pgColObject, pgColVersion, "value_path", pgColAtMs, "source_ip", "user_agent",
 				"channel", "agent_run", "agent_session", "args_digest", "break_glass", "delegation_id",
-				"secret_stage", "tool", pgColKind, "outcome", "request_id", "prev_hash", "hash", "value_count",
+				"secret_stage", "tool", pgColKind, "outcome", pgColRequestID, "prev_hash", "hash", "value_count",
 				"changes", pgColObjectID, "fence_version", "principal_kind", pgColJobID, pgColReason,
 			},
 			orderBy: []string{pgColNamespace, pgColSequence},
@@ -524,6 +526,7 @@ func pgControlTables() []pgCopyTable {
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
+				"avoid_owners", "avoid_until_ms",
 			},
 			orderBy: []string{"id"},
 		},
@@ -790,7 +793,7 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableJobTokens,
 			columns: []string{
-				pgColDigest, pgColNamespaceID, "starter_id", pgColJobID, "unit_tool",
+				pgColDigest, pgColNamespaceID, "starter_id", pgColJobID, pgColUnitTool,
 				pgColUnitID, "claim_operation", "claim_token", pgColExpiresAtMs, pgColCreatedAtMs,
 			},
 			orderBy: []string{"digest"},
@@ -803,8 +806,8 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableUnitState,
 			columns: []string{
-				pgColUnitID, pgColNamespaceID, "version_id", "final_version_id", "final_commit", "final_job",
-				"final_at_ms",
+				pgColUnitID, pgColNamespaceID, "version_id", "restored_version_id", "final_version_id",
+				"final_commit", "final_job", "final_at_ms",
 			},
 			orderBy: []string{pgColUnitID},
 		},
@@ -2619,7 +2622,7 @@ func backupConflict(ctx context.Context, q *db.Queries, id backup.ID) error {
 
 // checkStagedFeatureRows checks the rows of the staged features that have rules
 // of their own: the drift results, the change orders, the unit settings, the registry, the Git host connections,
-// the notification sinks, the triggers, the self-service blueprints, the trust rules, the
+// the notification sinks, the triggers, the self-service blueprints and requests, the trust rules, the
 // break-glass reviews, the sweep targets and the sweeps.
 func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, restoreAt time.Time) error {
 	if err := checkStagedDriftAndChangeOrders(ctx, pool, staging); err != nil {
@@ -2654,7 +2657,7 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 		return err
 	}
 
-	if err := checkStagedSelfServiceBlueprints(ctx, pool, staging); err != nil {
+	if err := checkStagedSelfService(ctx, pool, staging); err != nil {
 		return err
 	}
 

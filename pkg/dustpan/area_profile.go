@@ -16,6 +16,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -100,6 +102,12 @@ type profileInputs struct {
 	// notifier receives the notifications of profile changes, or is nil:
 	// then the service sends none and logs each one.
 	notifier notify.Outbox
+	// units finds the stacks and workspaces that a block names, or is nil:
+	// then a save of such a block fails.
+	units job.UnitResolver
+	// deletedUnits finds the deleted ones, or is nil: then a rollback to a
+	// source that is not live fails.
+	deletedUnits inventory.DeletedReader
 }
 
 // newProfileHandler builds the profile API, or returns nil when no profile
@@ -181,6 +189,11 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 		return nil, fmt.Errorf("profile expression engine: %w", err)
 	}
 
+	opts := []profile.Option{profile.WithFreshPolicy(in.fresh)}
+	if in.units != nil {
+		opts = append(opts, profile.WithUnits(profileUnits{units: in.units, deleted: in.deletedUnits}))
+	}
+
 	profiles, err := profile.NewService(profile.Config{
 		Store:      in.store,
 		Namespaces: in.entries,
@@ -193,7 +206,7 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 		Retention:  in.retention,
 		Notifier:   in.notifier,
 		Logger:     in.logger,
-	}, profile.WithFreshPolicy(in.fresh))
+	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("profile service: %w", err)
 	}
