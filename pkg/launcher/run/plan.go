@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -210,7 +211,9 @@ func (r *phaseRun) uploadFile(ctx context.Context, kind string, f *os.File, size
 	part = protocol.PlanPart{Kind: kind, Size: size, SHA256: sum}
 
 	err = r.retry(ctx, func() error {
-		return r.sess.PutPlanPart(ctx, part, io.NewSectionReader(f, 0, size))
+		return readFrom(io.NewSectionReader(f, 0, size), size, func(body io.Reader) error {
+			return r.sess.PutPlanPart(ctx, part, body)
+		})
 	})
 	if err != nil {
 		return part, fmt.Errorf("upload output %s: %w", kind, err)
@@ -424,6 +427,56 @@ func writeTo(w io.Writer, read func(io.Writer) error) error {
 	return err
 }
 
+// sourceError is a reader of a file that keeps the error of r.
+type sourceError struct {
+	r io.Reader
+	// left is the number of bytes that r still has to give.
+	left int64
+	// err is the error of r. An HTTP client can read a body on another goroutine,
+	// also after the answer came.
+	err atomic.Pointer[error]
+}
+
+// Read reads from the reader. A file that ends before its size is an error too.
+func (s *sourceError) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	s.left -= int64(n)
+
+	switch err {
+	case nil:
+		return n, nil
+	case io.EOF:
+		if s.left <= 0 {
+			return n, io.EOF
+		}
+
+		return n, s.keep(io.ErrUnexpectedEOF)
+	default:
+		return n, s.keep(err)
+	}
+}
+
+// keep returns err as an errPlanRead, and keeps it.
+func (s *sourceError) keep(err error) error {
+	err = fmt.Errorf("%w: %w", errPlanRead, err)
+	s.err.Store(&err)
+
+	return err
+}
+
+// readFrom calls send with the size bytes of r. An error of r is errPlanRead and
+// not an error of the server, so the caller does not try the upload again.
+func readFrom(r io.Reader, size int64, send func(io.Reader) error) error {
+	source := &sourceError{r: r, left: size, err: atomic.Pointer[error]{}}
+
+	err := send(source)
+	if failure := source.err.Load(); failure != nil {
+		return *failure
+	}
+
+	return err
+}
+
 // emptyFile removes the content of f.
 func emptyFile(f *os.File) error {
 	if err := f.Truncate(0); err != nil {
@@ -455,7 +508,10 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 	r.log.WarnContext(ctx, "the launcher failed at a plan", slog.String("work", what), slog.String("step", step),
 		slog.Any("error", err))
 
-	var refusal *planRefusalError
+	var (
+		refusal *planRefusalError
+		answer  *session.Error
+	)
 
 	switch {
 	case errors.As(err, &refusal):
@@ -470,8 +526,12 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 		return stopReason
 	case errors.Is(err, ErrPlanFile):
 		return "the launcher could not " + what + ": " + ErrPlanFile.Error()
-	default:
+	case errors.Is(err, errPlanRead):
+		return "the launcher could not " + what + ": " + errPlanRead.Error()
+	case errors.As(err, &answer):
 		return "the launcher could not " + what + ": the server did not accept the call"
+	default:
+		return "the launcher could not " + what + ": the call to the server failed"
 	}
 }
 

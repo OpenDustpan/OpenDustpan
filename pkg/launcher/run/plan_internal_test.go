@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -45,6 +47,59 @@ func TestWriteToKeepsTheErrorOfTheFile(t *testing.T) {
 
 	if err = writeTo(io.Discard, read); !errors.Is(err, session.ErrUnavailable) || errors.Is(err, ErrPlanFile) {
 		t.Fatalf("a server with no answer: %v, want ErrUnavailable only", err)
+	}
+}
+
+// TestReadFromKeepsTheErrorOfTheFile checks that an error of the file is not an
+// error of the server, also when the server answered. So the launcher does not
+// upload the plan again, and the reason does not blame the server.
+func TestReadFromKeepsTheErrorOfTheFile(t *testing.T) {
+	t.Parallel()
+
+	refused := &session.Error{Status: 400, Code: "", RetryAfter: 0}
+
+	for name, tc := range map[string]struct {
+		file io.Reader
+		want []error
+		not  error
+	}{
+		"unreadable": {iotest.ErrReader(errFull), []error{errPlanRead, errFull}, refused},
+		"short":      {strings.NewReader("pl"), []error{errPlanRead, io.ErrUnexpectedEOF}, refused},
+		"complete":   {strings.NewReader("plan"), []error{refused}, errPlanRead},
+	} {
+		err := readFrom(tc.file, 4, func(body io.Reader) error {
+			// The server refuses the body and does not say why.
+			if _, err := io.Copy(io.Discard, body); err != nil && !errors.Is(err, errPlanRead) {
+				t.Errorf("%s: the body gives %v, want errPlanRead", name, err)
+			}
+
+			return refused
+		})
+
+		for _, want := range tc.want {
+			if !errors.Is(err, want) {
+				t.Errorf("%s: readFrom = %v, want %v", name, err, want)
+			}
+		}
+
+		if errors.Is(err, tc.not) {
+			t.Errorf("%s: readFrom = %v, want no %v", name, err, tc.not)
+		}
+	}
+
+	err := readFrom(strings.NewReader("plan"), 4, func(io.Reader) error { return nil })
+	if err != nil {
+		t.Errorf("readFrom with no error = %v, want nil", err)
+	}
+}
+
+// TestHashPlanFileNamesTheRead checks the error of a file that is shorter than its
+// size: the reason of the step then says that the launcher could not read it.
+func TestHashPlanFileNamesTheRead(t *testing.T) {
+	t.Parallel()
+
+	if sum, err := hashPlanFile(strings.NewReader("pl"), 4); !errors.Is(err, errPlanRead) {
+		t.Errorf("hashPlanFile = %q, %v, want errPlanRead", sum, err)
 	}
 }
 

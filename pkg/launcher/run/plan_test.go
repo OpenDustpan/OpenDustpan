@@ -214,7 +214,7 @@ func TestPlanPhaseFailsWithoutAStoredPlan(t *testing.T) {
 			f.streamAnswer = func(int, *session.StreamRequest) (*session.Response, error) {
 				return nil, errors.ErrUnsupported
 			}
-		}, "the server did not accept the call"},
+		}, "the call to the server failed"},
 		{"a commit that the server refuses", write, planPath, func(f *fakeServer) {
 			f.commitAnswer = refusal(409, protocol.ErrorConflict)
 		}, "the server did not accept the call"},
@@ -648,6 +648,36 @@ func TestThePlanDownloadIsTriedAgain(t *testing.T) {
 
 	if !strings.HasSuffix(f.log("apply"), "\n"+planText) {
 		t.Fatalf("log of apply = %q, want the plan alone", f.log("apply"))
+	}
+}
+
+// TestAPlanFileThatChangesNamesTheFile cuts the plan file between its hash and its
+// upload, and the server refuses the broken body. The reason names the file and not
+// the server, and the launcher does not upload the file again.
+func TestAPlanFileThatChangesNamesTheFile(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(planStep("plan", "printf %s '"+planText+"' > tfplan", output(planKind, planPath)))
+	cfg := config(t, f)
+	file := filepath.Join(checkout(t, cfg), planPath)
+
+	f.streamAnswer = func(_ int, req *session.StreamRequest) (*session.Response, error) {
+		if err := os.Truncate(file, 2); err != nil {
+			t.Errorf("truncate: %v", err)
+		}
+
+		if body, err := io.ReadAll(req.Body); err == nil {
+			t.Errorf("the body = %q, want an error", body)
+		}
+
+		return refusal(400, protocol.ErrorInvalid), nil
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+	wantFailed(t, f, "the launcher could not store the plan of the phase: the plan file could not be read")
+
+	if f.streams != 1 {
+		t.Errorf("the launcher sent the file %d times, want 1", f.streams)
 	}
 }
 
