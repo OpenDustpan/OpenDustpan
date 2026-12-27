@@ -74,23 +74,7 @@ func devJobCase() devStripCase {
 func checkDevJobAfterStrip(t *testing.T, dst DevDataStore) {
 	t.Helper()
 
-	var mine map[string]any
-
-	for _, row := range tableRows(t, dst, "jobs") {
-		if textOf(row, "id") == "job-dev" {
-			mine = row
-		}
-	}
-
-	if mine == nil {
-		t.Fatal("job job-dev is gone after the strip")
-	}
-
-	if state := textOf(mine, "state"); state != string(job.StateQueued) {
-		t.Fatalf("state of the job after the strip = %q, want %q", state, job.StateQueued)
-	}
-
-	got, want := decodeDevJob(t, textOf(mine, "body")), decodeDevJob(t, devJobBody)
+	got, want := decodeDevJob(t, devJobBodyAfterStrip(t, dst)), decodeDevJob(t, devJobBody)
 
 	// A restore marks each open job. The mark is the only change.
 	if got.Restored == nil {
@@ -120,6 +104,29 @@ func checkDevJobAfterStrip(t *testing.T, dst DevDataStore) {
 	if s := job.GatesStatus(gates, approvals, got.StartedBy, dev, true); s != job.GateOpen {
 		t.Fatalf("status of the dev approval on a dev installation = %s, want %s", s, job.GateOpen)
 	}
+}
+
+// devJobBodyAfterStrip returns the stored body of the job, which must still be open.
+func devJobBodyAfterStrip(t *testing.T, dst DevDataStore) string {
+	t.Helper()
+
+	var mine map[string]any
+
+	for _, row := range tableRows(t, dst, "jobs") {
+		if textOf(row, "id") == "job-dev" {
+			mine = row
+		}
+	}
+
+	if mine == nil {
+		t.Fatal("job job-dev is gone after the strip")
+	}
+
+	if state := textOf(mine, "state"); state != string(job.StateQueued) {
+		t.Fatalf("state of the job after the strip = %q, want %q", state, job.StateQueued)
+	}
+
+	return textOf(mine, "body")
 }
 
 // decodeDevJob returns the job job-dev with the stored body.
