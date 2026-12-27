@@ -408,7 +408,8 @@ again. If the session ended at the same time, the reason is `the open session
 ended before the denied read could delete it`.
 
 A read by another principal answers 404: it never shows that the session
-exists. A session that ended answers 404. A forged ID answers 404.
+exists. A session that ended answers 404. A forged ID answers 404. A caller without
+`profile:open` on the namespace gets 403 in each of these cases.
 
 ## Routing changes
 

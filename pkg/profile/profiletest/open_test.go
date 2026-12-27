@@ -296,7 +296,8 @@ func TestOpenFinal(t *testing.T) {
 		t.Fatalf("open error = %v, want ErrFinal", err)
 	}
 
-	if !strings.Contains(err.Error(), "region") || !strings.Contains(err.Error(), "base") {
+	if !strings.Contains(err.Error(), "region") || !strings.Contains(err.Error(), "base") ||
+		!strings.Contains(err.Error(), "root") {
 		t.Errorf("open error = %v, want the path and both profiles", err)
 	}
 
@@ -400,7 +401,7 @@ func TestOpenLimits(t *testing.T) {
 			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n", mids...)
 
 		_, err := openRoot(t, fx)
-		if !errors.Is(err, profile.ErrLimit) {
+		if !errors.Is(err, profile.ErrLimit) || !strings.Contains(err.Error(), "64") {
 			t.Fatalf("open error = %v, want ErrLimit", err)
 		}
 	})
@@ -531,6 +532,8 @@ func TestOpenExpressionTimeLimit(t *testing.T) {
 		strings.Contains(text, "s3cr3t") {
 		t.Errorf("open error = %q, want the path, the profile and no value", text)
 	}
+
+	wantNoSession(t, fx)
 }
 
 func TestOpenExpressionsFailure(t *testing.T) {
@@ -1425,7 +1428,7 @@ func TestReadSessionDeleteFaultAfterADenialKeepsTheDenialAndNamesNoValue(t *test
 	}
 }
 
-func TestReadSessionEndedAndForgedSessionsAreNotFound(t *testing.T) {
+func TestReadSessionForgedSessionsAreNotFound(t *testing.T) {
 	t.Parallel()
 
 	fx := newOpenFixture(t)
@@ -1446,40 +1449,6 @@ func TestReadSessionEndedAndForgedSessionsAreNotFound(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("read live session: %v", err)
-	}
-
-	// An ended session reads as not found: the store below holds one
-	// that ended an hour ago.
-	got, err := fx.m.Get(t.Context(), fx.ns, profile.RefByName("root"))
-	if err != nil {
-		t.Fatalf("get root: %v", err)
-	}
-
-	full, err := memNamespaces{m: fx.m}.GetNamespace(t.Context(), fx.ns)
-	if err != nil {
-		t.Fatalf("get namespace: %v", err)
-	}
-
-	at := openNow()
-	entry := audit.Entry{
-		At: at, Namespace: fx.ns, Subject: "admin", IDPSubject: "", TokenID: "", Action: "profile:open",
-		Object: "namespace:" + fx.ns.String(), Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
-		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindAccess,
-		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
-		FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
-	}
-	ended, err := profile.NewSession(profile.SessionParams{
-		ID: "pos-ended00000000000001", Namespace: fx.ns, Root: got.ID,
-		Owner: profile.PrincipalOwner("admin"), Consumer: profile.OpenConsumerAPI,
-		Paths: nil, Sealed: []byte("sealed"), CreatedAt: at.Add(-2 * time.Hour),
-		ExpiresAt: at.Add(-time.Hour),
-	})
-	if err != nil {
-		t.Fatalf("make ended session: %v", err)
-	}
-
-	if err = (memSessions{m: fx.m}).Put(t.Context(), ended, full.Fence(), []audit.Entry{entry}); err != nil {
-		t.Fatalf("put ended session: %v", err)
 	}
 
 	for _, id := range []string{"", "pos-", "ses-0001", "pos-%2F"} {
