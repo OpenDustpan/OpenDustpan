@@ -147,6 +147,7 @@ func fullAnswers() []string {
 		"setUnitOwnershipRule",
 		"setUnitPathSet",
 		"startJob",
+		"startJobApply",
 		"testNotificationSink",
 		"updateNamespaceIPAllowlist",
 		"updateNamespaceSettings",
