@@ -86,20 +86,7 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return s.reviewed(ctx, &j, seen.change, fence, s.cancelEntry(ctx, &j, a, seen.change.Event, reason))
 	}
 
-	// The cancel of a phase that waits for its next claim ends the job here, with
-	// no executor that can tell of the push. The audit entry keeps the reason of
-	// the caller.
-	ended := reason
-	if j.State == StateDispatched && j.pushUnknown() {
-		ended = reasonPushUnknown(j.ID)
-	}
-
-	c := Change{
-		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: ended, Dispatch: nil,
-		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
-		End: nil,
-	}
-
+	c := cancelOf(&j, reason)
 	entry := withUnread(s.cancelEntry(ctx, &j, a, EventCancel, reason), seen.err)
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{entry})
@@ -108,6 +95,22 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 	}
 
 	return stored, nil
+}
+
+// cancelOf returns the change that cancels j for reason.
+func cancelOf(j *Job, reason string) Change {
+	// The cancel of a phase that waits for its next claim ends the job here, with
+	// no executor that can tell of the push. The audit entry keeps the reason of
+	// the caller.
+	if j.State == StateDispatched && j.pushUnknown() {
+		reason = reasonPushUnknown(j.ID)
+	}
+
+	return Change{
+		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: reason, Dispatch: nil,
+		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
+		End: nil,
+	}
 }
 
 // withUnread returns e, and says in it that the cancel did not know the state of the
