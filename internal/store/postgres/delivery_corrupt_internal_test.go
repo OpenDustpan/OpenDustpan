@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -23,25 +22,20 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 
 type terminalWrite func(context.Context, auditlock.Tx, namespace.Fence, db.FollowsDelivery, int64) error
 
-// endUnlocked runs end for the row bad of fence in a transaction that holds
-// the lock of the namespace held, or none when held is empty. It commits the
-// transaction also when end fails.
+// endUnlocked returns a function that runs end for the row bad of fence in a
+// transaction that holds the lock of the namespace other. end gets the result of
+// give. The function commits the transaction also when end fails.
 func endUnlocked(
-	ctx context.Context, s *Store, end terminalWrite, held, fence namespace.Fence, bad storetest.DueRow,
-) error {
-	lock := held
-	if held.Namespace == "" {
-		lock = fence
+	ctx context.Context, s *Store, end terminalWrite, give func(auditlock.Tx) auditlock.Tx,
+) func(fence, other namespace.Fence, bad storetest.DueRow) error {
+	return func(fence, other namespace.Fence, bad storetest.DueRow) error {
+		var ended error
+		err := s.inFencedUpdateTx(ctx, other, func(locked auditlock.Tx) error {
+			ended = end(ctx, give(locked), fence, db.FollowsDelivery(bad), storetest.DueNow)
+			return nil
+		})
+		return errors.Join(err, ended)
 	}
-	var ended error
-	err := s.inFencedUpdateTx(ctx, lock, func(locked auditlock.Tx) error {
-		if held.Namespace == "" {
-			locked = auditlock.Tx{}
-		}
-		ended = end(ctx, locked, fence, db.FollowsDelivery(bad), storetest.DueNow)
-		return nil
-	})
-	return errors.Join(err, ended)
 }
 
 func TestFollowsDeliveryRefusalNeedsTheAuditLock(t *testing.T) {
@@ -52,26 +46,22 @@ func TestFollowsDeliveryRefusalNeedsTheAuditLock(t *testing.T) {
 		_, err := refuseBadHistory(ctx, locked, fence, row, now)
 		return err
 	}
+	none := func(auditlock.Tx) auditlock.Tx { return auditlock.Tx{} }
+	held := func(locked auditlock.Tx) auditlock.Tx { return locked }
 	for _, tc := range []struct {
 		name string
 		end  terminalWrite
-		none bool
+		give func(auditlock.Tx) auditlock.Tx
 	}{
-		{"corrupt row, no lock", refuseCorruptDelivery, true},
-		{"corrupt row, lock of another namespace", refuseCorruptDelivery, false},
-		{"bad history, no lock", history, true},
-		{"bad history, lock of another namespace", history, false},
+		{"corrupt row, no lock", refuseCorruptDelivery, none},
+		{"corrupt row, lock of another namespace", refuseCorruptDelivery, held},
+		{"bad history, no lock", history, none},
+		{"bad history, lock of another namespace", history, held},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := openPlanStore(t)
-			fixture := terminalFixture(t, s, tc.end)
-			fixture.CheckNeedsLock(t, func(fence, other namespace.Fence, bad storetest.DueRow) error {
-				if tc.none {
-					other.Namespace = ""
-				}
-				return endUnlocked(t.Context(), s, tc.end, other, fence, bad)
-			})
+			terminalFixture(t, s, tc.end).CheckNeedsLock(t, endUnlocked(t.Context(), s, tc.end, tc.give))
 		})
 	}
 }
