@@ -347,6 +347,10 @@ func checkJobRow(checker JobRowChecker, row *JobRow) (bool, error) {
 // a backup left out, and whose job did not end.
 const ReasonLeftOutNotEnded = "the backup left out the body of a job that did not end"
 
+// ReasonLeftOutRowID is the reason of a row that has the body of a job that a
+// backup left out, and whose job ID or unit ID is not a stable ID.
+const ReasonLeftOutRowID = "the backup left out the body of a job whose row holds an ID that is not valid"
+
 // errLeftOutList reports a list of left out jobs that no backup writes.
 var errLeftOutList = errors.New("the list of the jobs without a body is not valid")
 

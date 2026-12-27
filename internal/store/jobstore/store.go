@@ -1333,10 +1333,18 @@ func Decode(r *Row) (job.Job, error) {
 // tables, so the two never disagree. It returns nil for a row that jobOf
 // reads, and for the row of an ended job whose body the backup left out: such
 // a job holds no unit and runs nothing. A job that did not end is refused
-// without its body. It returns a *backup.DamagedJobError with the job ID, the unit ID and the
-// reason for a row that it does not read.
+// without its body, and so is a row whose job ID or unit ID is not valid. It
+// returns a *backup.DamagedJobError with the job ID, the unit ID and the reason
+// for a row that it does not read.
 func CheckBackupRow(r *Row) error {
 	if r.Body == backup.LeftOutJobBody && r.State.Terminal() {
+		// No body goes through the checks of jobOf here, so this branch checks
+		// the IDs itself: the server shows them and writes them to the audit log.
+		// An empty unit ID is allowed, as in a body.
+		if !job.ValidID(r.ID) || (r.UnitID != "" && !ident.ValidSlug(r.UnitID, maxUnitIDLength)) {
+			return backup.NewDamagedJobError(string(r.ID), r.UnitID, backup.ReasonLeftOutRowID)
+		}
+
 		return nil
 	}
 

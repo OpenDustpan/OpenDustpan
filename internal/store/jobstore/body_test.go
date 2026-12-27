@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -945,5 +946,61 @@ func TestCheckBackupRowTakesTheLeftOutBodyOnlyOfAnEndedJob(t *testing.T) {
 		if _, damaged := errors.AsType[*backup.DamagedJobError](err); damaged == state.Terminal() {
 			t.Errorf("CheckBackupRow of the state %q = %v, want a refusal: %t", state, err, !state.Terminal())
 		}
+	}
+}
+
+// TestCheckBackupRowRefusesTheIDsOfALeftOutJob proves that the short body does not take
+// a row past the checks of its IDs. The error names the reason and holds no control
+// character of the row.
+func TestCheckBackupRowRefusesTheIDsOfALeftOutJob(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		job    job.ID
+		unit   string
+		damage bool
+	}{
+		{name: "stable IDs", job: "job-1", unit: "unt-abc123", damage: false},
+		{name: "empty unit ID", job: "job-1", unit: "", damage: false},
+		{name: "unit LF", job: "job-1", unit: "unt-1\nFORGED", damage: true},
+		{name: "unit CR", job: "job-1", unit: "unt-1\rx", damage: true},
+		{name: "unit U+202E", job: "job-1", unit: "unt-1" + string(rune(0x202e)) + "x", damage: true},
+		{name: "unit U+2028", job: "job-1", unit: "unt-1" + string(rune(0x2028)) + "x", damage: true},
+		{name: "unit free text", job: "job-1", unit: "unt 1 and a sentence", damage: true},
+		{name: "unit too long", job: "job-1", unit: "unt-" + strings.Repeat("a", 65), damage: true},
+		{name: "empty job ID", job: "", unit: "unt-1", damage: true},
+		{name: "job ESC", job: "job-1\x1b[2J", unit: "unt-1", damage: true},
+		{name: "job LF", job: "job-1\nFORGED", unit: "unt-1", damage: true},
+		{name: "job with no prefix", job: "unt-1", unit: "unt-1", damage: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var r jobstore.Row
+
+			r.ID, r.Namespace, r.NamespaceID, r.UnitID = tt.job, "acme", "ns-1", tt.unit
+			r.State, r.Version, r.Body = job.StateCanceled, 1, backup.LeftOutJobBody
+
+			err := jobstore.CheckBackupRow(&r)
+			if !tt.damage {
+				if err != nil {
+					t.Fatalf("CheckBackupRow = %v, want nil", err)
+				}
+
+				return
+			}
+
+			if _, ok := errors.AsType[*backup.DamagedJobError](err); !ok {
+				t.Fatalf("CheckBackupRow = %v, want a damaged job", err)
+			}
+
+			if text := err.Error(); !strings.Contains(text, backup.ReasonLeftOutRowID) ||
+				strings.ContainsFunc(text, ident.IsHiddenRune) {
+				t.Fatalf("CheckBackupRow = %q, want the reason and no hidden character", text)
+			}
+		})
 	}
 }

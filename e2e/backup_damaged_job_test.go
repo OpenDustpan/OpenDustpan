@@ -196,7 +196,32 @@ func runDamagedJobBackupOnStore(t *testing.T, cli e2e.Install, store e2e.Store) 
 	}
 
 	cancelDamagedJobsOfADeletedUnit(ctx, t, env)
-	restoreAfterDamagedJobCancel(ctx, t, env, id)
+	restored := restoreAfterDamagedJobCancel(ctx, t, env, id)
+	restoreDamagedJobsAcrossDialects(t, cli, env, store, restored)
+}
+
+// restoreDamagedJobsAcrossDialects restores the backup id of env, a server on the store from,
+// into a new server on the other store. The restore names each damaged job there too.
+func restoreDamagedJobsAcrossDialects(t *testing.T, cli e2e.Install, env *e2e.Env, from e2e.Store, id string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	to := e2e.StorePostgres
+	if from == e2e.StorePostgres {
+		to = e2e.StoreSQLite
+	}
+
+	if to == e2e.StorePostgres && e2e.PostgresURL() == "" {
+		t.Skip("set DUSTPAN_TEST_POSTGRES_URL to restore into PostgreSQL")
+	}
+
+	dest := e2e.NewEnv(ctx, t, cli, to)
+	copyBackupTree(t, env.BackupTargetDir(t), dest.BackupTargetDir(t))
+
+	res := dest.RunBinary(ctx, t, "restore", "--server", dest.URL, "--ca-file", dest.CABundle(), "--backup", id)
+	checkNamesLeftOutJobs(t, "restore into "+string(to), res)
+	checkListsLeftOutJobs(ctx, t, dest)
 }
 
 // cancelDamagedJobsOfADeletedUnit cancels the damaged jobs, whose unit is not
@@ -223,8 +248,9 @@ func cancelDamagedJobsOfADeletedUnit(ctx context.Context, t *testing.T, env *e2e
 // restoreAfterDamagedJobCancel makes a new backup after the cancel of each
 // damaged job, as the help of the refusals says. oldBackup is the ID of the backup
 // before the cancel. The backup, the check and the restore then succeed and name each
-// job, and the job list still holds the line of each after the restore.
-func restoreAfterDamagedJobCancel(ctx context.Context, t *testing.T, env *e2e.Env, oldBackup string) {
+// job, and the job list still holds the line of each after the restore. It returns the ID
+// of the new backup.
+func restoreAfterDamagedJobCancel(ctx context.Context, t *testing.T, env *e2e.Env, oldBackup string) string {
 	t.Helper()
 
 	made := env.RunBinary(ctx, t, "backup", "--server", env.URL, "--ca-file", env.CABundle())
@@ -241,6 +267,15 @@ func restoreAfterDamagedJobCancel(ctx context.Context, t *testing.T, env *e2e.En
 		res := env.RunBinary(ctx, t, append(slices.Clone(command), target...)...)
 		checkNamesLeftOutJobs(t, strings.Join(command, " "), res)
 	}
+
+	checkListsLeftOutJobs(ctx, t, env)
+
+	return fields[1]
+}
+
+// checkListsLeftOutJobs checks that the job list of env holds the line of each damaged job.
+func checkListsLeftOutJobs(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
 
 	status, body, err := env.ServerAPIStatus(
 		ctx,

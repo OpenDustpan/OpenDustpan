@@ -111,13 +111,13 @@ The check also reads each row of the `jobs` table of the backup, with the same r
 damaged job job-dmg1 of unit ws-1: the body is not JSON: backup data is corrupt
 ```
 
-A restore refuses the same backup with the same text, with or without `--check-only`, and changes nothing. The server that made the backup still holds the damaged row. While the job is not ended, a second backup holds the damaged row too. To get a backup that restores:
+A restore refuses the same backup with the same text, with or without `--check-only`, and changes nothing. The server that made the backup still holds the damaged row. While the job is not ended, a second backup holds the damaged row too. The command `opendustpan backup` succeeds for such a backup, and only the check and the restore refuse it. So run `opendustpan backup check` after each backup. To get a backup that restores:
 
 1. Find each damaged row in the list of jobs of the namespace. See [Damaged jobs](jobs.md#damaged-jobs).
 2. Cancel each damaged job on that server with `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel`. The job is then ended.
 3. Run `opendustpan backup` again, and restore the new backup. Or restore another backup.
 
-A backup leaves out the body of a job that ended and whose row the server cannot read. It never leaves out the body of a job that did not end, and it never leaves out state. The backup keeps the ID, the unit, the state and the times of the job. The job history of the restored installation then still has the line of the job. The job stays a damaged job there, with the reason `a backup left out the body, because the server could not read it`. The original row stays as it is on the server that made the backup. If you need its text, copy the row from that database before you delete the installation.
+A backup leaves out the body of a job that ended and whose row the server cannot read. It never leaves out the body of a job that did not end, and it never leaves out state. The backup keeps the ID, the unit, the state and the times of the job. The job history of the restored installation then still has the line of the job. The job stays a damaged job there, with the reason `a backup left out the body, because the server could not read it`. The check and the restore still refuse such a line when its job ID or its unit ID is not valid. The original row stays as it is on the server that made the backup. If you need its text, copy the row from that database before you delete the installation.
 
 A newer version can write a value that an older version does not know. The older version then cannot read the job. During a rolling deploy, a server of the older version can run the backup. It then leaves out the body of such an ended job. The reason then starts with `the body holds a value that this version does not know` or `the body holds a unit reference that this version does not know`. It tells you to run the backup again. The row on the server stays as it is. Run `opendustpan backup` again when each server has the new version. Do not use the first backup as a complete one.
 
