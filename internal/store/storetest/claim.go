@@ -13,6 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/trigger/triggertest"
 )
 
+const claimAction = "trigger:claim"
+
 // ClaimFixture controls the audit fault on the hourly schedule s1 for unit b.
 type ClaimFixture struct {
 	Slot    time.Time
@@ -30,7 +32,7 @@ func CheckClaimRollback(t *testing.T, store trigger.Store, fence namespace.Fence
 	ctx := t.Context()
 	slot := fixture.Slot
 	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", Slot: slot}
-	entry.Action = "trigger:claim"
+	entry.Action = claimAction
 	entry.ObjectID = "wrong-unit"
 	before := len(fixture.Entries())
 
@@ -74,7 +76,7 @@ func CheckClaimRollback(t *testing.T, store trigger.Store, fence namespace.Fence
 func checkClaimEntry(t *testing.T, got, want audit.Entry, slot time.Time, skipped string) {
 	t.Helper()
 
-	if got.Namespace != want.Namespace || got.Action != "trigger:claim" || got.ObjectID != "b" ||
+	if got.Namespace != want.Namespace || got.Action != claimAction || got.ObjectID != "b" ||
 		got.Object != "opentofu:acme/b" || got.Outcome != audit.OutcomeSuccess || got.Kind != audit.KindChange {
 		t.Fatal("wrong claim action, target or outcome")
 	}
@@ -84,7 +86,7 @@ func checkClaimEntry(t *testing.T, got, want audit.Entry, slot time.Time, skippe
 	changes := []audit.Change{
 		{Key: "skipped-periods", Old: nil, New: skipped, Layer: "", TakesEffect: ""},
 		{Key: "slot", Old: nil, New: slot.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
-		{Key: "trigger", Old: nil, New: "s1", Layer: "", TakesEffect: ""},
+		{Key: triggerName, Old: nil, New: "s1", Layer: "", TakesEffect: ""},
 	}
 	if !slices.Equal(got.Changes, changes) {
 		t.Errorf("claim changes = %v, want %v", got.Changes, changes)
@@ -157,7 +159,7 @@ func checkCatchUp(t *testing.T, h triggertest.Harness, tr trigger.Trigger, entry
 	entry.Version, entry.ValuePath, entry.ValueCount = "false-version", "wrong", new(int64(1))
 	entry.Reason = "spoof"
 	entry.Changes = []audit.Change{
-		{Key: "trigger", Old: nil, New: "foreign", Layer: "", TakesEffect: ""},
+		{Key: triggerName, Old: nil, New: "foreign", Layer: "", TakesEffect: ""},
 		{Key: "slot", Old: nil, New: "wrong", Layer: "", TakesEffect: ""},
 		{Key: "skipped-periods", Old: nil, New: "99", Layer: "", TakesEffect: ""},
 	}
@@ -194,7 +196,7 @@ func CheckClaimStoredSlot(t *testing.T, store trigger.Store, fence namespace.Fen
 	first := time.UnixMilli(time.Hour.Milliseconds()).UTC()
 	between := first.Add(time.Minute)
 	claim := trigger.Claim{Namespace: fence.Namespace, Trigger: "s1", Slot: first.Add(time.Hour)}
-	entry.Action = "trigger:claim"
+	entry.Action = claimAction
 	entry.ObjectID = "wrong-unit"
 	before := len(fixture.Entries())
 

@@ -677,7 +677,7 @@ func TestApplyClaimRefusesStoredTimeBetweenSlots(t *testing.T) {
 	if !errors.Is(err, trigger.ErrInvalid) || entry.ObjectID != "" || tx.moves != 0 {
 		t.Fatalf("claim = %q, %v, moves %d, want no unit, ErrInvalid and no move", entry.ObjectID, err, tx.moves)
 	}
-	if err.Error() != "claim trigger: invalid trigger: the stored time is not a slot of the schedule" {
+	if err == nil || err.Error() != "claim trigger: invalid trigger: the stored time is not a slot of the schedule" {
 		t.Fatalf("unexpected refusal: %v", err)
 	}
 }
