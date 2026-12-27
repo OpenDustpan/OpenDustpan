@@ -241,6 +241,10 @@ func profileErrors(err error) (problem.Problem, bool) {
 func keepDenied(err error) (problem.Problem, bool) {
 	// First, because the text of the whole error can name the source.
 	if source, ok := errors.AsType[*profile.SourceError](err); ok {
+		if source.Path == "" {
+			return problem.Denied(err, source.Error())
+		}
+
 		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
 			" on this stack or workspace")
 	}

@@ -317,7 +317,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 
 	created, err := s.store.Create(ctx, p, r, fence, append([]audit.Entry{e}, flagEntries(&e, flags)...))
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, err)
+		return Profile{}, Revision{}, fmt.Errorf("create profile %s: %w", in.Name, s.hideRace(ctx, a, p, err))
 	}
 
 	return created, r, nil
@@ -403,7 +403,7 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	// Nobody opens a retracted revision, so nobody reveals its secrets. The
 	// refusal writes an audit entry with the outcome failure.
 	if r.Retracted != nil {
-		return View{}, errors.Join(
+		return View{}, notRecorded(
 			fmt.Errorf("%w: revision %d of %s is retracted: its secrets are not shown", ErrInvalid, r.Number, p.Name),
 			s.recordRefused(ctx, a, t, audit.OutcomeFailure),
 		)
@@ -612,7 +612,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, []fl
 	}
 
 	flags, err := s.authorizeChange(ctx, a, documentChange{
-		p: job.p, before: job.before, after: after, arrived: arrived,
+		p: job.p, before: job.before, after: after, arrived: arrived, stored: job.rollback,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -659,7 +659,7 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, id ID, o ReadOptions) error {
 	if err := s.requireProfile(ctx, a, t.Namespace, id, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			err = errors.Join(err, s.recordDenied(ctx, a, t))
+			err = notRecorded(err, s.recordDenied(ctx, a, t))
 		}
 
 		return err
@@ -690,7 +690,7 @@ func (s *Service) requireFresh(ctx context.Context, a *Actor, t Target, o ReadOp
 		}
 	}
 
-	return errors.Join(err, s.recordRefused(ctx, a, t, audit.OutcomeFailure))
+	return notRecorded(err, s.recordRefused(ctx, a, t, audit.OutcomeFailure))
 }
 
 // recordDenied writes the audit entry of a reveal that profile:open refused.
@@ -816,9 +816,9 @@ func (s *Service) prepare(
 		return Profile{}, base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
-	prev, err := ParseDocument(r.Document)
+	prev, err := s.storedDocument(ctx, a, p, r)
 	if err != nil {
-		return Profile{}, base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return Profile{}, base{}, err
 	}
 
 	return p, base{doc: prev, reads: r.Reads, units: r.Units}, nil
@@ -854,7 +854,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 		append([]audit.Entry{e}, flagEntries(&e, flags)...),
 	)
 	if err != nil {
-		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, err)
+		return Profile{}, Revision{}, fmt.Errorf("save profile %s: %w", p.Name, s.hideRace(ctx, a, p, err))
 	}
 
 	return updated, r, nil

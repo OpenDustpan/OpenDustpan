@@ -34,7 +34,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	old, err := s.openable(ctx, p, to)
+	old, err := s.openable(ctx, a, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -144,7 +144,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	if len(moving) > 0 {
 		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openable(ctx, p, replacement)
+		_, err = s.openable(ctx, a, p, replacement)
 	}
 
 	if err != nil {
