@@ -80,8 +80,12 @@ func ValidateClaimWaits(ctx context.Context, tx ClaimTx, waits []ClaimWait, appe
 	return nil
 }
 
+func waitClaimIn(w *Workspace, c *Claim) bool {
+	return c != nil && c.WorkspaceID == w.ID
+}
+
 func validWaitPair(w *Workspace, c, h *Claim, live bool) bool {
-	if c == nil || h == nil || w.NamespaceID == "" || c.WorkspaceID != w.ID || h.WorkspaceID != w.ID ||
+	if w.NamespaceID == "" || !waitClaimIn(w, c) || !waitClaimIn(w, h) ||
 		c.JobID == h.JobID {
 		return false
 	}

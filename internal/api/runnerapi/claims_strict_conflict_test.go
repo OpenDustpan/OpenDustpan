@@ -320,6 +320,11 @@ func TestStrictWaitRegisterRollback(t *testing.T) {
 		t.Fatal("failed wait changed job, claims or claim audit")
 	}
 	w.checkBlockEntries(t, "job-2", "", 0)
+	checkWaitDenial(t, w, log)
+}
+
+func checkWaitDenial(t *testing.T, w *claimWorld, log *testAudit) {
+	t.Helper()
 	checkClaimDenial(t, w, log, "invalid-wait")
 	entries := deniedEntries(t, log, string(identity.ActionUnitClaimRegister))
 	if len(entries) != 1 || entries[0].Reason != "invalid-wait on POST "+runnerapi.PathWorkspaceClaims ||

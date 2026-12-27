@@ -676,7 +676,8 @@ func strictWaitStore(t *testing.T, w *claimWorld) {
 	if !errors.Is(err, rollback) {
 		t.Fatalf("rollback: %v", err)
 	}
-	w.wantCount(t, w.wsAcme, 3)
+	const committedClaims = 3
+	w.wantCount(t, w.wsAcme, committedClaims)
 	if len(w.entriesOf(t, c.ID)) != 0 {
 		t.Fatal("audit survived rollback")
 	}
