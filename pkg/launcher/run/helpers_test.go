@@ -572,7 +572,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 func step(name string, args ...string) protocol.Step {
 	return protocol.Step{
 		Name: name, Role: "hook", Args: args, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, Outputs: nil,
+		ChangesResources: false, CountResources: false, Outputs: nil,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -333,37 +334,70 @@ func splitPlaceholder(source string, next int) (string, int, error) {
 	return "", 0, fmt.Errorf("%w: an expression never ends: %q", ErrReference, source)
 }
 
-// selectPaths answers the session leaves of tree: the asked paths, or every
-// path but the never-store ones. An asked never-store path refuses the open
-// with ErrNeverStore, which names the path. A never-store value never reaches
-// a session.
+// maxNeverStoreNames is the largest number of paths in the error of an open that
+// asks never-store values.
+const maxNeverStoreNames = 20
+
+// selectPaths answers the values of the asked paths. An empty asked map means each
+// path. An asked never-store path refuses the open with ErrNeverStore, also when
+// the open asks each path: a value that is missing with no word would look like a
+// value that the profile does not have. A never-store value never reaches a session.
+//
+// The error names paths only. The caller has profile:open on each profile that the
+// open read, because the open checks it before it reads each revision.
 func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]sessionLeaf, error) {
 	out := map[string]sessionLeaf{}
 
-	if r.asked == nil {
-		for _, n := range tree.root.appendLeaves(nil) {
-			if leaf := n.leaf; !leaf.never && leaf.value != nil {
-				out[leaf.key] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
-			}
-		}
+	var never []string
 
-		return out, nil
-	}
-
-	for path, segments := range r.asked {
-		leaf := tree.leafAt(segments)
-		if leaf == nil || leaf.value == nil {
-			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
-				ErrInvalid, root.Name, path)
-		}
-
+	take := func(path string, leaf *mergeLeaf) {
 		if leaf.never {
-			return nil, fmt.Errorf("%w: open of %s asks the never-store path %q",
-				ErrNeverStore, root.Name, path)
+			never = append(never, path)
+
+			return
 		}
 
 		out[path] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
 	}
 
+	if r.asked == nil {
+		for _, n := range tree.root.appendLeaves(nil) {
+			// A computed null of a never-store value counts too: the caller must not
+			// learn from its absence that the result is null.
+			if n.leaf.never || n.leaf.value != nil {
+				take(n.leaf.key, n.leaf)
+			}
+		}
+	}
+
+	for path, segments := range r.asked {
+		leaf := tree.leafAt(segments)
+		if leaf == nil || (leaf.value == nil && !leaf.never) {
+			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
+				ErrInvalid, root.Name, path)
+		}
+
+		take(path, leaf)
+	}
+
+	if len(never) > 0 {
+		return nil, neverStoreError(root.Name, never)
+	}
+
 	return out, nil
+}
+
+// neverStoreError names the never-store paths that an open asked, in order, and
+// what the caller can do.
+func neverStoreError(name Name, paths []string) error {
+	slices.Sort(paths)
+
+	more := ""
+	if n := len(paths) - maxNeverStoreNames; n > 0 {
+		paths, more = paths[:maxNeverStoreNames], fmt.Sprintf(" and %d more", n)
+	}
+
+	return fmt.Errorf("%w: open of %s asks the never-store paths %q%s: "+
+		"list the paths that you want in paths, without these",
+		ErrNeverStore, name, paths, more)
 }

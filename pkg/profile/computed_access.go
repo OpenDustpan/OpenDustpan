@@ -61,7 +61,7 @@ func (r reach) access(secret bool) string {
 // computes no expression: it follows the reads, in the order of the open.
 func (d *Document) computedAccess(reads readsOf) map[string]string {
 	in := accessReader{
-		doc: d, order: d.leafOrder(), imports: hasImports(d),
+		doc: d, order: d.leafOrder(), imports: d.hasImports(),
 		computed: map[*yaml.Node]marked{}, fixed: map[*yaml.Node]marked{},
 	}
 	reads = readOnce(reads)

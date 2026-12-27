@@ -4,6 +4,9 @@ const (
 	// BreakGlassLimitUnavailable means that the server could not read a valid
 	// limit of a break-glass session, so it started no session.
 	BreakGlassLimitUnavailable = "break-glass.limit-unavailable"
+	// BreakGlassRequestUnrecorded means that the server could not write the
+	// audit entry of a request of a break-glass session, so it did no work.
+	BreakGlassRequestUnrecorded = "break-glass.request-unrecorded"
 	// BreakGlassSelfReview means that a person of a break-glass use tried to record the verdict of its review.
 	BreakGlassSelfReview = "break-glass.self-review"
 	// BreakGlassNotFound means that no break-glass account has the ID, or that
@@ -18,6 +21,11 @@ func breakGlassSpecs() []Spec {
 		{
 			Code:    BreakGlassLimitUnavailable,
 			Meaning: "the server could not read a valid limit of a break-glass session and started no session",
+			Args:    nil,
+		},
+		{
+			Code:    BreakGlassRequestUnrecorded,
+			Meaning: "the server could not write the audit entry of a request of a break-glass session and did no work",
 			Args:    nil,
 		},
 		{

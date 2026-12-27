@@ -415,11 +415,6 @@ func (w *readWalk) checkDepth(p Profile, depth int) error {
 func (s *Service) refuseReads(
 	ctx context.Context, a *Actor, job readsJob, outcome audit.Outcome, err error,
 ) error {
-	fence, fenceErr := s.fence(ctx, job.ns)
-	if fenceErr != nil {
-		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fenceErr)
-	}
-
 	action := identity.ActionProfileWrite
 	if outcome == audit.OutcomeDenied {
 		action = identity.ActionProfileOpen
@@ -430,8 +425,12 @@ func (s *Service) refuseReads(
 	})
 	e.Outcome = outcome
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), appendErr)
+	if fault := s.writeRefusal(ctx, e); fault != nil {
+		// The API answers a fault with a text that does not name the refusal, so
+		// the log names it.
+		s.warnNoRefusalEntry(ctx, action, outcome)
+
+		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fault)
 	}
 
 	return err
