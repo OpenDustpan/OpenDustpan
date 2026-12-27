@@ -24,7 +24,7 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodPost, unitTriggersPath): apidesc.Name("createUnitTrigger", tagTriggers).
 		On(apidesc.KindUnit).WithBodies(saveSchema, triggerSchema),
 	apidesc.Pattern(http.MethodGet, triggerPath): apidesc.Name("getTrigger", tagTriggers).
-		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, triggerSchema),
+		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, triggerDetailSchema),
 	apidesc.Pattern(http.MethodPut, triggerPath): apidesc.Name("replaceTrigger", tagTriggers).
 		On(apidesc.KindUnit).WithBodies(saveSchema, triggerSchema),
 	apidesc.Pattern(http.MethodDelete, triggerPath): apidesc.Name("deleteTrigger", tagTriggers).
@@ -42,6 +42,10 @@ var (
 		apidesc.Named[sourceBody]("TriggerSourceRequest"),
 	)...)
 	triggerSchema = apidesc.Typed[triggerResponse]("Trigger", append(triggerEnums(),
+		apidesc.Named[unitResponse]("TriggerUnit"),
+		apidesc.Named[frequencyAnswer]("TriggerFrequencyAnswer"),
+	)...)
+	triggerDetailSchema = apidesc.Typed[triggerDetail]("TriggerDetail", append(triggerEnums(),
 		apidesc.Named[unitResponse]("TriggerUnit"),
 		apidesc.Named[frequencyAnswer]("TriggerFrequencyAnswer"),
 	)...)

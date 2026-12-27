@@ -440,7 +440,11 @@ Each namespace that does not exist counts as the same namespace, so a principal 
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
 A new key of a principal that has 64 keys goes to the aggregate key of that principal.
-The entry of this aggregate names the principal, and its flush entry has the action `*` and is in the installation log (`@server`).
+The refusals of a job token do not count in the limit of its principal.
+Each job has its own limit of 64 keys, and all jobs of one principal have a limit of 256 keys.
+A new key of a job that has 64 keys goes to the aggregate key of that job.
+When all jobs of a principal hold 256 keys, a new key of a job goes to the aggregate key of the principal.
+The entry of such an aggregate names the principal, and the job for the aggregate of a job. Its flush entry has the action `*` and is in the installation log (`@server`).
 A denial of a new key beyond the 4096 keys adds to one aggregate for all principals.
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 
@@ -798,6 +802,9 @@ Approve a waiting change in the console.
 While a change waits or migrates, every server process answers 503 on most routes.
 The probes, GET of the metrics route, GET and POST of the audit chain route, the maintenance routes and the console files stay available.
 The server refuses a restore while a change waits, and refuses an approval while a restore runs.
+The server refuses to leave maintenance mode while a change waits.
+When a restore ends while a change waits, the restore keeps maintenance mode.
+An administrator then leaves maintenance mode after the change ends.
 A server process whose setting differs from the stored state also answers 503 on most routes, also after another server process approved the change.
 The maintenance routes stay available, so an operator can clear stale active work on a server process whose setting differs.
 Restart each server process with the stored setting.
