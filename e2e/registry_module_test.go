@@ -198,7 +198,12 @@ func runRegistryModulesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 
 	const name = "registry module init"
 
-	env.StepIn(ctx, t, dir, step(name, checkModuleInit(env, name, dir, e2e.Namespace), "init", "-input=false", "-no-color"))
+	env.StepIn(
+		ctx,
+		t,
+		dir,
+		step(name, checkModuleInit(env, name, dir, e2e.Namespace), "init", "-input=false", "-no-color"),
+	)
 
 	installTeamModules(ctx, t, env)
 
