@@ -151,6 +151,10 @@ of the characters `[]{}!`, and a `**` that is not a whole part of the path. The
 refusal is 400 with the code `trigger.invalid`, and the message names the
 pattern.
 
+Git lists a submodule or a symbolic link as one name. A change of that name
+matters when it is a directory above a path, for example `modules` for the path
+`modules/net`. The names after the first `*` or `?` of a pattern do not count.
+
 If you send no `paths`, or an empty list, the trigger watches the working
 directory of the code location of the stack or workspace. It follows a later
 change of that directory. The answer always shows the paths that the trigger
