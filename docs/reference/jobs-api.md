@@ -669,9 +669,11 @@ runs each tick. The schedule does these steps in this order:
    the `reason` says so. A restore of the stack or workspace does not bring the
    job back: start a new job. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
-   what holds it. The server writes them, with one audit entry with outcome
-   `denied`, when the reason or the holder changes, and not at each run. A second
-   change freeze is another holder. The dispatch of the job clears both fields.
+   what holds it. The server updates these fields only when the reason or the
+   holder changes. Each time a freeze stops dispatch, the server writes one
+   audit entry with the outcome `denied` for that job. A long freeze can add
+   many entries. For a busy workspace or a manual lock, the server writes an
+   entry only when the reason or the holder changes. Dispatch clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
