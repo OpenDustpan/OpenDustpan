@@ -151,6 +151,16 @@ func newActionsRig(t *testing.T, holds ...string) *actionsRig {
 func newActionsRigOf(t *testing.T, mod func(*job.Job), holds ...string) *actionsRig {
 	t.Helper()
 
+	return newActionsRigWith(t, mod, func(*jobsapi.Config) {}, holds...)
+}
+
+// newActionsRigWith is newActionsRigOf with the configuration of the handler changed
+// by configure.
+func newActionsRigWith(
+	t *testing.T, mod func(*job.Job), configure func(*jobsapi.Config), holds ...string,
+) *actionsRig {
+	t.Helper()
+
 	stored := runningJob(t, testJob)
 	if mod != nil {
 		mod(&stored)
@@ -180,6 +190,7 @@ func newActionsRigOf(t *testing.T, mod func(*job.Job), holds ...string) *actions
 		logs: nil, cursors: nil,
 	})
 	cfg.Idempotency = idem
+	configure(&cfg)
 
 	return &actionsRig{h: serveConfig(t, cfg), svc: svc, entries: entries}
 }

@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const (
@@ -87,6 +89,31 @@ func TestApplyStartWithAKey(t *testing.T) {
 	// The refused start, the start with no key and the first start with the key.
 	if len(r.svc.starts) != 3 {
 		t.Fatalf("starts = %d, want 3", len(r.svc.starts))
+	}
+}
+
+// TestApplyStartNamesThePoolAndTheLabels proves that each answer to a start has the
+// parts that the handler reads before the write.
+func TestApplyStartNamesThePoolAndTheLabels(t *testing.T) {
+	t.Parallel()
+
+	stored := labelledJob(t, job.StateQueued, map[string]string{"gpu": "yes"})
+	r := newActionsRigWith(t, func(j *job.Job) { *j = stored }, func(cfg *jobsapi.Config) {
+		cfg.Pools = poolReader{pools: map[string]runner.Pool{"pool-1": labelsPool()}, err: nil}
+		cfg.Runners = runnerLister{runners: nil, err: nil, listed: nil}
+	}, holdsBoth()...)
+	r.svc.job = stored
+
+	for name, headers := range map[string][]string{
+		"no key": nil, "key": {"Idempotency-Key", "one"}, "the same key": {"Idempotency-Key", "one"},
+	} {
+		rec := r.post(t, applyStartURL(), goodApplyStart, headers...)
+		body := rec.Body.String()
+
+		if rec.Code != http.StatusCreated || !strings.Contains(body, `"pool":"main"`) ||
+			!strings.Contains(body, `"missingLabels":{"gpu":"yes"}`) || !strings.Contains(body, `"labelWait":{`) {
+			t.Fatalf("%s: answer = %d %s, want the pool and the missing label", name, rec.Code, body)
+		}
 	}
 }
 
