@@ -184,6 +184,11 @@ func refusalOf(err error) (audit.Outcome, string) {
 		return audit.OutcomeDenied, "failed checks: " + failureCodes(check.Failures)
 	}
 
+	if denied, ok := errors.AsType[*CollectionDeniedError](err); ok {
+		return audit.OutcomeDenied, "the requester does not have " + string(denied.Action) +
+			" on the collection of the blueprint"
+	}
+
 	for _, refusal := range []struct {
 		err    error
 		reason string
@@ -342,6 +347,16 @@ func (w *submit) changes() []audit.Change {
 
 	if w.compared {
 		out = append(out, w.changedInputs()...)
+	}
+
+	// The collection tells a person who can read the audit log which grant is
+	// missing, also when the answer to the requester does not name it.
+	if w.collection.id != "" {
+		out = append(out, textChange("collection-id", w.collection.id))
+	}
+
+	if w.collection.name != "" {
+		out = append(out, textChange("collection", w.collection.name.String()))
 	}
 
 	if w.stored.ID != "" {

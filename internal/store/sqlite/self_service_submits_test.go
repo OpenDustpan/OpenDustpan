@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest"
 	"opendustpan.org/opendustpan/internal/selfservicesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -58,6 +59,10 @@ func (*submitPorts) CheckNew(context.Context, string, namespace.Name, string, id
 }
 
 func (p *submitPorts) Now() time.Time { return p.now }
+
+func (*submitPorts) CollectionName(context.Context, namespace.Name, string) (collection.Name, error) {
+	return "databases", nil
+}
 
 func (p *submitPorts) Fence(context.Context, namespace.Name) (namespace.Fence, error) {
 	return p.fence, nil
@@ -109,7 +114,8 @@ func newSubmitFixture(t *testing.T, quotas string) *submitFixture {
 
 	f.svc, err = selfservicesvc.NewRequests(selfservicesvc.RequestsConfig{
 		Store: f.h.Requests, Blueprints: f.h.Blueprints, Authorizer: f.ports, Evaluator: engine, Freezes: f.ports,
-		Pools: f.ports, Groups: f.ports, UnitNames: f.ports, Clock: f.ports, Audit: f.ports, Fences: f.ports,
+		Pools: f.ports, Groups: f.ports, UnitNames: f.ports,
+		Collections: f.ports, Clock: f.ports, Audit: f.ports, Fences: f.ports,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -28,6 +28,26 @@ When an author publishes a blueprint that names a collection, the server SHALL c
 - **WHEN** a caller reads a version and cannot read its collection
 - **THEN** the answer has the ID of the collection and no name
 
+### Requirement: Need the right to make the unit
+
+When a requester submits a create, the server SHALL check that the requester has the action `collection:create-unit` on the collection of the blueprint. The server SHALL check it again when it makes the unit. If the check fails, then the server SHALL refuse the create, name the missing action and write the denial to the audit log.
+
+#### Scenario: Requester with one of the two grants
+- **WHEN** a requester with `self-service:request` on the blueprint and without `collection:create-unit` on its collection submits a create
+- **THEN** the server makes no request and no unit, and the refusal names `collection:create-unit`
+
+#### Scenario: Requester who cannot read the collection
+- **WHEN** the refused requester cannot read the collection
+- **THEN** the refusal does not name the collection, and the audit entry has its ID and its name
+
+#### Scenario: Blueprint without a collection
+- **WHEN** a requester submits a create from a blueprint that names no collection, or a collection that the namespace does not have
+- **THEN** the server refuses the submit with the failure code `collection`
+
+#### Scenario: Grant that ends before the start
+- **WHEN** the requester loses one of the two grants between the submit and the start of the revision
+- **THEN** the server makes no unit, and the revision fails with a reason that names the missing action
+
 ### Requirement: Refuse bad input
 
 If a request holds an input that the blueprint does not allow, then the server SHALL refuse it. The error SHALL name the input.
