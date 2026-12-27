@@ -368,6 +368,8 @@ func TestOpenThatEndsDuringAnExpression(t *testing.T) {
 				if got := entriesWithOutcome(fx, audit.OutcomeFailure); got != 1 {
 					t.Errorf("failure entries = %d, want 1", got)
 				}
+
+				wantNoSession(t, fx)
 			})
 		})
 	}
@@ -391,5 +393,7 @@ func TestOpenChecksTheTimeAfterTheLastStep(t *testing.T) {
 		if err := openRootAsAdmin(t.Context(), svc, fx.ns); !errors.Is(err, profile.ErrLimit) {
 			t.Fatalf("open error = %v, want ErrLimit", err)
 		}
+
+		wantNoSession(t, fx)
 	})
 }
