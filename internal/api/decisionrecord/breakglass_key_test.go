@@ -160,7 +160,7 @@ func TestIssueBreakGlassWithAKey(t *testing.T) {
 	wantPassCode(t, second, http.StatusConflict, errcode.RequestIdempotencyKeyReplayedSecret)
 
 	if body := second.Body.String(); strings.Contains(body, "bgp-") || !strings.Contains(body, recordID) ||
-		!strings.Contains(body, "send a new key") {
+		!strings.Contains(body, "never answers a pass again") {
 		t.Errorf("second answer = %s, want the decision record, the next step and no pass", body)
 	}
 
