@@ -37,6 +37,10 @@
 //     copying the base metadata unchanged. It drops the integrity_error member when
 //     the check passes, and sets it with the schema version and the error text when
 //     the check fails. The server writes no command and no environment variables.
+//   - The replayer always drops the manual_edit member of the base metadata. It names
+//     the command that edited the state after the last update, so it is not true
+//     after the next update. Pulumi CLI v3.280.0 and later write and drop it. An
+//     older CLI that saves a checkpoint does not know it, so it is lost there too.
 
 package pulumijournal
 
@@ -1267,6 +1271,7 @@ func (s *replayState) writeTail(enc *jsontext.Encoder, scan *baseScan) error {
 // metadataOut returns the metadata member of the output. The other members of the
 // base metadata are kept. The integrity_error member is dropped when the integrity
 // check passed, and set with the schema version and the error text when it failed.
+// The manual_edit member is always dropped, because an update ends the manual edit.
 // An absent metadata gives an empty object, as the CLI writes it.
 func (s *replayState) metadataOut(scan *baseScan) (jsontext.Value, error) {
 	var members map[string]jsontext.Value
@@ -1275,6 +1280,9 @@ func (s *replayState) metadataOut(scan *baseScan) (jsontext.Value, error) {
 			return nil, fmt.Errorf("pulumijournal: read base metadata: %w", err)
 		}
 	}
+
+	delete(members, "manual_edit")
+
 	if scan.integrityErr == nil {
 		delete(members, "integrity_error")
 	} else {

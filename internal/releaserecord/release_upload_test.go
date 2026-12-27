@@ -960,6 +960,9 @@ func testExistingReleaseRefused(t *testing.T) {
 		{"draft or published", "v1.2.3\n"},
 		{"among others", "v1.2.2\nv1.2.3\nv1.1.0\n"},
 		{"last line with no newline", "v1.0.0\nv1.2.3"},
+		// More than the buffer of a pipe holds: a search that stops at the match
+		// must not turn the match into a failure.
+		{"first of a long list", "v1.2.3\n" + strings.Repeat("v1.0.0\n", 150_000)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

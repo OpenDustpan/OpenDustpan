@@ -21,7 +21,7 @@ case "$base" in
     exit 2
     ;;
 esac
-if ! printf '%s' "$base" | grep -Eq '^[A-Za-z0-9._/@^~+-]+$'; then
+if ! grep -Eq '^[A-Za-z0-9._/@^~+-]+$' <<<"$base"; then
   echo "error: the base ref has a character that is not allowed: $base" >&2
   exit 2
 fi

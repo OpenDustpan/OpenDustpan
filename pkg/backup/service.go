@@ -1196,9 +1196,9 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		return boundErr
 	}
 
-	// A registry file above a limit that a restore applies stops the backup
+	// A registry file above the limit that a restore applies stops the backup
 	// here too, before the first copy and before the manifest. Defense in
-	// depth: the store collector checks the same limits, and this check does
+	// depth: the store collector checks the same limit, and this check does
 	// not rely on it, so an exporter that does not check cannot write a
 	// manifest that no restore accepts.
 	if limitErr := CheckRegistryFileLimits(exported.sum.RegistryFiles); limitErr != nil {

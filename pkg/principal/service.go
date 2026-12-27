@@ -47,6 +47,10 @@ type GroupReach interface {
 	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
 	// cannot read what it needs.
 	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupTrustEndCheck returns the check of a change that ends the trust of
+	// the group groupID. It has the rules of GroupTrustCheck, but a disabled
+	// principal gives the group nothing: the change takes a right away.
+	GroupTrustEndCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
