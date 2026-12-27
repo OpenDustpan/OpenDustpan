@@ -33,7 +33,7 @@ Write the document to `database.json`, for example:
 {
   "schemaVersion": 1, "name": "database", "title": "PostgreSQL", "tool": "opentofu",
   "program": {"module": {"source": "registry.example.com/platform/database/aws", "version": "1.2.3"}},
-  "unitName": "'databases/' + request.name",
+  "unitName": "'databases-' + request.name",
   "inputs": [{"name": "size", "type": "integer", "maps": "size"}],
   "delivery": {"homes": ["opendustpan"], "default": "opendustpan"}
 }
