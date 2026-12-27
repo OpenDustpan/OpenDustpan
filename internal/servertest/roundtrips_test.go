@@ -1416,12 +1416,14 @@ func requestFlows() []requestFlow {
 		// reads the limit settings and the count of the triggers of the unit.
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
-		// The jobs pool check adds triggerPoolCheckTrips before the write.
+		// The jobs pool check adds triggerPoolCheckTrips before the write. The
+		// write transaction reads the pools one more time under the lock of the
+		// namespace, so that the last pool cannot go away before the commit.
 		// The answer to a push trigger shows its paths, so the save also reads
 		// the settings record of the unit.
 		{
 			"trigger save",
-			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + unitSettingsReadTrips,
+			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + 1 + unitSettingsReadTrips,
 			func(h *rtHarness) {
 				h.ensureJobsPool()
 				h.token = h.storedTokensWithRole("admin")[0]
