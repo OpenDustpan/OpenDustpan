@@ -54,7 +54,7 @@ func (u memUnits) find(match func(*memUnit) bool) (identity.Object, error) {
 	defer u.m.mu.Unlock()
 
 	for id := range u.m.units {
-		if unit := u.m.units[id]; match(unit) {
+		if unit := u.m.units[id]; unit != nil && match(unit) {
 			return unit.object, nil
 		}
 	}
@@ -450,7 +450,12 @@ func (f *sourceFixture) renameNetwork(t *testing.T) {
 		t.Fatalf("unit reference: %v", err)
 	}
 
-	f.m.units[f.network.UnitID()].object = renamed.WithUnitID(f.network.UnitID())
+	unit := f.m.units[f.network.UnitID()]
+	if unit == nil {
+		t.Fatalf("the store has no unit %s", f.network)
+	}
+
+	unit.object = renamed.WithUnitID(f.network.UnitID())
 }
 
 // TestRollbackUnitOutputs rolls back to a revision with one stored source. The
