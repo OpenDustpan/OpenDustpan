@@ -144,7 +144,7 @@ func staleDeliveryRows(r DueRow, check func(string, DueRow)) {
 		name   string
 		change func(*DueRow)
 	}{
-		{"namespace", func(old *DueRow) { old.NamespaceID = "ns-remote" }},
+		{"namespace", func(old *DueRow) { old.NamespaceID = remoteNamespace }},
 		{"trigger", func(old *DueRow) { old.TriggerID = other }},
 		{versionName, func(old *DueRow) { old.VersionID = other }},
 		{"nonpending", func(old *DueRow) { old.VersionID = endedVersion }},
