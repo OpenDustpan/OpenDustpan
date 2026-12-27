@@ -41,6 +41,13 @@ The names are:
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |
 
+The server log has the reason.
+It has one entry `readiness check failed` when a check starts to fail or fails for a different reason, and one entry `readiness check passed` when the check passes again.
+Each entry names the `check` and the `component`. The entry of a failure also has the `reason` and the `error`.
+The reason is, for example, `connection failed` or `no answer in time`.
+An error text that looks like it has a credential is hidden.
+The checks `chain-gate` and `claim-loop` do not write these entries.
+
 The body has media type `application/json`.
 Both probes stay public and need no sign-in.
 Both log at `debug`.

@@ -60,6 +60,8 @@ type readiness struct {
 	// readiness probe started to answer 503. The Retry-After header of that
 	// answer names it in whole seconds.
 	drainPeriod time.Duration
+	// notes keeps the last result of each check for the log.
+	notes pingNotes
 }
 
 // The names of the checks and the states in the readiness body.
@@ -131,6 +133,7 @@ func newReadinessHandler(
 		draining:    atomic.Bool{},
 		streamStop:  nil,
 		drainPeriod: 0,
+		notes:       pingNotes{mu: sync.Mutex{}, reasons: nil},
 	}
 }
 
@@ -150,6 +153,7 @@ func newComponentReadiness(cfg readinessSettings) *readiness {
 		draining:    atomic.Bool{},
 		streamStop:  cfg.streamStop,
 		drainPeriod: 0,
+		notes:       pingNotes{mu: sync.Mutex{}, reasons: nil},
 	}
 
 	if cfg.components.Has(ComponentAPI) {
@@ -292,7 +296,7 @@ func (rd *readiness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	failed := pingAll(r.Context(), rd.checks, rd.timeout)
+	failed := rd.pingAll(r.Context(), "", rd.checks)
 	if len(failed) == 0 {
 		rd.writeJSON(r.Context(), w, http.StatusOK, readinessDoc{Status: statusOK, Failed: nil})
 
@@ -434,7 +438,7 @@ func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc
 	if part.chain != nil {
 		wg.Go(func() { state = part.chain.readinessState(probeCtx).state })
 	}
-	failed := pingAll(probeCtx, part.pings, rd.timeout)
+	failed := rd.pingAll(probeCtx, part.name, part.pings)
 	wg.Wait()
 
 	for _, test := range part.tests {
@@ -478,18 +482,33 @@ func chainInfo(state string) (map[string]string, bool) {
 
 // pingAll pings every check with its own timeout and returns the names of the
 // checks that failed, in check order. It returns only names, never errors, so
-// no driver text reaches the caller.
-func pingAll(ctx context.Context, checks []readinessCheck, timeout time.Duration) []string {
+// no driver text reaches the caller. The log has the reason of a check that
+// starts to fail.
+func (rd *readiness) pingAll(ctx context.Context, component Component, checks []readinessCheck) []string {
 	errs := make([]error, len(checks))
 
 	var wg sync.WaitGroup
 
 	for i := range checks {
 		wg.Go(func() {
-			checkCtx, cancel := context.WithTimeout(ctx, timeout)
+			checkCtx, cancel := context.WithTimeout(ctx, rd.timeout)
 			defer cancel()
 
-			errs[i] = checks[i].ping.Ping(checkCtx)
+			err := checks[i].ping.Ping(checkCtx)
+			errs[i] = err
+
+			// The probe is public. A caller that goes away ends the check, and
+			// that says nothing about the dependency.
+			if errors.Is(checkCtx.Err(), context.Canceled) {
+				return
+			}
+
+			// Not each store returns the error of the context.
+			if err != nil && checkCtx.Err() != nil {
+				err = fmt.Errorf("%w: %w", err, checkCtx.Err())
+			}
+
+			rd.notePing(ctx, pingKey{component: component, check: checks[i].name}, err)
 		})
 	}
 
