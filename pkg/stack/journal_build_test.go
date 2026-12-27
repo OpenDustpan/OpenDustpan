@@ -1103,6 +1103,36 @@ func TestJournalBuildFailureKeepsEntries(t *testing.T) {
 	}
 }
 
+// TestCancelBuildsAfterARepairedReplay proves that a server which can build the
+// journal ends an update that an earlier server could not build.
+func TestCancelBuildsAfterARepairedReplay(t *testing.T) {
+	t.Parallel()
+
+	f := newBuildFixture(t, newClock(), failReplayer{err: io.ErrUnexpectedEOF})
+	s := f.startJournaled(t)
+
+	if _, err := f.svc.Cancel(t.Context(), f.ref, s.Update.ID); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("cancel with a failed build: err = %v, want the build error", err)
+	}
+
+	config := f.config
+	config.Replayer = pulumijournal.NewReplayer(f.clock.Now, "")
+
+	repaired, err := stack.NewUpdates(config)
+	if err != nil {
+		t.Fatalf("new updates: %v", err)
+	}
+
+	done, err := repaired.Cancel(t.Context(), f.ref, s.Update.ID)
+	if err != nil || done.Status != stack.StatusCanceled {
+		t.Fatalf("cancel after the repair = %q, %v, want canceled", done.Status, err)
+	}
+
+	if _, err := f.store.CheckpointByUpdate(t.Context(), f.ref, s.Update.ID); err != nil {
+		t.Fatalf("checkpoint after the repair: %v", err)
+	}
+}
+
 // TestJournalBuildForeignTokenKeepsEntries checks that completing a journaled
 // update with a token that never held its lease is refused with
 // ErrLeaseInvalid before any build: the journal stays and no checkpoint is
