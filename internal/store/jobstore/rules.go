@@ -21,7 +21,7 @@ type dispatchTimes struct {
 	now       time.Time
 }
 
-// checkLimits returns job.ErrLimit when the unit or its namespace has the
+// checkLimits returns a *job.LimitError when the unit or its namespace has the
 // largest count of open jobs.
 func checkLimits(ctx context.Context, tx Tx, ns namespace.Name, unitID string) error {
 	perUnit, err := tx.CountOpen(ctx, ns, unitID)
@@ -29,8 +29,8 @@ func checkLimits(ctx context.Context, tx Tx, ns namespace.Name, unitID string) e
 		return err
 	}
 
-	if perUnit >= job.MaxOpenPerUnit {
-		return fmt.Errorf("%w: unit %s has %d open jobs", job.ErrLimit, unitID, perUnit)
+	if full := job.CheckUnitOpen(unitID, perUnit); full != nil {
+		return full
 	}
 
 	perNamespace, err := tx.CountOpen(ctx, ns, "")
@@ -38,11 +38,7 @@ func checkLimits(ctx context.Context, tx Tx, ns namespace.Name, unitID string) e
 		return err
 	}
 
-	if perNamespace >= job.MaxOpenPerNamespace {
-		return fmt.Errorf("%w: namespace %s has %d open jobs", job.ErrLimit, ns, perNamespace)
-	}
-
-	return nil
+	return job.CheckNamespaceOpen(ns, perNamespace)
 }
 
 // startDispatch checks the rules of the dispatch of the current phase of j
