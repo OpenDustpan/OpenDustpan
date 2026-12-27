@@ -2,6 +2,7 @@ package tfe_test
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,7 +181,7 @@ func TestCreateStateClaimSerialDenials(t *testing.T) {
 			t.Parallel()
 
 			create := func(store *memAuditStore) int {
-				handler := newRefusingHandler(t, tc.refuse, nil, store)
+				handler := newRefusingHandler(t, tc.refuse, nil, store, slog.DiscardHandler)
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, createStateRequest(
 					t, "/api/v2/workspaces/ws-test123/state-versions", sealedCreateBody(stateWithOutputs("{}")),

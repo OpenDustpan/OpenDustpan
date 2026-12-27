@@ -71,7 +71,13 @@ const (
 	// batch. The CLI splits config batches only by size (100 MB chunks), never
 	// by count, so a count limit would reject large configs.
 	DefaultMaxBatchBytes = 32 << 20
-	aadLabel             = "opendustpan/secret/v1"
+	// MaxBatchValues bounds the number of values of one Encrypt or Decrypt
+	// call. A value needs memory above its bytes, so the limit of the bytes alone
+	// lets a batch of empty values use many times its size. The Pulumi CLI sends
+	// at most 1,000 values of a state in one batch, and each secret of a stack
+	// configuration in one batch, with no limit on the count.
+	MaxBatchValues = 100_000
+	aadLabel       = "opendustpan/secret/v1"
 )
 
 // Scope names the data key values are encrypted under. ID must stay the same
@@ -456,8 +462,15 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 	return aead, nil
 }
 
-// checkBatch bounds each value to limit bytes and the batch to total bytes.
+// checkBatch bounds the batch to MaxBatchValues values and total bytes, and each
+// value to limit bytes.
 func checkBatch(values [][]byte, limit, total int) error {
+	// Defense in depth: the handler stops at the same limit while it reads the
+	// list. This check stays so that a caller without that handler has the limit.
+	if len(values) > MaxBatchValues {
+		return fmt.Errorf("%w: batch of %d values, limit %d", ErrTooLarge, len(values), MaxBatchValues)
+	}
+
 	sum := 0
 
 	for i, v := range values {

@@ -459,3 +459,24 @@ func TestOpenKeyBindsScope(t *testing.T) {
 		t.Fatalf("open key without a wrapper: err = %v, want ErrKeyNotConfigured", err)
 	}
 }
+
+// TestBatchCountLimit calls the service with no handler in front of it.
+func TestBatchCountLimit(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, "kek-1", nil)
+	sc := scope(t, "stack-1")
+
+	if _, err := f.svc.Encrypt(t.Context(), sc, make([][]byte, secret.MaxBatchValues)); err != nil {
+		t.Errorf("encrypt %d values: %v", secret.MaxBatchValues, err)
+	}
+
+	above := make([][]byte, secret.MaxBatchValues+1)
+	if _, err := f.svc.Encrypt(t.Context(), sc, above); !errors.Is(err, secret.ErrTooLarge) {
+		t.Errorf("encrypt %d values: %v, want ErrTooLarge", len(above), err)
+	}
+
+	if _, err := f.svc.Decrypt(t.Context(), sc, above); !errors.Is(err, secret.ErrTooLarge) {
+		t.Errorf("decrypt %d values: %v, want ErrTooLarge", len(above), err)
+	}
+}

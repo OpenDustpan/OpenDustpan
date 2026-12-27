@@ -15,7 +15,7 @@ func TestCheckerAuditStoreOutage(t *testing.T) {
 	f.audit.err = errPort
 	for _, missing := range []bool{false, true} {
 		f.rules.missing = missing
-		dec, err := f.checker.CheckRead(t.Context(), f.request)
+		dec, err := f.checker.CheckRead(t.Context(), &f.request)
 		if !errors.Is(err, outputsharesvc.ErrJobReadAudit) ||
 			!reflect.DeepEqual(dec, outputshare.Decision{Kind: "", Rules: nil, Secrets: false}) {
 			t.Fatalf("read with missing rule %t and failed audit = %+v, %v", missing, dec, err)

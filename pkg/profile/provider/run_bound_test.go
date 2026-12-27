@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -57,37 +58,40 @@ func TestRunTurnsAPanicIntoAnError(t *testing.T) {
 }
 
 // TestRunLimitOfTheWholeOpen runs blocks that each end in time, but not all
-// of them within the limit of the open.
+// of them within the limit of the open. The clock of the test is not the clock
+// of the machine, so a stall of the machine changes nothing.
 func TestRunLimitOfTheWholeOpen(t *testing.T) {
 	t.Parallel()
 
-	var opened atomic.Int32
+	synctest.Test(t, func(t *testing.T) {
+		var opened atomic.Int32
 
-	reg := registry(t, newLogin(nil, func(ctx context.Context, r provider.Request) (provider.Result, error) {
-		opened.Add(1)
+		reg := registry(t, newLogin(nil, func(ctx context.Context, r provider.Request) (provider.Result, error) {
+			opened.Add(1)
 
-		select {
-		case <-time.After(60 * time.Millisecond):
-			return okLogin(ctx, r)
-		case <-ctx.Done():
-			return provider.Result{}, fmt.Errorf("wait: %w", ctx.Err())
+			select {
+			case <-time.After(60 * time.Millisecond):
+				return okLogin(ctx, r)
+			case <-ctx.Done():
+				return provider.Result{}, fmt.Errorf("wait: %w", ctx.Err())
+			}
+		}))
+
+		blocks := []provider.Block{login("a"), login("b"), login("c"), login("d"), login("e")}
+
+		_, err := reg.Run(
+			t.Context(),
+			blocks,
+			provider.Call{Claims: nil, Tokens: nil, Late: ignoreLate, Limit: 150 * time.Millisecond},
+		)
+		if !errors.Is(err, provider.ErrUnavailable) || !strings.Contains(err.Error(), "did not end in 150ms") {
+			t.Fatalf("Run = %v, want provider.ErrUnavailable for the limit of the open", err)
 		}
-	}))
 
-	blocks := []provider.Block{login("a"), login("b"), login("c"), login("d"), login("e")}
-
-	_, err := reg.Run(
-		t.Context(),
-		blocks,
-		provider.Call{Claims: nil, Tokens: nil, Late: ignoreLate, Limit: 150 * time.Millisecond},
-	)
-	if !errors.Is(err, provider.ErrUnavailable) || !strings.Contains(err.Error(), "did not end in 150ms") {
-		t.Fatalf("Run = %v, want provider.ErrUnavailable for the limit of the open", err)
-	}
-
-	if n := opened.Load(); n < 2 || n > 4 {
-		t.Errorf("%d blocks opened, want the open to stop at the limit", n)
-	}
+		if n := opened.Load(); n != 3 {
+			t.Errorf("%d blocks opened, want 3: the limit ends the third one", n)
+		}
+	})
 }
 
 func TestRunRefusesALimitOutOfRange(t *testing.T) {

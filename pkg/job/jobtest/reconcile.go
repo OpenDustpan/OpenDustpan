@@ -36,6 +36,7 @@ func reconcileCases() []suiteCase {
 		{"recheck refuses a queued phase with a claim", testDefaultClaim},
 		{"recheck rolls back the wait if the audit fails", testDefaultAuditFailure},
 		{"recheck blocks a failed read and keeps a removed default", testQueuedDefaults},
+		{"a dispatch clears the reason of the replan before it", testDispatchClearsReason},
 		{"a job keeps the time of its last state change, and List filters by it", testStateChangedAt},
 		{"the reconcile leaves a locked job queued and dispatches it after the unlock", testReconcileLocked},
 		{"the reconcile dispatches a queued job when the unit is free again", testReconcileUnitBusy},
@@ -187,6 +188,30 @@ func checkStateChangedFilter(t *testing.T, h Harness, j *job.Job) {
 	since.StateChangedAfter = j.StateChangedAt.Add(-smallestStep)
 	if got, err := h.Jobs.List(t.Context(), since); err != nil || !slices.Contains(ids(got.Jobs), j.ID) {
 		t.Fatalf("List of changes before the state change = %v, %v; want %s", ids(got.Jobs), err, j.ID)
+	}
+}
+
+// testDispatchClearsReason proves that a dispatched job does not show why it waited
+// before: the reason of a replan or of an approval wait is not true for it.
+func testDispatchClearsReason(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	stale := planned(t, h, f, "", time.Now())
+
+	c := change(&stale, job.EventReplan)
+	c.Reason = "the plan is stale"
+
+	again := apply(t, h, f, c)
+	if again.Reason != c.Reason {
+		t.Fatalf("reason after the replan = %q, want %q", again.Reason, c.Reason)
+	}
+
+	apply(t, h, f, dispatch(&again))
+
+	got, err := h.Jobs.Get(t.Context(), again.ID)
+	if err != nil || got.State != job.StateDispatched || got.Reason != "" {
+		t.Fatalf("after the dispatch = %s with the reason %q, %v; want no reason", got.State, got.Reason, err)
 	}
 }
 
