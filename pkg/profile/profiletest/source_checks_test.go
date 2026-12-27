@@ -630,10 +630,11 @@ func TestRollbackRefusesATextWithNoSource(t *testing.T) {
 			continue
 		}
 
-		// A text that a save refuses writes no entry, as a save does.
+		// The caller did not send the text, so the refusal has an entry too.
 		if badText[name] {
-			if n := len(f.m.entries[f.ns]); n != before || !strings.Contains(err.Error(), "a rule for new documents") {
-				t.Errorf("%s: %d new audit entries and the error %v, want none and the rule", name, n-before, err)
+			n := len(f.m.entries[f.ns])
+			if n != before+1 || !strings.Contains(err.Error(), "a rule for new documents") {
+				t.Errorf("%s: %d new audit entries and the error %v, want one and the rule", name, n-before, err)
 			}
 
 			continue

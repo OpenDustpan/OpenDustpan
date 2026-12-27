@@ -432,6 +432,36 @@ A manual lock that is already held answers 409. A manual lock that does not exis
 If the server cannot write the entry, the request still gets its refusal. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 The server writes the entry also when the client closes the connection. A write that takes longer than 5 seconds counts as a failure.
 
+### Refused writes of a profile
+
+A refused write of a profile writes one entry on the profile. The `outcome` is `denied` when the caller lacks a permission on the change or on a source, else `failure`. The entry has a fixed `reason`, because a person who reads the audit log can lack `profile:read`. The reason names no login block, no value and no other profile. The change `source` of an entry is the one exception: it names the stack or workspace that a check refused.
+
+| `reason` | Cause |
+|---|---|
+| `refused: a change of the routing or a new read needs profile:open` | The write moves where secrets go, or adds an import or a read, and the caller lacks `profile:open` |
+| `refused: a change of a flag needs profile:manage` | The write sets, clears or widens a flag, and the caller lacks `profile:manage` |
+| `refused: a source of a login block needs unit:read-outputs` | The caller cannot read the outputs of a stack or workspace that a block names |
+| `refused: a source of a login block does not exist, or the caller cannot see it` | A block names a stack or workspace that the server does not find for this caller |
+| `refused: the imports make a cycle` | The profile would read itself through its imports |
+| `refused: the profile passes a limit` | The document is too large, or its imports are too many or too deep |
+| `refused: the document or one of its reads is not valid` | A stored text does not parse or breaks a rule for new documents. Or an import does not exist or has `merge: false`. Or a login block with a flag reads something outside its document |
+| `refused: the document has a schema version that the server does not read` | A newer server wrote the stored text |
+| `refused: the document has a reference that is not valid` | An expression of the document names something that does not exist |
+| `refused: the document changes a final value` | The document sets a value that an import marks as final |
+| `refused: the document breaks a rule of $neverStore` | A value with `$neverStore` is in a place where the server would store it |
+| `refused: the server cannot use a login block of the document` | The server has no support for a login block of the document |
+| `refused: another profile reads the profile` | A delete of a profile in use |
+| `refused: the deletion protection of the profile is on` | A delete of a protected profile |
+| `refused: no deleted profile has the ID` | A restore of a profile that is live, unknown or purged |
+| `refused: the profile does not agree with the live profiles` | A restore when a live profile has the name, or when the profile reads one that is not live |
+| `refused: a check of the server did not answer` | A check failed with an error that is not a refusal |
+
+To find the block or the import, use `objectID` and `version`. `objectID` is the ID of the profile. `version` is the stored revision to look at. For a rollback, a tag or a retract, it is the target. For a save, it is the revision that the save replaces. When the text of another stored revision does not parse, it is that revision. A create, a delete and a restore have no `version`. A person with `profile:read` reads that revision, or sends the request again: the answer then names the cause.
+
+A refused delete or restore keeps the reason that the person gave as the change `given reason`.
+
+An error in a text that the caller sent writes no entry, for example a save with a key that does not exist. The answer names the error, and nothing is stored.
+
 ### The limit on repeated denials
 
 A principal that sends many refused requests must not fill the log.
