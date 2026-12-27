@@ -294,6 +294,9 @@ CREATE TABLE durable_operations (
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     required_labels text DEFAULT '{}'::text NOT NULL,
+    avoid_owners text DEFAULT '[]'::text NOT NULL,
+    avoid_until_ms bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT durable_operations_avoid_owners_check CHECK ((jsonb_typeof((avoid_owners)::jsonb) = 'array'::text)),
     CONSTRAINT durable_operations_required_labels_check CHECK ((jsonb_typeof((required_labels)::jsonb) = 'object'::text)),
     CONSTRAINT durable_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'canceled'::text])))
 );
@@ -1771,6 +1774,58 @@ CREATE TABLE self_service_blueprints (
     CONSTRAINT self_service_blueprints_draft_version_check CHECK ((draft_version >= 1))
 );
 
+CREATE TABLE self_service_requests (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    blueprint text NOT NULL,
+    name text NOT NULL,
+    home_json text NOT NULL,
+    ensure text NOT NULL,
+    unit_name text NOT NULL,
+    unit_tool text NOT NULL,
+    unit_id text NOT NULL,
+    quota_scopes_json text NOT NULL,
+    last_revision bigint NOT NULL,
+    applied_revision bigint NOT NULL,
+    version bigint NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT self_service_requests_applied_revision_check CHECK (((applied_revision >= 0) AND (applied_revision <= last_revision))),
+    CONSTRAINT self_service_requests_ensure_check CHECK ((ensure = ANY (ARRAY[''::text, 'present'::text, 'absent'::text]))),
+    CONSTRAINT self_service_requests_last_revision_check CHECK ((last_revision >= 1)),
+    CONSTRAINT self_service_requests_unit_check CHECK (((unit_tool = ''::text) = (unit_id = ''::text))),
+    CONSTRAINT self_service_requests_version_check CHECK ((version >= 1))
+);
+
+CREATE TABLE self_service_revisions (
+    request_id text NOT NULL,
+    number bigint NOT NULL,
+    origin text NOT NULL,
+    state text NOT NULL,
+    operation text NOT NULL,
+    blueprint_version bigint NOT NULL,
+    git_commit text NOT NULL,
+    job_id text NOT NULL,
+    job_version bigint NOT NULL,
+    submitted_by text NOT NULL,
+    agent text NOT NULL,
+    reason text NOT NULL,
+    reservation_id text NOT NULL,
+    key_id text NOT NULL,
+    deadline_at_ms bigint NOT NULL,
+    document_json text NOT NULL,
+    record_json text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT self_service_revisions_blueprint_version_check CHECK ((blueprint_version >= 1)),
+    CONSTRAINT self_service_revisions_job_version_check CHECK ((job_version >= 0)),
+    CONSTRAINT self_service_revisions_key_id_check CHECK ((key_id <> ''::text)),
+    CONSTRAINT self_service_revisions_number_check CHECK ((number >= 1)),
+    CONSTRAINT self_service_revisions_operation_check CHECK ((operation = ANY (ARRAY['create'::text, 'update'::text, 'destroy'::text, 'none'::text]))),
+    CONSTRAINT self_service_revisions_origin_check CHECK ((origin = ANY (ARRAY['api'::text, 'git'::text]))),
+    CONSTRAINT self_service_revisions_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'queued'::text, 'awaiting-approval'::text, 'running'::text, 'awaiting-merge'::text, 'awaiting-state'::text, 'applied'::text, 'failed'::text, 'rejected'::text, 'canceled'::text, 'expired'::text, 'superseded'::text])))
+);
+
 CREATE TABLE session_keys (
     id text NOT NULL,
     wrapper_id text NOT NULL,
@@ -1801,10 +1856,12 @@ CREATE TABLE sessions (
     auth_time_ms bigint NOT NULL,
     ended_at_ms bigint,
     end_reason text DEFAULT ''::text NOT NULL,
+    sign_in_reason text DEFAULT ''::text NOT NULL,
     source_ip text DEFAULT ''::text NOT NULL,
     user_agent text DEFAULT ''::text NOT NULL,
     generation bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT sessions_generation_check CHECK ((generation >= 0))
+    CONSTRAINT sessions_generation_check CHECK ((generation >= 0)),
+    CONSTRAINT sessions_sign_in_reason_check CHECK ((char_length(sign_in_reason) <= 500))
 );
 
 CREATE TABLE settings (
@@ -2019,6 +2076,8 @@ CREATE TABLE trust_rules (
 CREATE TABLE unit_defaults (
     namespace_id text NOT NULL,
     pool text NOT NULL,
+    apply_timing text NOT NULL,
+    forbid_timing_override boolean NOT NULL,
     version bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT unit_defaults_version_check CHECK ((version >= 1))
@@ -2037,6 +2096,7 @@ CREATE TABLE unit_state (
     unit_id text NOT NULL,
     namespace_id text NOT NULL,
     version_id text NOT NULL DEFAULT '',
+    restored_version_id text NOT NULL DEFAULT '',
     final_version_id text NOT NULL DEFAULT '',
     final_commit text NOT NULL DEFAULT '',
     final_job text NOT NULL DEFAULT '',
@@ -2714,6 +2774,15 @@ ALTER TABLE ONLY self_service_blueprint_versions
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_pkey PRIMARY KEY (namespace_id, name);
 
+ALTER TABLE ONLY self_service_requests
+    ADD CONSTRAINT self_service_requests_namespace_id_blueprint_name_key UNIQUE (namespace_id, blueprint, name);
+
+ALTER TABLE ONLY self_service_requests
+    ADD CONSTRAINT self_service_requests_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY self_service_revisions
+    ADD CONSTRAINT self_service_revisions_pkey PRIMARY KEY (request_id, number);
+
 ALTER TABLE ONLY session_keys
     ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
 
@@ -3049,6 +3118,14 @@ CREATE UNIQUE INDEX saved_views_owner_name ON saved_views USING btree (namespace
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions USING btree (namespace_id, name, draft_version);
 
+CREATE INDEX self_service_requests_namespace_id ON self_service_requests USING btree (namespace_id, id COLLATE "C");
+
+CREATE UNIQUE INDEX self_service_requests_unit ON self_service_requests USING btree (unit_id) WHERE (unit_id <> '');
+
+CREATE UNIQUE INDEX self_service_revisions_in_flight ON self_service_revisions USING btree (request_id) WHERE (state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state'));
+
+CREATE INDEX self_service_revisions_reservation ON self_service_revisions USING btree (reservation_id) WHERE (reservation_id <> '');
+
 CREATE INDEX session_keys_open ON session_keys USING btree (created_at_ms DESC, id COLLATE "C" DESC) WHERE (retired_at_ms IS NULL);
 
 CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
@@ -3360,6 +3437,12 @@ ALTER TABLE ONLY self_service_blueprint_versions
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
+ALTER TABLE ONLY self_service_requests
+    ADD CONSTRAINT self_service_requests_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY self_service_revisions
+    ADD CONSTRAINT self_service_revisions_request_id_fkey FOREIGN KEY (request_id) REFERENCES self_service_requests(id);
+
 ALTER TABLE ONLY sessions
     ADD CONSTRAINT sessions_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
 
@@ -3469,6 +3552,41 @@ CREATE TABLE installation (
     CONSTRAINT installation_state_check CHECK ((state = ANY (ARRAY['normal'::text, 'maintenance'::text])))
 );
 
+CREATE TABLE audit_signing_keys (
+    key_id text NOT NULL,
+    public_key text NOT NULL,
+    recorded_at_ms bigint NOT NULL,
+    recorded_by text NOT NULL,
+    CONSTRAINT audit_signing_keys_key_id CHECK ((length(key_id) = 16)),
+    CONSTRAINT audit_signing_keys_public_key CHECK ((length(public_key) = 44)),
+    CONSTRAINT audit_signing_keys_recorded_by CHECK (((length(recorded_by) >= 1) AND (length(recorded_by) <= 64)))
+);
+
+CREATE TABLE bootstrap_token_hashing (
+    id bigint NOT NULL,
+    salt bytea NOT NULL,
+    memory_kib bigint NOT NULL,
+    iterations bigint NOT NULL,
+    parallelism bigint NOT NULL,
+    CONSTRAINT bootstrap_token_hashing_id CHECK ((id = 1)),
+    CONSTRAINT bootstrap_token_hashing_iterations CHECK (((iterations >= 1) AND (iterations <= '4294967295'::bigint))),
+    CONSTRAINT bootstrap_token_hashing_memory_kib CHECK (((memory_kib >= 1) AND (memory_kib <= '4294967295'::bigint))),
+    CONSTRAINT bootstrap_token_hashing_parallelism CHECK (((parallelism >= 1) AND (parallelism <= 255))),
+    CONSTRAINT bootstrap_token_hashing_salt CHECK (((octet_length(salt) >= 16) AND (octet_length(salt) <= 64)))
+);
+
+CREATE TABLE bootstrap_tokens (
+    id text NOT NULL,
+    "position" bigint NOT NULL,
+    verifier text NOT NULL,
+    recorded_at_ms bigint NOT NULL,
+    recorded_by text NOT NULL,
+    CONSTRAINT bootstrap_tokens_id CHECK (((length(id) >= 5) AND (length(id) <= 64))),
+    CONSTRAINT bootstrap_tokens_position CHECK ((("position" >= 1) AND ("position" <= 32))),
+    CONSTRAINT bootstrap_tokens_recorded_by CHECK (((length(recorded_by) >= 1) AND (length(recorded_by) <= 64))),
+    CONSTRAINT bootstrap_tokens_verifier CHECK (((length(verifier) >= 1) AND (length(verifier) <= 256)))
+);
+
 CREATE TABLE instance_versions (
     id text NOT NULL,
     binary_version text NOT NULL,
@@ -3540,6 +3658,21 @@ ALTER TABLE ONLY backups
 ALTER TABLE ONLY installation
     ADD CONSTRAINT installation_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY audit_signing_keys
+    ADD CONSTRAINT audit_signing_keys_pkey PRIMARY KEY (key_id);
+
+ALTER TABLE ONLY audit_signing_keys
+    ADD CONSTRAINT audit_signing_keys_public_key_key UNIQUE (public_key);
+
+ALTER TABLE ONLY bootstrap_token_hashing
+    ADD CONSTRAINT bootstrap_token_hashing_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY bootstrap_tokens
+    ADD CONSTRAINT bootstrap_tokens_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY bootstrap_tokens
+    ADD CONSTRAINT bootstrap_tokens_verifier_key UNIQUE (verifier);
+
 ALTER TABLE ONLY instance_versions
     ADD CONSTRAINT instance_versions_pkey PRIMARY KEY (id);
 
@@ -3573,6 +3706,9 @@ DECLARE
 BEGIN
   EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', ctl);
   EXECUTE format('ALTER TABLE %I.backups SET SCHEMA %I', live, ctl);
+  EXECUTE format('ALTER TABLE %I.audit_signing_keys SET SCHEMA %I', live, ctl);
+  EXECUTE format('ALTER TABLE %I.bootstrap_token_hashing SET SCHEMA %I', live, ctl);
+  EXECUTE format('ALTER TABLE %I.bootstrap_tokens SET SCHEMA %I', live, ctl);
   EXECUTE format('ALTER TABLE %I.installation SET SCHEMA %I', live, ctl);
   EXECUTE format('ALTER TABLE %I.instance_versions SET SCHEMA %I', live, ctl);
   EXECUTE format('ALTER TABLE %I.maintenance_revocations SET SCHEMA %I', live, ctl);

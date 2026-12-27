@@ -88,7 +88,7 @@ func (s *Service) Open(ctx context.Context, a *Actor, in OpenInput) (Opened, err
 
 	root := *rootRef
 
-	tree, err := resolver.resolveRoot(ctx, root)
+	tree, err := resolver.resolveInTime(ctx, root)
 	if err != nil {
 		s.recordAccessRefused(ctx, a, in.Namespace, root, refusalOutcome(err))
 
@@ -438,6 +438,7 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		s.warnSessionStays(ctx, "read the namespace")
+		s.warnNoRefusalEntry(ctx, identity.ActionProfileOpen, audit.OutcomeDenied)
 
 		return
 	}

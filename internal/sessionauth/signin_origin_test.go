@@ -69,7 +69,7 @@ func TestSignInFromBodyRefusesAnotherSite(t *testing.T) {
 
 	var none session.Match
 
-	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	c := newChecker(t, &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestSignInRefusesARepeatedHeader(t *testing.T) {
 
 	var none session.Match
 
-	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	c := newChecker(t, &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0})
 
 	for _, tc := range repeatedHeaderCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,7 +157,7 @@ func TestSessionRefusesARepeatedHeader(t *testing.T) {
 
 			var none session.Match
 
-			f := &fakeSessions{err: nil, match: none, calls: 0}
+			f := &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0}
 			r := request(t, http.MethodPost, raw, map[string]string{sessionauth.CSRFHeader: csrf})
 			r.Header["Sec-Fetch-Site"] = []string{"same-origin"}
 			r.Header[tc.header] = tc.values
@@ -204,7 +204,7 @@ func TestSignInFromOriginRefusesAnotherSite(t *testing.T) {
 
 	var none session.Match
 
-	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
+	c := newChecker(t, &fakeSessions{err: nil, match: none, entry: noEntry(), signOut: false, calls: 0})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

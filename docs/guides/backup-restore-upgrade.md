@@ -45,7 +45,7 @@ If the command cannot read the state of a backup that started, it names the back
 A backup keeps running when you start or restart a server process, or when you update the server processes one at a time. After a clean stop, another worker can take the released claim at once.
 After a kill, another worker can take the claim when its 30-second lease ends.
 The new worker can reuse blob copies that match the manifest.
-It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text.
+It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text. Give each database its own backup target, also a copy of a database. When the target already holds a `live.json` of the same backup, the server deletes nothing there. The backup then ends as `failed` with the text `the target already holds a live pointer of this backup`. This can also happen after you put an older state of the database back.
 
 Keep `DUSTPAN_KEY_ENCRYPTION_KEY` apart from the backup target. A backup never holds the key. A lost key still means lost secrets and lost OpenTofu state. Without the key the server cannot open secret values or OpenTofu state after a restore.
 
@@ -80,7 +80,7 @@ A restore accepts a backup only when the `unverified` list names every blob that
 
 The server refuses a backup when its data names more than 10000 such blobs. It writes no manifest, so no restore applies the backup. The failed row and the server log name the count and the limit. The count points to rows without the size and the MD5 of a blob. Such rows can come from an earlier version of the server. Run the backup again after those rows hold their values, or after the server no longer holds them. No setting changes the bound. The answer of `GET /api/dustpan/v1/backups/{id}` shows it as `unverifiedKeyLimit`. The same answer shows the count of the unverified keys of the manifest as `unverifiedKeyCount`. The code `backup.too-many-unverified` carries the count and the limit as its arguments.
 
-The server refuses a backup in two cases. One registry file is larger than 512 MiB, or the registry files of one namespace together are larger than 2 GiB. A restore refuses the same sizes, so such a backup would never restore. The server checks the sizes before it copies a blob and before it writes the manifest, so no manifest exists for the refused backup. The failed row names the release, the version, the size and the limit. The server log names only the backup ID. Delete the release or the files that are too large, then run the backup again. No setting changes the limits. The code `backup.registry-files-too-large` carries the size in bytes and the limit in bytes as its arguments. For the limit of the namespace, the size is the total of the namespace.
+The server refuses a backup when one registry file is larger than 512 MiB. A restore refuses the same size, so such a backup would never restore. The registry files of a namespace together have no limit. A backup and a restore copy each file as a stream and hold no whole file in memory. The server checks the sizes before it copies a blob and before it writes the manifest, so no manifest exists for the refused backup. The failed row names the release, the version, the size and the limit. The server log names only the backup ID. The publish path has the same limit, so a release from this server never holds such a file. No setting changes the limit. The code `backup.registry-files-too-large` carries the size in bytes and the limit in bytes as its arguments.
 
 A restore does not apply the bound. A manifest with more unverified keys than the bound restores as before. Such a manifest can come from an earlier version of the server. The restore checks the same rule: the list must name every blob that the data names. The audit log then holds one entry with the count and the limit.
 
@@ -192,7 +192,9 @@ For each blob of the backup, the restore does one of these:
 - The key holds the bytes of the manifest: the blob stays as it is.
 - The key holds other bytes: the restore stops and writes nothing over them. These bytes matched their live row, so they are live data that is newer or different. The restore then fails with the text `backup data is corrupt`, and the audit log holds an entry that names the key. `--force` does not change this.
 
-Each registry release file of the backup goes through the same write-once rule, keyed by its SHA-256 content key. The restore reads every named file from the backup target and checks each copy against its SHA-256 key before any registry file becomes visible. A file that the backup does not hold, or whose bytes do not match its key, stops the restore before it writes any registry file. Only a file in the `damaged` list of a backup before restore does not stop it. The error names the SHA-256 key and the command `opendustpan backup`. A live blob that already holds the key with other bytes stops the restore, as for every other blob.
+Each registry release file of the backup goes through the same write-once rule, keyed by its SHA-256 content key. The restore reads every named file from the backup target and checks each copy against its SHA-256 key before any registry file becomes visible. A file that the backup does not hold, or whose bytes do not match its key, stops the restore before it writes any registry file. Only a file in the `damaged` list of a backup before restore does not stop it. The error names the SHA-256 key and the command `opendustpan backup`. A live file that already holds the key with other bytes stops the restore. The error names this live file, because the file of the backup is good. Move the live file away, keep it, and run the restore again.
+
+When a read or a write of a registry file fails for a time, the server tries the step again. A restore ends after 5 failed attempts. The complete files stay, and the next attempt checks them and copies only the rest. When the copy of the registry files ends the restore, the server deletes the files that the last attempt wrote. A file from before the last attempt stays, because the server cannot know whether the restore wrote it. When an earlier attempt ran and the live store held at least one of the files, the server log has a warning with their count. After a cancel or a stop of the server, the complete files stay too. The live data does not refer to a file that no release names.
 
 A restore that went on after the backup before restore found missing blobs succeeds with the warning `missing-live-blobs`. The answer of `GET /api/dustpan/v1/restores/{id}` has `preBackupFound`. It holds the count of blobs that the live data names (`named`), the counts `missing` and `damaged`, and the first 10 keys (`keys`). It also holds the first 100 files (`files`), with lost state first. Each file has its key, its state, the reason and a text. The text names what the file holds, for example the workspace or the stack, its namespace and the version, or the release. A restore that stopped at the live blobs has `preBackupFound` too.
 
@@ -636,6 +638,10 @@ database file. Do these steps in this order:
 4. Put the database back. Then start the servers, and after them the runners, on
    that database only.
 
+Do not start a second server on a copy with the same blob store. It can delete
+state of the original. See
+[Do not share a blob store between two databases](s3-blobs.md#do-not-share-a-blob-store-between-two-databases).
+
 The failover versions go back too, so the database cannot tell an old server or
 an old runner from a new one, and it can accept a write of an old server or an
 old runner.
@@ -822,6 +828,8 @@ Back up the database before each upgrade. `serve` applies pending migrations at 
 
 1. Run `chmod 600` on each of the three files that exist, for example `chmod 600 /data/dustpan.db /data/dustpan.db-wal /data/dustpan.db-shm`.
 2. Change the mount permissions of the volume (Docker or Kubernetes) so that only the owner can access the files.
+
+A restore through the API makes the same check of the live database. It refuses when the mode became wider, or the file got a second hard link, after the start of the server. It then changes nothing in the live database, and the restore ends failed at once. The error of the restore gives the fix, and the server log names the file. For a wider mode, run `chmod 600 <file>`. For a second hard link, for example from a backup tool, run `find / -samefile <file>` and delete the other links. Then start the restore again.
 
 If you accepted the risk and cannot change the mode, start `serve` with `--database-allow-wide-file-mode` (`DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE=true`). The flag is off by default. At each start, the server then writes one warning for each such file, with its path and its mode. The start log shows the setting. The flag does not change the other checks. The server still makes a new file with mode 0600. It still refuses a file that is not a regular file. It still refuses a link in place of the `-wal` or `-shm` file. It still refuses a staged restore file with a wider mode. The flag does not apply to `dev` or to the host command. See [`--database-allow-wide-file-mode`](../reference/configuration.md).
 

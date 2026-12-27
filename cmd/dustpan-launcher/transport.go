@@ -57,7 +57,7 @@ type httpTransport struct {
 func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("%w: the server URL %q is not an https URL", errTransport, base)
+		return nil, fmt.Errorf("%w: the server URL is not an https URL", errTransport)
 	}
 
 	tr, err := newTLSTransport(u, policy)
@@ -93,6 +93,7 @@ func newTLSTransport(u *url.URL, policy tlspolicy.Policy) (*http.Transport, erro
 	// the TLS connection to the server, so it has the minimum of the server.
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
+	tr.OnProxyConnectResponse = callerror.RefuseProxyStatus
 
 	// Without the ping, the transport uses a dead HTTP/2 connection for each
 	// later call. Then no renewal arrives, and the launcher ends a step although
@@ -249,13 +250,23 @@ func (t *httpTransport) send(
 
 	resp, err := call(full.String(), header)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"send the request: %w",
-			tlspolicy.WrapHandshake(err, serverAddress(t.base), "--tls12-destinations"),
-		)
+		return nil, fmt.Errorf("send the request: %w", t.namedVersion(err))
 	}
 
 	return resp, nil
+}
+
+// namedVersion returns the refusal of the TLS version when the handshake with the
+// server behind a proxy failed on it, and else err. The text of err does not show
+// that failure, because the client made it safe. With no proxy, and for the
+// connection to the proxy, policyDialTLS names the failure.
+func (t *httpTransport) namedVersion(err error) error {
+	refused := tlspolicy.WrapHandshake(callerror.Handshake(err), serverAddress(t.base), "--tls12-destinations")
+	if errors.Is(refused, tlspolicy.ErrVersionRefused) {
+		return refused
+	}
+
+	return err
 }
 
 // readAnswer reads the body of resp into memory and closes it.
