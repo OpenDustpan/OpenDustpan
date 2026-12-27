@@ -102,7 +102,9 @@ The worker runs in each server process and asks for work every 5 seconds, as the
 
 **Agent decision for the oldest due row.** Follow `ClaimNotificationDeliveries`. Use the earliest `next_attempt_ms` up to and including the store time. Break ties by trigger ID, then version ID, both in ascending byte order. Restrict the search to pending rows of the stable namespace ID from the checked fence. [PostgreSQL](https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE) skips locked rows so one busy row can wait for another round. [SQLite](https://www.sqlite.org/lang_transaction.html) takes its write lock at `BEGIN IMMEDIATE`.
 
-`TestFollowsDeliveryDue` checks the selection in both stores. Task 2.4.1 still needs to call `LockDueFollowsDelivery` in the fenced transaction, validate the row there and conditionally record the claim. Selection alone gives no authority to start a job.
+`TestFollowsDeliveryDue` checks the selection in both stores. `TestFollowsDeliveryUpdate` checks the conditional write, replay and rollback. As in `MoveTriggerNextSlot`, compare the stored values again at the write. `ClaimFollowsDelivery` requires the namespace and the failover version of the fence, the same pending `DeliveryClaimRow` and a due time at or before the store time. It replaces the claim ID, increments the count and sets the next try from the validated proposal. A change to any field of the claim snapshot gives zero updates.
+
+Task 2.4.1 still needs to call both statements in one fenced transaction. Lock the candidate with `LockDueFollowsDelivery`, validate it and compute the proposed claim before the write. Require exactly one changed row and successful commit before issuing a receipt. Selection alone gives no authority to start a job.
 
 **The 61-minute rule comes later.** The statements of this slice take a row as due only when its next try is at or before the store time. They do not have the rule of the section "Fire a version by hand" for a try that is planned more than 61 minutes ahead. Task 2.4.1 adds it to each statement. No production code calls the statements before that task.
 

@@ -7,13 +7,13 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-func TestFollowsDeliveryDue(t *testing.T) {
-	t.Parallel()
-	s := openPlanStore(t)
+func dueFixture(t *testing.T, s *Store) storetest.DeliveryDue {
+	t.Helper()
 	ctx := t.Context()
-	f := storetest.DeliveryDue{
+	return storetest.DeliveryDue{
 		Seed: func(query string, args ...any) {
 			t.Helper()
 			if _, err := s.pool.Exec(ctx, query, args...); err != nil {
@@ -34,7 +34,12 @@ func TestFollowsDeliveryDue(t *testing.T) {
 		},
 		NoRows: pgx.ErrNoRows,
 	}
-	f.Check(t)
+}
+
+func TestFollowsDeliveryDue(t *testing.T) {
+	t.Parallel()
+	s := openPlanStore(t)
+	dueFixture(t, s).Check(t)
 	checkDueLock(t, s)
 }
 
@@ -68,4 +73,34 @@ func checkDueLock(t *testing.T, s *Store) {
 	take("second")
 	rollbackTestTx(t, first)
 	take("first")
+}
+
+func TestFollowsDeliveryUpdate(t *testing.T) {
+	t.Parallel()
+	s := openPlanStore(t)
+	ctx := t.Context()
+	dueFixture(t, s).CheckClaimWrite(t, func(run func(storetest.DueRow, storetest.ClaimWrite) error) error {
+		return s.inFencedTx(ctx, storetest.DeliveryFence(), func(q *db.Queries) error {
+			row, err := q.LockDueFollowsDelivery(
+				ctx,
+				db.LockDueFollowsDeliveryParams{NamespaceID: "ns-claim", NowMs: storetest.DueNow},
+			)
+			if err != nil {
+				return err
+			}
+			return run(
+				storetest.DueRow(row),
+				func(fence namespace.Fence, old storetest.DueRow, now int64, claim string, next int64) (int64, error) {
+					return q.ClaimFollowsDelivery(ctx, db.ClaimFollowsDeliveryParams{
+						Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion,
+						ClaimID: claim, NextAttemptMs: next,
+						NamespaceID: old.NamespaceID, TriggerID: old.TriggerID, VersionID: old.VersionID,
+						SourceUnitID: old.SourceUnitID, TargetUnitID: old.TargetUnitID, RunAsID: old.RunAsID,
+						PublishedAtMs: old.PublishedAtMs, AttemptCount: old.AttemptCount,
+						OldClaimID: old.ClaimID, OldNextAttemptMs: old.NextAttemptMs, NowMs: now,
+					})
+				},
+			)
+		})
+	})
 }
