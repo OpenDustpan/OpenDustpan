@@ -244,6 +244,12 @@ func restoreTerms() []tripTerm {
 		// strip does not count. No run measured one table alone, so the term holds only the sum.
 		// A backup matched the model.
 		{"redactionTables", -4},
+		// The change in the fixed part for the two tables of the remote runs,
+		// configuration_versions and remote_runs. No workspace of this test has a remote run, so
+		// the tables hold no row. Each adds 9 round trips, 2 fewer than perTable gives. The
+		// restore adds 1 for the statement that ends the upload capabilities of the backup. The
+		// count does not grow with the units.
+		{"remoteRunTable", -2*2 + 1},
 		// The change in the fixed part for the table member_removal_alerts. Like member_removals,
 		// it costs 2 round trips fewer than a table in the model, because the dev strip counts no
 		// rows in it. The restore reads the staged rows of the table once more, to refuse an
