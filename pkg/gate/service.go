@@ -85,8 +85,12 @@ type SubjectSource interface {
 }
 
 // UnitInfo is what the server keeps about a unit for the gates and the
-// access limits: its collection and its labels.
+// access limits: its current reference, its collection and its labels.
 type UnitInfo struct {
+	// Current is the reference of the unit with its current name and its stable
+	// ID. A caller can hold a name from before a rename, for example the unit of
+	// a job. A source must set it for each unit that it knows.
+	Current identity.Object
 	// Collection is the collection of the unit, or the empty name for a unit
 	// in no collection.
 	Collection collection.Name
@@ -94,11 +98,12 @@ type UnitInfo struct {
 	Labels []string
 }
 
-// UnitSource gives the collection and the labels of a unit with one read, so
-// that both facts come from one state of the unit.
+// UnitSource gives the facts of a unit with one read, so that they come from
+// one state of the unit.
 type UnitSource interface {
-	// Unit returns the collection and the labels of unit. It returns
-	// ErrNotFound for a unit that does not exist.
+	// Unit returns the current reference, the collection and the labels of unit.
+	// It finds a reference with a stable ID by that ID, and any other reference
+	// by its name. It returns ErrNotFound for a unit that does not exist.
 	Unit(ctx context.Context, unit identity.Object) (UnitInfo, error)
 }
 
@@ -146,6 +151,9 @@ type Change struct {
 	// BreakGlass is the ID of the break-glass pass that the change
 	// presents, or empty. A pass passes only the gates in error.
 	BreakGlass string
+	// Caller is the principal of the request, or nil. The use of a break-glass
+	// pass checks its action, so a change with no caller uses no pass.
+	Caller *identity.Principal
 	// Fence is the fence of Namespace. The record of a refusal is written
 	// with it.
 	Fence namespace.Fence
@@ -206,6 +214,7 @@ type Service struct {
 	kindReader KindReader
 	isDev      DevSubjectMatcher
 	breakGlass BreakGlassStore
+	authz      identity.Authorizer
 	now        func() time.Time
 	log        *slog.Logger
 }
@@ -228,6 +237,9 @@ type ServiceConfig struct {
 	// no store is wired, and a change that sets BreakGlass is refused with
 	// ErrUnavailable.
 	BreakGlass BreakGlassStore
+	// Authorizer checks the break-glass action of the caller again when a write
+	// uses a pass. NewService refuses a pass store with no authorizer.
+	Authorizer identity.Authorizer
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 	Log *slog.Logger
@@ -242,7 +254,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
 	}
 
-	if err := checkProducers(cfg.Producers); err != nil {
+	if err := errors.Join(checkProducers(cfg.Producers), checkBreakGlassPorts(&cfg)); err != nil {
 		return nil, err
 	}
 
@@ -257,11 +269,21 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 
 	return &Service{
-		breakGlass: bg,
-		store:      cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
+		breakGlass: bg, authz: cfg.Authorizer,
+		store: cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
 		subjects: cfg.Subjects, fences: cfg.Fences, kindReader: cfg.KindReader, isDev: cfg.IsDev, now: now,
 		log: cfg.Log,
 	}, nil
+}
+
+// checkBreakGlassPorts returns ErrInvalid for a pass store with no authorizer:
+// no server keeps passes and checks no grant at their use.
+func checkBreakGlassPorts(cfg *ServiceConfig) error {
+	if cfg.BreakGlass != nil && cfg.Authorizer == nil {
+		return fmt.Errorf("%w: a store of break-glass passes needs an authorizer", ErrInvalid)
+	}
+
+	return nil
 }
 
 // checkProducers returns ErrInvalid for a producer of facts that the service
@@ -318,9 +340,14 @@ func checkProducers(producers []Producer) error {
 // production installation, no dev subject approves. A rule that keeps no
 // approver is unmeetable and denies.
 //
-// An evaluation that cannot start or cannot build the facts returns an error
-// that is no *RefusalError and writes no record: no gate decided. The caller
-// refuses the change for it too, and writes the refusal to the audit log.
+// Facts that cannot be made at change.planned give a *RefusalError too. Its
+// record has the result error, no gate and no fact document, and names each
+// unit with a Cause.
+//
+// An evaluation that cannot start, that cannot build the facts at state.write,
+// or whose record the store did not take returns an error that is no
+// *RefusalError: no record exists. The caller refuses the change for it too, and
+// writes the refusal to the audit log.
 //
 // This version evaluates the gates of state.write and of change.planned. It
 // returns an error that wraps ErrUnavailable for each other decision point,
@@ -372,31 +399,11 @@ func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 	return Decision{}, errNotImplemented
 }
 
-// jobTokenWrite applies the job model to a write at state.write with a job
-// token. It returns nil when the job model allows the write, and an error
-// that wraps identity.ErrDenied when it refuses it. The gates decide an
-// allowed write after it.
-func jobTokenWrite(c Change) error {
-	job := c.Subject.Job
-	if job == nil {
-		return fmt.Errorf("%w: a job token with no job writes no state", identity.ErrDenied)
-	}
-
-	for i := range c.Units {
-		unit := c.Units[i].String()
-		if !slices.ContainsFunc(job.Units, func(j identity.Object) bool { return j.String() == unit }) {
-			return fmt.Errorf("%w: job %s does not hold the unit %q", identity.ErrDenied, job.Job, unit)
-		}
-	}
-
-	if !job.PassedApply && !c.PlanLock {
-		return fmt.Errorf(
-			"%w: phase %s of job %s did not pass change.apply, and writes only the lock of its plan",
-			identity.ErrDenied, job.Phase, job.Job,
-		)
-	}
-
-	return nil
+// sameUnitID reports whether a and b are one unit: the same stable ID, namespace
+// and tool. A reference with no stable ID is no unit.
+func sameUnitID(a, b identity.Object) bool {
+	return a.UnitID() != "" && a.UnitID() == b.UnitID() &&
+		a.Namespace() == b.Namespace() && a.Tool() == b.Tool()
 }
 
 // CheckAccess evaluates the access limits of each scope of the chain of the
@@ -409,20 +416,77 @@ func jobTokenWrite(c Change) error {
 // error. It writes the record of a refusal with Records.NoteRefusal and
 // AccessRefusalWindow.
 //
-// This version evaluates the limits for a call on a unit. It returns nil for
-// a break-glass account, and an error that wraps ErrUnavailable for a call
-// on any other object.
+// The limits of each scope that holds the object count: see ObjectChain. The
+// unit facts of the request are empty for an object that is not a unit.
 func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
-	subject, err := s.subjects.Subject(ctx, call.Principal)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, err)
+	// The two reads of the limits below share one read of the store.
+	if memoOf(ctx) == nil {
+		ctx = withFactMemo(ctx)
 	}
 
+	// A call that no limit covers needs no subject. The gates refuse a
+	// principal of a kind that they do not know, for example an agent, and
+	// that refusal must not reach a call that has no limit.
+	covered, limitsErr := s.hasLimits(ctx, call)
+	if limitsErr == nil && !covered {
+		return nil
+	}
+
+	subject, err := s.subjects.Subject(ctx, call.Principal)
+	if err != nil {
+		return fmt.Errorf("access limits of %s: %w", call.Action, errors.Join(err, limitsErr))
+	}
+
+	// A break-glass account is outside the limits, also when the server cannot
+	// read them: a damaged limit must not lock out the account that repairs it.
 	if subject.BreakGlassAccount {
 		return nil
 	}
 
+	// checkLimits reads the limits, so a read that failed above fails the call
+	// here, or succeeds now and decides.
 	return s.checkLimits(ctx, subject, call)
+}
+
+// jobTokenWrite applies the job model to a write at state.write with a job
+// token. It returns nil when the job model allows the write, and an error
+// that wraps identity.ErrDenied when it refuses it. The gates decide an
+// allowed write after it.
+//
+// It compares the stable IDs. A name is a label: a rename of the unit keeps the
+// job, and a new unit with the old name is not the unit of the job. A unit that the
+// source does not know is no unit of the job.
+//
+// Defense in depth: the authorization rule of job tokens compares the stable ID
+// too. This check does not rely on it.
+func (s *Service) jobTokenWrite(ctx context.Context, c Change) error {
+	job := c.Subject.Job
+	if job == nil {
+		return fmt.Errorf("%w: a job token with no job writes no state", identity.ErrDenied)
+	}
+
+	for i := range c.Units {
+		read, err := s.unitOf(ctx, c.Units[i])
+		if err != nil {
+			return fmt.Errorf("unit of the write of job %s: %w", job.Job, err)
+		}
+
+		held := func(j identity.Object) bool { return sameUnitID(j, read.info.Current) }
+		// The current reference of an unknown unit has no stable ID, so no unit of
+		// the job matches it.
+		if !slices.ContainsFunc(job.Units, held) {
+			return fmt.Errorf("%w: job %s does not hold the unit %q", identity.ErrDenied, job.Job, c.Units[i].String())
+		}
+	}
+
+	if !job.PassedApply && !c.PlanLock {
+		return fmt.Errorf(
+			"%w: phase %s of job %s did not pass change.apply, and writes only the lock of its plan",
+			identity.ErrDenied, job.Phase, job.Job,
+		)
+	}
+
+	return nil
 }
 
 // limitedAuthorizer is the identity.Authorizer that LimitedAuthorizer gives.

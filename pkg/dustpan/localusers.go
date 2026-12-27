@@ -51,6 +51,10 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		return none, setErr
 	}
 
+	if wireErr := wireBreakGlassRequests(cfg, deps, serverAudit); wireErr != nil {
+		return none, wireErr
+	}
+
 	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, deps.signIn)
 	if err != nil {
 		return none, err
@@ -202,7 +206,7 @@ const breakGlassLimitReason = "the break-glass session limit could not be read; 
 func breakGlassLimitKey() denylimit.Key {
 	return denylimit.Key{
 		Principal: history.ServerSubject, Action: session.ActionBreakGlassLimitUnread,
-		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: string(audit.ServerScope),
+		Kind: "setting:" + session.SettingBreakGlassMaxLength, Scope: audit.ServerScope,
 	}
 }
 
@@ -275,13 +279,14 @@ func (a breakGlassLimitAudit) flush(ctx context.Context) {
 func (a breakGlassLimitAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
 	var failed []denylimit.Pending
 
-	for _, p := range pendings {
+	for i := range pendings {
+		p := &pendings[i]
 		if p.Overflow || p.Key != breakGlassLimitKey() || p.Suppressed <= 0 {
 			continue
 		}
 
 		if !a.append(ctx, breakGlassLimitEntry(a.now().UTC(), audit.ChannelFrom(ctx), p.Suppressed)) {
-			failed = append(failed, p)
+			failed = append(failed, *p)
 		}
 	}
 

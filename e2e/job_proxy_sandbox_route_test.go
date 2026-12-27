@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -83,6 +84,9 @@ func jobProxySandboxRouteScenario(t *testing.T, env *e2e.Env) {
 		Want: http.StatusOK, Scheme: "token", Check: nil,
 	}, map[string]string{"Content-Type": "application/json"})
 
+	// Only a unit with proxy rules gets the upstream credential.
+	saveNamespaceProxyRule(t, env)
+
 	// The client of the runner protocol opens the proxy session of the claim:
 	// the proxy handoff token with the runner key, the session exchange, and
 	// the credential of the upstream proxy of the pool.
@@ -103,6 +107,7 @@ func jobProxySandboxRouteScenario(t *testing.T, env *e2e.Env) {
 	bin := buildLauncherBinary(t)
 
 	jobProxySandboxProxyMode(t, bin, &opened)
+	jobProxySandboxForwarder(t, bin, &opened)
 	jobProxySandboxProbe(t, bin, env)
 }
 
@@ -212,6 +217,118 @@ func jobProxySandboxProxyServes(t *testing.T, cmd *exec.Cmd, stderr *routeBuffer
 	}
 }
 
+// jobProxySandboxForwarder starts the real launcher binary twice, as on a host
+// with a sandbox that has no network: the job proxy listens on a Unix socket,
+// and the forwarder carries the loopback address of the steps to it. The rules
+// of the claim apply to each request that comes over the socket.
+func jobProxySandboxForwarder(t *testing.T, bin string, opened *runnerproxysvc.Opened) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Log("this host runs the suite as root, and the proxy mode refuses root, so the forwarder step does not run")
+
+		return
+	}
+
+	socket := routeSocketPath(t)
+
+	proxy, proxyErr := routeStart(t, bin, "proxy", proxyHandoffDocument(t, opened, routeProxyCredential),
+		"--listen-socket", socket)
+	routeWaitFor(t, proxyErr, "addr=", socket)
+
+	forward, forwardErr := routeStart(t, bin, "forward", "", "--listen", "127.0.0.1:0", "--socket", socket)
+	addr := routeWaitFor(t, forwardErr, "addr=", "127.0.0.1:")
+
+	for _, tc := range []struct {
+		name, credential, target string
+		want                     int
+	}{
+		{"no credential", "", "allowedhost.jobproxy.test:80", http.StatusProxyAuthRequired},
+		{"a host with no rule", routeProxyCredential, "otherhost.jobproxy.test:80", http.StatusForbidden},
+		// The host of the rule passes the session check and the rule, and
+		// fails only at the dial, because it does not resolve.
+		{"the host of the rule", routeProxyCredential, "allowedhost.jobproxy.test:80", http.StatusBadGateway},
+	} {
+		if got := routeConnect(t.Context(), t, addr, tc.credential, tc.target); got != tc.want {
+			t.Errorf("CONNECT through the forwarder, %s = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	routeStop(t, forward, forwardErr)
+	routeStop(t, proxy, proxyErr)
+
+	if _, err := os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the socket is still there after the stop: %v", err)
+	}
+}
+
+// makeRouteDir makes a directory with a short path. The path of a Unix socket
+// has a small limit, and the path of t.TempDir holds the name of the test.
+func makeRouteDir() (string, error) {
+	dir, err := os.MkdirTemp("", "fw")
+	if err != nil {
+		return "", fmt.Errorf("make a directory: %w", err)
+	}
+
+	return dir, nil
+}
+
+// routeSocketPath returns a path for a new Unix socket.
+func routeSocketPath(t *testing.T) string {
+	t.Helper()
+
+	dir, err := makeRouteDir()
+	if err != nil {
+		t.Fatalf("make the socket directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if rerr := os.RemoveAll(dir); rerr != nil {
+			t.Errorf("remove the socket directory: %v", rerr)
+		}
+	})
+
+	return dir + "/proxy.sock"
+}
+
+// routeStart starts the launcher binary in mode with flags, no proxy variable
+// and stdin as its standard input.
+func routeStart(t *testing.T, bin, mode, stdin string, flags ...string) (*exec.Cmd, *routeBuffer) {
+	t.Helper()
+
+	out := &routeBuffer{mu: sync.Mutex{}, b: strings.Builder{}}
+
+	cmd := exec.CommandContext(t.Context(), bin)
+	cmd.Args = append(append(cmd.Args, mode), flags...)
+	cmd.Env = routeEnvWithoutProxies()
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Stderr = out
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the launcher mode %s: %v", mode, err)
+	}
+
+	return cmd, out
+}
+
+// routeStop stops a mode of the launcher with SIGTERM, and wants the exit code
+// 0 and no session credential in its stderr.
+func routeStop(t *testing.T, cmd *exec.Cmd, out *routeBuffer) {
+	t.Helper()
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("stop the launcher: %v", err)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the launcher did not end with 0: %v\n%s", err, out.String())
+	}
+
+	if strings.Contains(out.String(), routeProxyCredential) {
+		t.Error("the stderr of the launcher holds the session credential")
+	}
+}
+
 // jobProxySandboxProbe starts the real launcher binary in run mode, with the
 // proxy variables of a proxied claim and a server whose direct connection
 // opens: the probe ends the claim closed with the reason
@@ -271,6 +388,11 @@ func proxyHandoffDocument(t *testing.T, opened *runnerproxysvc.Opened, credentia
 			"upstreamURL":   opened.Assignment.UpstreamURL,
 		},
 		"credential": credential,
+		// The server of the document does not resolve, so no record leaves the
+		// proxy. The test reads the job log only.
+		"session": map[string]any{
+			"server": "https://dustpan.test:9443", "id": "rps-route", "seed": make([]byte, ed25519.SeedSize),
+		},
 		"upstream": map[string]any{
 			"username": opened.Upstream.Username,
 			"password": opened.Upstream.Password,

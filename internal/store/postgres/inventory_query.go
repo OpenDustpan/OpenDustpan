@@ -20,7 +20,7 @@ const unitPageColumns = `SELECT i.namespace, i.tool, i.name, i.unit_id, i.displa
        i.last_release_at_ms,
        COALESCE(c.name, '') AS collection,
        ul.holder, ul.reason, ul.since_ms,
-       cl.holder, cl.reason, cl.since_ms,
+       cl.holder, cl.reason, cl.since_ms, COALESCE(c.id, '') AS collection_id,
        nl.holder, nl.reason, nl.since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
        CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
@@ -77,7 +77,7 @@ LEFT JOIN (
     -- of its unit, and the adapter refuses a job group of another namespace.
     -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
-      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
@@ -209,7 +209,7 @@ func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 		&r.LastReleaseLockID, &r.LastReleaseHolder, &r.LastReleaseBy, &r.LastReleaseKind, &r.LastReleaseAtMs,
 		&r.Collection,
 		&r.UnitManualHolder, &r.UnitManualReason, &r.UnitManualSinceMs,
-		&r.CollectionManualHolder, &r.CollectionManualReason, &r.CollectionManualSinceMs,
+		&r.CollectionManualHolder, &r.CollectionManualReason, &r.CollectionManualSinceMs, &r.CollectionID,
 		&r.NamespaceManualHolder, &r.NamespaceManualReason, &r.NamespaceManualSinceMs,
 		&r.RunningSinceMs, &r.HasRunning,
 		&r.QueuedSinceMs, &r.ApprovalSinceMs, &r.HasQueued, &r.HasApproval,

@@ -81,10 +81,19 @@ A user name has 1 to 64 characters: lowercase letters, digits, `.`, `_` and
 does not change a name to make it valid. A sign-in compares the name after it
 changes ASCII upper-case letters to lower case.
 
+A name that another local user has answers `409` with the error code
+`local-user.exists`. The server makes the person and the local user in one
+transaction, so a refused request leaves no person. The audit log gets an
+entry for the refusal.
+
 The subject of the person is `local:` and the ID of the record. The ID never
 changes, so a later change of the user name changes no subject, grant or audit
 reference. No identity provider can use the provider ID `local`, and no other
 principal can have a subject that starts with `local:`.
+
+To change the `displayName` of a local user, send `PATCH` to
+`/api/server/principals/{id}` with the ID of the person. The user name and the
+subject stay the same.
 
 Each change by an administrator needs a reason: the make of a user, an
 unlock, a reset and the removal of a password. The audit entry records the
@@ -159,7 +168,9 @@ outside the installation.
 The server hashes each password with Argon2id: 19 MiB of memory, 2 iterations
 and 1 lane. The password hashes of one server share a memory budget of
 80 MiB. A sign-in that finds no room in the budget for 2 seconds answers `429`
-with the error code `local-user.hash-busy`. Set the budget with
+with the error code `local-user.hash-busy`. At most 256 sign-ins wait at the
+same time with the default budget, and more with a larger one: 64 for each
+19 MiB. The next sign-in answers `429` at once. Set the budget with
 `--password-hash-memory-budget-kib` (`DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB`,
 file key `password.hashMemoryBudgetKiB`), in KiB. The value is at least
 `65536` (64 MiB), so one hash at the highest memory cost always fits. The
@@ -191,8 +202,12 @@ another site cannot sign your browser in to an account of the attacker. The
 request must have the media type `application/json`. When the browser sends
 an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`. A
-request that fails this check gets the same `401` answer before the server
-reads the store, and spends no unit of the password budget. A client that is
+request from another site gets `403` with the code `sign-in.other-site`. Open
+the server at its public URL then. A request with another media type gets
+`415` with the code `request.content-type-unsupported`. The server gives both
+answers before it reads the store, and they spend no unit of the password
+budget. The log of the server and the audit entry `session:sign-in` name the
+public URL. A client that is
 not a browser, for example curl, sends neither header and passes with the
 JSON media type.
 
@@ -371,8 +386,14 @@ password. A change from a session that another change already ended answers
 one session at the same time, one passes and the other gets that answer.
 
 A change that needs a recent sign-in, from a session of the password sign-in
-with an old sign-in, answers `401` with no `reauthenticate` link. Sign in
-again with the password, and then make the change.
+with an old sign-in, answers `401` or `403` with the code
+`mfa.fresh-step-required`. When a new sign-in helps, the field `reauthenticate`
+names its path: `/api/dustpan/v1/sign-in/password` for the password, or
+`/api/dustpan/v1/sign-in/passkey/begin` when the change needs a passkey. Sign in
+again through a `POST` to that path, and then make the change. When the change
+needs a passkey and you have none, no sign-in helps: the message says how to
+enroll one. The answer names no path then, except for the approval or the
+confirmation of a job.
 
 ## Reset a password
 
@@ -448,7 +469,7 @@ another backup.
 To get access back after a lock-out, a break-glass account signs in with a
 passkey and not with the password sign-in, so its console session can set the
 key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
-With no break-glass account, use [Host recovery](host-recovery.md).
+With no break-glass account, use [Nobody can sign in](nobody-can-sign-in.md).
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The
@@ -467,7 +488,7 @@ is outside the allowed values".
 
 | Action | When |
 | --- | --- |
-| `local-user.created` | An administrator makes a local user. |
+| `local-user.created` | An administrator makes a local user. The person and the local user have an entry each. A refused name or reason has one entry. Its outcome is `denied`, and its changes record the cause. |
 | `password.reset-created` | An administrator makes a set-up code or a reset code. The changes record the purpose and whether the reset revoked the access tokens. |
 | `password.reset-used` | A person sets a password with a code. |
 | `password.reset-refused` | The server refuses a use of a code. The changes record the cause. |

@@ -2,17 +2,17 @@ package pulumi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -50,7 +50,8 @@ type revealResponse struct {
 // another secrets provider answers 409 with an error that names the
 // provider. The call needs unit:read and unit:read-secrets, answers
 // Cache-Control: no-store, and writes one audit entry of the kind reveal
-// before it answers. If the append fails, the call answers 500 and no value.
+// before it answers. If the append fails, the call answers no value: 503 when
+// the store did not answer, else 500.
 func (h *Handler) revealRoute() Route {
 	return Route{
 		Method:  http.MethodPost,
@@ -69,14 +70,27 @@ func (h *Handler) revealRoute() Route {
 func (h *Handler) revealStateValue(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	ctx := r.Context()
-
 	w.Header().Set("Cache-Control", noStoreValue)
 
-	path, ok := h.revealPath(w, r)
-	if !ok {
-		return
-	}
+	serveBody(h, w, r, bodyRoute[string]{
+		owner: p.Subject, limit: revealBodyLimit, tooLarge: stack.ErrTooLarge, decode: decodeRevealPath,
+		use: func(w http.ResponseWriter, path string) {
+			h.revealAt(w, r, revealCall{principal: p, object: obj, path: path})
+		},
+	})
+}
+
+// revealCall is one reveal with its decoded body.
+type revealCall struct {
+	principal identity.Principal
+	object    identity.Object
+	path      string
+}
+
+// revealAt answers with the value at the path of call.
+func (h *Handler) revealAt(w http.ResponseWriter, r *http.Request, call revealCall) {
+	ctx := r.Context()
+	p, obj, path := call.principal, call.object, call.path
 
 	ref, sel, ok := h.stateTargetOf(w, r)
 	if !ok {
@@ -103,8 +117,8 @@ func (h *Handler) revealStateValue(
 		// shape, so it leaves an audit entry with no value.
 		if errors.Is(err, stack.ErrStateBound) {
 			entry.outcome = audit.OutcomeFailure
-			if !h.appendRevealEntry(ctx, entry) {
-				h.writeNoStore(ctx, w, errAuditFailed)
+			if auditErr := h.appendRevealEntry(ctx, entry); auditErr != nil {
+				h.writeNoStore(ctx, w, problem.AuditLost(auditErr))
 
 				return
 			}
@@ -119,8 +133,8 @@ func (h *Handler) revealStateValue(
 
 	if err := stack.CheckServiceSecrets(current.Checkpoint.Deployment); err != nil {
 		entry.outcome = audit.OutcomeFailure
-		if !h.appendRevealEntry(ctx, entry) {
-			h.writeNoStore(ctx, w, errAuditFailed)
+		if auditErr := h.appendRevealEntry(ctx, entry); auditErr != nil {
+			h.writeNoStore(ctx, w, problem.AuditLost(auditErr))
 
 			return
 		}
@@ -134,7 +148,7 @@ func (h *Handler) revealStateValue(
 
 // answerReveal decrypts cipher with the data key of the stack, writes the
 // audit entry and answers the plain value. If the append fails, the call
-// answers 500 and no value.
+// answers no value: 503 when the store did not answer, else 500.
 func (h *Handler) answerReveal(
 	w http.ResponseWriter, r *http.Request, entry revealAudit, cipher []byte,
 ) {
@@ -148,19 +162,28 @@ func (h *Handler) answerReveal(
 	plain, err := h.secrets.Decrypt(ctx, scope, [][]byte{cipher})
 	if err != nil {
 		entry.outcome = audit.OutcomeFailure
-		if !h.appendRevealEntry(ctx, entry) {
-			h.writeNoStore(ctx, w, errAuditFailed)
+		if auditErr := h.appendRevealEntry(ctx, entry); auditErr != nil {
+			h.writeNoStore(ctx, w, problem.AuditLost(auditErr))
 
 			return
 		}
 		h.logger.WarnContext(ctx, "reveal decrypt failed", slog.String("path", oneLine(entry.path)))
+
+		// The store did not give the data key: an outage, not a ciphertext that
+		// does not open.
+		if errors.Is(err, namespace.ErrUnavailable) {
+			h.writeNoStore(ctx, w, err)
+
+			return
+		}
+
 		h.writeNoStore(ctx, w, fmt.Errorf("reveal %q: %w", entry.path, errRevealDecrypt))
 
 		return
 	}
 
-	if !h.appendRevealEntry(ctx, entry) {
-		h.writeNoStore(ctx, w, errAuditFailed)
+	if auditErr := h.appendRevealEntry(ctx, entry); auditErr != nil {
+		h.writeNoStore(ctx, w, problem.AuditLost(auditErr))
 
 		return
 	}
@@ -179,72 +202,22 @@ var errRevealDecrypt = errors.New("cannot reveal the value")
 // bytes. The audit entry keeps the path, so the call is refused.
 var errRevealPathTooLong = errors.New("reveal path over 1024 bytes")
 
-// errAuditFailed reports a failed audit append before a reveal answer. It
-// carries no value and no path detail beyond the status.
-var errAuditFailed = errors.New("audit entry failed")
-
-// revealPath reads the value path of one reveal body. An empty path and an
-// unreadable body answer 400; an oversized body answers 413. Every answer
-// carries Cache-Control: no-store, so no reveal answer lands in a cache.
-func (h *Handler) revealPath(w http.ResponseWriter, r *http.Request) (string, bool) {
-	ctx := r.Context()
-
-	// Set no-store before the gate writes: hold, largeReader, writeTooLarge
-	// and writeInvalidBody answer without it, and the header must already be
-	// set when they write.
-	w.Header().Set("Cache-Control", noStoreValue)
-
-	releaseHold, ok := h.hold(w, r, revealBodyLimit)
-	if !ok {
-		return "", false
-	}
-
-	defer releaseHold()
-
-	counted, release, ok := h.largeReader(w, r, revealBodyLimit)
-	if !ok {
-		return "", false
-	}
-
-	defer release()
-
-	body, err := io.ReadAll(counted)
-	if err != nil {
-		if isMaxBytes(err) {
-			h.writeTooLarge(w, r, revealBodyLimit)
-		} else {
-			h.writeInvalidBody(ctx, w)
-		}
-
-		return "", false
-	}
-
-	if counted.n > revealBodyLimit {
-		h.writeTooLarge(w, r, revealBodyLimit)
-
-		return "", false
-	}
-
+// decodeRevealPath reads the value path of one reveal body.
+func decodeRevealPath(d *bodyDecoder) (string, error) {
 	var req revealRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		h.writeInvalidBody(ctx, w)
-
-		return "", false
+	if err := d.json.Decode(&req); err != nil {
+		return "", fmt.Errorf("decode the path: %w", err)
 	}
 
 	if req.Path == "" {
-		h.writeInvalidBody(ctx, w)
-
-		return "", false
+		return "", fmt.Errorf("%w: no path", errInvalidBody)
 	}
 
 	if len(req.Path) > maxRevealPathLen {
-		h.writeError(ctx, w, errRevealPathTooLong)
-
-		return "", false
+		return "", &bodyRefusalError{errRevealPathTooLong}
 	}
 
-	return req.Path, true
+	return req.Path, nil
 }
 
 // revealAudit holds what the audit entry of a reveal call records: the
@@ -260,16 +233,15 @@ type revealAudit struct {
 }
 
 // appendRevealEntry writes one audit entry of the kind reveal with the action
-// unit:read-secrets for a reveal call, before the server answers. It reports
-// whether the append worked. A failed append writes a log line with the path
-// but never the value, and counts the failure: the caller then answers 500
-// and no value.
-func (h *Handler) appendRevealEntry(ctx context.Context, a revealAudit) bool {
+// unit:read-secrets for a reveal call, before the server answers. A failed
+// append writes a log line with no path and no value, and counts the failure. It
+// returns the error of the append: the caller then answers no value.
+func (h *Handler) appendRevealEntry(ctx context.Context, a revealAudit) error {
 	ns, err := h.namespaces.Get(ctx, a.object.Namespace())
 	if err != nil {
 		h.failAudit(ctx)
 
-		return false
+		return err
 	}
 
 	entry := requestEntry(a.request, a.principal, a.object, auditDetail{
@@ -286,10 +258,10 @@ func (h *Handler) appendRevealEntry(ctx context.Context, a revealAudit) bool {
 		faultlog.LogFault(ctx, h.logger, "reveal audit append failed", faultlog.Cause(err), "reveal.audit")
 		h.failAudit(ctx)
 
-		return false
+		return err
 	}
 
-	return true
+	return nil
 }
 
 // writeNoStore answers err with Cache-Control: no-store, so no reveal

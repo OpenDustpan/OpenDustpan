@@ -273,6 +273,13 @@ func (s *Service) Replace(
 		return notify.Sink{}, err
 	}
 
+	// The secret refs of the next sink come from old. A write at another
+	// version could bring back or drop a signing key that somebody changed
+	// between the two reads, so the version of the caller must be the one here.
+	if old.Version != ch.Version {
+		return notify.Sink{}, fmt.Errorf("replace sink %s: %w", id, notify.ErrConflict)
+	}
+
 	next, secrets, err := s.changed(old, ch)
 	if err != nil {
 		return notify.Sink{}, err

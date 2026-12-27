@@ -115,17 +115,27 @@
 //	                           schema (default: postgres runs are skipped)
 //	E2E_CONTRACT_UPDATE  1 writes the files in contract for the versions that ran,
 //	                     instead of checking them (run the whole suite)
+//	E2E_JOURNAL_CORPUS_UPDATE  1 records the journal corpus again with the versions that
+//	                     ran (see make journal-corpus)
 //	E2E_BLOBS            live blob store of every run: fs (default, a directory) or
 //	                     s3 (an S3-compatible bucket with a unique prefix per run)
 //	DUSTPAN_TEST_S3_ENDPOINT, DUSTPAN_TEST_S3_BUCKET, DUSTPAN_TEST_S3_ACCESS_KEY,
 //	DUSTPAN_TEST_S3_SECRET_KEY  S3-compatible server for E2E_BLOBS=s3; each run
 //	                           gets its own key prefix that is removed at the end
 //	                           (default: S3 runs are skipped)
+//	DUSTPAN_TEST_RUNNER_BIN  absolute path of a dustpan-runner program for the cases of
+//	                           the real runner. They need Linux with user namespaces
+//	                           for normal users (default: the cases are skipped, and the
+//	                           summary says so)
+//	DUSTPAN_TEST_RUNNER_REQUIRED  each value that is not empty makes a missing
+//	                           DUSTPAN_TEST_RUNNER_BIN a failure
 //	E2E_INSTANCES        number of server binaries of one installation, 1 to 9 (default 1);
 //	                     more than 1 needs PostgreSQL and runs the server binary
 //	E2E_HA_BACKUP_MB     megabytes of checkpoint data that the backup step of
 //	                     TestHighAvailability writes before the kill (default 500)
 //	E2E_CACHE_DIR        where CLI archives are cached (default: user cache dir)
+//	E2E_FETCH_PINNED     "1" makes TestFetchPinnedCLIs download each pinned archive into
+//	                     that cache (make e2e-clis)
 //	E2E_REPORT_DIR       where the request log and summary are written (default: ./report)
 //	E2E_REPORT_CHECKS    where the summary, the route coverage check and the contract
 //	                     check run: empty (default) at the end of TestCLIs, "later"

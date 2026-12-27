@@ -13,9 +13,16 @@ Send each request over HTTPS with your personal access token in the
 `unit:manage` and `unit:run-plan` on `app`.
 
 Use a namespace with at least one [runner pool](runner-pools.md#make-a-pool) for
-`jobs`. The server checks for at least one such pool when you save the
-trigger and again when you fire it. Without one, you get 409
-`runner.pool-required`.
+`jobs`. The server checks for at least one such pool when you save a
+trigger that is on and again when you fire it. Without one, you get 409
+`runner.pool-required`. A save with `"enabled": false` needs no pool. Ask someone with `namespace:read` and
+`namespace:manage-runners` on `acme` to make a pool with
+`POST /api/dustpan/v1/namespaces/acme/runner-pools` and the body
+`{"name":"jobs","purpose":"jobs"}`. Then retry the request. The server has this
+route only when it has a public URL.
+
+If the namespace has more than one pool for `jobs`, the start by hand below
+can get 422 `job.unsupported`, because the request selects no pool.
 
 ## Find the workspace IDs
 
@@ -67,6 +74,15 @@ Expect 200. Check that `id` matches the saved ID, `kind` is `follows`,
 `unit.id` is `ws-2` and `source.id` is `ws-1`. Check that `enabled` is
 `true`, `lastSaver` is your sign-in subject and `needsNewSave` is `false`.
 The save request omits `runAsPrincipal`, so the trigger has no automatic identity.
+
+If the server finds no proof that you can read the source, this GET returns
+`"deliveryHidden": true`. Then you do not have `unit:read` on the source, the
+source no longer exists, or the server could not do the check. The answer does
+not tell which one. For a check that failed, the server log has the message
+`cannot check the read of the source of a trigger`. You still get the ID and
+tool of the source. Its name is an empty string. The flag does not tell you if a delivery exists.
+The server does not yet read deliveries, even if you can read the source.
+In that case, it omits the flag. List and save responses also omit the flag.
 
 ## Start a plan by hand (optional)
 

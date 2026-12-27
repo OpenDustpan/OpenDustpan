@@ -47,9 +47,11 @@ func TestServerAuditConcurrentWritersSQLite(t *testing.T) {
 				SealedSecret: []byte("sealed secret"),
 				Scopes:       []string{"profile"},
 				OAuth: session.OAuthSettings{
-					AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "",
+					AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
 					NameClaim: "", UsernameClaim: "", EmailClaim: "",
-				},
+				}, CASServerURL: "", CASSubjectAttribute: "",
+				HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+				HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 				Version:    1,
 				AutoCreate: true,
 				Enabled:    false,

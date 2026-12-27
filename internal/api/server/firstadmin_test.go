@@ -319,6 +319,7 @@ func newFAFixture(t *testing.T) faFixture {
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
+			CASAllowedRanges: nil,
 			Service: newTestSignInService(
 				t,
 				st,
@@ -345,6 +346,7 @@ func newFAFixture(t *testing.T) faFixture {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
@@ -873,6 +875,27 @@ func faSeamRows() []faSeamRow {
 			name: "redeem with a sign-in that the store refuses", ownerKind: principal.KindPerson, ownerID: faAlice,
 			serviceErr: fmt.Errorf("store %s: %w", faCause, firstadmin.ErrStaleSignIn), rule: faNoRule, calls: 1,
 		},
+	}
+}
+
+// TestRefusedSessionOfTheStoreNamesTheSignIn makes the store refuse the session
+// that the handler accepted. The answer names the sign-in of that session.
+func TestRefusedSessionOfTheStoreNamesTheSignIn(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{firstadmin.ErrSessionInvalid, firstadmin.ErrStaleSignIn} {
+		f := newFAFixture(t)
+		f.spy.fail = cause
+
+		rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(faWrongCode), asSession("alice"))
+		faWant(t, cause.Error(), rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+		var body faErrorBody
+		decodeInto(t, rec.Body.String(), &body)
+
+		if body.Reauthenticate != "/api/server/sign-in/corp?fresh=1" {
+			t.Errorf("%v: reauthenticate = %q, want the sign-in of the session", cause, body.Reauthenticate)
+		}
 	}
 }
 

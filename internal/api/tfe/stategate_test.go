@@ -27,15 +27,18 @@ import (
 // errGuardDown is the error of a guard that cannot decide.
 var errGuardDown = errors.New("store down")
 
-// fakeGuard answers each check with err, and keeps the checks it saw.
+// fakeGuard answers each check of the gates with err and each check of the job
+// model with jobErr, and keeps the checks it saw.
 type fakeGuard struct {
-	mu   sync.Mutex
-	err  error
-	seen []gate.StateWrite
+	mu      sync.Mutex
+	err     error
+	seen    []gate.StateWrite
+	jobErr  error
+	jobSeen []gate.StateWrite
 }
 
 func newFakeGuard(err error) *fakeGuard {
-	return &fakeGuard{mu: sync.Mutex{}, err: err, seen: nil}
+	return &fakeGuard{mu: sync.Mutex{}, err: err, seen: nil, jobErr: nil, jobSeen: nil}
 }
 
 func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.Decision, error) {
@@ -49,16 +52,28 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	}, g.err
 }
 
+// GuardJobWrite implements stategate.Guard.
+func (g *fakeGuard) GuardJobWrite(_ context.Context, w gate.StateWrite) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.jobSeen = append(g.jobSeen, w)
+
+	return g.jobErr
+}
+
 // writeCounter counts the writes that reach the workspace port.
 type writeCounter struct {
 	stubWorkspaces
 
 	mu     sync.Mutex
 	writes int
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 }
 
 func newWriteCounter() *writeCounter {
-	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0}
+	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0, onForce: nil}
 }
 
 func (c *writeCounter) LockForJobInCollection(
@@ -75,6 +90,12 @@ func (c *writeCounter) ForceUnlockLock(
 	record func() error, e audit.Entry,
 ) (workspace.Workspace, bool, error) {
 	c.bump()
+
+	if c.onForce != nil {
+		if err := c.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
 
 	return c.stubWorkspaces.ForceUnlockLock(ctx, id, expect, by, allow, record, e)
 }
@@ -95,10 +116,12 @@ func (c *writeCounter) RestoreExpecting(
 	return c.stubWorkspaces.RestoreExpecting(ctx, id, from, by, want)
 }
 
-func (c *writeCounter) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
+func (c *writeCounter) ForceDelete(
+	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
+) error {
 	c.bump()
 
-	return c.stubWorkspaces.Delete(ctx, ref, e)
+	return c.stubWorkspaces.ForceDelete(ctx, ref, checked, e)
 }
 
 func (c *writeCounter) count() int {
@@ -225,12 +248,16 @@ func serveGuarded(t *testing.T, h *tfe.Handler, rt guardRoute) *httptest.Respons
 
 	req := httptest.NewRequestWithContext(t.Context(), rt.method, rt.target, strings.NewReader(rt.body))
 	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
 	return rec
 }
+
+// glassID is the break-glass pass that each guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
 
 func TestStateGuardSeesTheWrite(t *testing.T) {
 	t.Parallel()
@@ -257,6 +284,10 @@ func TestStateGuardSeesTheWrite(t *testing.T) {
 					rt.action,
 				)
 			}
+
+			if got.BreakGlass != glassID {
+				t.Errorf("guard saw the pass %q, want the pass of the header", got.BreakGlass)
+			}
 		})
 	}
 }
@@ -270,6 +301,13 @@ func (g resultGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Dec
 	return gate.Decision{
 		Record: "gdr-eeeeeeeeeeeeeeeeeeee", Result: g.result, Requirements: nil, Warnings: nil, AutoApply: false,
 	}, nil
+}
+
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g resultGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
 }
 
 // TestUnknownResultRefusesAndRecords sends a result that is not allow or
@@ -773,6 +811,13 @@ func (g *passThenRefuse) GuardStateWrite(_ context.Context, _ gate.StateWrite) (
 	return gate.Decision{Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false}, nil
 }
 
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *passThenRefuse) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
+}
+
 // A gate that refuses at the retry stops the second take of the lock.
 func TestLockRetryRefusedByTheGuardTakesNoLock(t *testing.T) {
 	t.Parallel()
@@ -871,4 +916,33 @@ func routeIsGated(method, pattern string, gated map[string]bool) bool {
 	}
 
 	return false
+}
+
+// TestRefusedPassHasItsOwnEntry proves that a plain refusal just before does
+// not hide a refused break-glass pass: the limiter of the audit log keeps one
+// key for each of the two.
+func TestRefusedPassHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	plain := &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "", Messages: []string{"A gate failed."}, Job: nil}
+	pass := &gate.RefusalError{
+		Err:    fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused),
+		Record: "", Messages: []string{"A gate failed."}, Job: nil,
+	}
+
+	guard, entries := newFakeGuard(plain), newTestAudit()
+	h := newAuditedHandler(t, newWriteCounter(), guard, entries)
+
+	serveGuarded(t, h, guardRoutes()[0])
+	guard.err = pass
+	serveGuarded(t, h, guardRoutes()[0])
+	serveGuarded(t, h, guardRoutes()[0])
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 2 || strings.Contains(entries.entries[0].Reason, "break-glass pass") ||
+		!strings.Contains(entries.entries[1].Reason, "the break-glass pass of the request was refused") {
+		t.Fatalf("audit entries = %+v, want a plain refusal and then a refused pass", entries.entries)
+	}
 }

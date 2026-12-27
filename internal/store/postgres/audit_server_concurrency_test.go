@@ -129,22 +129,27 @@ func runServerAuditWriters(
 func seedServerPerson(t *testing.T, s *postgres.Store, id string) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := serverPerson(id, "local:"+id)
+
+	if err := s.CreatePrincipal(t.Context(), p, storetest.ServerChange(serverAuditAt(), "principal:"+id)); err != nil {
+		t.Fatalf("create principal %q: %v", id, err)
+	}
+}
+
+// serverPerson returns the person id with the subject subject.
+func serverPerson(id, subject string) principal.Principal {
+	return principal.Principal{
 		CreatedAt:   serverAuditAt(),
 		UpdatedAt:   serverAuditAt(),
 		DisabledAt:  time.Time{},
 		ID:          id,
-		Subject:     "local:" + id,
+		Subject:     subject,
 		DisplayName: "Person " + id,
 		Kind:        principal.KindPerson,
 		Source:      principal.SourceLocal,
 		Namespace:   "",
 		GroupCount:  0,
 		BreakGlass:  false,
-	}
-
-	if err := s.CreatePrincipal(t.Context(), p, storetest.ServerChange(serverAuditAt(), "principal:"+id)); err != nil {
-		t.Fatalf("create principal %q: %v", id, err)
 	}
 }
 
@@ -163,9 +168,11 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 		SealedSecret: []byte("sealed secret"),
 		Scopes:       []string{"profile"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 		Version:    1,
 		AutoCreate: true,
 		Enabled:    false,
@@ -543,8 +550,7 @@ const (
 func setServerGenerationCase(t *testing.T, s *postgres.Store) {
 	t.Helper()
 
-	seedServerPerson(t, s, serverGenerationCasePerson)
-
+	p := serverPerson(serverGenerationCasePerson, principal.LocalSubjectPrefix+serverGenerationCaseUser)
 	u := localuser.User{
 		CreatedAt:      serverAuditAt(),
 		PasswordSetAt:  time.Time{},
@@ -556,9 +562,10 @@ func setServerGenerationCase(t *testing.T, s *postgres.Store) {
 		Demo:           false,
 	}
 
-	e := storetest.ServerChange(serverAuditAt(), "local-user:"+serverGenerationCaseUser)
-
-	err := s.CreateUser(t.Context(), u, e)
+	err := s.CreateUser(t.Context(), p, u,
+		storetest.ServerChange(serverAuditAt(), principal.Ref(p.ID)),
+		storetest.ServerChange(serverAuditAt(), "local-user:"+serverGenerationCaseUser),
+	)
 	if err != nil {
 		t.Fatalf("create the local user %s: %v", serverGenerationCaseUser, err)
 	}

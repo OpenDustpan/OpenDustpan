@@ -169,6 +169,10 @@ func overlappingClaimRefused(t *testing.T, env *e2e.Env) {
 
 	base := disjointBase(ctx, t, env, &wsID)
 	runC, issuedC := secondJobToken(ctx, t, env)
+
+	storeClaimPlan(ctx, t, runA, claimPlanManaged)
+	storeClaimPlan(ctx, t, runC, claimPlanManaged)
+
 	path := "/runner/v1/workspaces/" + wsID + "/claims"
 	headers := map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"}
 
@@ -182,6 +186,9 @@ func overlappingClaimRefused(t *testing.T, env *e2e.Env) {
 		}, headers)
 	}
 
+	// Only a job that applies registers a claim.
+	env.AddApplyPhaseToJob(ctx, t, runA.job)
+	env.AddApplyPhaseToJob(ctx, t, runC.job)
 	register(issuedA.Token, runA.job, []string{"aws_instance.a", "aws_instance.b"}, http.StatusCreated, nil)
 	register(issuedC.Token, runC.job, []string{"aws_instance.b", "aws_instance.c"}, http.StatusConflict,
 		func(body string) error {

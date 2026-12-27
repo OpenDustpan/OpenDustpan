@@ -170,8 +170,10 @@ A value of a purpose stays valid for a shorter time than 604800 seconds
 ## After a restore
 
 A backup holds no session key version. A restore through the backup feature
-empties the ring, and each instance makes a new version within one reload
-interval with the cause `restore`. Each session and each signed URL ends.
+empties the ring. At the next reload, one instance stores a new version with
+the cause `restore`. The other instances read that same version. Each signed
+URL ends. The restore also ends each session in the transaction that swaps
+in the backup.
 
 When the instances have different key-encryption keys, the first new version
 is wrapped with the key of one of them. An instance with another key stops at
@@ -181,6 +183,9 @@ session at the latest 300 seconds (`staleAfterSeconds`) after its last read.
 A restore of the database outside the backup feature, for example from a
 snapshot of the volume or a restore to a point in time, brings back the ring
 of that time. Run `retireAll` after such a restore.
+
+Before such a restore, end each `tofu` and `pulumi` command, then stop every
+runner, then stop every server. See [Before you put a database back outside the backup feature](backup-restore-upgrade.md#before-you-put-a-database-back-outside-the-backup-feature).
 
 ## A server that does not start
 

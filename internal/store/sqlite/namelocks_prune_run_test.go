@@ -73,9 +73,11 @@ func TestNameLockPruneRunLetsOtherWritesCommit(t *testing.T) {
 				CreatedAt: at, UpdatedAt: at, ID: id, Mode: session.ModeOIDC, Issuer: "https://" + id + ".idp.example",
 				DisplayName: id, ClientID: "dustpan-" + id, SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
 				OAuth: session.OAuthSettings{
-					AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "",
+					AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
 					NameClaim: "", UsernameClaim: "", EmailClaim: "",
-				},
+				}, CASServerURL: "", CASSubjectAttribute: "",
+				HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+				HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 				Version: 1, AutoCreate: true, Enabled: false,
 			}
 

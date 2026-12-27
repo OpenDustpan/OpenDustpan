@@ -197,6 +197,10 @@ func newOpenerEnv(t *testing.T) *openerEnv {
 	e.call(http.MethodPost, "/api/v2/organizations/acme/workspaces",
 		`{"data":{"type":"workspaces","attributes":{"name":"web"}}}`, http.StatusCreated)
 
+	// Only a claim of a unit with proxy rules gets the upstream credential.
+	e.call(http.MethodPut, "/api/dustpan/v1/namespaces/acme/proxy-rules",
+		`{"rules":[{"id":"status","operations":["plan"],"host":"status.example.com","mode":"tunnel"}]}`, http.StatusOK)
+
 	e.pool = e.createPool("builders")
 	e.noClaim = e.joinRunner(e.pool, "opener-z")
 
@@ -299,7 +303,7 @@ func (e *openerEnv) joinRunner(pool, name string) openerRunner {
 	}
 
 	resp, err := e.client.Send(e.t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("join of %s = %+v, %v; want 200", name, resp, err)
@@ -342,7 +346,7 @@ func (e *openerEnv) claimFor(rn openerRunner, jobID string) openerClaim {
 	resp, err := e.client.Signed(e.t.Context(), rn.key, rn.id, &session.Request{
 		Method: http.MethodPost, Path: protocol.PathPoll,
 		Body:   openerJSON(e.t, protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion}),
-		Header: nil,
+		Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("poll of %s = %+v, %v; want 200", rn.id, resp, err)
@@ -356,7 +360,7 @@ func (e *openerEnv) claimFor(rn openerRunner, jobID string) openerClaim {
 	path := strings.NewReplacer("{operation}", work.Operation).Replace(protocol.PathClaimHandoff)
 
 	resp, err = e.client.Signed(e.t.Context(), rn.key, rn.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("handoff of %s = %+v, %v; want 200", rn.id, resp, err)
@@ -510,7 +514,7 @@ func TestOpenerHostileCases(t *testing.T) {
 		path := strings.NewReplacer("{operation}", e.claim[0].operation).Replace(protocol.PathClaimProxyHandoff)
 
 		resp, err := e.client.Signed(t.Context(), e.noClaim.key, e.noClaim.id, &session.Request{
-			Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+			Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 		}, nil)
 		if err != nil {
 			t.Fatalf("proxy handoff of the runner with no claim: %v", err)
@@ -530,7 +534,7 @@ func (e *openerEnv) openerHandoffToken(t *testing.T, c openerClaim) string {
 	path := strings.NewReplacer("{operation}", c.operation).Replace(protocol.PathClaimProxyHandoff)
 
 	resp, err := e.client.Signed(t.Context(), c.runner.key, c.runner.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("proxy handoff = %+v, %v; want 200", resp, err)
@@ -569,7 +573,7 @@ func openerExchange(t *testing.T, e *openerEnv, bodyToken, proofToken string) *s
 
 	resp, err := e.client.Signed(t.Context(), priv, hex.EncodeToString(tok[:]), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathProxySession, Body: raw,
-		Header: map[string]string{"Content-Type": "application/json"},
+		Header: map[string]string{"Content-Type": "application/json"}, NewConn: false,
 	}, nil)
 	if err != nil {
 		t.Fatalf("exchange the proxy session: %v", err)
@@ -633,8 +637,8 @@ func openerClientWith(t *testing.T, tr session.Transport) *runnerproxysvc.Opener
 }
 
 // openerTokenBody is the body of a handoff answer of the script.
-func openerTokenBody(token string) string {
-	return `{"handoffToken":"` + token + `","expiresAt":"2026-01-01T00:00:00Z"}`
+func openerTokenBody() string {
+	return `{"handoffToken":"` + openerScriptedHandoff + `","expiresAt":"2026-01-01T00:00:00Z"}`
 }
 
 // openerErrorBody is the body of a refusal of the script.
@@ -642,10 +646,21 @@ func openerErrorBody(code, message string) string {
 	return `{"code":"` + code + `","message":"` + message + `"}`
 }
 
-// openerSessionBody is the body of a session answer of the script.
-func openerSessionBody() string {
+// openerRule is the proxy rule of the session answer of the script.
+func openerRule() protocol.ProxyRule {
+	var r protocol.ProxyRule
+
+	r.Scope, r.ID, r.Operations = "unit", "status", []string{"plan"}
+	r.Host, r.Port, r.Mode = "status.example.com", 443, "tunnel"
+
+	return r
+}
+
+// openerSessionBody is the body of a session answer of the script, with the proxy
+// rules rules.
+func openerSessionBody(rules ...protocol.ProxyRule) string {
 	assignment := protocol.ProxyAssignment{
-		Namespace: "acme", Unit: "opentofu:acme:web", Operation: "plan", Rules: nil, RulesDigest: "sha256:x",
+		Namespace: "acme", Unit: "opentofu:acme:web", Operation: "plan", Rules: rules, RulesDigest: "sha256:x",
 		ServerHost: "dustpan.test", AllowedRanges: nil, UpstreamURL: "",
 	}
 
@@ -769,7 +784,7 @@ func TestOpenerRefusalCodes(t *testing.T) {
 	}{
 		"rules-not-renderable": {
 			steps: []openerStep{
-				openerHandoffStep(http.StatusOK, openerTokenBody(handoff)),
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
 				openerSessionStep(http.StatusUnprocessableEntity,
 					openerErrorBody(protocol.ErrorRulesNotRenderable, "the rules do not render")),
 			},
@@ -784,7 +799,7 @@ func TestOpenerRefusalCodes(t *testing.T) {
 		},
 		"bad proof": {
 			steps: []openerStep{
-				openerHandoffStep(http.StatusOK, openerTokenBody(handoff)),
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
 				openerSessionStep(http.StatusUnauthorized,
 					openerErrorBody(protocol.ErrorBadProof, "the proof is not valid")),
 			},
@@ -816,10 +831,25 @@ func TestOpenerRefusalCodes(t *testing.T) {
 			},
 			assert: wantShapeError,
 		},
+		"no proxy rule": {
+			// The script has no step for the credential: the opener does not ask.
+			steps: []openerStep{
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
+				openerSessionStep(http.StatusOK, openerSessionBody()),
+			},
+			assert: wantNoUpstream,
+		},
+		"isolation refused": {
+			steps: []openerStep{
+				openerHandoffStep(http.StatusForbidden,
+					openerErrorBody(protocol.ErrorIsolationRefused, "the isolation cannot keep the rules")),
+			},
+			assert: wantOpenError(protocol.ErrorIsolationRefused),
+		},
 		"no upstream": {
 			steps: []openerStep{
-				openerHandoffStep(http.StatusOK, openerTokenBody(handoff)),
-				openerSessionStep(http.StatusOK, openerSessionBody()),
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
+				openerSessionStep(http.StatusOK, openerSessionBody(openerRule())),
 				openerUpstreamStep(http.StatusNotFound,
 					openerErrorBody(protocol.ErrorNoUpstream, "the pool has no upstream proxy")),
 			},
@@ -903,5 +933,90 @@ func TestOpenerReleasesAClaim(t *testing.T) {
 				t.Fatal("Release = nil, want an error for an operation that is not valid")
 			}
 		})
+	}
+}
+
+// quoteTransport is a transport that quotes a secret in the error of the call to
+// path, as a transport that cannot read an answer does.
+type quoteTransport struct {
+	next         session.Transport
+	path, secret string
+}
+
+func (q quoteTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if req.Path == q.path {
+		return nil, fmt.Errorf("%w: malformed answer %s to %s", errTransportDown, q.secret, req.Body)
+	}
+
+	resp, err := q.next.Do(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("send to the next transport: %w", err)
+	}
+
+	return resp, nil
+}
+
+// TestOpenErrorHoldsNoProxyToken checks an error of the transport that quotes the
+// request or an answer with a token that the client never read.
+func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
+	t.Parallel()
+
+	for name, path := range map[string]string{
+		"handoff": strings.Replace(protocol.PathClaimProxyHandoff, "{operation}", "op-1", 1),
+		"session": protocol.PathProxySession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			token, unknown := openerScriptedHandoff, "dph_"+rand.Text()
+			steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
+			c := openerClientWith(t, quoteTransport{
+				next: &openerScripted{t: t, steps: steps, i: 0}, path: path, secret: unknown,
+			})
+
+			_, err := c.Open(t.Context(), "op-1")
+			if err == nil || !errors.Is(err, session.ErrUnavailable) || !errors.Is(err, errTransportDown) {
+				t.Fatalf("Open = %v, want ErrUnavailable with its cause", err)
+			}
+
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), unknown) {
+				t.Fatalf("Open = %v, want no token", err)
+			}
+		})
+	}
+}
+
+// unsafeTextError is an error of a transport that breaks the rule of
+// session.SafeError: its safe text quotes the request.
+type unsafeTextError struct{ error }
+
+func (e unsafeTextError) SafeText() string { return e.Error() }
+
+// unsafeTransport is quoteTransport with errors of the type unsafeTextError.
+type unsafeTransport struct{ next quoteTransport }
+
+func (u unsafeTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := u.next.Do(ctx, req)
+	if err != nil {
+		return nil, unsafeTextError{err}
+	}
+
+	return resp, nil
+}
+
+// TestOpenChecksTheSafeTextForTheToken checks the opener alone: the safe text of
+// the transport holds the token that the opener sent.
+func TestOpenChecksTheSafeTextForTheToken(t *testing.T) {
+	t.Parallel()
+
+	token := openerScriptedHandoff
+	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
+	c := openerClientWith(t, unsafeTransport{quoteTransport{
+		next: &openerScripted{t: t, steps: steps, i: 0}, path: protocol.PathProxySession, secret: "",
+	}})
+
+	_, err := c.Open(t.Context(), "op-1")
+	if err == nil || strings.Contains(err.Error(), token) || !errors.Is(err, session.ErrUnavailable) {
+		t.Fatalf("Open = %v, want ErrUnavailable and no token", err)
 	}
 }

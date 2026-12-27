@@ -600,7 +600,10 @@ func (s *settings) replaced(i int, text string) (string, error) {
 	return line[:at] + " " + text + tail + line[len(body):], nil
 }
 
-func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Tag == "!!null" }
+// tagNull is the YAML tag of a null value.
+const tagNull = "!!null"
+
+func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Tag == tagNull }
 
 // hasSecure reports whether a mapping in n, at any level, has the key secure.
 func hasSecure(n *yaml.Node) bool {
@@ -640,7 +643,7 @@ func sameMapping(n *yaml.Node, v *value) bool {
 // scalarTags returns the YAML types that a JSON scalar can have.
 func scalarTags(k kind) []string {
 	return map[kind][]string{
-		kindString: {"!!str"}, kindNumber: {"!!int", "!!float"}, kindBool: {"!!bool"}, kindNull: {"!!null"},
+		kindString: {"!!str"}, kindNumber: {"!!int", "!!float"}, kindBool: {"!!bool"}, kindNull: {tagNull},
 		kindArray: nil, kindObject: nil,
 	}[k]
 }

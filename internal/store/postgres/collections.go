@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/outputsharestore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 var _ collection.Store = (*Store)(nil)
@@ -86,7 +88,9 @@ func (s *Store) ListCollections(ctx context.Context, ns namespace.Name) ([]colle
 func (s *Store) DeleteCollection(
 	ctx context.Context, ref collection.Ref, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		live, err := q.CountLiveCollectionMembers(ctx, db.CountLiveCollectionMembersParams{
 			Namespace:     ref.Namespace.String(),
 			CollectionKey: ref.Name.Key(),
@@ -111,7 +115,7 @@ func (s *Store) DeleteCollection(
 			return err
 		}
 
-		if revokeErr := s.revokeCollectionGrants(ctx, q, id, e); revokeErr != nil {
+		if revokeErr := s.revokeCollectionGrants(ctx, locked, id, e); revokeErr != nil {
 			return revokeErr
 		}
 
@@ -336,30 +340,32 @@ func collectionFromRow(id, ns, name string, createdAtMs int64) collection.Collec
 // stable ID id. Each grant gets its own audit entry, in the same transaction
 // as the delete, so a deleted collection leaves no grant that a re-created
 // name could inherit.
-func (s *Store) revokeCollectionGrants(ctx context.Context, q *db.Queries, id string, e audit.Entry) error {
-	ids, err := q.GrantIDsOnTarget(ctx, collectionTargetPrefix+id)
+func (s *Store) revokeCollectionGrants(ctx context.Context, locked auditlock.Tx, id string, e audit.Entry) error {
+	q := locked.Queries()
+
+	grants, err := q.GrantRefsOnTarget(ctx, collectionTargetPrefix+id)
 	if err != nil {
 		return fmt.Errorf("list collection grants: %w", err)
 	}
 
-	for _, gid := range ids {
+	for _, g := range grants {
 		ge := e
-		ge.Object = "grant:" + gid
-		ge.ObjectID = gid
+		ge.Object = access.GrantRowRef(g.ID, g.Subject, g.Role, g.Object)
+		ge.ObjectID = g.ID
 
-		if _, err := appendAuditEntry(ctx, q, ge); err != nil {
-			return fmt.Errorf("audit revoke of grant %s: %w", gid, err)
+		if _, err := appendAuditEntry(ctx, locked, ge); err != nil {
+			return fmt.Errorf("audit revoke of grant %s: %w", g.ID, err)
 		}
 
 		n, err := q.RevokeGrant(ctx, db.RevokeGrantParams{
-			RevokedAtMs: nullMillis(codec.Millis(e.At)), RevokedBy: e.Subject, ID: gid,
+			RevokedAtMs: nullMillis(codec.Millis(e.At)), RevokedBy: e.Subject, ID: g.ID,
 		})
 		if err != nil {
-			return fmt.Errorf("revoke grant %s: %w", gid, err)
+			return fmt.Errorf("revoke grant %s: %w", g.ID, err)
 		}
 
 		if n == 0 {
-			return fmt.Errorf("revoke grant %s: %w", gid, access.ErrNotFound)
+			return fmt.Errorf("revoke grant %s: %w", g.ID, access.ErrNotFound)
 		}
 	}
 
@@ -458,8 +464,9 @@ func checkLeaveLockedCollection(ctx context.Context, q *db.Queries, m collection
 // deleteCollectionOwnRows removes the manual lock of the collection id, and the
 // sharing rules that name it by its stable ID: as producer in its own
 // namespace and as consumer by its namespace and ID. A collection made again with
-// the same name has a new ID, so it never matches a stale rule. The audit
-// entry e lists the removed rules.
+// the same name has a new ID, so it never matches a stale rule. It also removes
+// the profile attachments that the collection holds. The audit entry e lists
+// the removed rules and attachments.
 func deleteCollectionOwnRows(
 	ctx context.Context, q *db.Queries, e *audit.Entry, ns namespace.Name, id string,
 ) error {
@@ -486,5 +493,5 @@ func deleteCollectionOwnRows(
 		e.Changes = append(e.Changes, c)
 	}
 
-	return nil
+	return deleteObjectAttachments(ctx, q, e, ns, removedObject{kind: profile.AttachmentCollection, id: id})
 }

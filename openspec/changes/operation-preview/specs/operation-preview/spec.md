@@ -70,9 +70,9 @@ The system SHALL read the mode only from the stored unit settings, set through t
 - **WHEN** a principal without `unit:manage` sets automatic mode
 - **THEN** the system must refuse the change with 403 and write an audit entry with the outcome denied
 
-#### Scenario: Branch sets the mode, the selector or the exemption rule
+#### Scenario: Branch sets the mode or the selector
 
-- **WHEN** a file of the branch sets the mode, a settings selector or an exemption rule
+- **WHEN** a file of the branch sets the mode or a settings selector
 - **THEN** the system must refuse the file, keep the stored values and write an audit entry with the outcome denied
 
 #### Scenario: Unknown mode or missing input
@@ -102,25 +102,6 @@ The system SHALL give a preview of an untrusted ref only an identity that carrie
 
 - **WHEN** a preview of an untrusted ref would run with an identity that lacks the flag, or with no service account named
 - **THEN** the system must run it with no identity or refuse it, never fall back to the default service account of the pool, and write an audit entry with the outcome denied
-
-### Requirement: Scoped exemption
-
-The system SHALL waive only that requirement and record the rule and actor while retaining wider requirements.
-
-#### Scenario: Scoped exemption
-
-- **WHEN** a verified actor matches the trusted exemption
-- **THEN** the system must waive only that requirement and record the rule and actor while retaining wider requirements
-
-#### Scenario: Exemption with an unflagged entry
-
-- **WHEN** an exempt actor starts a preview that needs an entry without the flag "allowed for untrusted previews"
-- **THEN** the system must wait for the preview approval of that entry and write an audit entry with the reason
-
-#### Scenario: Uncertain actor
-
-- **WHEN** the head has commits pushed by another person, a forged commit author, or a pusher with no stored link to a principal
-- **THEN** the system must give no exemption, wait and write an audit entry with the reason
 
 ### Requirement: Queued change
 
@@ -162,4 +143,4 @@ The system SHALL ignore proposed rules and withhold write credentials in every m
 #### Scenario: Proposed command of another phase kind
 
 - **WHEN** a proposed command runs `run --all apply -auto-approve`, `state rm` or `force-unlock` in a preview
-- **THEN** the backend must refuse each state write, lock, force unlock and state operation of that token and write an audit entry with the outcome denied
+- **THEN** the backend must refuse each state write, force unlock and state operation of that token, allow only the lock of its own plan and write an audit entry with the outcome denied

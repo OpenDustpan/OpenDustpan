@@ -265,7 +265,14 @@ func (h *Handler) getModuleRelease(
 	ctx := r.Context()
 
 	rel, err := h.service.ModuleRelease(
-		ctx, obj.Namespace(), r.PathValue("name"), r.PathValue("system"), r.PathValue("version"),
+		ctx,
+		registry.Address{
+			Namespace: obj.Namespace(),
+			Kind:      registry.KindModule,
+			Name:      r.PathValue("name"),
+			System:    r.PathValue("system"),
+		},
+		r.PathValue("version"), "",
 	)
 	if err != nil {
 		h.writeError(ctx, w, err)

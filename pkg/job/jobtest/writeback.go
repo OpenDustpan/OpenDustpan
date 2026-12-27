@@ -2,9 +2,11 @@ package jobtest
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -13,24 +15,46 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// deliver stores a write-back job of unit with the delivery d that
-// delivered and waits for a state version.
-func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
+// writeBack stores a write-back job of unit with the delivery d.
+func writeBack(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
 	t.Helper()
 
+	j := newWriteBack(unit, d)
+
+	return create(t, h, f, j, dispatchOf(j))
+}
+
+// newWriteBack returns a queued write-back job of unit with the delivery d.
+func newWriteBack(unit identity.Object, d job.Delivery) *job.Job {
 	j := newJob(unit, job.OperationApply, "")
 	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profile, j.Spec.Delivery = job.ExecutorWriteBack, nil, "", "", d
 	j.Spec.Edits = []job.FileEdit{{Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)}}}
 	j.Phases = j.Phases[:1]
 	j.Phases[0].Kind = job.PhaseDeliver
 
-	stored := create(t, h, f, j, dispatchOf(j))
+	return j
+}
+
+// claimedWriteBack stores a write-back job that an instance runs.
+func claimedWriteBack(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
+	t.Helper()
+
+	stored := writeBack(t, h, f, unit, d)
 	claimOp(t, h, "instance-a", job.KindWriteBack, time.Minute)
-	stored = claimed(t, h, f, &stored, "instance-a")
+
+	return claimed(t, h, f, &stored, "instance-a")
+}
+
+// deliver stores a write-back job of unit with the delivery d that
+// delivered and waits for a state version.
+func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
+	t.Helper()
+
+	stored := claimedWriteBack(t, h, f, unit, d)
 
 	branch, review := mainRef, ""
 	if d == job.DeliveryReviewRequest {
-		branch, review = "dustpan/"+string(j.ID), "https://forge.example/acme/infra/pull/7"
+		branch, review = "dustpan/"+string(stored.ID), "https://forge.example/acme/infra/pull/7"
 	}
 
 	done := change(&stored, job.EventDelivered)
@@ -53,8 +77,18 @@ func deliver(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Del
 func followUp(t *testing.T, h Harness, id job.ID, k durable.Kind) bool {
 	t.Helper()
 
+	key := job.FollowUpKey(id, k)
+
+	switch k {
+	case job.KindAbandon:
+		key = job.AbandonKey(id, jobOf(t, h, id).StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(id, jobOf(t, h, id).StateChangedAt)
+	default:
+	}
+
 	_, created, err := h.Durable.Start(t.Context(), durable.StartRequest{
-		Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil,
+		Key: key, Kind: k, Version: 1, Input: nil,
 	})
 	if err != nil {
 		t.Fatalf("durable Start(%s) = %v", k, err)
@@ -76,6 +110,37 @@ func testCancelAwaitingState(t *testing.T, h Harness) {
 
 	if !followUp(t, h, j.ID, job.KindAbandon) {
 		t.Fatalf("cancel in awaiting-state started no %s operation", job.KindAbandon)
+	}
+}
+
+// testEndWithoutDelivery ends write-back jobs that recorded no delivery. The
+// executor can have made the branch before it stopped, so a job with a review
+// request that an instance claimed starts an abandon.
+func testEndWithoutDelivery(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	failed := claimedWriteBack(t, h, f, f.unit, job.DeliveryReviewRequest)
+	failed = apply(t, h, f, change(&failed, job.EventPhaseFailed))
+
+	canceled := claimedWriteBack(t, h, f, f.unit, job.DeliveryReviewRequest)
+	canceled = apply(t, h, f, change(&canceled, job.EventCancel))
+
+	if canceled.State != job.StateCanceling || !followUp(t, h, failed.ID, job.KindAbandon) {
+		t.Fatalf("canceled job = %s, want canceling; the failed job must start %s", canceled.State, job.KindAbandon)
+	}
+
+	canceled = apply(t, h, f, change(&canceled, job.EventRelease))
+	if canceled.State != job.StateCanceled || !followUp(t, h, canceled.ID, job.KindAbandon) {
+		t.Fatalf("released job = %s, want canceled with %s", canceled.State, job.KindAbandon)
+	}
+
+	pushed := claimedWriteBack(t, h, f, f.unit, job.DeliveryDirectPush)
+	pushed = apply(t, h, f, change(&pushed, job.EventPhaseFailed))
+
+	if followUp(t, h, pushed.ID, job.KindAbandon) {
+		t.Fatalf("a failed direct push started %s, want none", job.KindAbandon)
 	}
 }
 
@@ -112,6 +177,10 @@ func testFinalStateVersionCloses(t *testing.T, h Harness) {
 	}
 
 	delivered := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+
+	// No state version closed the job, so it has nothing to verify.
+	err = h.Jobs.SetVerification(t.Context(), delivered.ID, verifiedBy(job.RuleContent), f.fence, nil)
+	wantError(t, "SetVerification of an open job", err, job.ErrInvalid)
 
 	// A final write of another unit closes none of this unit.
 	writeStateOf(t, h, f.fence, other, true)
@@ -164,26 +233,142 @@ func testMergeAndVerify(t *testing.T, h Harness) {
 		t.Fatalf("merged job = %s, %+v; want succeeded, closed by %s", j.State, j.Closed, closedBy)
 	}
 
-	verify(t, h, f, j.ID)
+	refuseResults(t, h, f, j.ID)
 }
 
-// verify sets the verification of the closed job id, and checks that only
-// a result is accepted.
-func verify(t *testing.T, h Harness, f fixture, id job.ID) {
+// testPendingHoldsNothing proves that a job that waits for its verification for ever stops
+// nobody: it ended, so a cancel is refused, and the next job of the unit runs to its end.
+func testPendingHoldsNothing(t *testing.T, h Harness) {
 	t.Helper()
 
-	err := h.Jobs.SetVerification(t.Context(), id, job.VerificationPending, f.fence, nil)
-	if !errors.Is(err, job.ErrInvalid) {
-		t.Fatalf("SetVerification(pending) = %v, want ErrInvalid", err)
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+	writeState(t, h, f, true)
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateSucceeded || got.Verification != job.VerificationPending {
+		t.Fatalf("closed job = %s, %q; want succeeded, pending", got.State, got.Verification)
 	}
 
-	if err = h.Jobs.SetVerification(t.Context(), id, job.VerificationVerified, f.fence, nil); err != nil {
-		t.Fatalf("SetVerification = %v", err)
+	_, err := h.Jobs.Apply(t.Context(), change(&got, job.EventCancel), f.fence, nil)
+	wantError(t, "cancel of a job that ended", err, job.ErrFinished)
+
+	next := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+	writeState(t, h, f, true)
+	assertState(t, h, next.ID, job.StateSucceeded)
+}
+
+// testSetVerification stores each kind of result, each for a job of its own.
+func testSetVerification(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, r := range []job.VerificationResult{
+		notVerified(job.VerificationUnknown, "the Git host did not answer"),
+		notVerified(job.VerificationUnverified, "the state names no commit"),
+		verifiedBy(job.RuleDeliveredCommit),
+		verifiedBy(job.RuleMergeCommit),
+		verifiedBy(job.RuleContent),
+	} {
+		unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", "verify-"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatalf("CreateUnit = %v", err)
+		}
+
+		j := deliver(t, h, f, unit, job.DeliveryDirectPush)
+		writeStateOf(t, h, f.fence, unit, true)
+		wantVerification(t, h, f, j.ID, r)
+
+		// A worker that is late cannot replace the result.
+		late := notVerified(job.VerificationUnknown, "a late worker")
+		err = h.Jobs.SetVerification(t.Context(), j.ID, late, f.fence, nil)
+		wantError(t, "SetVerification of a job with a result", err, job.ErrConflict)
+	}
+}
+
+// testSetVerificationNoAudit proves that a result with no audit entry is not stored.
+func testSetVerificationNoAudit(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.FailAudit == nil {
+		t.Skip("the harness cannot make the audit append fail")
 	}
 
-	got, err := h.Jobs.Get(t.Context(), id)
-	if err != nil || got.Verification != job.VerificationVerified {
-		t.Fatalf("Get = %q, %v; want verified", got.Verification, err)
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+	writeState(t, h, f, true)
+	h.FailAudit(t)
+
+	e := []audit.Entry{entry(f.unit, job.ActionJobRead)}
+	if err := h.Jobs.SetVerification(t.Context(), j.ID, verifiedBy(job.RuleContent), f.fence, e); err == nil {
+		t.Fatal("SetVerification with no audit log = nil, want an error")
+	}
+
+	if got := jobOf(t, h, j.ID); got.Verification != job.VerificationPending || got.VerificationNote != nil {
+		t.Fatalf("verification = %q, %+v; want pending", got.Verification, got.VerificationNote)
+	}
+}
+
+// verifiedBy is the result of a verified job.
+func verifiedBy(rule job.VerificationRule) job.VerificationResult {
+	return job.VerificationResult{
+		State: job.VerificationVerified, Note: job.VerificationNote{Rule: rule, Reason: ""},
+	}
+}
+
+// notVerified is a result with no rule.
+func notVerified(state job.Verification, reason string) job.VerificationResult {
+	return job.VerificationResult{State: state, Note: job.VerificationNote{Rule: "", Reason: reason}}
+}
+
+// refuseResults checks that the closed job id takes no result that is not possible.
+func refuseResults(t *testing.T, h Harness, f fixture, id job.ID) {
+	t.Helper()
+
+	for _, r := range []job.VerificationResult{
+		notVerified(job.VerificationPending, ""),
+		notVerified(job.VerificationNone, ""),
+		verifiedBy(""),
+		verifiedBy("guess"),
+		notVerified(job.VerificationUnverified, ""),
+	} {
+		if err := h.Jobs.SetVerification(t.Context(), id, r, f.fence, nil); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("SetVerification(%+v) = %v, want ErrInvalid", r, err)
+		}
+	}
+}
+
+// wantVerification sets r two times. The second call changes nothing and adds no audit
+// entry.
+func wantVerification(t *testing.T, h Harness, f fixture, id job.ID, r job.VerificationResult) {
+	t.Helper()
+
+	var version int64
+
+	before := auditCount(t, h, f)
+
+	for i := range 2 {
+		e := []audit.Entry{entry(jobOf(t, h, id).Spec.Unit, job.ActionJobRead)}
+		if err := h.Jobs.SetVerification(t.Context(), id, r, f.fence, e); err != nil {
+			t.Fatalf("SetVerification(%+v) = %v", r, err)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), id)
+		if err != nil || got.Verification != r.State || got.VerificationNote == nil ||
+			*got.VerificationNote != r.Note {
+			t.Fatalf("Get = %q, %+v, %v; want %+v", got.Verification, got.VerificationNote, err, r)
+		}
+
+		if i == 1 && got.Version != version {
+			t.Fatalf("the second write of %+v changed the job from version %d to %d", r, version, got.Version)
+		}
+
+		if added := auditCount(t, h, f) - before; added != 1 {
+			t.Fatalf("%d audit entries after write %d of %+v, want 1", added, i+1, r)
+		}
+
+		version = got.Version
 	}
 }
 
@@ -195,7 +380,13 @@ const planSize = 2
 func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.Job {
 	t.Helper()
 
-	j := newJob(f.unit, job.OperationApply, "")
+	return create(t, h, f, plannedAt(f.unit, job.OperationApply, sv, made), nil)
+}
+
+// plannedAt returns a new job of op on unit at its apply phase, with the plan that its
+// plan phase stored at the time made on the state version sv.
+func plannedAt(unit identity.Object, op job.Operation, sv string, made time.Time) *job.Job {
+	j := newJob(unit, op, "")
 	j.Current = 1
 	j.Phases[0].StateVersion = sv
 	j.Phases[0].Plan = &job.PlanRef{
@@ -207,7 +398,7 @@ func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
 
-	return create(t, h, f, j, nil)
+	return j
 }
 
 func testPlanStale(t *testing.T, h Harness) {

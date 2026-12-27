@@ -37,8 +37,13 @@ func TestStoreErrorsMatchOpenFailures(t *testing.T) {
 		t.Fatalf("second open = %v, want ErrStoreInUse", err)
 	}
 
-	if _, err = dustpan.StoredInstallationKind(t.Context(), path); !errors.Is(err, dustpan.ErrStoreInUse) {
-		t.Fatalf("StoredInstallationKind on a held file = %v, want ErrStoreInUse", err)
+	err = dustpan.WithStoredInstallationKind(t.Context(), path, func(installation.Kind) error {
+		t.Error("WithStoredInstallationKind called its function for a held file")
+
+		return nil
+	})
+	if !errors.Is(err, dustpan.ErrStoreInUse) {
+		t.Fatalf("WithStoredInstallationKind on a held file = %v, want ErrStoreInUse", err)
 	}
 
 	if !dustpan.IsDevBuildVersion("dev") {
