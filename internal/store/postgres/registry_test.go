@@ -274,8 +274,6 @@ func whileNamespaceLocked(
 ) error {
 	t.Helper()
 
-	const poll = 5 * time.Millisecond
-
 	tx, err := postgres.Pool(s).Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -296,23 +294,7 @@ func whileNamespaceLocked(
 	done := make(chan error, 1)
 	go func() { done <- call() }()
 
-	tick := time.NewTicker(poll)
-	defer tick.Stop()
-
-	for waiting := 0; waiting == 0; {
-		select {
-		case early := <-done:
-			t.Fatalf("the call did not wait for the lock of the namespace: %v", early)
-		case <-tick.C:
-		}
-
-		row := tx.QueryRow(t.Context(),
-			`SELECT COUNT(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
-		if err := row.Scan(&waiting); err != nil {
-			t.Fatalf("read the waiting sessions: %v", err)
-		}
-	}
-
+	postgres.WaitUntilBlocked(t, tx, done)
 	changeHolds(t, tx, name, add)
 
 	if err := tx.Commit(t.Context()); err != nil {
