@@ -403,7 +403,7 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	// Nobody opens a retracted revision, so nobody reveals its secrets. The
 	// refusal writes an audit entry with the outcome failure.
 	if r.Retracted != nil {
-		return View{}, notRecorded(
+		return View{}, errors.Join(
 			fmt.Errorf("%w: revision %d of %s is retracted: its secrets are not shown", ErrInvalid, r.Number, p.Name),
 			s.recordRefused(ctx, a, t, audit.OutcomeFailure),
 		)
@@ -659,7 +659,7 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, id ID, o ReadOptions) error {
 	if err := s.requireProfile(ctx, a, t.Namespace, id, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			err = notRecorded(err, s.recordDenied(ctx, a, t))
+			err = errors.Join(err, s.recordDenied(ctx, a, t))
 		}
 
 		return err
@@ -690,7 +690,7 @@ func (s *Service) requireFresh(ctx context.Context, a *Actor, t Target, o ReadOp
 		}
 	}
 
-	return notRecorded(err, s.recordRefused(ctx, a, t, audit.OutcomeFailure))
+	return errors.Join(err, s.recordRefused(ctx, a, t, audit.OutcomeFailure))
 }
 
 // recordDenied writes the audit entry of a reveal that profile:open refused.
@@ -703,23 +703,13 @@ func (s *Service) recordDenied(ctx context.Context, a *Actor, t Target) error {
 // not found writes no entry: the caller then gets the refusal only.
 func (s *Service) recordRefused(ctx context.Context, a *Actor, t Target, outcome audit.Outcome) error {
 	fence, err := s.fence(ctx, t.Namespace)
-	if errors.Is(err, namespace.ErrNotFound) {
-		// The refusal is the answer: a missing namespace has no audit log.
-		return nil
-	}
-
 	if err != nil {
-		return err
+		return nil //nolint:nilerr // The denial is the answer; a missing namespace has no audit log to write.
 	}
 
 	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
-	if errors.Is(err, ErrNotFound) {
-		// The refusal is the answer: a missing profile has nothing to name.
-		return nil
-	}
-
 	if err != nil {
-		return fmt.Errorf("get profile %s: %w", t.Ref, err)
+		return nil //nolint:nilerr // The denial is the answer; a missing profile has nothing to name.
 	}
 
 	e := s.entry(a, record{

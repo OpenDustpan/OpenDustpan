@@ -204,13 +204,12 @@ func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Sett
 }
 
 // refuseLifecycle writes the audit entry e with the outcome failure for the
-// refusal err, and returns err. If the entry cannot be written, it answers that
-// fault with err as text only.
+// refusal err, and returns err. A failed write of the entry joins its error.
 func (s *Service) refuseLifecycle(ctx context.Context, fence namespace.Fence, e audit.Entry, err error) error {
 	e.Outcome = audit.OutcomeFailure
 
 	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return notRecorded(err, fmt.Errorf("write audit entry of %s: %w", e.Action, appendErr))
+		return errors.Join(err, fmt.Errorf("record refused %s: %w", e.Action, appendErr))
 	}
 
 	return err

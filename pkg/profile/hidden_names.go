@@ -93,14 +93,3 @@ func withoutNames(err error) error {
 
 	return nil
 }
-
-// notRecorded returns the error for a refusal whose audit entry the fault stopped.
-// It holds the refusal as text only, so the caller gets the fault and never a
-// refusal with no entry. With no fault it returns the refusal.
-func notRecorded(refusal, fault error) error {
-	if fault == nil {
-		return refusal
-	}
-
-	return fmt.Errorf("record the refusal (%s): %w", refusal.Error(), fault)
-}
