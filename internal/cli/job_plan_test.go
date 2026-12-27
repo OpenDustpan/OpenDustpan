@@ -438,6 +438,7 @@ func TestJobPlanShowsAMaskedUnknownValue(t *testing.T) {
 
 	for side, want := range map[string]string{
 		`{"state":"unknown"}`:                      "(unknown until the apply)",
+		`{"state":"unknown","hiddenPart":true}`:    "(a part is unknown until the apply, and the plan holds the other part)",
 		`{"state":"unknown","reason":"sensitive"}`: "(unknown until the apply, and masked: sensitive)",
 		`{"state":"unknown","reason":"sensitive","hiddenPart":true}`: "(masked: sensitive, " +
 			"and a part is unknown until the apply)",
