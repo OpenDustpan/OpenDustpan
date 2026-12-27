@@ -2,13 +2,16 @@ package sessionauth_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/registry/pluginurl"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -192,5 +195,47 @@ func TestCallerFreshOpenError(t *testing.T) {
 
 	if !caller.Fresh.IsZero() || caller.Access != nil {
 		t.Fatalf("caller = %+v, want no fact and no claims after a failed open", caller.Fresh)
+	}
+}
+
+// TestSessionAuth_URLTokenIsNotACookie sends a signed plugin URL token of the
+// same session key ring as each cookie. As the session cookie it authenticates
+// nothing and reads no session. As the access cookie it gives no fact.
+func TestSessionAuth_URLTokenIsNotACookie(t *testing.T) {
+	t.Parallel()
+
+	h := sessionkeytest.NewRingHarness(t)
+	now := h.Clock.Now()
+
+	signer, err := pluginurl.NewSigner(h.Ring.PurposeKeys(), h.Clock.Now)
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+
+	claims, err := pluginurl.NewClaims("ns-abcdefghij0123456789", "acme", "payments", "1.0.0",
+		pluginurl.Issuer{Subject: "corp:alice", Kind: identity.KindPerson, Admin: true})
+	if err != nil {
+		t.Fatalf("NewClaims: %v", err)
+	}
+
+	u, err := signer.Sign(t.Context(), claims)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	f := &fakeSessions{err: nil, match: freshMatch(now), calls: 0}
+
+	_, _, err = newChecker(t, f).Authenticate(request(t, http.MethodGet, u.Token, nil))
+	if !errors.Is(err, identity.ErrUnauthenticated) || f.calls != 0 {
+		t.Fatalf(
+			"a URL token as the session cookie = %v after %d reads, want ErrUnauthenticated and none",
+			err,
+			f.calls,
+		)
+	}
+
+	caller, err := authenticateWith(t, f, h, u.Token)
+	if err != nil || !caller.Fresh.IsZero() || caller.Access != nil {
+		t.Fatalf("a URL token as the access cookie = %+v, %v; want no fact", caller.Fresh, err)
 	}
 }

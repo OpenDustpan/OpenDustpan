@@ -90,6 +90,7 @@ var (
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
+	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
@@ -478,7 +479,8 @@ type Job struct {
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
 	// which names the state versions that made its plan stale. A recheck
-	// that adds an approval wait records ReasonApprovalDefault.
+	// that adds an approval wait records ReasonApprovalDefault. A dispatch
+	// clears the reason.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.
@@ -544,6 +546,19 @@ type Job struct {
 	StateChangedAt time.Time
 }
 
+// Refusal is one claim of a phase that a runner refused. It names the runner,
+// so that a person can find a host with a fault.
+type Refusal struct {
+	// Runner is the owner of the refused claim.
+	Runner string
+	Reason ReleaseReason
+	At     time.Time
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is zero when no other runner could
+	// take the phase: then every runner can take it at once.
+	OthersFirstUntil time.Time
+}
+
 // Phase is one phase of a job and its record.
 type Phase struct {
 	Kind PhaseKind
@@ -554,8 +569,9 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
-	// Refusals counts the claims that a runner refused for this phase.
-	Refusals int
+	// Refusals are the claims that a runner refused for this phase, the
+	// oldest first. The refusal number MaxRefusals fails the phase.
+	Refusals []Refusal
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string

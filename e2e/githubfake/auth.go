@@ -179,6 +179,12 @@ func (f *Fake) permitted(r *http.Request, fullName, name, level string) bool {
 		return true
 	}
 
+	return f.reaches(t, fullName, name, level)
+}
+
+// reaches reports whether the installation token t holds the permission name at
+// level on the repository fullName. The caller holds the lock.
+func (f *Fake) reaches(t *installationToken, fullName, name, level string) bool {
 	// An installation token reaches the repositories of the account of the
 	// installation only.
 	if owner, _, _ := strings.Cut(fullName, "/"); !strings.EqualFold(owner, f.cfg.Owner.Login) {

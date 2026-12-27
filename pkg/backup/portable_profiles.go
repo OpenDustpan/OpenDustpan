@@ -11,7 +11,8 @@ const portColTargetID = "target_id"
 const portColLabelKey = "label_key"
 
 // portableProfileTables is the portable description of the profile tables
-// (profiles, profile_revisions, profile_references and profile_tags), in the
+// (profiles, profile_revisions, profile_revision_units, profile_references and
+// profile_tags), in the
 // order of Tables.
 func portableProfileTables() []PortableTable {
 	return []PortableTable{
@@ -43,6 +44,20 @@ func portableProfileTables() []PortableTable {
 				{Name: "author", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColReason, Kind: KindText},
+			},
+		},
+		{
+			Table:   "profile_revision_units",
+			OrderBy: []string{portColNamespaceID, portColProfileID, portColNumber, "block", "unit_key"},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: portColNumber, Kind: KindInteger},
+				{Name: "block", Kind: KindText},
+				{Name: "unit_key", Kind: KindText},
+				{Name: portColTool, Kind: KindText},
+				{Name: portColUnitID, Kind: KindText},
+				{Name: "unit_name", Kind: KindText},
 			},
 		},
 		{

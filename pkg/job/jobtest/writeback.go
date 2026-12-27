@@ -253,7 +253,13 @@ const planSize = 2
 func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.Job {
 	t.Helper()
 
-	j := newJob(f.unit, job.OperationApply, "")
+	return create(t, h, f, plannedAt(f.unit, job.OperationApply, sv, made), nil)
+}
+
+// plannedAt returns a new job of op on unit at its apply phase, with the plan that its
+// plan phase stored at the time made on the state version sv.
+func plannedAt(unit identity.Object, op job.Operation, sv string, made time.Time) *job.Job {
+	j := newJob(unit, op, "")
 	j.Current = 1
 	j.Phases[0].StateVersion = sv
 	j.Phases[0].Plan = &job.PlanRef{
@@ -265,7 +271,7 @@ func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
 
-	return create(t, h, f, j, nil)
+	return j
 }
 
 func testPlanStale(t *testing.T, h Harness) {

@@ -123,9 +123,18 @@ type proxyLogBody struct {
 	RulesDigest string    `json:"rulesDigest"`
 	OpenedAt    time.Time `json:"openedAt"`
 	EndedAt     time.Time `json:"endedAt"`
+	EndedPhase  bool      `json:"endedPhase,omitempty"`
 	Allowed     int64     `json:"allowed"`
 	Refused     int64     `json:"refused"`
 	Log         *logBody  `json:"log"`
+	// Mark is absent from a log with no end mark.
+	Mark *proxyMarkBody `json:"mark,omitempty"`
+}
+
+// proxyMarkBody is the stored form of job.ProxyLogMark.
+type proxyMarkBody struct {
+	Batches int   `json:"batches"`
+	Missing int64 `json:"missing"`
 }
 
 // runAsBody is the stored form of job.RunAs.
@@ -195,11 +204,18 @@ type approvalBody struct {
 	AuthAt  time.Time    `json:"authAt"`
 }
 
+type refusalBody struct {
+	Runner           string    `json:"runner"`
+	Reason           string    `json:"reason"`
+	At               time.Time `json:"at"`
+	OthersFirstUntil time.Time `json:"othersFirstUntil"`
+}
+
 type phaseBody struct {
 	Kind      string           `json:"kind"`
 	Operation string           `json:"operation"`
 	Claims    int              `json:"claims"`
-	Refusals  int              `json:"refusals"`
+	Refusals  []refusalBody    `json:"refusals"`
 	Executor  string           `json:"executor"`
 	Steps     []stepRecordBody `json:"steps"`
 	// ProxyLogs is absent from the body of a phase with no job proxy.
@@ -413,8 +429,17 @@ func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
 	for i := range in {
 		l := &in[i]
 		out = append(out, proxyLogBody{
-			Token: l.Token, Owner: l.Owner, Session: l.Session, RulesDigest: l.RulesDigest, OpenedAt: l.OpenedAt,
-			EndedAt: l.EndedAt, Allowed: l.Counts.Allowed, Refused: l.Counts.Refused, Log: encodeLog(l.Log),
+			Token:       l.Token,
+			Owner:       l.Owner,
+			Session:     l.Session,
+			RulesDigest: l.RulesDigest,
+			OpenedAt:    l.OpenedAt,
+			EndedAt:     l.EndedAt,
+			EndedPhase:  l.EndedPhase,
+			Allowed:     l.Counts.Allowed,
+			Refused:     l.Counts.Refused,
+			Log:         encodeLog(l.Log),
+			Mark:        (*proxyMarkBody)(l.Mark),
 		})
 	}
 
@@ -431,9 +456,16 @@ func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
 	for i := range in {
 		b := &in[i]
 		out = append(out, job.ProxyLog{
-			Token: b.Token, Owner: b.Owner, Session: b.Session, RulesDigest: b.RulesDigest, OpenedAt: b.OpenedAt,
-			EndedAt: b.EndedAt, Counts: proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
-			Log: decodeLog(b.Log),
+			Token:       b.Token,
+			Owner:       b.Owner,
+			Session:     b.Session,
+			RulesDigest: b.RulesDigest,
+			OpenedAt:    b.OpenedAt,
+			EndedAt:     b.EndedAt,
+			EndedPhase:  b.EndedPhase,
+			Counts:      proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			Log:         decodeLog(b.Log),
+			Mark:        (*job.ProxyLogMark)(b.Mark),
 		})
 	}
 
@@ -517,7 +549,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		),
 		Operation:    p.Operation,
 		Claims:       p.Claims,
-		Refusals:     p.Refusals,
+		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
 		ProxyLogs:    encodeProxyLogs(p.ProxyLogs),
@@ -527,6 +559,12 @@ func encodePhase(p *job.Phase) phaseBody {
 		Approvals:    nil,
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
+	}
+
+	for _, r := range p.Refusals {
+		out.Refusals = append(out.Refusals, refusalBody{
+			Runner: r.Runner, Reason: string(r.Reason), At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	for i := range p.Steps {
@@ -600,7 +638,19 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
-		Refusals:   b.Refusals,
+		Refusals:   nil,
+	}
+
+	for _, r := range b.Refusals {
+		// The API shows the reason, so a row holds only a known one.
+		reason := job.ReleaseReason(r.Reason)
+		if !reason.Counts() {
+			return job.Phase{}, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
+		}
+
+		out.Refusals = append(out.Refusals, job.Refusal{
+			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	// The error does not wrap job.ErrInvalid, because the request is not at
@@ -780,8 +830,8 @@ func encodeBody(j *job.Job) (string, error) {
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
-// agent mode, a verification result or a starter ID in b that this server
-// never writes.
+// agent mode, a verification result, a starter ID or a runner of a refusal in b that
+// this server never writes.
 // The error names the field and never the value. The decode wraps ErrDamaged,
 // because a stored row is untrusted: a restore or another version may have
 // written it. The encode wraps job.ErrInvalid, because there the value comes
@@ -815,7 +865,39 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("waitsFor: %w", sentinel)
 	}
 
+	// Defense in depth: the runner comes from the key of the poll. This check stays
+	// so that a restore, or another writer, cannot put text into the answer, or an
+	// empty name into the runners that leave the phase to another one.
+	for i := range b.Phases {
+		for _, r := range b.Phases[i].Refusals {
+			if !validRefusalRunner(r.Runner) {
+				return fmt.Errorf("refusal runner: %w", sentinel)
+			}
+		}
+	}
+
 	return nil
+}
+
+// maxRefusalRunnerLen is the maximum length of the ID of the runner of a refusal.
+const maxRefusalRunnerLen = 64
+
+// validRefusalRunner reports whether id has 1 to 64 letters, digits, "-" or "_". It is
+// an allowlist. A line break, markup or a long text does not pass.
+func validRefusalRunner(id string) bool {
+	if id == "" || len(id) > maxRefusalRunnerLen {
+		return false
+	}
+
+	for _, c := range id {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // The kinds of damage of a stored job row. DamageReason returns their text as

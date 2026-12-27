@@ -191,15 +191,28 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 			// A takeover or a retry found the domain write of this step
 			// committed. The runner reads the stored result.
 			return nil, nil
-		case deferredRestoreError(err):
-			// The runner releases the claim without counting a failure.
-			return nil, err
-		case permanentRestoreError(err) || sc.Operation.Failures+1 >= durable.DefaultMaxAttempts:
+		case restoreEnds(ctx, sc.Operation, err):
 			return nil, s.failRestore(ctx, sc, in, err)
 		default:
+			// The runner tries the step again. For a deferred error it releases
+			// the claim without counting a failure.
 			return nil, err
 		}
 	}
+}
+
+// restoreEnds reports whether err, the error of a step of op, ends the restore
+// failed: no retry can fix it, or this is the last attempt. A stop of the claim
+// or of the context, a step that is done and a deferred error do not end it. The
+// guard of the steps and a step that cleans up at the end of the restore both
+// ask it, so that they agree.
+func restoreEnds(ctx context.Context, op durable.Operation, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, durable.ErrClaimLost) || errors.Is(err, durable.ErrCanceled) ||
+		errors.Is(err, durable.ErrStepDone) || deferredRestoreError(err) {
+		return false
+	}
+
+	return permanentRestoreError(err) || op.Failures+1 >= durable.DefaultMaxAttempts
 }
 
 // deferredRestoreError keeps the step guard and the runner in agreement.
@@ -268,6 +281,8 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
 			return stop
 		}
+
+		s.addRunnerChanges(ctx, sc.Operation, in, &end)
 	}
 
 	s.cleanAfterFailure(ctx, sc, in)
@@ -349,6 +364,34 @@ func (s *RestoreService) auditAfterSwap(
 	end.DevReport = &report
 
 	return nil
+}
+
+// addRunnerChanges adds to end what the swap of op changed in the runners and
+// the join tokens, for a restore that fails after its swap: the restored data
+// is live, so an operator must see the runners that are active again. A swap
+// record that does not decode does not stop the end of the restore.
+func (s *RestoreService) addRunnerChanges(
+	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
+) {
+	report := emptyDevReport()
+
+	if end.DevReport != nil {
+		report = *end.DevReport
+	} else if st, _, err := stageResultOf(op); err == nil {
+		report = st.Report
+	}
+
+	report, err := withRunnerChanges(report, op)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "the runner changes of a failed restore could not be read",
+			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
+
+		return
+	}
+
+	if report.Runners != nil {
+		end.DevReport = &report
+	}
 }
 
 // swappedEnd says how a restore that swapped ended, for its audit entry.
@@ -1118,7 +1161,7 @@ func (s *RestoreService) stepCopyBlobs(ctx context.Context, sc durable.StepConte
 	// The registry files land first: each one is checked against its SHA-256
 	// content key before it becomes visible, and the copy of the other blobs
 	// then keeps the keys that hold the same bytes.
-	if regErr := s.restoreRegistryFiles(ctx, sc.Fence, in, manifest); regErr != nil {
+	if regErr := s.restoreRegistryFiles(ctx, sc, in, manifest); regErr != nil {
 		return nil, regErr
 	}
 
@@ -1657,10 +1700,9 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 
 	report := st.Report
 
-	if rec, ok := sc.Operation.Step(RestoreStepSwap); ok && len(rec.Result) > 0 {
-		if _, err := DecodeRestoreSwap(rec.Result); err != nil {
-			return nil, durable.Permanent(err)
-		}
+	report, err = withRunnerChanges(report, sc.Operation)
+	if err != nil {
+		return nil, err
 	}
 
 	if auditFailedOf(sc.Operation) {
@@ -1704,6 +1746,33 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	return report
 }
 
+// withRunnerChanges returns report with what the swap of op changed in the
+// runners and the join tokens of the backup, and the warning of the ones that
+// an empty installation got back active.
+func withRunnerChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
+	rec, ok := op.Step(RestoreStepSwap)
+	if !ok || len(rec.Result) == 0 {
+		return report, nil
+	}
+
+	kept, err := DecodeRestoreSwap(rec.Result)
+	if err != nil {
+		return DevStripReport{}, durable.Permanent(err)
+	}
+
+	if kept.Runners.Empty() {
+		return report, nil
+	}
+
+	report.Runners = &kept.Runners
+
+	if kept.Runners.ActiveRunners > 0 || kept.Runners.OpenJoinTokens > 0 {
+		report.Warnings = append(slices.Clone(report.Warnings), WarnRunnersActive)
+	}
+
+	return report, nil
+}
+
 // restoreWriter is the maintenance.StateWriter of one restore step: each
 // state write checks the fence of the step in its transaction.
 type restoreWriter struct {
@@ -1721,6 +1790,15 @@ func (s *RestoreService) writer(fence durable.StepFence, id RestoreID) restoreWr
 func (w restoreWriter) SetStateIf(ctx context.Context, expected, next maintenance.State) error {
 	if err := w.s.live.SetRestoreMaintenance(ctx, w.fence, w.id, expected, next); err != nil {
 		return fmt.Errorf("set the installation state for restore %s: %w", w.id, err)
+	}
+
+	return nil
+}
+
+// LeaveMaintenance implements maintenance.StateWriter.
+func (w restoreWriter) LeaveMaintenance(ctx context.Context) error {
+	if err := w.s.live.LeaveRestoreMaintenance(ctx, w.fence, w.id); err != nil {
+		return fmt.Errorf("leave maintenance mode for restore %s: %w", w.id, err)
 	}
 
 	return nil

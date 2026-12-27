@@ -300,6 +300,8 @@ func answerOnTheMux(t *testing.T, tt mountedRouteCase) *httptest.ResponseRecorde
 	}
 
 	req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+
 	if tt.token != "" {
 		req.Header.Set("Authorization", "Bearer "+tt.token)
 	}

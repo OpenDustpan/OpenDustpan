@@ -47,7 +47,7 @@ func hostTestDB(t *testing.T) string {
 }
 
 // runHost runs the host command with args and returns its standard output.
-// It proves that the command writes the review note to standard error.
+// It proves that the command writes the review note and the name of the guide to standard error.
 func runHost(ctx context.Context, t *testing.T, args ...string) string {
 	t.Helper()
 
@@ -57,8 +57,8 @@ func runHost(ctx context.Context, t *testing.T, args ...string) string {
 		t.Fatalf("host %s: %v (%s)", strings.Join(args, " "), err, stderr.String())
 	}
 
-	if stderr.String() != hostReviewNote+"\n" {
-		t.Fatalf("host stderr = %q, want the review note line", stderr.String())
+	if stderr.String() != hostReviewNote+"\n"+hostGuideNote+"\n" {
+		t.Fatalf("host stderr = %q, want the review note and the name of the guide", stderr.String())
 	}
 
 	return stdout.String()
@@ -998,7 +998,8 @@ func TestHostWritesTheReviewNote(t *testing.T) {
 	}
 
 	const want = "note: no break-glass review opens for this temporary administrator yet: " +
-		"review its audit entries by hand after the expiry\n"
+		"review its audit entries by hand after the expiry\n" +
+		"next: follow docs/guides/nobody-can-sign-in.md to bring an administrator back\n"
 
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)

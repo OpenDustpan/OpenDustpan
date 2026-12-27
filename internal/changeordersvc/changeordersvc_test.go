@@ -455,7 +455,7 @@ func hostileListLeavesOutAChangeOrderWithOneUnreadableUnit(t *testing.T) {
 	e.authz.revoke("bob", identity.ActionChangeOrderRead, identity.NamespaceObject("acme"))
 	e.authz.grant("bob", identity.ActionChangeOrderRead, unitObject(t, "ws-0", "net-0"))
 
-	res, err := e.svc.List(t.Context(), person("bob"), filter("acme", ""))
+	res, err := e.svc.List(t.Context(), person("bob"), filter(""))
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -478,7 +478,7 @@ func hostileListWithAUnitFilterOnAnUnreadableUnit(t *testing.T) {
 	e.authz.revoke("bob", identity.ActionChangeOrderRead, identity.NamespaceObject("acme"))
 	e.authz.grant("bob", identity.ActionChangeOrderRead, unitObject(t, "ws-0", "net-0"))
 
-	res, err := e.svc.List(t.Context(), person("bob"), filter("acme", "ws-1"))
+	res, err := e.svc.List(t.Context(), person("bob"), filter("ws-1"))
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -503,7 +503,7 @@ func hostileAuthorizerErrorFailsClosed(t *testing.T) {
 		t.Fatal("Get passed with a failed authorizer")
 	}
 
-	if _, err := e.svc.List(t.Context(), person("alice"), filter("acme", "ws-0")); err == nil {
+	if _, err := e.svc.List(t.Context(), person("alice"), filter("ws-0")); err == nil {
 		t.Fatal("List passed with a failed authorizer")
 	}
 
@@ -517,9 +517,60 @@ func hostileAuthorizerErrorFailsClosed(t *testing.T) {
 	wantNoWrite(t, e, 1)
 }
 
-// filter returns the filter of a list of ns with the unit filter unit.
-func filter(ns namespace.Name, unit string) changeorder.Filter {
-	return changeorder.Filter{Namespace: ns, States: nil, Unit: unit, Author: "", PageSize: 0, PageToken: ""}
+// TestFailedCheckGoesToTheDenialWriterWithItsError checks that each place that
+// authorizes gives the error of a failed check to the writer, so the writer can
+// name an outage. No such check writes the entry of a refusal.
+func TestFailedCheckGoesToTheDenialWriterWithItsError(t *testing.T) {
+	t.Parallel()
+
+	in := changeordersvc.CreateInput{Title: "t", Description: "", Units: []string{"ws-0"}}
+	create := func(e *env, _ changeorder.Order) error {
+		_, err := e.svc.Create(t.Context(), person("alice"), "acme", in)
+
+		return err
+	}
+	get := func(e *env, o changeorder.Order) error {
+		_, err := e.svc.Get(t.Context(), person("alice"), "acme", o.ID())
+
+		return err
+	}
+	list := func(e *env, _ changeorder.Order) error {
+		_, err := e.svc.List(t.Context(), person("alice"), filter("ws-0"))
+
+		return err
+	}
+
+	for _, tc := range []struct {
+		name string
+		fail identity.Action
+		call func(e *env, o changeorder.Order) error
+	}{
+		{"units of a create", identity.ActionChangeOrderRead, create},
+		{"author action of a create", identity.ActionChangeOrderAuthor, create},
+		{"units of a read", identity.ActionChangeOrderRead, get},
+		{"namespace of a read", identity.ActionNamespaceRead, get},
+		{"unit filter of a list", identity.ActionChangeOrderRead, list},
+	} {
+		e := newEnv(t)
+		o := e.create(t, "ws-0")
+		e.authz.fail = tc.fail
+
+		if err := tc.call(e, o); !errors.Is(err, errStore) {
+			t.Fatalf("%s: err = %v, want the error of the authorizer", tc.name, err)
+		}
+
+		failed := e.denials.failed
+		if len(failed) != 1 || failed[0].check.action != tc.fail || !errors.Is(failed[0].err, errStore) {
+			t.Fatalf("%s: failed checks = %+v, want one for %s with its error", tc.name, failed, tc.fail)
+		}
+
+		wantDenials(t, e)
+	}
+}
+
+// filter returns the filter of a list of acme with the unit filter unit.
+func filter(unit string) changeorder.Filter {
+	return changeorder.Filter{Namespace: "acme", States: nil, Unit: unit, Author: "", PageSize: 0, PageToken: ""}
 }
 
 // TestCloseChecks checks the refusals of a close that are not access
