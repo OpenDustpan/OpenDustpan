@@ -84,8 +84,7 @@ type Revision struct {
 	SubmittedBy string
 	Agent       string
 	// Reservation is the reservation of a create, or empty. A revision from
-	// git that supersedes a create takes over its reservation, so the ID can
-	// be the key of the superseded revision.
+	// git that supersedes a create takes over its reservation.
 	Reservation quota.ReservationID
 	// KeyID is the random part of Key. The store makes it at the submit.
 	KeyID string
@@ -165,8 +164,8 @@ type Submission struct {
 // is nil, with the checks Requests. A submit that a units limit refuses
 // never counts in the window of a requests limit.
 type QuotaWrite struct {
-	// Reservation is the reservation of a create, with the ID of the
-	// revision key and EndsAt equal to the deadline of the revision, or nil.
+	// Reservation is the reservation of a create, with a random ID and EndsAt
+	// equal to the deadline of the revision, or nil.
 	Reservation *quota.Reservation
 	Units       []quota.Check
 	Requests    []quota.Check
@@ -213,6 +212,8 @@ const (
 	DefaultListLimit = 100
 	// MaxListLimit is the largest page that a filter can ask for.
 	MaxListLimit = 1000
+	// maxFilterID is the length limit of an ID in a filter.
+	maxFilterID = 128
 )
 
 // ListFilter selects requests for ListRequests. A zero field matches every request.
@@ -229,7 +230,8 @@ type ListFilter struct {
 }
 
 // Checked returns f with the page size that it takes. It returns ErrInvalid
-// for a limit outside 0 to MaxListLimit and for an unknown state. Each store
+// for a limit outside 0 to MaxListLimit, for an unknown state, and for a
+// blueprint or an ID that no request can have. Each store
 // adapter calls it, so each one has the same pages.
 func (f ListFilter) Checked() (ListFilter, error) {
 	if f.Limit < 0 || f.Limit > MaxListLimit {
@@ -246,7 +248,29 @@ func (f ListFilter) Checked() (ListFilter, error) {
 		}
 	}
 
+	if f.Blueprint != "" && !ValidName(f.Blueprint) {
+		return f, fmt.Errorf("%w: blueprint name %q", ErrInvalid, f.Blueprint)
+	}
+
+	if !validFilterID(f.UnitID) || !validFilterID(string(f.After)) {
+		return f, fmt.Errorf(
+			"%w: an ID has at most %d lowercase letters, digits and hyphens", ErrInvalid, maxFilterID,
+		)
+	}
+
 	return f, nil
+}
+
+// validFilterID reports whether s is empty or has the form of an ID of the
+// server.
+func validFilterID(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+
+	return len(s) <= maxFilterID
 }
 
 // KindStart is the durable operation that makes the unit of a revision and
