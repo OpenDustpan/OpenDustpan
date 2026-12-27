@@ -289,10 +289,10 @@ func revMustSession(t *testing.T, s RevocationStore, id, principalID string, n i
 		ID:          id,
 		PrincipalID: principalID,
 		Provider:    "corp-idp",
-		EndReason:   "",
-		SourceIP:    "192.0.2.10",
-		UserAgent:   "storetest",
-		Generation:  1,
+		EndReason:   "", SignInReason: "",
+		SourceIP:   "192.0.2.10",
+		UserAgent:  "storetest",
+		Generation: 1,
 	}
 
 	e := revEntry(session.FullRef(principalID, id), created)
@@ -403,7 +403,7 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 
@@ -1146,7 +1146,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 
 				ss := session.Session{
 					CreatedAt: revAt(20), LastSeenAt: revAt(20), AuthTime: revAt(19), EndedAt: time.Time{},
-					ID: "ses-new", PrincipalID: revPerson, Provider: "corp-idp", EndReason: "",
+					ID: "ses-new", PrincipalID: revPerson, Provider: "corp-idp", EndReason: "", SignInReason: "",
 					SourceIP: "192.0.2.10", UserAgent: "storetest",
 					Generation: 1,
 				}

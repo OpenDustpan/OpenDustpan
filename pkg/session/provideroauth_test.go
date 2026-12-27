@@ -111,7 +111,7 @@ func TestBindProvidersOAuth(t *testing.T) {
 		ID:           "hub",
 		Issuer:       "",
 		UserinfoURL:  "https://api.hub.example/user",
-		DirectoryURL: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
 	}
 
 	if err := session.BindProviders(ctx, store, []session.Provider{hub}, time.Now()); err != nil {
@@ -164,9 +164,18 @@ func hubInput() session.ProviderInput {
 	oauth.NameClaim, oauth.EmailClaim = "", ""
 
 	return session.ProviderInput{
-		ID: "hub", Mode: session.ModeOAuth, Issuer: "", DisplayName: "Hub", ClientID: "dustpan",
-		ClientSecret: "client-secret-value", Scopes: []string{"read:user"}, OAuth: oauth,
-		AutoCreate: true, Enabled: true,
+		ID:                  "hub",
+		Mode:                session.ModeOAuth,
+		Issuer:              "",
+		DisplayName:         "Hub",
+		ClientID:            "dustpan",
+		ClientSecret:        "client-secret-value",
+		Scopes:              []string{"read:user"},
+		OAuth:               oauth,
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		AutoCreate:          true,
+		Enabled:             true,
 	}
 }
 
@@ -265,8 +274,18 @@ func noOAuthChange() session.OAuthChange {
 // oauthChange returns a change of version with the fields that set sets.
 func oauthChange(version int64, set func(*session.ProviderChange)) session.ProviderChange {
 	c := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: version,
+		Mode:                nil,
+		Issuer:              nil,
+		DisplayName:         nil,
+		ClientID:            nil,
+		ClientSecret:        nil,
+		Scopes:              nil,
+		OAuth:               noOAuthChange(),
+		CASServerURL:        nil,
+		CASSubjectAttribute: nil,
+		AutoCreate:          nil,
+		Enabled:             nil,
+		Version:             version,
 	}
 	set(&c)
 

@@ -542,6 +542,7 @@ CREATE TABLE sessions (
     auth_time_ms    INTEGER NOT NULL,
     ended_at_ms     INTEGER,
     end_reason      TEXT    NOT NULL DEFAULT '',
+    sign_in_reason  TEXT    NOT NULL DEFAULT '' CHECK (length(sign_in_reason) <= 500),
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
@@ -655,7 +656,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth', 'cas')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '', cas_server_url TEXT NOT NULL DEFAULT '', cas_subject_attribute TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -846,6 +847,8 @@ CREATE TABLE gate_break_glass_passes (
     expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms - issued_at_ms = 900000),
     used_at_ms     INTEGER NOT NULL DEFAULT 0,
     used_record_id TEXT    NOT NULL DEFAULT '',
+    final_gates    INTEGER NOT NULL CHECK (final_gates IN (0, 1)),
+    unanswered_gates INTEGER NOT NULL CHECK (unanswered_gates IN (0, 1)),
     CHECK ((used_at_ms = 0) = (used_record_id = ''))
 ) STRICT;
 
@@ -1587,6 +1590,29 @@ CREATE TABLE "maintenance_revocations" (
     object     TEXT    NOT NULL,
     at_ms      INTEGER NOT NULL
 );
+
+CREATE TABLE audit_signing_keys (
+    key_id         TEXT    NOT NULL PRIMARY KEY CHECK (length(key_id) = 16),
+    public_key     TEXT    NOT NULL UNIQUE CHECK (length(public_key) = 44),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
+
+CREATE TABLE bootstrap_token_hashing (
+    id          INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    salt        BLOB    NOT NULL CHECK (length(salt) BETWEEN 16 AND 64),
+    memory_kib  INTEGER NOT NULL CHECK (memory_kib BETWEEN 1 AND 4294967295),
+    iterations  INTEGER NOT NULL CHECK (iterations BETWEEN 1 AND 4294967295),
+    parallelism INTEGER NOT NULL CHECK (parallelism BETWEEN 1 AND 255)
+) STRICT;
+
+CREATE TABLE bootstrap_tokens (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 64),
+    position       INTEGER NOT NULL CHECK (position BETWEEN 1 AND 32),
+    verifier       TEXT    NOT NULL UNIQUE CHECK (length(verifier) BETWEEN 1 AND 256),
+    recorded_at_ms INTEGER NOT NULL,
+    recorded_by    TEXT    NOT NULL CHECK (length(recorded_by) BETWEEN 1 AND 64)
+) STRICT;
 
 CREATE TABLE instance_versions (
     id             TEXT    PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),

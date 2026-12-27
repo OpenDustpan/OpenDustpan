@@ -61,8 +61,8 @@ func TestPhaseKindChanges(t *testing.T) {
 func TestFinishEvent(t *testing.T) {
 	t.Parallel()
 
-	ok := job.Outcome{Succeeded: true, Message: ""}
-	failed := job.Outcome{Succeeded: false, Message: "exit code 1"}
+	ok := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	failed := job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil}
 
 	tests := []struct {
 		name string
@@ -207,27 +207,41 @@ func TestAfterOperationEndedDuringAPush(t *testing.T) {
 		j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
 
 		ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
-		if err != nil || ev != job.EventRelease || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
+		if err != nil || ev != job.EventPhaseFailed || !strings.Contains(reason, "It is not known") ||
+			!strings.Contains(reason, `"Dustpan-Job: job-1"`) {
 			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
+		}
+
+		j.Delivery = &job.DeliveryResult{
+			Delivery: job.DeliveryDirectPush, Commit: "abc123", Branch: "main", ReviewRequest: "",
+			MergedAt: time.Time{}, DeliveredAt: time.Time{},
+		}
+
+		ev, reason, err = job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || ev != job.EventDelivered || reason != "" {
+			t.Errorf("after the delivery: %s, %q, %v; want %s with no reason", ev, reason, err, job.EventDelivered)
 		}
 	}
 }
 
-func TestAfterOperationEnded(t *testing.T) {
-	t.Parallel()
+// lostCase is a job whose operation ended with no Finish, and the end that it gets.
+type lostCase struct {
+	name    string
+	state   job.State
+	records []job.StepRecord
+	missing bool
+	want    job.Event
+	end     job.State
+	reason  string
+}
 
+// lostCases returns the cases of TestAfterOperationEnded.
+func lostCases() []lostCase {
 	changeBegun := []job.StepRecord{ended("init", 1), begun("apply", 1)}
 	changeDone := []job.StepRecord{ended("init", 1), ended("apply", 1)}
+	unknown := []job.StepRecord{begun("other", 1)}
 
-	tests := []struct {
-		name    string
-		state   job.State
-		records []job.StepRecord
-		missing bool
-		want    job.Event
-		end     job.State
-		reason  string
-	}{
+	return []lostCase{
 		{"dispatched, ended", job.StateDispatched, nil, false, job.EventPhaseFailed, job.StateFailed, ""},
 		{
 			"dispatched, restored", job.StateDispatched, nil, true, job.EventPhaseFailed, job.StateFailed,
@@ -254,9 +268,23 @@ func TestAfterOperationEnded(t *testing.T) {
 			"canceling, restored, no change", job.StateCanceling, nil, true, job.EventRelease,
 			job.StateCanceled, job.ReasonRestored,
 		},
+		{"canceling, unknown step", job.StateCanceling, unknown, false, job.EventPhaseFailed, job.StateFailed, ""},
+		{
+			"canceling, restored, unknown step",
+			job.StateCanceling,
+			unknown,
+			true,
+			job.EventPhaseFailed,
+			job.StateFailed,
+			"",
+		},
 	}
+}
 
-	for _, tt := range tests {
+func TestAfterOperationEnded(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range lostCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -605,5 +633,59 @@ func TestHasApplyPhase(t *testing.T) {
 				t.Errorf("%s at phase %d: HasApplyPhase() = %t, want %t", tc.name, current, got, tc.want)
 			}
 		}
+	}
+}
+
+// TestApplyStepRuns proves which jobs have a running apply step: the current phase is the
+// apply phase, and a step of its last claim has a start and no end.
+func TestApplyStepRuns(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	step := func(token int64, started, finished time.Time) job.StepRecord {
+		var s job.StepRecord
+
+		s.Token, s.StartedAt, s.FinishedAt = token, started, finished
+
+		return s
+	}
+
+	open := step(1, at, time.Time{})
+
+	for _, tc := range []struct {
+		name    string
+		kind    job.PhaseKind
+		current int
+		steps   []job.StepRecord
+		want    bool
+	}{
+		{"a step runs", job.PhaseApply, 0, []job.StepRecord{open}, true},
+		{"the second step runs", job.PhaseApply, 0, []job.StepRecord{step(1, at, at), open}, true},
+		{"the step ended", job.PhaseApply, 0, []job.StepRecord{step(1, at, at)}, false},
+		{"no step", job.PhaseApply, 0, nil, false},
+		{"a step with no start", job.PhaseApply, 0, []job.StepRecord{step(1, time.Time{}, time.Time{})}, false},
+		{"an open step of an earlier claim", job.PhaseApply, 0, []job.StepRecord{open, step(2, at, at)}, false},
+		{"an open step before the next claim records one", job.PhaseApply, 0, []job.StepRecord{open}, true},
+		{"a plan step", job.PhasePlan, 0, []job.StepRecord{open}, false},
+		{"a deliver step", job.PhaseDeliver, 0, []job.StepRecord{open}, false},
+		{"a negative phase", job.PhaseApply, -1, []job.StepRecord{open}, false},
+		{"a phase out of range", job.PhaseApply, 1, []job.StepRecord{open}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				j job.Job
+				p job.Phase
+			)
+
+			p.Kind, p.Steps = tc.kind, tc.steps
+			j.Phases, j.Current = []job.Phase{p}, tc.current
+
+			if got := j.ApplyStepRuns(); got != tc.want {
+				t.Fatalf("ApplyStepRuns() = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }

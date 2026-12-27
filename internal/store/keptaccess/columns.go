@@ -281,7 +281,7 @@ func signInColumns() []Column {
 			none(ownID, "id"),
 			kept(backup.TablePrincipals, "principal_id"),
 			kept(backup.TableOIDCProviders, "provider"),
-			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation"),
+			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation", "sign_in_reason"),
 			none(timeText, "created_at_ms", "last_seen_at_ms", "auth_time_ms", "ended_at_ms"),
 		),
 		table(
@@ -306,7 +306,8 @@ func signInColumns() []Column {
 		table(
 			backup.TableSignInProviders,
 			none(ownID, "provider_id"),
-			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url"),
+			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url",
+				"cas_server_url", "cas_subject_attribute"),
 			none(ownData, "display_name", "client_secret", "scopes", "auto_create", "enabled", "version", "mode",
 				"name_claim", "username_claim", "email_claim"),
 			none(timeText, "created_at_ms", "updated_at_ms"),

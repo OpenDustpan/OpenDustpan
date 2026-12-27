@@ -53,20 +53,22 @@ Read `state` in the response.
 | State | What to do |
 | --- | --- |
 | `canceling` | Wait and read the job again. |
-| `canceled` | The job stopped. No further cancel request is necessary. |
-| `succeeded` | The last phase finished before the runner saw the request. Check the result. |
-| `failed` | Check the job logs and the resources before you retry. |
+| `canceled` | The job stopped, and the server has no record of a step that changes resources. The runner sends these records. If the job was running, `reason` names the person who canceled it and the time. A canceled plan job can still show a plan. The server stores a plan only when it is complete. For a job that writes config values to git, read `cleanup` to see if its branch stays. |
+| `succeeded` | The change finished before the runner saw the request. Check the result. |
+| `failed` | A change began: a step that changes resources, a direct push, or the open of a pull request or merge request. Or the server has no record that shows that none began. Read `reason`. When the server does not know if a push or a request arrived, `reason` says so and tells you what to search for. Check the job logs and the resources before you retry. |
 | `awaiting-state` | The job already delivered its commit. If its pull request or merge request is not merged, you can send the cancel request again. Otherwise, wait for the state version and read the job again. |
 
 ## What the job can still do
 
 After the cancel request, the job starts no new step and gets no new
-credential. The job token that a step already has can do two things only:
+credential. The job token that a step already has can do three things only:
 
 - Write state under the lock that the job took itself. Only a phase that
   passed the apply decision can do this. The state then contains the resources
   that the tool made before it stopped.
 - Release this lock.
+- Encrypt values for the stack of the job, while a step of the apply phase runs.
+  The state of a Pulumi stack needs this.
 
 The server refuses each other request with the job token, for example a read, a
 new lock or a request for another unit. A request that the job token does not
@@ -89,10 +91,14 @@ directory of the runner. On Kubernetes, this directory goes away with the pod, s
 the file can be lost. Check the resources of the first apply before you retry.
 
 A `pulumi` command writes its state with the lease of its update, not with the
-job token. It can complete its update after the cancel. The 12 minutes and the
-end of the job do not end this lease. The server encrypts no new value for the
-job after the cancel. So the save of a state with a new secret can fail. Check
-the resources of the stack before you retry.
+job token. It can complete its update after the cancel, until the phase of the
+job ends. The 12 minutes do not end this lease.
+
+The state of a stack holds its secrets encrypted. So the job token can still
+encrypt values for the stack of the job, while a step of the apply phase runs and
+at the latest 12 minutes after the cancel request. It never decrypts a value after
+the cancel, and a plan phase encrypts nothing. Check the resources of the stack
+before you retry.
 
 The runner itself can still upload the plan of a step that made one before it
 stopped. This plan starts nothing: a canceled job has no next step.
