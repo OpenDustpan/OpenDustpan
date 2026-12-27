@@ -320,28 +320,33 @@ func (h *Handler) getDefaults(w http.ResponseWriter, r *http.Request, _ identity
 // request stores in place of the defaults at the version of If-Match. The
 // Idempotency-Key header makes a retry safe.
 func (h *Handler) putDefaults(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
-	h.putVersioned(w, r, p, "", func(result any) (idempotency.Answer, error) {
+	h.putVersioned(w, r, p, versionedWrite{objectID: "", build: func(result any) (idempotency.Answer, error) {
 		stored, ok := result.(unitsettings.NamespaceDefaults)
 		if !ok {
 			return idempotency.Answer{}, errWritten
 		}
 
 		return defaultsAnswer(&stored)
-	}, func(w http.ResponseWriter, r *http.Request, expected int64) {
+	}, store: func(w http.ResponseWriter, r *http.Request, expected int64) {
 		h.storeDefaults(w, r, p, t, expected)
-	})
+	}})
 }
 
-// putVersioned runs a write of defaults over the version of If-Match. With the
-// Idempotency-Key header it runs store one time for each key, and build makes the stored
-// answer from the result of the write. objectID is the stable ID of an object that the
-// path names, so a key never replays the answer of a deleted object with the same name. It
-// is empty for a namespace, which nobody can delete.
-func (h *Handler) putVersioned(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, objectID string,
-	build func(result any) (idempotency.Answer, error),
-	store func(w http.ResponseWriter, r *http.Request, expected int64),
-) {
+// versionedWrite is a write of defaults over the version of If-Match.
+type versionedWrite struct {
+	// build makes the stored answer from the result of the write.
+	build func(result any) (idempotency.Answer, error)
+	// store runs the write over the defaults at version expected.
+	store func(w http.ResponseWriter, r *http.Request, expected int64)
+	// objectID is the stable ID of an object that the path names, so a key never replays
+	// the answer of a deleted object with the same name. It is empty for a namespace,
+	// which nobody can delete.
+	objectID string
+}
+
+// putVersioned runs the write v for p. With the Idempotency-Key header it runs the write
+// one time for each key.
+func (h *Handler) putVersioned(w http.ResponseWriter, r *http.Request, p identity.Principal, v versionedWrite) {
 	ctx := r.Context()
 
 	expected, err := requireIfMatch(r)
@@ -352,7 +357,7 @@ func (h *Handler) putVersioned(
 	}
 
 	if !idempotent.Present(r) {
-		store(w, r, expected)
+		v.store(w, r, expected)
 
 		return
 	}
@@ -363,9 +368,9 @@ func (h *Handler) putVersioned(
 		return
 	}
 
-	err = h.idem.HandleObject(w, r, objectID, idempotent.Call{
-		Principal: p.Subject, Build: build, SecretAnswer: nil, Required: false,
-		Serve: func(w http.ResponseWriter, r *http.Request) { store(w, r, expected) },
+	err = h.idem.HandleObject(w, r, v.objectID, idempotent.Call{
+		Principal: p.Subject, Build: v.build, SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) { v.store(w, r, expected) },
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -435,16 +440,21 @@ func (h *Handler) getCollectionDefaults(
 func (h *Handler) putCollectionDefaults(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target,
 ) {
-	h.putVersioned(w, r, p, t.obj.CollectionID(), func(result any) (idempotency.Answer, error) {
-		stored, ok := result.(unitsettings.Levels)
-		if !ok {
-			return idempotency.Answer{}, errWritten
-		}
+	h.putVersioned(
+		w,
+		r,
+		p,
+		versionedWrite{objectID: t.obj.CollectionID(), build: func(result any) (idempotency.Answer, error) {
+			stored, ok := result.(unitsettings.Levels)
+			if !ok {
+				return idempotency.Answer{}, errWritten
+			}
 
-		return collectionAnswer(&stored)
-	}, func(w http.ResponseWriter, r *http.Request, expected int64) {
-		h.storeCollectionDefaults(w, r, p, t, expected)
-	})
+			return collectionAnswer(&stored)
+		}, store: func(w http.ResponseWriter, r *http.Request, expected int64) {
+			h.storeCollectionDefaults(w, r, p, t, expected)
+		}},
+	)
 }
 
 // storeCollectionDefaults stores the values of the body of r as the unit defaults of the
