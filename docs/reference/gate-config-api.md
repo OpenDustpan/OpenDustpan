@@ -504,7 +504,9 @@ no lock.
 
 An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
-an action that the server does not know also fails with 422.
+an action that the server does not know also fails with 422. A policy that
+leaves no person who can manage the gates of the scope also fails with 422: see
+[A limit must leave a person who can delete it](../guides/state-write-gates.md#a-limit-must-leave-a-person-who-can-delete-it).
 
 A policy can name one stack or workspace as the resource, for example
 `OpenDustpan::Object::"pulumi:acme/web/prod"`. The server compares the current
@@ -758,7 +760,7 @@ Each answer holds the field `errorCode`.
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token. For an ownership rule, see [the changes that an access token can make](#changes-that-an-access-token-can-make). | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
 | 404 | `unit.not-found` | A `PUT` names a stack or a workspace that does not exist now, or a deleted one | Make the stack or the workspace first, then repeat the call |
-| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
+| 409 | `gate.version-conflict` | The stored version is not the version of `If-Match`. For an access limit: also when another limit of the installation or of the namespace changed during the save. | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
 | 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then choose another ID or replace it with `If-Match` |

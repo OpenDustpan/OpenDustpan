@@ -21,7 +21,7 @@ var _ gate.Store = (*Store)(nil)
 func (s *Store) Gates() gate.Objects[gate.Gate] { return s.gate.Gates() }
 
 // AccessLimits implements gate.Store.
-func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.gate.AccessLimits() }
+func (s *Store) AccessLimits() gate.CheckedObjects[gate.AccessLimit] { return s.gate.AccessLimits() }
 
 // ApprovalRules implements gate.Store.
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.gate.ApprovalRules() }
