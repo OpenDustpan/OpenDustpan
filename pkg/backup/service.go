@@ -43,6 +43,12 @@ var (
 	// ErrFailed reports that Run ended a backup as failed. The text after it
 	// is the error text of the registry row.
 	ErrFailed = errors.New("backup failed")
+	// ErrFinishedElsewhere reports a backup that is finished in the target
+	// while the row of this database still waits. Another database with the
+	// same row, for example a copy, or an earlier state of this database that
+	// came back is a possible cause. The backup in the target stays.
+	ErrFinishedElsewhere = errors.New("the target already holds a live pointer of this backup: " +
+		"give each database its own backup target, then start a new backup or restore")
 	// ErrTooLarge reports a SQL part over the target object limit.
 	ErrTooLarge = errors.New("backup SQL part too large")
 )
@@ -932,6 +938,8 @@ func (s *Service) recordWriteAttempt(
 // manifest goes first, so a half-cleared backup never looks complete. The
 // copies under blobs/ stay: the copy keeps the first copy of a blob and checks
 // it against the live bytes.
+// It returns ErrFinishedElsewhere, and deletes nothing, when the target holds
+// the live pointer of this backup.
 func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	id := p.id
 
@@ -943,6 +951,10 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	left, err := listObjects(ctx, s.target, p.dir())
 	if err != nil {
 		return fmt.Errorf("list objects of backup %s: %w", id, err)
+	}
+
+	if err := s.refuseFinished(ctx, id); err != nil {
+		return err
 	}
 
 	keys := make([]blob.Key, 0, len(left))
@@ -974,6 +986,35 @@ func (s *Service) clearPartial(ctx context.Context, p attemptPrefix) error {
 	}
 
 	return nil
+}
+
+// refuseFinished returns ErrFinishedElsewhere when the target holds the live
+// pointer of backup id, also one that it cannot parse. Only the finish step
+// writes this pointer, and it comes after the write step, so the write step
+// does not find a pointer of its own database. A copy of the database can find
+// one, and so can a database that went back to an earlier state: the row still
+// waits, and its attempt can have the same number as the finished one.
+//
+// The read comes one time, before the deletes. It does not see a pointer that
+// another database writes after it, so two databases that run the same backup
+// at the same time can still remove files of each other.
+//
+// Defense in depth: this check does not rely on the claim check of the target,
+// which reads the claim of its own database only.
+func (s *Service) refuseFinished(ctx context.Context, id ID) error {
+	_, err := readLivePointerLimit(ctx, s.target, id, maxLivePointerBytes)
+
+	switch {
+	case errors.Is(err, blob.ErrNotFound):
+		return nil
+	case err == nil, errors.Is(err, ErrCorrupt):
+		s.logger.WarnContext(ctx, "backup stopped: the target already holds a live pointer of this backup",
+			slog.String("backup", id.String()))
+
+		return fmt.Errorf("write backup %s: %w", id, ErrFinishedElsewhere)
+	default:
+		return err
+	}
 }
 
 // failRow marks backup id failed under fence and returns the error that ends
@@ -1196,9 +1237,9 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		return boundErr
 	}
 
-	// A registry file above a limit that a restore applies stops the backup
+	// A registry file above the limit that a restore applies stops the backup
 	// here too, before the first copy and before the manifest. Defense in
-	// depth: the store collector checks the same limits, and this check does
+	// depth: the store collector checks the same limit, and this check does
 	// not rely on it, so an exporter that does not check cannot write a
 	// manifest that no restore accepts.
 	if limitErr := CheckRegistryFileLimits(exported.sum.RegistryFiles); limitErr != nil {

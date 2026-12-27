@@ -50,6 +50,8 @@ const (
 	ReasonNoUpstream = "no-upstream"
 	// ReasonClaimLost: the claim of the session is not live.
 	ReasonClaimLost = "claim-lost"
+	// ReasonCanceled: a cancel of the job of the session runs.
+	ReasonCanceled = "canceled"
 	// ReasonNotJobOfPool: the job of the claim is not a job of the namespace
 	// of the pool, or its unit has no stable ID.
 	ReasonNotJobOfPool = "not-a-job-of-the-pool"
@@ -477,9 +479,10 @@ func (s *Service) Assignment(ctx context.Context, req *AssignmentRequest) (Assig
 // Credential returns the upstream credential of the pool of the proxy
 // session of req, once for each call. It returns ErrWrongSessionKind for a
 // session of another kind, runner.ErrClaimLost for a claim that is not live,
-// runner.ErrIsolation for a unit with proxy rules on a runner that cannot keep
-// them, ErrNoUpstream for a unit with no proxy rule and for a pool with no
-// upstream proxy or no credential, and
+// job.ErrCanceled for a job that a cancel stops, runner.ErrIsolation for a
+// unit with proxy rules on a runner that cannot keep them, ErrNoUpstream for a
+// unit with no proxy rule and for a pool with no upstream proxy or no
+// credential, and
 // ErrUnseal for a credential that does not unseal. Each call writes an audit
 // entry of the kind reveal, and a refusal writes a denied entry. No error and
 // no entry holds the credential or the upstream URL.
@@ -546,11 +549,6 @@ func (s *Service) Credential(ctx context.Context, req *SessionRequest) (Credenti
 // Defense in depth: Assignment and Credential check the same. This check stays so
 // that such a runner never gets a token. It does not rely on them.
 func (s *Service) CheckHandoff(ctx context.Context, req *SessionRequest) error {
-	keeps, err := s.keepsRules(ctx, req.Session.Runner)
-	if err != nil || keeps {
-		return err
-	}
-
 	claim, err := s.check(ctx, req)
 	if err != nil {
 		return err
@@ -717,20 +715,38 @@ func (s *Service) claimOf(ctx context.Context, req *SessionRequest) (*sessionCla
 		return none, "", fmt.Errorf("get job: %w", err)
 	}
 
+	operation, reason, err := operationOf(req, &op, &j)
+	if err != nil {
+		return none, reason, err
+	}
+
+	return &sessionClaim{op: op, record: rec, job: j, unit: j.Spec.Unit, operation: operation}, "", nil
+}
+
+// operationOf checks that a proxy session of the job j may go on, and returns the
+// operation of its proxy rules. For a refusal it returns the fixed reason too.
+func operationOf(req *SessionRequest, op *durable.Operation, j *job.Job) (jobproxy.Operation, string, error) {
+	// A canceled job starts nothing new, so its proxy gets no rules and no
+	// credential. The operation holds the cancel of its claim, and the job holds
+	// its state. Each one alone refuses.
+	if op.CancelRequested || j.State == job.StateCanceling {
+		return "", ReasonCanceled, fmt.Errorf("%w: a proxy session gets nothing new", job.ErrCanceled)
+	}
+
 	unit := j.Spec.Unit
 
 	// Fail closed: a job of another namespace than the pool, or with no stable
 	// unit ID, gets no rules.
 	if unit.Namespace() != req.Pool.Namespace || unit.UnitID() == "" {
-		return none, ReasonNotJobOfPool, fmt.Errorf("%w: the job is not a job of the pool", runner.ErrNotFound)
+		return "", ReasonNotJobOfPool, fmt.Errorf("%w: the job is not a job of the pool", runner.ErrNotFound)
 	}
 
 	operation := jobproxy.Operation(j.Spec.Operation)
 	if !operation.Valid() {
-		return none, ReasonNoProxyOperation, fmt.Errorf("%w: the job has no proxy operation", runner.ErrInvalid)
+		return "", ReasonNoProxyOperation, fmt.Errorf("%w: the job has no proxy operation", runner.ErrInvalid)
 	}
 
-	return &sessionClaim{op: op, record: rec, job: j, unit: unit, operation: operation}, "", nil
+	return operation, "", nil
 }
 
 // claimRules are the stored proxy rules of the unit of a claim, from one read.
@@ -780,6 +796,13 @@ func (s *Service) placedRules(
 		s.refuse(ctx, req, claim.job.ID, ReasonIsolation)
 
 		return nil, fmt.Errorf("%w: %s", runner.ErrIsolation, claim.unit)
+	}
+
+	// No authorized, pinned profile documents are available for this claim yet.
+	if err := CheckProxyExports(rules.sets, nil); err != nil {
+		s.refuse(ctx, req, claim.job.ID, ReasonRulesNotRenderable)
+
+		return nil, fmt.Errorf("%w: %w", ErrRulesNotRenderable, err)
 	}
 
 	return rules, nil
@@ -916,8 +939,10 @@ func (s *Service) varsOf(ctx context.Context, claim *sessionClaim) (jobproxy.Var
 		return jobproxy.Vars{}, fmt.Errorf("find unit: %w", inventory.ErrUnitNotFound)
 	}
 
+	// The name comes from the inventory: the job keeps the name from its start, and
+	// after a rename another unit can have that name.
 	return jobproxy.Vars{
-		Tool: unit.Tool(), Namespace: unit.Namespace().String(), Name: unit.UnitName(), Labels: entry.Labels,
+		Tool: unit.Tool(), Namespace: unit.Namespace().String(), Name: entry.Name, Labels: entry.Labels,
 		Operation: claim.operation, Inputs: nil, Profiles: nil,
 	}, nil
 }
@@ -1164,7 +1189,7 @@ func (s *Service) refuse(ctx context.Context, req *SessionRequest, jobID job.ID,
 		// The record holds the fixed reason, never the session ID or a value
 		// of the request.
 		s.logger.WarnContext(ctx, "audit entry of a proxy session refusal not written",
-			slog.String("reason", reason), slog.String("error", err.Error()))
+			slog.String("reason", reason))
 	}
 }
 

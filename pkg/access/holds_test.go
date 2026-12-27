@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // TestHoldsGrantIn checks which grants apply to a namespace.
@@ -174,6 +175,7 @@ func TestHoldsGrantInChecksTheRows(t *testing.T) {
 
 	f := newFixture(t)
 	f.namespaceBot(t, "prn-bot", "bot", "beta")
+	bot := principalNamed(principal.NamespaceSubjectPrefix + "prn-bot")
 
 	foreign := access.Grant{
 		ExpiresAt: nil, CreatedAt: time.Time{}, Condition: nil, Object: identity.NamespaceObject("acme"),
@@ -196,7 +198,7 @@ func TestHoldsGrantInChecksTheRows(t *testing.T) {
 			t.Fatalf("new authorizer: %v", err)
 		}
 
-		if got, err := authz.HoldsGrantIn(t.Context(), principalNamed("bot"), "acme"); got || !errors.Is(err, tc.err) {
+		if got, err := authz.HoldsGrantIn(t.Context(), bot, "acme"); got || !errors.Is(err, tc.err) {
 			t.Errorf("%s: HoldsGrantIn = %t, %v, want false, %v", name, got, err, tc.err)
 		}
 	}

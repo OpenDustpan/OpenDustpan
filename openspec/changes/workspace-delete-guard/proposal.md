@@ -22,7 +22,7 @@ Errors that a person can meet, and the one command that helps:
 
 | Error | What the person sees | The command that helps |
 | --- | --- | --- |
-| Delete without the action, with resources or a state that the server cannot read | `403`: "the workspace still manages resources, or the server cannot read its state. The delete needs the action unit:delete-forced. Run tofu destroy first, or ask an administrator for the action." | `tofu destroy` |
+| Delete without the action, with resources or a state that the server cannot read | `403`: "The workspace was not deleted. Its state still lists resources, or the server cannot read the state. If the state lists resources, run tofu destroy first. If not, ask an administrator with the action unit:delete-forced to delete the workspace." | `tofu destroy` |
 | Safe delete, with resources or a state that the server cannot read | `409`. OpenTofu prints the fixed text of go-tfe, "still managing resources". | `tofu destroy` |
 | The state changed during the delete | `409`: "the state changed during the delete. Run the command again." | The same command |
 

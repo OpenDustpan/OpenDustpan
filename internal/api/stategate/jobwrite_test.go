@@ -3,6 +3,7 @@ package stategate_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // jobGuard returns a guard that answers each question with err.
@@ -118,6 +120,26 @@ func TestAdmitUnderLockFailsClosed(t *testing.T) {
 	}
 }
 
+// TestAdmitUnderLockWithALostStore sends the write of a job while the store does
+// not answer the check of the job model. The write is not allowed, the answer
+// keeps the outage, and one entry names it.
+func TestAdmitUnderLockWithALostStore(t *testing.T) {
+	t.Parallel()
+
+	job := principal(identity.CredentialJobToken, "job-1")
+	lost := fmt.Errorf("read the job: %w", namespace.ErrUnavailable)
+	rec := &recorder{mu: sync.Mutex{}, reasons: nil}
+
+	out := newAdmitter(t, jobGuard(lost)).AdmitUnderLock(t.Context(), write(t, gate.OperationApply, job), rec.record)
+	if out.Allowed || out.Refusal != nil || !errors.Is(out.Unavailable, namespace.ErrUnavailable) {
+		t.Fatalf("outcome = %+v, want not allowed, with namespace.ErrUnavailable", out)
+	}
+
+	if got := rec.entries(); !slices.Equal(got, []string{stategate.StoreLostReason}) {
+		t.Fatalf("entries = %q, want %q", got, stategate.StoreLostReason)
+	}
+}
+
 // TestJobModelUnderLock sends the writes of a job token under its lock through
 // the admission and the real gate service.
 func TestJobModelUnderLock(t *testing.T) {
@@ -141,7 +163,7 @@ func TestJobModelUnderLock(t *testing.T) {
 			t.Parallel()
 
 			guard := newJobGate(t, jobClaims{jobs: map[string]gate.JobClaim{jobID: {
-				Job: jobID, Phase: "p", PassedApply: tc.passed, Units: []identity.Object{web},
+				Job: jobID, Phase: "p", PassedApply: tc.passed, Units: []identity.Object{withTestID(web)},
 				Ref: "", RefProtected: false, EventSource: "",
 			}}})
 			w := jobWrite(tc.unit, gate.OperationApply, principal(identity.CredentialJobToken, jobID))

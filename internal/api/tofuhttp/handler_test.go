@@ -49,8 +49,6 @@ type fakeUnits struct {
 	exists    bool
 	hideOnce  bool
 	createErr error
-	// forceErr, when set, is what ForceUnlockLock answers.
-	forceErr error
 	// writeErr, when set, is what WriteState answers.
 	writeErr error
 	// lockErr, when set, is what LockWithIDForJob answers.
@@ -65,6 +63,8 @@ type fakeUnits struct {
 	lockJobs []string
 	// forced holds the audit entry template of each force-unlock.
 	forced []audit.Entry
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 	// change and changeErr are what ReadWriteChange answers.
 	change    workspace.RollbackChange
 	changeErr error
@@ -95,10 +95,10 @@ func newFakeUnits(exists bool) *fakeUnits {
 		},
 		exists:    exists,
 		hideOnce:  false,
-		forceErr:  nil,
 		createErr: nil,
 		writeErr:  nil,
 		lockErr:   nil,
+		onForce:   nil,
 		admitErr:  nil,
 		created:   0,
 		written:   0,
@@ -236,17 +236,19 @@ func (f *fakeUnits) RepeatsRelease(w workspace.Workspace, q workspace.ReleaseRep
 //
 //nolint:revive // The port takes the lock ID beside the caller, the allowance and the audit record.
 func (f *fakeUnits) ForceUnlockLock(
-	_ context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
+	ctx context.Context, _ workspace.ID, expect workspace.Lock, _ string, _ namespace.Overrides, _ func() error,
 	entry audit.Entry,
 ) (workspace.Workspace, bool, error) {
+	if f.onForce != nil {
+		if err := f.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.forced = append(f.forced, entry)
-
-	if f.forceErr != nil {
-		return workspace.Workspace{}, false, f.forceErr
-	}
 
 	switch {
 	case !f.ws.Lock.Locked():

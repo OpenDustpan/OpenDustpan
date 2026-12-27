@@ -1,6 +1,7 @@
 package refusal_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // keyedDenial returns the denial of the tests of the key: the same action and
@@ -260,5 +262,54 @@ func TestFailedOverflowAppendGivesTheWriteBack(t *testing.T) {
 	if len(store.entries) != 2 {
 		t.Fatalf("wrote %d entries after the store recovered, want 2: the overflow write was not given back",
 			len(store.entries))
+	}
+}
+
+// TestReasonForNamesAnOutage checks the reason for each class of error of the
+// Authorizer. A refusal stays a refusal, also when it wraps an outage.
+func TestReasonForNamesAnOutage(t *testing.T) {
+	t.Parallel()
+
+	lost := fmt.Errorf("read the grants: %w", namespace.ErrUnavailable)
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a refusal", identity.ErrDenied, refusal.ReasonPolicy},
+		{"a refusal that wraps an outage", fmt.Errorf("%w: %w", identity.ErrDenied, lost), refusal.ReasonPolicy},
+		{"an outage", lost, refusal.ReasonStoreLost},
+		{"another error", errStoreDown, refusal.ReasonFailed},
+	} {
+		if got := refusal.ReasonFor(tc.err); got != tc.want {
+			t.Errorf("%s: reason = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestOutageAndRefusalEachWriteAnEntry checks that a refusal and an outage in
+// the same window do not hide each other, in both orders. The subject, the
+// action and the object are the same. A repeat of each one writes no entry.
+func TestOutageAndRefusalEachWriteAnEntry(t *testing.T) {
+	t.Parallel()
+
+	refused, outage := keyedDenial("gate"), keyedDenial("")
+	outage.Reason = refusal.ReasonStoreLost
+
+	for _, order := range [][]refusal.Denial{{refused, outage}, {outage, refused}} {
+		store, failures := newFakeStore(nil), 0
+		rec := newRecorder(t, store, longLimiter(), &failures)
+
+		for range 2 {
+			for _, d := range order {
+				rec.Record(t.Context(), fromClient(t, "198.51.100.7:4000"), person("bo@example.com"), d)
+			}
+		}
+
+		if len(store.entries) != 2 || !strings.HasPrefix(store.entries[0].Reason, order[0].Reason) ||
+			!strings.HasPrefix(store.entries[1].Reason, order[1].Reason) {
+			t.Fatalf("entries = %+v, want one for %q and one for %q", store.entries, order[0].Reason, order[1].Reason)
+		}
 	}
 }

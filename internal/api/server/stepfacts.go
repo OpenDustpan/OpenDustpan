@@ -88,8 +88,8 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 		}
 	}
 
-	if p, ok := providerIDIn(s.Providers, id); ok && p.Method != nil {
-		return sessionauth.StepMethodOf(p.Method.Kind()), nil
+	if p, ok := providerIDIn(s.Providers, id); ok {
+		return sessionauth.StepMethodOf(p.Kind()), nil
 	}
 
 	if s.Admin == nil || id == session.DevProviderID {
@@ -105,12 +105,13 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 		return sessionauth.StepMethodUnknown, fmt.Errorf("read the sign-in provider of the session: %w", err)
 	}
 
-	if p.Mode == session.ModeOIDC {
+	if p.Mode == session.ModeOIDC || p.Mode == session.ModeCAS {
 		return sessionauth.StepMethodSSO, nil
 	}
 
-	// A stored provider in another mode is plain OAuth 2.0, and an unknown
-	// mode of another version gets the same rule: only a factor counts.
+	// A stored provider in another mode is plain OAuth 2.0 or the trusted
+	// header of a proxy, which prove no new authentication. An unknown mode of
+	// another version gets the same rule: only a factor counts.
 	return sessionauth.StepMethodOwnFactor, nil
 }
 

@@ -3,10 +3,10 @@ package dustpan
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -32,7 +32,7 @@ func newStoredFixture(t *testing.T) storedFixture {
 func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores) storedFixture {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -50,17 +50,29 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 
 	cfg := defaultSettings()
 	cfg.namespaceStore, cfg.secretWrapper, cfg.now = st, wrapper, time.Now
+	// The provider service stores a CAS server of a test, on a loopback address.
+	cfg.signInLoopback = true
 	cfg.oidcProviders = []OIDCProvider{{
 		HTTPClient: nil, ID: "corp", DisplayName: "", Issuer: "https://corp.example", ClientID: "c", ClientSecret: "s",
 		Scopes: nil, AutoCreate: true,
 	}}
 
-	admin, err := newProviderAdmin(cfg, wrap(st))
+	admin, err := newProviderAdmin(cfg, wrap(st), "https://dustpan.example")
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	lookup := newStoredProviders(admin, "https://dustpan.example", nil, tlspolicy.Policy{}, time.Now)
+	lookup := newStoredProviders(&storedProvidersConfig{
+		Admin:      admin,
+		HTTPClient: nil,
+		TLS:        tlspolicy.Policy{},
+		Now:        time.Now,
+		Tickets:    ticketStoreOf(cfg),
+		RootCAs:    nil,
+		Base:       "https://dustpan.example",
+		Loopback:   false,
+		CASAllowed: nil,
+	})
 
 	return storedFixture{admin: admin, lookup: lookup}
 }
@@ -92,9 +104,11 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -114,9 +128,11 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
 		OAuth: session.OAuthChange{
-			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
-		},
+		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: nil, Version: 1,
 	})
 
@@ -129,9 +145,11 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
 		OAuth: session.OAuthChange{
-			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
-		},
+		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: &disabled, Version: 2,
 	})
 
@@ -173,9 +191,11 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 		OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 			AuthorizationURL: "https://hub.example/login/oauth/authorize",
 			TokenURL:         "https://hub.example/login/oauth/access_token",
-			UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "",
+			UserinfoURL:      "https://api.hub.example/user", NameClaim: "",
 			UsernameClaim: "login", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -203,9 +223,11 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	}
 
 	if _, err := f.admin.Create(ctx, adminEntry(), in); err != nil {
@@ -270,7 +292,7 @@ func TestStoredProviderRefusesReservedIDs(t *testing.T) {
 }
 
 // TestStoredProvidersRefuseAModeWithNoMethod sends a stored record of each
-// mode with no sign-in method straight to the build of a provider, as if the
+// mode with no sign-in method, straight to the build of a provider, as if the
 // validation of the store had let it through. The build refuses it before
 // it opens the client secret, and never builds the client of another mode.
 func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
@@ -278,21 +300,27 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 
 	f := newStoredFixture(t)
 
-	for _, mode := range []session.ProviderMode{
-		session.ModeSAML, session.ModeCAS, session.ModeLDAP, session.ModeHeader, "", "kerberos",
+	// The header mode has a method, and the build refuses a record with no header
+	// settings.
+	for mode, want := range map[session.ProviderMode]error{
+		session.ModeSAML: session.ErrInvalidProvider, session.ModeLDAP: session.ErrInvalidProvider,
+		session.ModeHeader: session.ErrInvalidProvider, "": session.ErrInvalidProvider,
+		"kerberos": session.ErrInvalidProvider,
 	} {
 		p := session.ProviderConfig{
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
 			DisplayName: "Beta", ClientID: "dustpan", SealedSecret: nil, Scopes: nil, AutoCreate: true,
 			Enabled: true, Version: 1, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
-			},
+			}, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
-		if !errors.Is(err, session.ErrInvalidProvider) || got.Method != nil {
-			t.Fatalf("build of mode %q = %+v, %v, want ErrInvalidProvider", mode, got, err)
+		if !errors.Is(err, want) || got.Method != nil || got.Header != nil {
+			t.Fatalf("build of mode %q = %+v, %v, want %v", mode, got, err, want)
 		}
 	}
 }
@@ -309,9 +337,11 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 	_, err := f.admin.Create(ctx, adminEntry(), session.ProviderInput{
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -329,9 +359,11 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
 		OAuth: session.OAuthChange{
-			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
-		},
+		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: &off, Version: 1,
 	})
 

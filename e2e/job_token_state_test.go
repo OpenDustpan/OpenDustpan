@@ -141,8 +141,8 @@ func jobTokenLockedApply(t *testing.T, env *e2e.Env, jobID string, backendEnv []
 
 	env.Step(ctx, t, e2e.StepSpec{
 		Check: func(r e2e.Result) error {
-			if !strings.Contains(r.Stderr, "409") {
-				return fmt.Errorf("%w: the force-unlock shows no 409: %s", errUnexpected, r.Stderr)
+			if !strings.Contains(r.Stderr, "403") {
+				return fmt.Errorf("%w: the force-unlock shows no 403: %s", errUnexpected, r.Stderr)
 			}
 
 			return nil

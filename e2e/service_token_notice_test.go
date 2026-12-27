@@ -42,7 +42,8 @@ func TestServiceTokenNotice(t *testing.T) {
 			t.Parallel()
 
 			recv := &signedReceiver{
-				mu: sync.Mutex{}, key: nil, bodies: nil, raw: nil, bad: nil, arrived: make(chan struct{}, maxNotices),
+				mu: sync.Mutex{}, key: nil, bodies: nil, raw: nil, bad: nil, signatures: nil,
+				arrived: make(chan struct{}, maxNotices),
 			}
 			srv := httptest.NewTLSServer(recv)
 			t.Cleanup(srv.Close)

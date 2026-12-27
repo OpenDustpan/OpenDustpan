@@ -112,11 +112,11 @@ func groupMapperFixture(s *sqlite.Store, path string) principaltest.GroupMapperF
 			}
 
 			at := time.Date(2026, time.October, 13, 21, 0, 0, 0, time.UTC)
-			err = s.CreateNamespacePrincipal(t.Context(), principal.Principal{
+			err = s.CreateNamespacePrincipal(t.Context(), principaltest.AsNamespaceService(principal.Principal{
 				CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ns", Subject: "ci-deploy",
 				DisplayName: "CI", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme",
 				GroupCount: 0, BreakGlass: false,
-			}, namespace.Fence{Namespace: "acme", FailoverVersion: 1}, nsGroupClaimsEntry())
+			}), namespace.Fence{Namespace: "acme", FailoverVersion: 1}, nsGroupClaimsEntry())
 			if err != nil {
 				t.Fatalf("create namespace principal: %v", err)
 			}
@@ -170,9 +170,10 @@ func TestGroupClaimsConformance(t *testing.T) {
 		}
 
 		return principaltest.GroupClaimsFixture{
-			Applier: s.GroupClaimApplier(nil, notProtected, allowCover),
-			Store:   s,
-			Mapping: groupMapperFixture(s, path),
+			Applier:  s.GroupClaimApplier(nil, notProtected, allowCover),
+			Store:    s,
+			Settings: s.SettingStore(),
+			Mapping:  groupMapperFixture(s, path),
 			WithMapper: func(m principal.GroupMapper) principal.GroupClaimApplier {
 				return s.GroupClaimApplier(m, notProtected, allowCover)
 			},

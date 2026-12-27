@@ -157,7 +157,7 @@ func testGroupTrustSurvivesUpdate(t *testing.T, s principal.Store) {
 	}
 
 	g.Name, g.UpdatedAt = "platform", at(5)
-	if err := s.UpdateGroup(t.Context(), g, entry()); err != nil {
+	if err := s.UpdateGroup(t.Context(), g, entry(), nil); err != nil {
 		t.Fatalf("update group: %v", err)
 	}
 
@@ -475,7 +475,7 @@ func requireTrustedClosedRefused(t *testing.T, fx GroupClaimsFixture, source pri
 	t.Helper()
 
 	trustWorld(t, fx, source)
-	closeGroup(t, fx, engGroup)
+	closeGroup(t, fx)
 
 	n := len(auditEntries(t, fx.Store))
 
@@ -625,7 +625,7 @@ func testCloseRace(t *testing.T, fx GroupClaimsFixture) {
 	g.ClosedToIdentityProvider, g.UpdatedAt = true, time.Date(2026, time.October, 13, 21, 5, 0, 0, time.UTC)
 
 	raceClaims(t, fx, func(ctx context.Context) error {
-		return fx.Store.UpdateGroup(ctx, g, entry())
+		return fx.Store.UpdateGroup(ctx, g, entry(), nil)
 	}, func(e *audit.Entry) bool { return e.Action == entry().Action })
 }
 

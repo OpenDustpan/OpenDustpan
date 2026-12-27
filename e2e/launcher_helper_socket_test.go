@@ -22,8 +22,7 @@ import (
 // helperShim asks the credentials helper of OpenTofu for the host of the
 // server and for another host, and prints each answer after its label. It uses
 // the configuration and the link that the launcher made.
-const helperShim = `#!/bin/sh
-host="${DUSTPAN_SERVER_URL#*://}"
+const helperShim = "#!/bin/sh\n" + answerShow + `host="${DUSTPAN_SERVER_URL#*://}"
 helper="$HOME/.terraform.d/plugins/terraform-credentials-dustpan"
 grep -q 'credentials_helper "dustpan"' "$TF_CLI_CONFIG_FILE" || exit 1
 echo "own:"
@@ -69,6 +68,8 @@ func TestLauncherHelperSocket(t *testing.T) {
 				t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 			}
 
+			readsThePhase(t, env, c.job)
+
 			if env.InProcess() {
 				// The stored log is read from the binary server.
 				return
@@ -112,9 +113,16 @@ func checkHelperLog(t *testing.T, log string) {
 func linkHelper(t *testing.T, src, dir string) string {
 	t.Helper()
 
-	dst := filepath.Join(dir, launcher.HelperOpenTofu)
+	return linkAs(t, src, dir, launcher.HelperOpenTofu)
+}
+
+// linkAs links the launcher binary src to a new file named name in dir.
+func linkAs(t *testing.T, src, dir, name string) string {
+	t.Helper()
+
+	dst := filepath.Join(dir, name)
 	if err := os.Link(src, dst); err != nil {
-		t.Fatalf("link the launcher as %s: %v", launcher.HelperOpenTofu, err)
+		t.Fatalf("link the launcher as %s: %v", name, err)
 	}
 
 	return dst
@@ -130,8 +138,7 @@ const otherUserID = 4000
 // stepUserOnlyShim runs as the step user. It tells the test the path of the
 // socket, copies the capability lines of its parent (the launcher), asks the
 // helper for the token, and then waits for the test to end the step.
-const stepUserOnlyShim = `#!/bin/sh
-sync=%[1]s
+const stepUserOnlyShim = "#!/bin/sh\n" + answerShow + `sync=%[1]s
 host="${DUSTPAN_SERVER_URL#*://}"
 grep -E '^(CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$PPID/status > "$sync/status"
 "$HOME/.terraform.d/plugins/terraform-credentials-dustpan" get "$host" > "$sync/own"

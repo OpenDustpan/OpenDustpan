@@ -105,24 +105,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := closeLate(ctx, tx, &next, c.Event); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := endOperation(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := bindClaim(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	// The key of the cleanup holds this time, so it comes before afterChange.
-	if next.State != cur.State {
-		next.StateChangedAt = rules.now
-	}
-
-	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
+	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, change: c}, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -132,6 +115,84 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	}
 
 	return next, nil
+}
+
+// startsTimeout reports whether the event ev, which moved cur to next, starts the
+// timeout of the state of next. A merge starts the timeout of the state version
+// again.
+func startsTimeout(cur, next *job.Job, ev job.Event) bool {
+	return next.State != cur.State || ev == job.EventMerged
+}
+
+// applied is a change of a job from cur to next.
+type applied struct {
+	cur, next *job.Job
+	change    *job.Change
+}
+
+// effects makes the writes that belong to the change a, besides the row of
+// the job, in the transaction tx.
+func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
+	cur, next, c := a.cur, a.next, a.change
+
+	if err := endProxyLogs(ctx, tx, &phaseEnd{cur: cur, next: next, op: c.End, now: now}); err != nil {
+		return err
+	}
+
+	if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
+		return err
+	}
+
+	if err := endOperation(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
+	if err := bindClaim(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
+	// closeLate can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before afterChange.
+	if startsTimeout(cur, next, c.Event) {
+		next.StateChangedAt = now
+	}
+
+	return afterChange(ctx, tx, cur, next, c.Event)
+}
+
+// phaseEnd is a change of a job from cur to next at the time now, with the end of its
+// operation, or nil.
+type phaseEnd struct {
+	cur, next *job.Job
+	op        *job.OperationEnd
+	now       time.Time
+}
+
+// endProxyLogs ends the proxy logs of the phase that the change e of a job
+// ends, and appends their audit entry in the transaction tx. A phase ends when
+// the job leaves it or when the job ends. A takeover or a release keeps the
+// phase, so its proxy logs stay open for the entry.
+func endProxyLogs(ctx context.Context, tx Tx, e *phaseEnd) error {
+	cur, next := e.cur, e.next
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	entry := job.EndProxyLogs(next, cur.Current, e.op, e.now)
+	if entry == nil {
+		return nil
+	}
+
+	// Defense in depth: the decode of the job refuses a stored value that an
+	// audit entry cannot hold. This check stays so that no such value reaches
+	// the audit log. It does not rely on the decode.
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&next.Phases[cur.Current]); err != nil {
+		return fmt.Errorf("%w: end the proxy logs of job %s", ErrDamaged, next.ID)
+	}
+
+	return tx.AppendAudit(ctx, []audit.Entry{*entry})
 }
 
 // updateAndNotify stores the job of t in place of its version read, and
@@ -284,16 +345,15 @@ func loadJob(ctx context.Context, tx Tx, id job.ID, ns namespace.Name) (job.Job,
 // the reason of next after the event of c moved the job from the version prev
 // to state to. updated is the update time of the write.
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time.Time) {
+	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
 	next.Wait, next.WaitsFor = job.WaitNone, ""
-	if to == job.StateQueued {
+	if to == job.StateQueued || to == job.StateDispatched && c.Event == job.EventRelease {
 		next.Wait = c.Wait
 	}
 
-	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	if job.SetsReason(from, to, c.Event) {
 		next.Reason = c.Reason
 	}
 }
@@ -413,7 +473,7 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	from := j.State
 
-	if err := closeJob(ctx, c.tx, &j, closing); err != nil {
+	if err := closeJob(ctx, c.tx, &j, closing, now); err != nil {
 		return none, false, err
 	}
 
@@ -421,8 +481,8 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	prev := j.Version
 	j.Version++
-	// The update time moves; the state change stays on the clock.
-	j.UpdatedAt, j.StateChangedAt = at, now
+	// The update time moves. closeJob set the state change to the time of the clock.
+	j.UpdatedAt = at
 
 	if err := updateAndNotify(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}, prev); err != nil {
 		return none, false, err
@@ -441,7 +501,7 @@ func (c closeRun) logger() *slog.Logger {
 }
 
 // SetVerification implements job.Store.
-func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (s *Store) SetVerification(ctx context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	if err := checkEntries(e, fence); err != nil {
@@ -449,7 +509,7 @@ func (s *Store) SetVerification(ctx context.Context, id job.ID, v job.Verificati
 	}
 
 	return s.run.Write(ctx, fence, func(tx Tx) error {
-		changed, err := setVerificationIn(ctx, tx, id, v, fence.Namespace)
+		changed, err := setVerificationIn(ctx, tx, id, r, fence.Namespace)
 		if err != nil || !changed {
 			return err
 		}
@@ -495,22 +555,19 @@ func (s *Store) SetCleanup(ctx context.Context, id job.ID, c job.Cleanup, fence 
 	})
 }
 
-// setVerificationIn records v as the verification of the closed job id, and
+// setVerificationIn records r as the verification of the closed job id, and
 // reports whether it changed the job.
 func setVerificationIn(
-	ctx context.Context, tx Tx, id job.ID, v job.Verification, ns namespace.Name,
+	ctx context.Context, tx Tx, id job.ID, r job.VerificationResult, ns namespace.Name,
 ) (bool, error) {
 	j, err := loadJob(ctx, tx, id, ns)
 	if err != nil {
 		return false, err
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return false, fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
-	}
-
-	if j.Verification == v {
-		return false, nil
+	changed, err := job.SetVerificationRecord(&j, r)
+	if err != nil || !changed {
+		return false, err
 	}
 
 	now, err := tx.Now(ctx)
@@ -521,7 +578,7 @@ func setVerificationIn(
 	now = nextUpdateAt(now, j.UpdatedAt)
 
 	prev := j.Version
-	j.Verification, j.Version, j.UpdatedAt = v, prev+1, now
+	j.Version, j.UpdatedAt = prev+1, now
 
 	return true, update(ctx, tx, &j, prev)
 }

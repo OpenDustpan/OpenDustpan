@@ -18,7 +18,7 @@
 //
 // The package is tool-neutral. It imports no tool package, no store
 // adapter, no forge adapter and no transport. The internal wiring of the
-// server implements the ports that touch a tool: UnitProvisioner, Renderer
+// server implements the ports that touch a tool: UnitRemover, Renderer
 // and OutputSource.
 package selfservice
 
@@ -58,6 +58,11 @@ var (
 	// ErrTransition reports a change of the state of a revision that the
 	// rules do not allow.
 	ErrTransition = errors.New("revision state does not allow this change")
+	// ErrStateWritten reports an apply with no state write (AppliedFacts.NoWrite)
+	// whose job wrote the last final state of the unit. The caller applies the
+	// revision with NewUnrecorded, the cause ApplyCauseConflict and the job, so
+	// the revision does not stay in flight.
+	ErrStateWritten = errors.New("the job wrote the final state of the unit")
 	// ErrPathMismatch reports a request file whose path in git names another
 	// namespace, blueprint or name than its document.
 	ErrPathMismatch = errors.New("request file path does not match its document")
@@ -85,6 +90,11 @@ var (
 	// ErrUnitName reports a unit name that the tool refuses, or a unit that
 	// exists already.
 	ErrUnitName = errors.New("unit name is not available")
+	// ErrUnitDeleted reports a revision in flight whose unit someone deleted after
+	// the revision got it or took it over, and an update or a destroy that names
+	// another unit in place of a deleted one. The server gives no second unit to
+	// one revision. The caller ends the revision, and the next create gets a unit.
+	ErrUnitDeleted = errors.New("the unit of the request was deleted")
 	// ErrSourceUnavailable reports an output source that cannot read. It is
 	// not a failure of the answer: the check cannot run.
 	ErrSourceUnavailable = errors.New("output source is not available")
@@ -173,8 +183,9 @@ type RequestID string
 const RequestIDPrefix = "req-"
 
 // RevisionKey returns the key of revision n of request id:
-// <request ID>/<n>. It is the idempotency key of the job of the revision,
-// the start key of its durable operations and the ID of its reservation.
+// <request ID>/<n>. It is the ID of the reservation of the revision. The
+// reservations come back with the requests of a backup, so this key needs no
+// random part. A start key needs one (Revision.Key).
 func RevisionKey(id RequestID, n int) string {
 	return fmt.Sprintf("%s/%d", id, n)
 }

@@ -115,6 +115,8 @@
 //	                           schema (default: postgres runs are skipped)
 //	E2E_CONTRACT_UPDATE  1 writes the files in contract for the versions that ran,
 //	                     instead of checking them (run the whole suite)
+//	E2E_JOURNAL_CORPUS_UPDATE  1 records the journal corpus again with the versions that
+//	                     ran (see make journal-corpus)
 //	E2E_BLOBS            live blob store of every run: fs (default, a directory) or
 //	                     s3 (an S3-compatible bucket with a unique prefix per run)
 //	DUSTPAN_TEST_S3_ENDPOINT, DUSTPAN_TEST_S3_BUCKET, DUSTPAN_TEST_S3_ACCESS_KEY,
@@ -132,6 +134,8 @@
 //	E2E_HA_BACKUP_MB     megabytes of checkpoint data that the backup step of
 //	                     TestHighAvailability writes before the kill (default 500)
 //	E2E_CACHE_DIR        where CLI archives are cached (default: user cache dir)
+//	E2E_FETCH_PINNED     "1" makes TestFetchPinnedCLIs download each pinned archive into
+//	                     that cache (make e2e-clis)
 //	E2E_REPORT_DIR       where the request log and summary are written (default: ./report)
 //	E2E_REPORT_CHECKS    where the summary, the route coverage check and the contract
 //	                     check run: empty (default) at the end of TestCLIs, "later"

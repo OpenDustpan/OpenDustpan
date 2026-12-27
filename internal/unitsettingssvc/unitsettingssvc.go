@@ -40,6 +40,9 @@ var (
 	// ErrPoolUnknown reports a runner pool that the namespace does not have, or
 	// that does not run jobs.
 	ErrPoolUnknown = errors.New("runner pool for jobs not found")
+	// ErrPreMergeUnavailable reports the apply timing unitsettings.ApplyPreMerge on
+	// a server that cannot apply before the merge.
+	ErrPreMergeUnavailable = errors.New("the apply timing pre-merge is not available")
 )
 
 // Fences gives the fence of a namespace for the writes of the service.
@@ -66,13 +69,18 @@ type Pools interface {
 	Pools(ctx context.Context, ns namespace.Name) ([]runner.Pool, error)
 }
 
-// Config holds the dependencies of a Service. Every field except Now is
+// Config holds the dependencies of a Service. Every dependency except Now is
 // required.
 type Config struct {
 	Store       unitsettings.Store
 	Fences      Fences
 	Connections Connections
 	Pools       Pools
+	// PreMergeApply says that the server can apply before the merge. When it is
+	// false, a write of unitsettings.ApplyPreMerge fails with
+	// ErrPreMergeUnavailable. So no person stores a timing that has no effect now
+	// and that a later version of the server then uses.
+	PreMergeApply bool
 	// Now gives the time of a write. Nil means time.Now.
 	Now func() time.Time
 }
@@ -83,6 +91,7 @@ type Service struct {
 	fences      Fences
 	connections Connections
 	pools       Pools
+	preMerge    bool
 	now         func() time.Time
 }
 
@@ -105,7 +114,8 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		store: cfg.Store, fences: cfg.Fences, connections: cfg.Connections, pools: cfg.Pools, now: now,
+		store: cfg.Store, fences: cfg.Fences, connections: cfg.Connections, pools: cfg.Pools,
+		preMerge: cfg.PreMergeApply, now: now,
 	}, nil
 }
 
@@ -260,8 +270,10 @@ func sameSteps(a, b []job.Step) bool {
 //
 // It refuses, before it writes, a connection that the namespace does not have
 // (ErrConnectionUnknown), a connection that cannot do what the settings use
-// it for (ErrConnectionLacksCapability) and a pool that is not a jobs pool of
-// the namespace (ErrPoolUnknown). The store refuses the rest.
+// it for (ErrConnectionLacksCapability), a pool that is not a jobs pool of
+// the namespace (ErrPoolUnknown), an apply timing that the namespace forbids
+// (unitsettings.ErrOverrideForbidden) and an apply timing that the server cannot
+// use (ErrPreMergeUnavailable). The store refuses the rest.
 func (s *Service) Put(
 	ctx context.Context, in *unitsettings.Settings, expected int64, e audit.Entry,
 ) (View, error) {
@@ -275,13 +287,20 @@ func (s *Service) Put(
 		return View{}, fmt.Errorf("unit settings: %w", err)
 	}
 
-	if err := checkDirectory(in.CodeLocation.Directory); err != nil {
+	if err := errors.Join(checkDirectory(in.CodeLocation.Directory), s.checkTiming(in.ApplyTiming)); err != nil {
 		return View{}, err
 	}
 
 	cur, err := s.Read(ctx, in.Unit)
 	if err != nil {
 		return View{}, err
+	}
+
+	// Defense in depth: the store checks the override again in the transaction of the
+	// write, with the defaults of that transaction. This check stays so that a refused
+	// timing never reaches the store.
+	if overrideErr := unitsettings.CheckOverride(&cur.Settings, in, cur.Defaults); overrideErr != nil {
+		return View{}, fmt.Errorf("unit settings: %w", overrideErr)
 	}
 
 	if refErr := s.checkReferences(ctx, in, &cur); refErr != nil {
@@ -355,17 +374,23 @@ func (s *Service) Defaults(ctx context.Context, ns namespace.Name) (unitsettings
 	return d, nil
 }
 
-// SetDefaults stores the pool as the unit defaults of ns, over the defaults at
-// version expected. It refuses a pool that is not a jobs pool of ns.
+// SetDefaults stores d as the unit defaults of its namespace, over the defaults at
+// version expected. It refuses a pool that is not a jobs pool of the namespace, and an
+// apply timing that the server cannot use (ErrPreMergeUnavailable).
 func (s *Service) SetDefaults(
-	ctx context.Context, ns namespace.Name, pool string, expected int64, e audit.Entry,
+	ctx context.Context, d unitsettings.NamespaceDefaults, expected int64, e audit.Entry,
 ) (unitsettings.NamespaceDefaults, error) {
-	d := unitsettings.NamespaceDefaults{Namespace: ns, Pool: pool, Version: 0, UpdatedAt: time.Time{}}
+	ns := d.Namespace
+
 	if err := d.Validate(); err != nil {
 		return unitsettings.NamespaceDefaults{}, fmt.Errorf("unit defaults: %w", err)
 	}
 
-	if err := s.checkPool(ctx, ns, pool); err != nil {
+	if err := s.checkTiming(d.ApplyTiming); err != nil {
+		return unitsettings.NamespaceDefaults{}, err
+	}
+
+	if err := s.checkPool(ctx, ns, d.Pool); err != nil {
 		return unitsettings.NamespaceDefaults{}, err
 	}
 
@@ -386,6 +411,15 @@ func (s *Service) SetDefaults(
 	}
 
 	return stored, nil
+}
+
+// checkTiming returns ErrPreMergeUnavailable for a timing that the server cannot use.
+func (s *Service) checkTiming(t unitsettings.ApplyTiming) error {
+	if t == unitsettings.ApplyPreMerge && !s.preMerge {
+		return ErrPreMergeUnavailable
+	}
+
+	return nil
 }
 
 // view completes a record into a View.
