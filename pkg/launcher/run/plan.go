@@ -481,16 +481,21 @@ func readFrom(r io.Reader, size int64, send func(io.Reader) error) error {
 	return *failure
 }
 
-// planFileFault returns the text of a fault of the plan file on this machine, or an
-// empty text.
-func planFileFault(err error) string {
+// planCause returns the cause of a failed call of a plan, for the reason of a step: a
+// fault of the plan file on this machine, a refusal by the server, or a failed call.
+func planCause(err error) string {
 	for _, fault := range []error{ErrPlanFile, errPlanRead, errPlanFileMissing} {
 		if errors.Is(err, fault) {
 			return fault.Error()
 		}
 	}
 
-	return ""
+	// An answer 429 or 5xx can come from a proxy, so it is no refusal by the server.
+	if _, ok := errors.AsType[*session.Error](err); ok && !errors.Is(err, session.ErrUnavailable) {
+		return "the server did not accept the call"
+	}
+
+	return "the call to the server failed"
 }
 
 // emptyFile removes the content of f.
@@ -518,16 +523,14 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 
 	// The server ended the phase with this answer, so nothing is left to report.
 	if errors.Is(err, session.ErrPlanStale) {
+		r.taken = true
 		r.markLost()
 	}
 
 	r.log.WarnContext(ctx, "the launcher failed at a plan", slog.String("work", what), slog.String("step", step),
 		slog.Any("error", err))
 
-	var (
-		refusal *planRefusalError
-		answer  *session.Error
-	)
+	var refusal *planRefusalError
 
 	switch {
 	case errors.As(err, &refusal):
@@ -538,15 +541,12 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 		return claimLostReason
 	case r.isCanceled():
 		return canceledReason
-	case errors.Is(err, context.Canceled):
+	// A stop signal during the wait for the next try gives the error of the last
+	// try and not a canceled context.
+	case errors.Is(err, context.Canceled), r.isStopped() && errors.Is(err, session.ErrUnavailable):
 		return stopReason
-	case planFileFault(err) != "":
-		return "the launcher could not " + what + ": " + planFileFault(err)
-	// An answer 429 or 5xx can come from a proxy, so it is no refusal by the server.
-	case errors.As(err, &answer) && !errors.Is(err, session.ErrUnavailable):
-		return "the launcher could not " + what + ": the server did not accept the call"
 	default:
-		return "the launcher could not " + what + ": the call to the server failed"
+		return "the launcher could not " + what + ": " + planCause(err)
 	}
 }
 

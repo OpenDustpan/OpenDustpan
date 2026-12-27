@@ -5716,6 +5716,7 @@ const deleteOutputSharingRule = `-- name: DeleteOutputSharingRule :execrows
 DELETE FROM output_sharing_rules
 WHERE namespace = $1 AND id = $2
     AND producer_kind = $3 AND producer_id = $4
+    AND version = $5
 `
 
 type DeleteOutputSharingRuleParams struct {
@@ -5723,15 +5724,19 @@ type DeleteOutputSharingRuleParams struct {
 	ID           string
 	ProducerKind string
 	ProducerID   string
+	Version      int64
 }
 
-// Removes the rule only when its producer is the producer of the call.
+// Removes the rule only when its producer is the producer of the call, and only
+// at the version that the caller read. So the audit entry names what the removed
+// rule shared.
 func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputSharingRuleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOutputSharingRule,
 		arg.Namespace,
 		arg.ID,
 		arg.ProducerKind,
 		arg.ProducerID,
+		arg.Version,
 	)
 	if err != nil {
 		return 0, err
@@ -13486,6 +13491,67 @@ type GetSelfServiceRequestRow struct {
 func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceRequestParams) (GetSelfServiceRequestRow, error) {
 	row := q.db.QueryRow(ctx, getSelfServiceRequest, arg.Namespace, arg.Blueprint, arg.Name)
 	var i GetSelfServiceRequestRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.ID,
+		&i.Blueprint,
+		&i.Name,
+		&i.HomeJson,
+		&i.Ensure,
+		&i.UnitName,
+		&i.UnitTool,
+		&i.UnitID,
+		&i.QuotaScopesJson,
+		&i.LastRevision,
+		&i.AppliedRevision,
+		&i.Version,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.UnitCurrentName,
+	)
+	return i, err
+}
+
+const getSelfServiceRequestByID = `-- name: GetSelfServiceRequestByID :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.id = $2
+`
+
+type GetSelfServiceRequestByIDParams struct {
+	Namespace string
+	ID        string
+}
+
+type GetSelfServiceRequestByIDRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+// The namespace is a condition, so an ID of another namespace finds no row.
+func (q *Queries) GetSelfServiceRequestByID(ctx context.Context, arg GetSelfServiceRequestByIDParams) (GetSelfServiceRequestByIDRow, error) {
+	row := q.db.QueryRow(ctx, getSelfServiceRequestByID, arg.Namespace, arg.ID)
+	var i GetSelfServiceRequestByIDRow
 	err := row.Scan(
 		&i.Namespace,
 		&i.ID,

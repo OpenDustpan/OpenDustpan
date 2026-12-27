@@ -20,8 +20,7 @@ Each case is replayed in two orders: the suite replays the batches in arrival
 order, and `TestCorpusSequenceOrder` replays the same entries in `sequenceID`
 order. Both results must match the export. The CLI sends its batches one after the
 other, but the entries of one batch can have another order. That is so in some
-cases with a refresh, for example `v3.268.0-refresh-links`. `TestCorpusVersion` checks the version and the
-features of the result.
+cases with a refresh, for example `v3.268.0-refresh-links`.
 
 ## Record the cases of a release
 
@@ -137,21 +136,16 @@ The comparison leaves out what differs between two runs of the same update:
   engine completed them, and the replay lists them in journal order. The order of
   two resources with one URN must be equal.
 
-It also leaves out three differences between the replay and a checkpoint. The
-replayer of the Pulumi CLI has the first two as well:
+It also leaves out two differences between the replay and a checkpoint. The
+replayer of the Pulumi CLI has the first one as well:
 
-- The version of the deployment. The CLI lowers version 4 to 3 in a checkpoint for
-  a server that does not name version 4 in its capabilities. A replay does not
-  lower it.
 - A property that depends on no resource. After a refresh, the replay leaves it out
   of `propertyDependencies`. The engine reads a missing property in the same way.
 - An empty list of resources. The CLI leaves the member out.
 
-The comparison reads the deployment only. `TestCorpusVersion` checks the features
-beside it.
-
-Each other difference in the deployment fails. `TestNormalize` in `pkg/stack/replayertest` shows it
-for a lost resource, a lost or changed dependency, a changed output, a lost
+Each other difference fails, also in the version of the deployment and in the
+list of its features. `TestNormalize` in `pkg/stack/replayertest` shows it for
+another version, another list of features, a lost resource, a lost or changed dependency, a changed output, a lost
 pending operation and others.
 
 The replay keeps a member of `metadata` that it does not know. The CLI drops it
