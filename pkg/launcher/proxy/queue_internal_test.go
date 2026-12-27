@@ -21,7 +21,10 @@ const (
 	queueInterval = time.Second
 )
 
-var errQueueSink = errors.New("the sink is down")
+var (
+	errQueueSink = errors.New("the sink is down")
+	errStopped   = errors.New("the sink cannot tell about the stop")
+)
 
 // queueSink keeps the IDs of each batch and answers with err.
 type queueSink struct {
@@ -34,12 +37,12 @@ type queueSink struct {
 	ends    []int64
 	endErrs []error
 	// onStop runs in Stopped, or is nil.
-	onStop func(err error)
+	onStop func(err error) error
 }
 
 func (s *queueSink) Stopped(err error) error {
 	if s.onStop != nil {
-		s.onStop(err)
+		return s.onStop(err)
 	}
 
 	return nil
@@ -310,15 +313,18 @@ func stopsOf(t *testing.T, first, last error) []stop {
 	var stops []stop
 
 	e := newQueueEnv(t, 10, first)
-	e.sink.onStop = func(err error) {
+	e.sink.onStop = func(err error) error {
 		stops = append(stops, stop{told: err, answer: e.q.reserve(1)})
+
+		return errStopped
 	}
 
 	e.put(1, "/a")
 	e.sink.answer(last)
 
-	if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
-		t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+	// The close must name the error of the sink that could not tell about the stop.
+	if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || errors.Is(err, errStopped) != (len(stops) > 0) {
+		t.Errorf("close = %v after %d calls of Stopped, want %v", err, len(stops), ErrRecordsLost)
 	}
 
 	return stops
@@ -468,6 +474,13 @@ func TestQueueLateRequest(t *testing.T) {
 			e.sink.lateID = tt.lateID
 			e.sink.mu.Unlock()
 
+			stops := 0
+			e.sink.onStop = func(error) error {
+				stops++
+
+				return nil
+			}
+
 			e.addFour()
 
 			if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
@@ -475,6 +488,11 @@ func TestQueueLateRequest(t *testing.T) {
 			}
 
 			e.want(name, tt.batches...)
+
+			// A smaller batch can still pass, so only the last answer is a stop.
+			if stops != 1 {
+				t.Errorf("%s: %d calls of Stopped, want 1", name, stops)
+			}
 
 			if want := []int64{tt.missing}; !slices.Equal(e.sink.ends, want) {
 				t.Errorf("%s: end marks = %v, want %v", name, e.sink.ends, want)

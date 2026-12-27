@@ -155,7 +155,8 @@ type queued struct {
 //
 // Stopped comes once after a final error of Write, with that error. The job proxy already
 // refuses each new request then, so a sink that tells a person about the stop does it here
-// and not in Write. It must not wait for the job proxy to close.
+// and not in Write. A request that started before the stop can still get its answer. The
+// close of the job proxy returns the error of Stopped. Stopped must not wait for that close.
 type Records interface {
 	Write(recs []Record) error
 	Stopped(err error) error
@@ -233,6 +234,8 @@ type recordQueue struct {
 	hurried bool
 	// final is the final error of the sink, or nil.
 	final error
+	// tell is the error of the sink from Stopped, or nil.
+	tell error
 	// lost counts the records that a final error lost.
 	lost int
 	// missed counts the requests that the job proxy refused with no record.
@@ -254,7 +257,7 @@ func newRecordQueue(cfg queueConfig) *recordQueue {
 		sink: cfg.sink, size: cfg.size, retry: cfg.retry, interval: cfg.interval,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), wg: sync.WaitGroup{},
 		mu: sync.Mutex{}, used: 0, waiting: nil, held: 0, bytes: 0, soon: false, hurried: false,
-		final: nil, lost: 0, missed: 0, closed: false,
+		final: nil, tell: nil, lost: 0, missed: 0, closed: false,
 	}
 
 	q.wg.Go(q.drain)
@@ -401,9 +404,16 @@ func (q *recordQueue) write() (bool, error) {
 		return true, result
 	}
 
-	// The stop is set, so no request passes while the sink tells about it. The lock is
+	// The stop is set, so no new request starts while the sink tells about it. The lock is
 	// free, so a request gets its refusal at once.
-	return true, errors.Join(result, q.sink.Stopped(err))
+	told := q.sink.Stopped(err)
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.tell = told
+
+	return true, result
 }
 
 // settle keeps the answer err of the sink to the batch. It reports whether the answer
@@ -655,16 +665,17 @@ func (q *recordQueue) left() int {
 	return len(q.waiting)
 }
 
-// loss returns the error of a queue with a final error that lost a record, or nil.
+// loss returns the error of a queue with a final error that lost a record, with the error
+// of Stopped, or nil.
 func (q *recordQueue) loss() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	if q.lost == 0 {
-		return nil
+		return q.tell
 	}
 
-	return errors.Join(lostError(q.lost), q.final)
+	return errors.Join(lostError(q.lost), q.final, q.tell)
 }
 
 // lostError returns ErrRecordsLost with the number of lost records.

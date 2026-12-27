@@ -188,8 +188,8 @@ func (s *serverSink) Write(recs []proxy.Record) error {
 }
 
 // Stopped implements proxy.Records. The next requests of the job get 503, and the line tells
-// the reader of the job log why. Write must not write the line: a request could still pass
-// after it.
+// the reader of the job log why. Write must not write the line: a new request could
+// still start after it.
 func (s *serverSink) Stopped(err error) error {
 	if !errors.Is(err, proxy.ErrRecordsRefused) {
 		return nil
