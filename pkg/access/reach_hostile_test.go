@@ -312,7 +312,7 @@ func TestReachRefusesGrantOfAnotherSubject(t *testing.T) {
 		{
 			name: "group read with a grant of an outsider", read: team, row: foreign,
 			walk: func(ctx context.Context, cfg access.ReachConfig) error {
-				_, err := access.GroupReachOf(ctx, cfg, team.ID)
+				_, err := access.GroupTargetReachOf(ctx, cfg, team.ID)
 
 				return err
 			},
@@ -320,7 +320,7 @@ func TestReachRefusesGrantOfAnotherSubject(t *testing.T) {
 		{
 			name: "group read with a grant of a namespace principal on the installation", read: team, row: planted,
 			walk: func(ctx context.Context, cfg access.ReachConfig) error {
-				_, err := access.GroupReachOf(ctx, cfg, team.ID)
+				_, err := access.GroupTargetReachOf(ctx, cfg, team.ID)
 
 				return err
 			},

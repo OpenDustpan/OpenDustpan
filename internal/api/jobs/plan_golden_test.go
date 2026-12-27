@@ -14,8 +14,8 @@ import (
 )
 
 // TestPlanSummaryAnswers compares the whole answer with a golden file, for a
-// real plan of each tool and for a plan with sensitive values that are unknown
-// in a part and in full. The console uses these files as its test data.
+// real plan of each tool and for a plan with values that are unknown in a part
+// and in full. The console uses these files as its test data.
 func TestPlanSummaryAnswers(t *testing.T) {
 	t.Parallel()
 

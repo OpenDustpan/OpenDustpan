@@ -352,6 +352,8 @@ type DurableOperation struct {
 	CreatedAtMs         int64
 	UpdatedAtMs         int64
 	RequiredLabels      string
+	AvoidOwners         string
+	AvoidUntilMs        int64
 }
 
 type DurableSchedule struct {
@@ -1576,6 +1578,46 @@ type SelfServiceBlueprintVersion struct {
 	Retired       int64
 }
 
+type SelfServiceRequest struct {
+	ID              string
+	NamespaceID     string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+type SelfServiceRevision struct {
+	RequestID        string
+	Number           int64
+	Origin           string
+	State            string
+	Operation        string
+	BlueprintVersion int64
+	GitCommit        string
+	JobID            string
+	JobVersion       int64
+	SubmittedBy      string
+	Agent            string
+	Reason           string
+	ReservationID    string
+	KeyID            string
+	DeadlineAtMs     int64
+	DocumentJson     string
+	RecordJson       string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+}
+
 type Session struct {
 	ID           string
 	PrincipalID  string
@@ -1806,10 +1848,12 @@ type TrustRule struct {
 }
 
 type UnitDefault struct {
-	NamespaceID string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	NamespaceID          string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 type UnitSetting struct {
