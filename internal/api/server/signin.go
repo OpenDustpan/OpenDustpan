@@ -550,11 +550,27 @@ type signInOutcome struct {
 }
 
 // completeSignIn gives the outcome out of the method of provider to the sign-in
-// service, and answers: the session cookie and the return path, or the error.
+// service, and answers: the session cookie and the return path, or the error. A
+// return path that is not a path of this server is a fault of the server: the
+// answer is an internal error, and the audit log gets the refusal.
 func (h *Handler) completeSignIn(
 	w http.ResponseWriter, r *http.Request, provider *SignInProvider, out *signInOutcome,
 ) {
 	ctx := r.Context()
+
+	// Defense in depth: startParams checks the path at the start of a sign-in,
+	// and the session service checks it again before it stores the request. This
+	// check stays so that no caller and no damaged row can send the browser to
+	// another host. It does not rely on the other two, and it runs before the
+	// sign-in, so a refused path starts no session. It comes first on purpose,
+	// also when the method gave an error: only a damaged row can bring such a
+	// path here, and then the entry names the path and not the error of the method.
+	if !session.ValidReturnPath(out.returnPath) {
+		h.recordSignInDenial(ctx, r, "sign-in:"+provider.ID, causeReturnPath, reasonReturnPath)
+		h.writeError(ctx, w, errUnsafeReturnPath)
+
+		return
+	}
 
 	res, err := h.signIn.service.Complete(ctx, &signinsvc.Request{
 		MethodErr: out.err, Entry: signInEntry(r, "", session.ActionSignIn), Peer: out.peer,
@@ -578,8 +594,6 @@ func (h *Handler) completeSignIn(
 	}
 
 	h.setAccessCookie(ctx, w, &res.Session, how)
-	// The return path passed session.ValidReturnPath at the start of the
-	// sign-in: it is a path of this server.
 	http.Redirect(w, r, out.returnPath, http.StatusSeeOther)
 }
 
@@ -637,7 +651,7 @@ func (h *Handler) parseCallback(r *http.Request, provider SignInProvider) parsed
 			callback: session.Callback{
 				Pending: nil, State: "", Code: "", Ticket: "", ProviderError: "", SAMLResponse: nil,
 			},
-			returnPath: "",
+			returnPath: defaultReturnPath,
 		}
 	}
 
@@ -922,3 +936,11 @@ func classifySignIn(err error) (failure, bool) {
 // reasonProviderBuild is the audit reason of a sign-in through a stored
 // provider whose method the server cannot make.
 const reasonProviderBuild = "sign-in provider cannot start: the server log holds the cause"
+
+// reasonReturnPath is the audit reason of a sign-in whose return path is not a
+// path of this server at the end of the sign-in.
+const reasonReturnPath = "the return path of the sign-in is not a path of this server"
+
+// errUnsafeReturnPath is the fault of a sign-in with such a path. It does not
+// hold the path.
+var errUnsafeReturnPath = errors.New("complete a sign-in: " + reasonReturnPath)

@@ -764,6 +764,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// check of a member add wraps it too, and its text names the disabled
 		// principals that count.
 		return keptForbidden(err, access.RefusalText(err)), true
+	case errors.Is(err, access.ErrProtectionUnreadable):
+		// The refusal wraps the failed read, which may hold driver detail. The
+		// text is the text of the sentinel.
+		return keptForbidden(err, access.ErrProtectionUnreadable.Error()), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
