@@ -25,7 +25,7 @@ read the namespace gets `404`. The checks of each route are:
 | `/api/dustpan/v1/self-service/blueprints/{namespace}` | `GET` | `namespace:read`, `blueprint:read` | `404` |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/draft` | `GET` | `namespace:read`, `blueprint:read` | `404` |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/draft` | `PUT` | `namespace:read`, `blueprint:publish` | `403` |
-| `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions` | `POST` | `namespace:read`, `blueprint:publish`, and `principal:manage-tokens` on the source principal of the blueprint | `403` |
+| `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions` | `POST` | `namespace:read`, `blueprint:publish`, `principal:manage-tokens` on the source principal of the blueprint, and `collection:read` on the collection of the blueprint | `403`, or `400` for the collection |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions/{version}` | `GET` | `namespace:read`, `blueprint:read` | `404` |
 | `/api/dustpan/v1/self-service/blueprints/{namespace}/{blueprint}/versions/{version}/retire` | `POST` | `namespace:read`, `blueprint:retire` | `403` |
 

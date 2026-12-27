@@ -11,30 +11,31 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// authorCollection returns the name of the collection id that the author p
-// gives to a blueprint of ns, and "" for no collection. The author needs
-// collection:read, so that nobody can test which collections exist with a
-// publish. It gives nobody the right to make a unit in the collection: the
-// requester needs that right at the submit.
-func (s *Blueprints) authorCollection(
-	ctx context.Context, p identity.Principal, ns namespace.Name, id string,
-) (collection.Name, error) {
+// checkCollection checks the collection id that the author gives to the blueprint
+// of the publish c, and keeps its name for the answer and for the audit entry.
+// The author needs collection:read, so that nobody can test which collections
+// exist with a publish. It gives nobody the right to make a unit in the
+// collection: the requester needs that right at the submit.
+func (c *operation) checkCollection(ctx context.Context, id string) error {
 	if id == "" {
-		return "", nil
+		return nil
 	}
 
-	name, err := s.collectionFor(ctx, p, ns, id)
+	name, err := c.service.collectionFor(ctx, c.principal, c.ref.Namespace, id)
+	c.collectionID, c.collection = id, name
 
+	// The answer has one text for a denial and for a collection that does not
+	// exist. Only the audit entry tells them apart.
 	switch {
-	case errors.Is(err, collection.ErrNotFound), errors.Is(err, identity.ErrDenied):
-		// The cause stays in the error, so that the audit entry tells a denial from
-		// a collection that does not exist. The answer has one text for both.
-		return "", fmt.Errorf("%w: %w", selfservice.ErrBlueprintCollection, err)
-	case err != nil:
-		return "", err
+	case errors.Is(err, identity.ErrDenied):
+		c.reason = "the author does not have collection:read on the collection of the blueprint"
+	case errors.Is(err, collection.ErrNotFound):
+		c.reason = "the namespace does not have the collection of the blueprint"
 	default:
-		return name, nil
+		return err
 	}
+
+	return fmt.Errorf("%w: %w", selfservice.ErrBlueprintCollection, err)
 }
 
 // readableCollection returns the name of the collection id of ns, or "" when it
@@ -55,7 +56,8 @@ func (s *Blueprints) readableCollection(
 }
 
 // collectionFor returns the name of the collection id of ns after it checked
-// that p can read the collection.
+// that p can read the collection. It returns the name also with a denial, for the
+// audit entry.
 func (s *Blueprints) collectionFor(
 	ctx context.Context, p identity.Principal, ns namespace.Name, id string,
 ) (collection.Name, error) {
@@ -75,7 +77,7 @@ func (s *Blueprints) collectionFor(
 		Kind: selfservice.ObjectCollection, Namespace: ns, Blueprint: "",
 	}
 	if err := s.cfg.Authorizer.Authorize(ctx, p, identity.ActionCollectionRead, object); err != nil {
-		return "", fmt.Errorf("authorize the read of the collection of the blueprint: %w", err)
+		return name, fmt.Errorf("authorize the read of the collection of the blueprint: %w", err)
 	}
 
 	return name, nil

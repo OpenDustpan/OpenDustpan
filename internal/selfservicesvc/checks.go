@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -58,12 +59,21 @@ type operation struct {
 	op        selfservice.Op
 	ref       selfservice.BlueprintRef
 	version   string
+	// collectionID and collection are the collection of the published draft. The
+	// name is empty when the server did not find the collection.
+	collectionID string
+	collection   collection.Name
+	// reason replaces the name of the operation in the audit entry.
+	reason string
 }
 
 func (s *Blueprints) operation(
 	p identity.Principal, op selfservice.Op, ref selfservice.BlueprintRef, version string,
 ) operation {
-	return operation{service: s, principal: p, op: op, ref: ref, version: version}
+	return operation{
+		service: s, principal: p, op: op, ref: ref, version: version,
+		collectionID: "", collection: "", reason: string(op),
+	}
 }
 
 func (c *operation) authorize(ctx context.Context) error {
@@ -203,6 +213,21 @@ func (c *operation) fail(ctx context.Context, err error) error {
 	return err
 }
 
+// changes names the collection of a publish, so that the audit log tells which
+// collection a refusal is about. The answer to the author does not tell it.
+func (c *operation) changes() []audit.Change {
+	if c.collectionID == "" {
+		return nil
+	}
+
+	out := []audit.Change{textChange("collection-id", c.collectionID)}
+	if c.collection != "" {
+		out = append(out, textChange("collection", c.collection.String()))
+	}
+
+	return out
+}
+
 func (c *operation) entry(ctx context.Context, outcome audit.Outcome) audit.Entry {
 	action := selfservice.ActionBlueprintPublish
 	kind := audit.KindChange
@@ -230,7 +255,7 @@ func (c *operation) entry(ctx context.Context, outcome audit.Outcome) audit.Entr
 		Version:       c.version,
 		ValuePath:     "",
 		ValueCount:    nil,
-		Changes:       nil,
+		Changes:       c.changes(),
 		SourceIP:      "",
 		UserAgent:     "",
 		Channel:       audit.ChannelFrom(ctx),
@@ -244,7 +269,7 @@ func (c *operation) entry(ctx context.Context, outcome audit.Outcome) audit.Entr
 		FenceVersion:  0,
 		PrincipalKind: string(p.Kind),
 		JobID:         p.JobID,
-		Reason:        string(c.op),
+		Reason:        c.reason,
 		Origin:        nil,
 	}
 }

@@ -356,7 +356,9 @@ func checkEntry(t *testing.T, f *fixture, entry audit.Entry, outcome audit.Outco
 	}
 	if entry.Outcome != outcome || entry.Subject != f.principal.Subject || entry.TokenID != f.principal.TokenID ||
 		entry.PrincipalKind != string(f.principal.Kind) || entry.Namespace != f.ref.Namespace ||
-		!entry.At.Equal(f.clock.at) || entry.ValueCount != nil || len(entry.Changes) != 0 {
+		!entry.At.Equal(
+			f.clock.at,
+		) || entry.ValueCount != nil || (len(entry.Changes) != 0 && f.store.draft.CollectionID == "") {
 		t.Fatalf("audit metadata = %+v", entry)
 	}
 }

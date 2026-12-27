@@ -39,6 +39,14 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
   "$SERVER/api/dustpan/v1/namespaces/$NAMESPACE/collections"
 ```
 
+The list needs `collection:read` on the namespace. If you can read only one
+collection, read it by its name. The answer has the `id` too:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/$NAMESPACE/collections/$COLLECTION"
+```
+
 If the namespace has no collection for these units, make one first. See
 [Collections and placement](collections-and-placement.md).
 
@@ -116,7 +124,7 @@ is already published answers `409`: change the draft first.
 To publish, you also need `collection:read` on the collection that the draft
 names. If the namespace has no collection with the ID, or if you cannot read it,
 the answer is `400` with the code `self-service.blueprint-collection-not-found`.
-List the collections again, and correct `collectionID` in the draft.
+The audit log has the cause. Read the `id` of the collection again, and correct `collectionID` in the draft.
 
 You can publish a draft with no `collectionID`. The answer then has the warning
 `no-collection`: a request cannot make a unit from that version.

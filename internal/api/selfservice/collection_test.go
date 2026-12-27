@@ -81,8 +81,8 @@ func decodeVersion(t *testing.T, w *httptest.ResponseRecorder, status int) versi
 	return out
 }
 
-// TestPublishShowsTheCollection proves that the answer of a publish and of a
-// read gives the ID and the name of the collection.
+// TestPublishShowsTheCollection proves that the answer of a publish gives the ID
+// and the name of the collection.
 func TestPublishShowsTheCollection(t *testing.T) {
 	t.Parallel()
 
@@ -91,6 +91,26 @@ func TestPublishShowsTheCollection(t *testing.T) {
 	got := decodeVersion(t, publishWith(t, env, "col-databases"), http.StatusCreated)
 	if got.CollectionID != "col-databases" || got.CollectionName != "databases" || len(got.Warnings) != 0 {
 		t.Fatalf("publish = %+v, want the collection databases and no warning", got)
+	}
+}
+
+// TestVersionShowsAReadableCollection proves that a read of a version names the
+// collection only to a caller who can read it. The ID is in the blueprint, so
+// each reader of the blueprint gets it.
+func TestVersionShowsAReadableCollection(t *testing.T) {
+	t.Parallel()
+
+	for id, name := range map[string]string{"col-databases": "databases", "col-secret": "", "col-gone": ""} {
+		env := newEnv(t, append(readActions(), identity.ActionCollectionRead))
+		for key, v := range env.store.versions {
+			v.Blueprint.CollectionID = id
+			env.store.versions[key] = v
+		}
+
+		got := decodeVersion(t, send(t, env, http.MethodGet, testVersionPath, ""), http.StatusOK)
+		if got.CollectionID != id || got.CollectionName != name || len(got.Warnings) != 0 {
+			t.Errorf("version with the collection %s = %+v, want the name %q", id, got, name)
+		}
 	}
 }
 

@@ -219,8 +219,7 @@ func (s *Blueprints) Publish(
 		return VersionInfo{}, call.fail(ctx, err)
 	}
 
-	collectionName, err := s.authorCollection(ctx, p, ref.Namespace, stored.CollectionID)
-	if err != nil {
+	if err = call.checkCollection(ctx, stored.CollectionID); err != nil {
 		return VersionInfo{}, call.fail(ctx, err)
 	}
 
@@ -243,7 +242,7 @@ func (s *Blueprints) Publish(
 		return VersionInfo{}, call.fail(ctx, fmt.Errorf("publish blueprint: %w", err))
 	}
 
-	return VersionInfo{Version: out, Collection: collectionName}, nil
+	return VersionInfo{Version: out, Collection: call.collection}, nil
 }
 
 // ReadVersion returns one version after a blueprint read check. It names the
