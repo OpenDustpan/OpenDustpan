@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// Registers the "sqlite3" database/sql driver. The SQLite library is in
@@ -153,8 +154,9 @@ type Store struct {
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
 	// signInFacts are the values of the configuration that decide who can sign
-	// in (see SetSignInFacts).
-	signInFacts signinpath.Facts
+	// in (see SetSignInFacts). No value is a configuration with no provider and
+	// no static value. Read them with facts.
+	signInFacts atomic.Pointer[signinpath.Facts]
 	path        string
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
@@ -458,7 +460,7 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 	s := &Store{
 		starts:                   startsignal.Hub{},
 		conn:                     conn,
-		signInFacts:              signinpath.NewFacts(nil, nil),
+		signInFacts:              atomic.Pointer[signinpath.Facts]{},
 		queries:                  db.New(conn),
 		path:                     path,
 		allowWideFileMode:        false,

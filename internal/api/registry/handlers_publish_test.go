@@ -71,8 +71,8 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 	}
 
 	svc, err := service.New(service.Config{
-		Grants: nil,
-		Store:  store.Registry(), Keys: store.RegistryKeys(), Verifier: pgpverify.Verifier{Now: nil},
+		Grants: nil, GrantNames: nil,
+		Store: store.Registry(), Keys: store.RegistryKeys(), Verifier: pgpverify.Verifier{Now: nil},
 		Inspector: pgpverify.Verifier{Now: nil}, Blobs: blobs, Namespaces: store,
 		Authorizer: testAuthz{deny: denied}, Audit: store,
 		ServerAudit:                 store,
