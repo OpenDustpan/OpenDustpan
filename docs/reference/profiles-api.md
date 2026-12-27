@@ -42,6 +42,16 @@ A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
 can delete a profile.
 
+The message of a refused write can name a part of a stored document or another
+profile. A caller with no `profile:read` gets the same status and code, but the
+message has no such name. It says that names are left out and that
+`profile:read` shows them. For a restore, this is `profile:read` on the
+namespace. There is one exception: a rollback with a refused import or read
+answers 403, see [Rollback](#rollback). A refused create still names the parts
+of the document that the caller sent. The message of a refused open is the same
+for each caller. It can name a path of the profile, and a profile that it
+imports.
+
 The built-in roles give `profile:read` to each role that holds
 `namespace:read`. The role `admin` holds all the profile actions.
 
@@ -517,7 +527,7 @@ workspaces as the old one, also when another one has the name now.
 | 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses. For such a document, fix it and save it as a new revision. The message names no part of it |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
 | 400 `profile.invalid` | A block with `use: outputs/opendustpan` that has no stored stack or workspace. Save the text as a new revision |
-| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document. The audit entry has the outcome `denied` |
+| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document, for a caller with `profile:read`. The audit entry has the outcome `denied` |
 | 403 `profile.flag-change-needs-manage` | A change of a flag, and the caller lacks `profile:manage`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
