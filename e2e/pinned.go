@@ -37,7 +37,7 @@ func FetchPinned(ctx context.Context, client *http.Client, cache string) error {
 
 	// The tests with this plugin run on Linux only, and it has pinned sums for
 	// Linux only.
-	if runtime.GOOS == linuxOS {
+	if runtime.GOOS != "darwin" {
 		if _, err := fetcher.TerraformPlugin(ctx); err != nil {
 			return fmt.Errorf("fetch the terraform plugin: %w", err)
 		}
@@ -82,5 +82,6 @@ func newFetcher(client *http.Client, cache string) *Fetcher {
 		checks:     atomic.Int64{},
 		beforeLock: nil,
 		pause:      nil,
+		plugins:    nil,
 	}
 }

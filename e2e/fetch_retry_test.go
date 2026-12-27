@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -293,4 +295,49 @@ func TestProviderMirrorSharesFailure(t *testing.T) {
 	if got := hits.Load(); got != 8 {
 		t.Errorf("provider requested %d times, want 8", got)
 	}
+}
+
+// Two tests that need one plugin share its series of tries and its directory.
+func TestPulumiPluginSharesFailure(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the plugin has pinned sums for Linux only")
+	}
+
+	var hits atomic.Int32
+
+	fetcher := &e2e.Fetcher{Client: &http.Client{Transport: refuseAll{hits: &hits}}, CacheDir: t.TempDir()}
+	noPause(fetcher)
+
+	for range 3 {
+		if _, err := fetcher.TerraformPlugin(t.Context()); !errors.Is(err, e2e.ErrUnexpectedStatus) {
+			t.Errorf("fetch the plugin = %v, want ErrUnexpectedStatus", err)
+		}
+	}
+
+	if got := hits.Load(); got != 8 {
+		t.Errorf("plugin requested %d times, want 8", got)
+	}
+
+	if _, err := os.Stat(filepath.Join(fetcher.CacheDir, "pulumi-plugins")); err != nil {
+		t.Errorf("the plugins have no directory of their own: %v", err)
+	}
+}
+
+// refuseAll answers each request with 403 and makes no connection.
+type refuseAll struct {
+	hits *atomic.Int32
+}
+
+func (r refuseAll) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.hits.Add(1)
+
+	rec := httptest.NewRecorder()
+	rec.WriteHeader(http.StatusForbidden)
+
+	resp := rec.Result()
+	resp.Request = req
+
+	return resp, nil
 }

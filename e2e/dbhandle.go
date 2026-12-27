@@ -26,7 +26,7 @@ const procSelfFD = "/proc/self/fd"
 func checkNoOwnSQLiteHandle(tb testing.TB, dbPath string) {
 	tb.Helper()
 
-	if runtime.GOOS != linuxOS {
+	if runtime.GOOS != "linux" {
 		return
 	}
 

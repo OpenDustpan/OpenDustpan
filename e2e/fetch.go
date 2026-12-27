@@ -77,6 +77,9 @@ type Fetcher struct {
 	checks     atomic.Int64
 	beforeLock func()
 	pause      func(context.Context, time.Duration) error
+
+	// plugins fetches the Pulumi plugins into a directory of their own.
+	plugins *Fetcher
 }
 
 // checkKey names one cache check: the archive and the sum it was checked
