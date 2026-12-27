@@ -1,4 +1,4 @@
-package runnerroute_test
+package sandboxroute_test
 
 import (
 	"errors"
@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
-	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 )
 
 // proxyEnvValue is the session credential of the proxy variables of the
@@ -50,20 +50,20 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 		},
 		"no proxy rules": {
 			spec: specWith([]string{"run"}, nil),
-			want: nil, err: runnerroute.ErrNoProxyEnv,
+			want: nil, err: sandboxroute.ErrNoProxyEnv,
 		},
 		"another variable": {
 			spec: specWith([]string{"run"}, append(slices.Clone(fourProxyVars()), "TEAM=acme")),
-			want: nil, err: runnerroute.ErrProxyEnv,
+			want: nil, err: sandboxroute.ErrProxyEnv,
 		},
 		"only another variable": {
 			spec: specWith([]string{"run"}, []string{"TEAM=acme"}),
-			want: nil, err: runnerroute.ErrProxyEnv,
+			want: nil, err: sandboxroute.ErrProxyEnv,
 		},
 		// Guard under test: the name check for a variable with no "=".
 		"variable with no value separator": {
 			spec: specWith([]string{"run"}, []string{"HTTP_PROXY"}),
-			want: nil, err: runnerroute.ErrProxyEnv,
+			want: nil, err: sandboxroute.ErrProxyEnv,
 		},
 		// Guard under test: the check of the password of each variable, not
 		// only the last: the first variable holds the credential that Args
@@ -73,7 +73,7 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 				"HTTP_PROXY=http://claim:" + proxyEnvValue + "@10.200.0.1:3128",
 				"HTTPS_PROXY=" + fakecred.URL("http", "claim", "another-credential-0123456789", "10.200.0.1:3128", ""),
 			}),
-			want: nil, err: runnerroute.ErrProxyEnv,
+			want: nil, err: sandboxroute.ErrProxyEnv,
 		},
 		// Guard under test: the check of every password. The credential of
 		// the last variable is in Args, and the first holds another.
@@ -82,7 +82,7 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 				"HTTP_PROXY=" + fakecred.URL("http", "claim", "another-credential-0123456789", "10.200.0.1:3128", ""),
 				"HTTPS_PROXY=http://claim:" + proxyEnvValue + "@10.200.0.1:3128",
 			}),
-			want: nil, err: runnerroute.ErrProxyEnv,
+			want: nil, err: sandboxroute.ErrProxyEnv,
 		},
 		// Guard under test: `password != ""`. An empty password is no
 		// credential, and it must not match every argument.
@@ -92,7 +92,7 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 		},
 		"credential in Args": {
 			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, fourProxyVars()),
-			want: nil, err: runnerroute.ErrProxyEnv,
+			want: nil, err: sandboxroute.ErrProxyEnv,
 		},
 	}
 
@@ -100,7 +100,7 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := runnerroute.ProxyEnv(tt.spec)
+			got, err := sandboxroute.ProxyEnv(tt.spec)
 			if !errors.Is(err, tt.err) {
 				t.Fatalf("ProxyEnv = %v, %v; want error %v", got, err, tt.err)
 			}
@@ -124,7 +124,7 @@ func TestAdapterErrorHoldsNoCredential(t *testing.T) {
 
 	spec := specWith([]string{"run", "--token=" + proxyEnvValue}, fourProxyVars())
 
-	_, err := runnerroute.ProxyEnv(spec)
+	_, err := sandboxroute.ProxyEnv(spec)
 	if err == nil {
 		t.Fatal("ProxyEnv = nil error, want one")
 	}

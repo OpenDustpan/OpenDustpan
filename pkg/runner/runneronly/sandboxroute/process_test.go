@@ -1,12 +1,12 @@
-package runnerroute_test
+package sandboxroute_test
 
 import (
 	"errors"
 	"strings"
 	"testing"
 
-	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 )
 
 // TestProcessRefusesProxyRules checks the refusal: a unit with proxy rules
@@ -16,7 +16,7 @@ import (
 func TestProcessRefusesProxyRules(t *testing.T) {
 	t.Parallel()
 
-	err := runnerroute.Refuse(runner.IsolationProcess, "u-network")
+	err := sandboxroute.Refuse(runner.IsolationProcess, "u-network")
 	if err == nil {
 		t.Fatal("Refuse(process, u-network) = nil, want runner.ErrIsolation")
 	}
@@ -42,7 +42,7 @@ func TestProcessRefusesProxyRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := runnerroute.Refuse(tc.iso, "u-network"); err != nil {
+			if err := sandboxroute.Refuse(tc.iso, "u-network"); err != nil {
 				t.Errorf("Refuse(%s, u-network) = %v, want nil", tc.iso, err)
 			}
 		})
