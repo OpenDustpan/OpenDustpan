@@ -18,7 +18,7 @@
 //
 // The package is tool-neutral. It imports no tool package, no store
 // adapter, no forge adapter and no transport. The internal wiring of the
-// server implements the ports that touch a tool: UnitProvisioner, Renderer
+// server implements the ports that touch a tool: UnitRemover, Renderer
 // and OutputSource.
 package selfservice
 

@@ -14,21 +14,25 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// SelfServiceUnits makes the writer of units of one submit on the transaction
-// tx of the store. The writer is valid only inside that submit, and it never
+// SelfServiceUnits makes the writer of units of one write on the transaction
+// tx of the store. The writer is valid only inside that write, and it never
 // commits tx or rolls it back.
 type SelfServiceUnits func(tx *sql.Tx) selfservice.UnitTx
 
 // SelfServiceRequests returns the store of self-service requests. Each write checks
 // the installation state and the fence of its namespace, and appends its audit
-// entries in its own transaction. The store calls units one time in each submit
-// that makes a unit. With a nil units, such a submit fails.
+// entries in its own transaction. The store calls units one time in each write
+// that makes a unit. A nil units takes the writer of this store, which makes the
+// units of both tools: only a test gives another one.
 func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.RequestStore {
 	return selfservicestore.NewRequestStore(selfServiceRunner{s: s, units: units})
 }
@@ -66,6 +70,14 @@ func (r selfServiceRunner) Write(
 	return nil
 }
 
+// WriteUnit implements selfservicestore.RequestRunner. The one write lock of
+// SQLite orders the creates of units too.
+func (r selfServiceRunner) WriteUnit(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	return r.Write(ctx, fence, fn)
+}
+
 // Read implements selfservicestore.RequestRunner.
 func (r selfServiceRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
 	r.s.mu.RLock()
@@ -88,7 +100,10 @@ type selfServiceTx struct {
 	starts []durable.Kind
 }
 
-var _ selfservicestore.RestoreTx = (*selfServiceTx)(nil)
+var (
+	_ selfservicestore.RestoreTx = (*selfServiceTx)(nil)
+	_ selfservicestore.UnitTx    = (*selfServiceTx)(nil)
+)
 
 // Now implements selfservicestore.RequestTx.
 func (t *selfServiceTx) Now(ctx context.Context) (time.Time, error) {
@@ -431,7 +446,7 @@ func (t *selfServiceTx) Quota(fn func(q quota.Tx) error) error {
 // Provision implements selfservicestore.RequestTx.
 func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
 	if t.units == nil {
-		return identity.Object{}, selfservicestore.ErrNoUnitWriter
+		return selfservicestore.MakeUnit(ctx, t, t.fence, &p)
 	}
 
 	u, err := t.units(t.tx).Provision(ctx, p)
@@ -440,6 +455,26 @@ func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) 
 	}
 
 	return u, nil
+}
+
+// CreateStack implements selfservicestore.UnitTx.
+func (t *selfServiceTx) CreateStack(ctx context.Context, st stack.Stack, m collection.Move, e audit.Entry) error {
+	if err := createStackRows(ctx, t.q, st, causeOfEntry(t.fence, e)); err != nil {
+		return err
+	}
+
+	return t.place(ctx, m, e)
+}
+
+// CreateWorkspace implements selfservicestore.UnitTx.
+func (t *selfServiceTx) CreateWorkspace(
+	ctx context.Context, w workspace.Workspace, m collection.Move, e audit.Entry,
+) error {
+	if err := createWorkspaceRows(ctx, t.q, w, causeOfEntry(t.fence, e)); err != nil {
+		return err
+	}
+
+	return t.place(ctx, m, e)
 }
 
 // Start implements selfservicestore.RequestTx. The runner publishes the kind
@@ -507,4 +542,13 @@ func selfServiceMarker(q *db.Queries, fence namespace.Fence) selfservicestore.St
 	return selfservicestore.NewStateMarker(
 		&selfServiceTx{tx: nil, q: q, units: nil, fence: fence, starts: nil}, fence,
 	)
+}
+
+// place puts the new unit of m in its collection.
+func (t *selfServiceTx) place(ctx context.Context, m collection.Move, e audit.Entry) error {
+	if err := setUnitCollection(ctx, t.q, m, e); err != nil {
+		return placementCollectionError("set the collection of the new unit", m.ToID, err)
+	}
+
+	return nil
 }

@@ -18,10 +18,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// ErrNoUnitWriter reports a submit that makes a unit, on a store whose wiring
-// gave no constructor of a selfservice.UnitTx. It wraps selfservice.ErrInvalid.
-var ErrNoUnitWriter = fmt.Errorf("%w: the store has no writer of units", selfservice.ErrInvalid)
-
 // ListQuery is a checked filter of ListRequests, as the queries take it. An
 // empty field selects every request.
 type ListQuery struct {
@@ -92,8 +88,7 @@ type RequestWriter interface {
 	UpdateRevision(ctx context.Context, r *RevisionRow) (bool, error)
 	// Quota runs fn with the quota.Tx of this transaction.
 	Quota(fn func(q quota.Tx) error) error
-	// Provision runs a new selfservice.UnitTx on this transaction. It returns
-	// ErrNoUnitWriter when the wiring gave no constructor.
+	// Provision runs a new selfservice.UnitTx on this transaction.
 	Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error)
 	// Start starts a durable operation, and returns the operation with the
 	// start key of req: the new one, or the one that the key already has.
@@ -108,6 +103,9 @@ type RequestRunner interface {
 	// installation state and of fence. The writes of one namespace run one
 	// at a time, so a count in fn stays true until the commit.
 	Write(ctx context.Context, fence namespace.Fence, fn func(RequestTx) error) error
+	// WriteUnit is Write for an fn that can make a unit. It first takes each lock
+	// that a create of a unit needs, in the order of the other creates.
+	WriteUnit(ctx context.Context, fence namespace.Fence, fn func(RequestTx) error) error
 	// Read runs fn in one snapshot.
 	Read(ctx context.Context, fn func(RequestTx) error) error
 }
@@ -123,6 +121,17 @@ var _ selfservice.Store = RequestStore{run: nil}
 // NewRequestStore returns the store of requests over run.
 func NewRequestStore(run RequestRunner) RequestStore {
 	return RequestStore{run: run}
+}
+
+// writer returns the write of a call that makes the unit p, or no unit.
+func (c RequestStore) writer(
+	p *selfservice.Provision,
+) func(context.Context, namespace.Fence, func(RequestTx) error) error {
+	if p == nil {
+		return c.run.Write
+	}
+
+	return c.run.WriteUnit
 }
 
 // submit is one Submit in its transaction. have is the stored request, or nil
@@ -150,7 +159,7 @@ func (c RequestStore) Submit(
 		return req, rev, err
 	}
 
-	err := c.run.Write(ctx, fence, func(tx RequestTx) error {
+	err := c.writer(s.Provision)(ctx, fence, func(tx RequestTx) error {
 		var w submit
 
 		w.s, w.tx = s, tx
@@ -285,18 +294,23 @@ func checkScopeOf(ref selfservice.RequestRef, fence namespace.Fence) error {
 
 // checkProvision checks that the unit to make is the one of the submit.
 func checkProvision(s *selfservice.Submission) error {
-	p := s.Provision
-	if p == nil {
+	if s.Provision == nil {
 		return nil
 	}
 
-	want := selfservice.BlueprintRef{Namespace: s.Request.Ref.Namespace, Name: s.Request.Ref.Blueprint}
+	return checkProvisionOf(s.Provision, s.Request.Ref, s.Request.UnitName, &s.Revision)
+}
 
-	if p.Ref != s.Request.Ref || p.Blueprint != want || p.Unit != s.Request.UnitName ||
-		p.Version != s.Revision.BlueprintVersion || p.Tool == "" ||
-		s.Revision.Operation != selfservice.OperationCreate {
-		return fmt.Errorf("%w: the unit to make is not the unit of the create of %s",
-			selfservice.ErrInvalid, s.Request.Ref)
+// checkProvisionOf checks that p makes the unit with the name of the request ref
+// for its create rev.
+func checkProvisionOf(
+	p *selfservice.Provision, ref selfservice.RequestRef, name string, rev *selfservice.Revision,
+) error {
+	want := selfservice.BlueprintRef{Namespace: ref.Namespace, Name: ref.Blueprint}
+
+	if p.Ref != ref || p.Blueprint != want || p.Unit != name || p.Version != rev.BlueprintVersion || p.Tool == "" ||
+		rev.Operation != selfservice.OperationCreate {
+		return fmt.Errorf("%w: the unit to make is not the unit of the create of %s", selfservice.ErrInvalid, ref)
 	}
 
 	return nil
@@ -644,10 +658,23 @@ func (w *submit) provision(ctx context.Context) error {
 		return setUnit(ctx, w.tx, &w.req, w.s.Request.Unit)
 	}
 
-	p := *w.s.Provision
-	p.Request = selfservice.RequestID(w.req.ID)
+	return provisionUnit(ctx, w.tx, &w.req, *w.s.Provision)
+}
 
-	u, err := w.tx.Provision(ctx, p)
+// provisionUnit makes the empty unit p of r and records it on r. A request that
+// has a unit keeps it, under each name that it has now.
+func provisionUnit(ctx context.Context, tx RequestTx, r *RequestRow, p selfservice.Provision) error {
+	if r.UnitID != "" && r.UnitCurrentName != "" {
+		if r.UnitTool != p.Tool {
+			return fmt.Errorf("%w: request %s has a unit of the tool %q", selfservice.ErrInvalid, r.ID, r.UnitTool)
+		}
+
+		return nil
+	}
+
+	p.Request = selfservice.RequestID(r.ID)
+
+	u, err := tx.Provision(ctx, p)
 	if err != nil {
 		return fmt.Errorf("make the unit %q: %w", p.Unit, err)
 	}
@@ -656,7 +683,7 @@ func (w *submit) provision(ctx context.Context) error {
 		return fmt.Errorf("%w: the tool made the unit %q, not %q", selfservice.ErrInvalid, u, p.Unit)
 	}
 
-	return setUnit(ctx, w.tx, &w.req, u)
+	return setUnit(ctx, tx, r, u)
 }
 
 // setUnit sets the unit of r to u. The unit must be in the namespace of r,
@@ -1069,7 +1096,7 @@ func (c RequestStore) Change(
 
 	var out selfservice.Revision
 
-	err := c.run.Write(ctx, fence, func(tx RequestTx) error {
+	err := c.writer(d.Provision)(ctx, fence, func(tx RequestTx) error {
 		w, err := readChange(ctx, tx, d.Ref, d.Number, d.Version)
 		if err != nil {
 			return err
@@ -1202,10 +1229,8 @@ func (c *change) apply(
 		return selfservice.Revision{}, err
 	}
 
-	if d.Unit != (identity.Object{}) {
-		if err := setUnit(ctx, tx, &c.req, d.Unit); err != nil {
-			return selfservice.Revision{}, err
-		}
+	if err := c.unit(ctx, tx, d); err != nil {
+		return selfservice.Revision{}, err
 	}
 
 	if err := c.checkNoWrite(ctx, tx, d.Applied); err != nil {
@@ -1226,6 +1251,30 @@ func (c *change) apply(
 	}
 
 	return c.write(ctx, tx)
+}
+
+// unit records the unit of d, or makes it.
+func (c *change) unit(ctx context.Context, tx RequestTx, d *selfservice.RevisionChange) error {
+	named := d.Unit != (identity.Object{})
+
+	if d.Provision == nil {
+		if !named {
+			return nil
+		}
+
+		return setUnit(ctx, tx, &c.req, d.Unit)
+	}
+
+	if named || d.To.Terminal() {
+		return fmt.Errorf("%w: only a change of a create in flight, with no other unit, makes a unit",
+			selfservice.ErrInvalid)
+	}
+
+	if err := checkProvisionOf(d.Provision, c.ref(), c.req.UnitName, &c.rev); err != nil {
+		return err
+	}
+
+	return provisionUnit(ctx, tx, &c.req, *d.Provision)
 }
 
 func (c *change) ref() selfservice.RequestRef {

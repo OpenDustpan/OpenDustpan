@@ -3,9 +3,12 @@ package selfservicetest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -22,6 +25,14 @@ type UnitTxHarness interface {
 	// Unit returns the unit of tool with the tool's own name in the
 	// namespace ns, with its stable unit ID set, and false when none exists.
 	Unit(ctx context.Context, ns namespace.Name, tool, name string) (identity.Object, bool, error)
+	// CreateCollection creates the collection name in the namespace of fence
+	// and returns its stable ID.
+	CreateCollection(ctx context.Context, fence namespace.Fence, name collection.Name) (string, error)
+	// CollectionOf returns the collection of the unit u, or an empty name.
+	CollectionOf(ctx context.Context, u identity.Object) (collection.Name, error)
+	// AuditEntries returns the audit entries of the namespace ns, in the
+	// order of their append.
+	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
 }
 
 // UnitTxFactory returns a fresh harness for one case of RunUnitTx.
@@ -34,12 +45,12 @@ func RunUnitTx(t *testing.T, newHarness UnitTxFactory) {
 
 	cases := []struct {
 		name string
-		run  func(t *testing.T, h UnitTxHarness)
+		run  func(t *testing.T, h UnitTxHarness, p *selfservice.Provision)
 	}{
 		{"a rollback keeps no unit", testUnitRollback},
-		{"a second provision of a request returns the same unit", testUnitIdempotent},
-		{"a name that another request owns is ErrUnitName", testUnitOwned},
-		{"a provision with an empty field is ErrInvalid", testUnitInvalid},
+		{"a unit is in its collection, and its entry names it", testUnitPlaced},
+		{"a name in use is ErrUnitName", testUnitOwned},
+		{"a hostile provision makes no unit", testUnitInvalid},
 	}
 
 	for _, tc := range cases {
@@ -47,32 +58,53 @@ func RunUnitTx(t *testing.T, newHarness UnitTxFactory) {
 			t.Parallel()
 
 			h := newHarness(t)
-			if _, err := h.CreateNamespace(t.Context(), ns); err != nil {
+
+			fence, err := h.CreateNamespace(t.Context(), ns)
+			if err != nil {
 				t.Fatalf("CreateNamespace() = %v", err)
 			}
 
-			tc.run(t, h)
+			id, err := h.CreateCollection(t.Context(), fence, unitCollection)
+			if err != nil {
+				t.Fatalf("CreateCollection() = %v", err)
+			}
+
+			p := unitProvision(toolOpenTofu, "databases-orders-db", id)
+			tc.run(t, h, &p)
 		})
 	}
 }
 
+const (
+	unitCollection collection.Name = "databases"
+
+	toolOpenTofu = "opentofu"
+	toolPulumi   = "pulumi"
+)
+
 // errRollback makes InTx roll back.
 var errRollback = errors.New("roll back")
 
-func unitProvision(request selfservice.RequestID) selfservice.Provision {
+// unitProvision returns the provision of the unit name of tool, in the
+// collection unitCollection with the ID collectionID.
+func unitProvision(tool, name, collectionID string) selfservice.Provision {
+	e := entry("collection:create-unit", tool+":"+ns.String()+"/"+name)
+	e.Version = "from=none;to=" + collectionID
+
 	return selfservice.Provision{
-		Request: request, Tool: "opentofu", Unit: "databases/orders-db", Ref: ref(),
+		Request: "req-1", Tool: tool, Unit: name, Ref: ref(),
 		Blueprint: selfservice.BlueprintRef{Namespace: ns, Name: "postgres"}, Version: 1,
+		Collection: collection.Ref{Namespace: ns, Name: unitCollection}, CollectionID: collectionID, Entry: e,
 	}
 }
 
-func provisionIn(t *testing.T, h UnitTxHarness, p selfservice.Provision) (identity.Object, error) {
+func provisionIn(t *testing.T, h UnitTxHarness, p *selfservice.Provision) (identity.Object, error) {
 	t.Helper()
 
 	var got identity.Object
 
 	err := h.InTx(t.Context(), func(tx selfservice.UnitTx) error {
-		u, err := tx.Provision(t.Context(), p)
+		u, err := tx.Provision(t.Context(), *p)
 		got = u
 
 		return err
@@ -81,11 +113,37 @@ func provisionIn(t *testing.T, h UnitTxHarness, p selfservice.Provision) (identi
 	return got, err
 }
 
-func testUnitRollback(t *testing.T, h UnitTxHarness) {
+// wantNoUnit checks that p made no unit and appended no entry.
+func wantNoUnit(t *testing.T, h UnitTxHarness, p *selfservice.Provision, entries int) {
 	t.Helper()
 
+	if _, ok, err := h.Unit(t.Context(), ns, p.Tool, p.Unit); err != nil || ok {
+		t.Errorf("Unit(%s) = %v, %v, want none", p.Unit, ok, err)
+	}
+
+	if got := unitEntries(t, h); len(got) != entries {
+		t.Errorf("AuditEntries() has %d entries, want %d", len(got), entries)
+	}
+}
+
+func unitEntries(t *testing.T, h UnitTxHarness) []audit.Entry {
+	t.Helper()
+
+	out, err := h.AuditEntries(t.Context(), ns)
+	if err != nil {
+		t.Fatalf("AuditEntries() = %v", err)
+	}
+
+	return out
+}
+
+func testUnitRollback(t *testing.T, h UnitTxHarness, p *selfservice.Provision) {
+	t.Helper()
+
+	before := len(unitEntries(t, h))
+
 	err := h.InTx(t.Context(), func(tx selfservice.UnitTx) error {
-		if _, err := tx.Provision(t.Context(), unitProvision("req-1")); err != nil {
+		if _, err := tx.Provision(t.Context(), *p); err != nil {
 			t.Fatalf("Provision() = %v", err)
 		}
 
@@ -95,50 +153,225 @@ func testUnitRollback(t *testing.T, h UnitTxHarness) {
 		t.Fatalf("InTx() = %v, want the error of fn", err)
 	}
 
-	if _, ok, err := h.Unit(t.Context(), ns, "opentofu", "databases/orders-db"); err != nil || ok {
-		t.Fatalf("Unit() after a rollback = %v, %v, want none", ok, err)
+	wantNoUnit(t, h, p, before)
+}
+
+func testUnitPlaced(t *testing.T, h UnitTxHarness, workspace *selfservice.Provision) {
+	t.Helper()
+
+	stack := unitProvision(toolPulumi, "databases/orders-db", workspace.CollectionID)
+
+	for _, p := range []*selfservice.Provision{workspace, &stack} {
+		u, err := provisionIn(t, h, p)
+		if err != nil || u.UnitID() == "" || u.Tool() != p.Tool || u.UnitName() != p.Unit {
+			t.Fatalf("Provision(%s) = %v, %v, want the unit with its unit ID", p.Tool, u, err)
+		}
+
+		got, ok, err := h.Unit(t.Context(), ns, p.Tool, p.Unit)
+		if err != nil || !ok || got.UnitID() != u.UnitID() {
+			t.Errorf("Unit(%s) = %v, %v, %v, want %v", p.Tool, got, ok, err, u)
+		}
+
+		if in, err := h.CollectionOf(t.Context(), u); err != nil || in != unitCollection {
+			t.Errorf("CollectionOf(%s) = %q, %v, want %q", p.Tool, in, err, unitCollection)
+		}
+
+		found := slices.ContainsFunc(unitEntries(t, h), func(e audit.Entry) bool {
+			return e.Action == p.Entry.Action && e.Object == p.Entry.Object && e.Version == p.Entry.Version &&
+				e.ObjectID == u.UnitID()
+		})
+		if !found {
+			t.Errorf("AuditEntries() has no entry of the unit %s of %s", u.UnitID(), p.Tool)
+		}
 	}
 }
 
-func testUnitIdempotent(t *testing.T, h UnitTxHarness) {
+func testUnitOwned(t *testing.T, h UnitTxHarness, p *selfservice.Provision) {
 	t.Helper()
 
-	first, err := provisionIn(t, h, unitProvision("req-1"))
-	if err != nil || first.UnitID() == "" {
-		t.Fatalf("Provision() = %v, %v, want a unit with its unit ID", first, err)
-	}
-
-	second, err := provisionIn(t, h, unitProvision("req-1"))
-	if err != nil || second.UnitID() != first.UnitID() {
-		t.Fatalf("Provision(again) = %v, %v, want the unit %v", second, err, first)
-	}
-
-	u, ok, err := h.Unit(t.Context(), ns, "opentofu", "databases/orders-db")
-	if err != nil || !ok || u.UnitID() != first.UnitID() {
-		t.Fatalf("Unit() = %v, %v, %v, want the unit %v", u, ok, err, first)
-	}
-}
-
-func testUnitOwned(t *testing.T, h UnitTxHarness) {
-	t.Helper()
-
-	if _, err := provisionIn(t, h, unitProvision("req-1")); err != nil {
+	first, err := provisionIn(t, h, p)
+	if err != nil {
 		t.Fatalf("Provision() = %v", err)
 	}
 
-	if _, err := provisionIn(t, h, unitProvision("req-2")); !errors.Is(err, selfservice.ErrUnitName) {
+	other := *p
+	other.Request = "req-2"
+
+	if _, err := provisionIn(t, h, &other); !errors.Is(err, selfservice.ErrUnitName) {
 		t.Fatalf("Provision(another request) = %v, want ErrUnitName", err)
+	}
+
+	if u, ok, err := h.Unit(t.Context(), ns, p.Tool, p.Unit); err != nil || !ok || u.UnitID() != first.UnitID() {
+		t.Fatalf("Unit() = %v, %v, %v, want the first unit", u, ok, err)
 	}
 }
 
-func testUnitInvalid(t *testing.T, h UnitTxHarness) {
+func testUnitInvalid(t *testing.T, h UnitTxHarness, valid *selfservice.Provision) {
 	t.Helper()
 
-	if _, err := provisionIn(t, h, unitProvision("")); !errors.Is(err, selfservice.ErrInvalid) {
-		t.Fatalf("Provision(no request) = %v, want ErrInvalid", err)
+	before := len(unitEntries(t, h))
+
+	for _, tc := range []struct {
+		change func(p *selfservice.Provision)
+		want   error
+		name   string
+	}{
+		{func(p *selfservice.Provision) { p.Request = "" }, selfservice.ErrInvalid, "no request"},
+		{func(p *selfservice.Provision) { p.Unit = "" }, selfservice.ErrInvalid, "no unit name"},
+		{func(p *selfservice.Provision) { p.Ref.Name = "" }, selfservice.ErrInvalid, "no request name"},
+		{func(p *selfservice.Provision) { p.Blueprint.Name = "" }, selfservice.ErrInvalid, "no blueprint"},
+		{func(p *selfservice.Provision) { p.Version = 0 }, selfservice.ErrInvalid, "no blueprint version"},
+		{func(p *selfservice.Provision) { p.Unit = "../orders" }, selfservice.ErrUnitName, "a path as a workspace"},
+		{func(p *selfservice.Provision) { p.Unit = "orders\ndb" }, selfservice.ErrUnitName, "a line feed in the name"},
+		{func(p *selfservice.Provision) { p.Tool = toolPulumi }, selfservice.ErrUnitName, "a stack with no project"},
+		{func(p *selfservice.Provision) { p.Tool = "other" }, selfservice.ErrInvalid, "an unknown tool"},
+		{func(p *selfservice.Provision) { p.CollectionID = "" }, collection.ErrNoCollection, "no collection ID"},
+		{func(p *selfservice.Provision) { p.Collection.Name = "" }, collection.ErrNoCollection, "no collection"},
+		{
+			func(p *selfservice.Provision) { p.CollectionID = "col-old" },
+			collection.ErrCollectionChanged, "a new collection with the name of the old one",
+		},
+		{
+			func(p *selfservice.Provision) { p.Collection.Name = "gone" },
+			collection.ErrPlacementCollectionMissing, "a collection that does not exist",
+		},
+		{func(p *selfservice.Provision) { p.Collection.Namespace = "billing" }, namespace.ErrFenced, "a foreign collection"},
+		{func(p *selfservice.Provision) { p.Ref.Namespace = "billing" }, namespace.ErrFenced, "a foreign request"},
+		{func(p *selfservice.Provision) { p.Entry.Namespace = "billing" }, audit.ErrInvalidEntry, "a foreign entry"},
+		{func(p *selfservice.Provision) { p.Entry.Action = "" }, audit.ErrInvalidEntry, "an entry with no action"},
+	} {
+		p := *valid
+		tc.change(&p)
+
+		if _, err := provisionIn(t, h, &p); !errors.Is(err, tc.want) {
+			t.Errorf("Provision(%s) = %v, want %v", tc.name, err, tc.want)
+		}
+
+		if p.Unit != "" {
+			wantNoUnit(t, h, &p, before)
+		}
+	}
+}
+
+// provisionOf returns the provision of the workspace name for the request ref()
+// in the collection of f.
+func provisionOf(f fixture, name string) *selfservice.Provision {
+	p := unitProvision(toolOpenTofu, name, f.collection)
+	p.Request = ""
+
+	return &p
+}
+
+const newWorkspace = "databases-new"
+
+// unmadeCreate stores a create through the API whose unit does not exist yet.
+func unmadeCreate(t *testing.T, h Harness, f fixture) selfservice.Request {
+	t.Helper()
+
+	s := submission(f, none(), selfservice.OperationCreate, "small")
+	s.Request.Unit, s.Request.UnitName = identity.Object{}, newWorkspace
+	req, _ := submit(t, h, s, f)
+
+	return req
+}
+
+func testChangeProvisions(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req := unmadeCreate(t, h, f)
+	c := change(&req, selfservice.StateAccepted)
+	c.Provision = provisionOf(f, newWorkspace)
+
+	mustChange(t, h, f, c)
+
+	first := get(t, h)
+
+	u, ok, err := h.Domain.Unit(t.Context(), ns, toolOpenTofu, newWorkspace)
+	if err != nil || !ok || u.UnitID() == "" || first.Unit != u {
+		t.Fatalf("Unit() = %v, %v, %v, want the unit of the request %v", u, ok, err, first.Unit)
 	}
 
-	if _, ok, err := h.Unit(t.Context(), ns, "opentofu", "databases/orders-db"); err != nil || ok {
-		t.Fatalf("Unit() after ErrInvalid = %v, %v, want none", ok, err)
+	entries := unitCreates(t, h)
+
+	// The start operation can run again after its commit, with an old read or
+	// with a new one.
+	if _, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
+		entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
+	}); !errors.Is(err, selfservice.ErrConflict) {
+		t.Fatalf("Change(again, old version) = %v, want ErrConflict", err)
+	}
+
+	c.Version = first.Version
+	mustChange(t, h, f, c)
+
+	if again := get(t, h); again.Unit != u {
+		t.Fatalf("unit after a second change = %v, want %v", again.Unit, u)
+	}
+
+	if got := unitCreates(t, h); entries != 1 || got != 1 {
+		t.Fatalf("entries of the create of a unit = %d, then %d, want 1", entries, got)
+	}
+}
+
+// unitCreates counts the audit entries of the creates of a unit.
+func unitCreates(t *testing.T, h Harness) int {
+	t.Helper()
+
+	all, err := h.Domain.AuditEntries(t.Context(), ns)
+	if err != nil {
+		t.Fatalf("AuditEntries() = %v", err)
+	}
+
+	n := 0
+
+	for i := range all {
+		if all[i].Action == "collection:create-unit" {
+			n++
+		}
+	}
+
+	return n
+}
+
+func testChangeProvisionRefused(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req := unmadeCreate(t, h, f)
+
+	for _, tc := range []struct {
+		change func(c *selfservice.RevisionChange)
+		want   error
+		name   string
+	}{
+		{func(c *selfservice.RevisionChange) { c.Unit = f.unit }, selfservice.ErrInvalid, "next to a unit"},
+		{func(c *selfservice.RevisionChange) { c.To = selfservice.StateFailed }, selfservice.ErrInvalid, "at the end"},
+		{func(c *selfservice.RevisionChange) { c.Provision.Tool = "" }, selfservice.ErrInvalid, "no tool"},
+		{func(c *selfservice.RevisionChange) { c.Provision.Unit = "other" }, selfservice.ErrInvalid, "another name"},
+		{func(c *selfservice.RevisionChange) { c.Provision.Ref.Name = "x" }, selfservice.ErrInvalid, "another request"},
+		{func(c *selfservice.RevisionChange) { c.Provision.Blueprint.Name = "x" }, selfservice.ErrInvalid, "blueprint"},
+		{func(c *selfservice.RevisionChange) { c.Provision.Version = 2 }, selfservice.ErrInvalid, "another version"},
+		{
+			func(c *selfservice.RevisionChange) { c.Provision.CollectionID = "col-old" },
+			collection.ErrCollectionChanged, "a collection that is gone",
+		},
+	} {
+		c := change(&req, selfservice.StateAccepted)
+		c.Provision = provisionOf(f, newWorkspace)
+		tc.change(&c)
+
+		_, err := h.Requests.Change(t.Context(), c, f.fence, []audit.Entry{
+			entry(selfservice.ActionSelfServiceRequest, "payments/postgres"),
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("Change(%s) = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+
+	if _, ok, err := h.Domain.Unit(t.Context(), ns, toolOpenTofu, newWorkspace); err != nil || ok {
+		t.Errorf("Unit() after the refused changes = %v, %v, want none", ok, err)
+	}
+
+	if got := get(t, h); got.Version != req.Version || got.Unit.IsUnit() {
+		t.Errorf("Get() = version %d, unit %v, want version %d and no unit", got.Version, got.Unit, req.Version)
 	}
 }

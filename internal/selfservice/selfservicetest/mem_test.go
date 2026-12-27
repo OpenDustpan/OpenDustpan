@@ -20,9 +20,12 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // memDB is the reference adapter. One mutex stands for the transaction of
@@ -41,11 +44,9 @@ type memDB struct {
 	versions  map[selfservice.BlueprintRef][]selfservice.Version
 	units     map[string]ownedUnit
 	quota     quotaState
-	// newUnitTx is the constructor of selfservice.UnitTx that the wiring gives
-	// the store: it takes the transaction, here the copy of the units that
-	// one write changes.
-	newUnitTx func(units map[string]ownedUnit) *memUnitTx
-	nextID    int
+	// collections holds the collections by their ID.
+	collections map[string]collection.Ref
+	nextID      int
 }
 
 // quotaState is the counter that shares the database of the stores. The
@@ -89,41 +90,83 @@ func newMemDB() *memDB {
 			settled: map[quota.Key]int{}, reservations: map[quota.ReservationID]quota.Reservation{},
 			requests: map[quota.Key][]time.Time{},
 		},
-		nextID:    0,
-		newUnitTx: newMemUnitTx,
+		collections: map[string]collection.Ref{},
+		nextID:      0,
 	}
 }
 
 // ownedUnit is a unit that a request made.
 type ownedUnit struct {
-	unit    identity.Object
-	request selfservice.RequestID
+	unit       identity.Object
+	request    selfservice.RequestID
+	collection collection.Name
 }
 
 // memUnitTx is the selfservice.UnitTx of the reference wiring, on the copy of
-// the units that one write changes.
+// the units that one write changes. entries are the entries of the new units.
 type memUnitTx struct {
-	units map[string]ownedUnit
+	units       map[string]ownedUnit
+	collections map[string]collection.Ref
+	entries     []audit.Entry
 }
 
-func newMemUnitTx(units map[string]ownedUnit) *memUnitTx {
-	return &memUnitTx{units: units}
+func (m *memDB) newUnitTx(units map[string]ownedUnit) *memUnitTx {
+	return &memUnitTx{units: units, collections: m.collections, entries: nil}
 }
 
-// Provision implements selfservice.UnitTx.
-func (tx *memUnitTx) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
-	if p.Request == "" || p.Tool == "" || p.Unit == "" || p.Ref.Name == "" || p.Blueprint.Name == "" ||
-		p.Version < 1 {
-		return identity.Object{}, fmt.Errorf("%w: a provision needs each field", selfservice.ErrInvalid)
+// check checks the fields of p and its collection.
+func (tx *memUnitTx) check(p *selfservice.Provision) error {
+	if p.Request == "" || p.Unit == "" || p.Ref.Name == "" || p.Blueprint.Name == "" || p.Version < 1 {
+		return fmt.Errorf("%w: a provision needs each field", selfservice.ErrInvalid)
 	}
 
-	key := unitKey(p.Ref.Namespace, p.Tool, p.Unit)
-	if have, ok := tx.units[key]; ok {
-		if have.request != p.Request {
-			return identity.Object{}, fmt.Errorf("%w: %s belongs to another request", selfservice.ErrUnitName, p.Unit)
+	if p.Collection.Namespace != p.Ref.Namespace {
+		return fmt.Errorf("provision: %w", namespace.ErrFenced)
+	}
+
+	if p.Collection.Name == "" || p.CollectionID == "" {
+		return fmt.Errorf("provision: %w", collection.ErrNoCollection)
+	}
+
+	if err := p.Entry.Validate(); err != nil {
+		return fmt.Errorf("provision: %w", err)
+	}
+
+	if p.Entry.Namespace != p.Ref.Namespace {
+		return fmt.Errorf("provision: %w", audit.ErrInvalidEntry)
+	}
+
+	for id, ref := range tx.collections {
+		if ref != p.Collection {
+			continue
 		}
 
-		return have.unit, nil
+		if id != p.CollectionID {
+			return fmt.Errorf("provision: %w", collection.ErrCollectionChanged)
+		}
+
+		return nil
+	}
+
+	return fmt.Errorf("provision: %w", collection.ErrPlacementCollectionMissing)
+}
+
+// unitOf returns the new unit of p.
+func unitOf(p *selfservice.Provision) (identity.Object, error) {
+	var err error
+
+	switch p.Tool {
+	case "opentofu":
+		_, err = workspace.ParseName(p.Unit)
+	case "pulumi":
+		project, name, _ := strings.Cut(p.Unit, "/")
+		_, err = stack.ParseRef(p.Ref.Namespace.String(), project, name)
+	default:
+		return identity.Object{}, fmt.Errorf("%w: tool %q", selfservice.ErrInvalid, p.Tool)
+	}
+
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("%w: %w", selfservice.ErrUnitName, err)
 	}
 
 	o, err := identity.UnitObject(p.Tool, p.Ref.Namespace, p.Unit)
@@ -131,10 +174,52 @@ func (tx *memUnitTx) Provision(_ context.Context, p selfservice.Provision) (iden
 		return identity.Object{}, fmt.Errorf("%w: %w", selfservice.ErrUnitName, err)
 	}
 
-	o = o.WithUnitID("ws-" + p.Unit)
-	tx.units[key] = ownedUnit{unit: o, request: p.Request}
+	return o.WithUnitID("id-" + p.Unit), nil
+}
+
+// Provision implements selfservice.UnitTx.
+func (tx *memUnitTx) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
+	if err := tx.check(&p); err != nil {
+		return identity.Object{}, err
+	}
+
+	o, err := unitOf(&p)
+	if err != nil {
+		return identity.Object{}, err
+	}
+
+	key := unitKey(p.Ref.Namespace, p.Tool, p.Unit)
+	if _, ok := tx.units[key]; ok {
+		return identity.Object{}, fmt.Errorf("%w: %s is in use", selfservice.ErrUnitName, p.Unit)
+	}
+
+	tx.units[key] = ownedUnit{unit: o, request: p.Request, collection: p.Collection.Name}
+	e := p.Entry
+	e.ObjectID = o.UnitID()
+	tx.entries = append(tx.entries, e)
 
 	return o, nil
+}
+
+// CreateCollection implements selfservicetest.Domain.
+func (m *memDB) CreateCollection(
+	_ context.Context, fence namespace.Fence, name collection.Name,
+) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id := "col-" + name.String()
+	m.collections[id] = collection.Ref{Namespace: fence.Namespace, Name: name}
+
+	return id, nil
+}
+
+// CollectionOf implements selfservicetest.UnitTxHarness.
+func (m *memDB) CollectionOf(_ context.Context, u identity.Object) (collection.Name, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.units[unitKey(u.Namespace(), u.Tool(), u.UnitName())].collection, nil
 }
 
 // InTx implements selfservicetest.UnitTxHarness.
@@ -143,13 +228,24 @@ func (m *memDB) InTx(_ context.Context, fn func(tx selfservice.UnitTx) error) er
 	defer m.mu.Unlock()
 
 	units := maps.Clone(m.units)
-	if err := fn(m.newUnitTx(units)); err != nil {
+	tx := m.newUnitTx(units)
+
+	if err := fn(tx); err != nil {
 		return err
 	}
 
 	m.units = units
+	m.keep(tx)
 
 	return nil
+}
+
+// keep commits the entries of tx. The caller holds the mutex.
+func (m *memDB) keep(tx *memUnitTx) {
+	for i := range tx.entries {
+		ns := tx.entries[i].Namespace
+		m.audit[ns] = append(m.audit[ns], tx.entries[i])
+	}
 }
 
 // CreateNamespace implements selfservicetest.Domain.
@@ -173,7 +269,7 @@ func (m *memDB) CreateUnit(_ context.Context, fence namespace.Fence, tool, name 
 	defer m.mu.Unlock()
 
 	o = o.WithUnitID("ws-" + strings.ReplaceAll(name, "/", "-"))
-	m.units[unitKey(fence.Namespace, tool, name)] = ownedUnit{unit: o, request: ""}
+	m.units[unitKey(fence.Namespace, tool, name)] = ownedUnit{unit: o, request: "", collection: ""}
 
 	return o, nil
 }
@@ -273,8 +369,9 @@ func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence nam
 	}
 
 	units := maps.Clone(m.units)
+	unitTx := m.newUnitTx(units)
 
-	if err := m.provision(ctx, s, &rows, units); err != nil {
+	if err := m.provision(ctx, s, &rows, unitTx); err != nil {
 		return selfservice.Request{}, selfservice.Revision{}, err
 	}
 
@@ -286,6 +383,7 @@ func (m *memDB) Submit(ctx context.Context, s *selfservice.Submission, fence nam
 	}
 
 	m.commit(&rows, units, tx.state)
+	m.keep(unitTx)
 	maps.Copy(m.operations, starts)
 
 	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], s.Audit...)
@@ -552,7 +650,7 @@ func (m *memDB) ListRequests(_ context.Context, given selfservice.ListFilter) ([
 }
 
 // Change implements selfservice.Store.
-func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence namespace.Fence,
+func (m *memDB) Change(ctx context.Context, c selfservice.RevisionChange, fence namespace.Fence,
 	e []audit.Entry,
 ) (selfservice.Revision, error) {
 	if err := checkRequired(fence, e); err != nil {
@@ -592,7 +690,7 @@ func (m *memDB) Change(_ context.Context, c selfservice.RevisionChange, fence na
 
 	// A terminal revision stays a record: only the entry is new.
 	if !rev.State.Terminal() {
-		if err := m.apply(&req, &rev, c); err != nil {
+		if err := m.apply(ctx, &req, &rev, c); err != nil {
 			return selfservice.Revision{}, err
 		}
 	}
@@ -1051,7 +1149,7 @@ func (m *memDB) supersede(ctx context.Context, tx *memQuotaTx, s *selfservice.Su
 
 // provision makes the unit of s, or checks the unit that a new request names.
 func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *submitRows,
-	units map[string]ownedUnit,
+	tx *memUnitTx,
 ) error {
 	if s.Provision == nil {
 		if rows.last != nil || !rows.req.Unit.IsUnit() {
@@ -1061,13 +1159,13 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 		u := rows.req.Unit
 		rows.req.Unit = identity.Object{}
 
-		return m.setUnit(&rows.req, u, units)
+		return m.setUnit(&rows.req, u, tx.units)
 	}
 
 	p := *s.Provision
 	p.Request = m.requestID(&rows.req)
 
-	u, err := m.newUnitTx(units).Provision(ctx, p)
+	u, err := tx.Provision(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -1076,7 +1174,7 @@ func (m *memDB) provision(ctx context.Context, s *selfservice.Submission, rows *
 		rows.req.Unit = identity.Object{}
 	}
 
-	return m.setUnit(&rows.req, u, units)
+	return m.setUnit(&rows.req, u, tx.units)
 }
 
 // setUnit sets the unit of req to u, which must be one of units. A request
@@ -1229,13 +1327,13 @@ func checkApplied(
 
 // apply writes c to req and rev. The caller holds the mutex and checked the
 // transition.
-func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c selfservice.RevisionChange) error {
+func (m *memDB) apply(
+	ctx context.Context, req *selfservice.Request, rev *selfservice.Revision, c selfservice.RevisionChange,
+) error {
 	now := time.Now().UTC()
 
-	if c.Unit.IsUnit() {
-		if err := m.setUnit(req, c.Unit, m.units); err != nil {
-			return err
-		}
+	if err := m.changeUnit(ctx, req, rev, &c); err != nil {
+		return err
 	}
 
 	if c.To != rev.State && c.To.Terminal() {
@@ -1271,6 +1369,44 @@ func (m *memDB) apply(req *selfservice.Request, rev *selfservice.Revision, c sel
 	m.revisions[selfservice.RevisionKey(rev.Request, rev.Number)] = *rev
 
 	return nil
+}
+
+// changeUnit records the unit of c on req, or makes it.
+func (m *memDB) changeUnit(
+	ctx context.Context, req *selfservice.Request, rev *selfservice.Revision, c *selfservice.RevisionChange,
+) error {
+	switch {
+	case c.Provision == nil && c.Unit.IsUnit():
+		return m.setUnit(req, c.Unit, m.units)
+	case c.Provision == nil:
+		return nil
+	case c.Unit.IsUnit() || c.To.Terminal():
+		return fmt.Errorf("%w: this change makes no unit", selfservice.ErrInvalid)
+	}
+
+	p := *c.Provision
+	want := selfservice.BlueprintRef{Namespace: req.Ref.Namespace, Name: req.Ref.Blueprint}
+
+	if p.Ref != req.Ref || p.Blueprint != want || p.Unit != req.UnitName || p.Version != rev.BlueprintVersion ||
+		p.Tool == "" || rev.Operation != selfservice.OperationCreate {
+		return fmt.Errorf("%w: not the unit of the create", selfservice.ErrInvalid)
+	}
+
+	if req.Unit.IsUnit() {
+		return nil
+	}
+
+	p.Request = req.ID
+	tx := m.newUnitTx(m.units)
+
+	u, err := tx.Provision(ctx, p)
+	if err != nil {
+		return err
+	}
+
+	m.keep(tx)
+
+	return m.setUnit(req, u, m.units)
 }
 
 // startQuota starts the quota operation of rev, a create that ended.

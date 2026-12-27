@@ -99,6 +99,12 @@ func (r permissiveRunner) Write(
 	return fn(r.tx)
 }
 
+func (r permissiveRunner) WriteUnit(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	return r.Write(ctx, fence, fn)
+}
+
 func (r permissiveRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
 	return r.Write(ctx, namespace.Fence{Namespace: "", FailoverVersion: 0}, fn)
 }
@@ -591,6 +597,12 @@ func (r txRunner) Write(_ context.Context, _ namespace.Fence, fn func(selfservic
 	return fn(r.tx)
 }
 
+func (r txRunner) WriteUnit(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	return r.Write(ctx, fence, fn)
+}
+
 func (r txRunner) Read(_ context.Context, fn func(selfservicestore.RequestTx) error) error {
 	return fn(r.tx)
 }
@@ -658,7 +670,11 @@ func (*otherToolTx) Provision(_ context.Context, p selfservice.Provision) (ident
 
 type otherToolRunner struct{ permissiveRunner }
 
-func (otherToolRunner) Write(_ context.Context, _ namespace.Fence, fn func(selfservicestore.RequestTx) error) error {
+func (otherToolRunner) WriteUnit(
+	_ context.Context,
+	_ namespace.Fence,
+	fn func(selfservicestore.RequestTx) error,
+) error {
 	return fn(&otherToolTx{permissiveTx: *layerTx(selfservice.StateFailed)})
 }
 
@@ -670,10 +686,9 @@ func TestRequestStoreRefusesAUnitOfAnotherTool(t *testing.T) {
 
 	s := layerSubmission()
 	s.Request.Home.Kind = selfservice.HomeOpenDustpan
-	s.Provision = &selfservice.Provision{
-		Request: "", Tool: "opentofu", Unit: s.Request.UnitName, Ref: s.Request.Ref,
-		Blueprint: selfservice.BlueprintRef{Namespace: "payments", Name: "postgres"}, Version: 1,
-	}
+	s.Provision = new(selfservice.Provision)
+	s.Provision.Tool, s.Provision.Unit, s.Provision.Ref = "opentofu", s.Request.UnitName, s.Request.Ref
+	s.Provision.Blueprint, s.Provision.Version = selfservice.BlueprintRef{Namespace: "payments", Name: "postgres"}, 1
 
 	store := selfservicestore.NewRequestStore(otherToolRunner{permissiveRunner{tx: nil}})
 	if _, _, err := store.Submit(t.Context(), s, layerFence()); !errors.Is(err, selfservice.ErrInvalid) {

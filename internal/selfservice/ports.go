@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -84,10 +85,14 @@ type Store interface {
 	// change to a terminal state of a create starts the
 	// durable operation of KindQuota, with the start key of QuotaKey. The
 	// store keeps ClipReason of the reason and ClipFailures of the failures,
-	// so no text of them refuses the change. It
+	// so no text of them refuses the change. With c.Provision, it makes the
+	// empty unit of a create with UnitTx.Provision and sets Request.Unit. A
+	// request that has a unit keeps it, so a second call makes no second unit. It
 	// returns ErrNotFound, ErrConflict, the errors of CheckTransition,
 	// ErrInvalid for a unit that does not exist or that replaces a unit that
-	// exists, and ErrUnitName for a unit of another request.
+	// exists, ErrInvalid for a c.Provision that is not the unit of the create or
+	// next to a c.Unit or in a terminal change, and ErrUnitName for a unit of
+	// another request and for a name in use.
 	Change(ctx context.Context, c RevisionChange, fence namespace.Fence, e []audit.Entry) (Revision, error)
 	// Extend applies d to a revision in flight, at or after ExtendLead before
 	// its deadline, whose job has not ended, at d.Version of the request, in
@@ -166,7 +171,7 @@ type Publication struct {
 	DraftVersion int64
 }
 
-// Provision is what UnitProvisioner.Provision makes: the unit of a request,
+// Provision is what UnitTx.Provision makes: the unit of a request,
 // of the tool of the blueprint, with the name that the blueprint computed.
 type Provision struct {
 	Request   RequestID
@@ -175,41 +180,41 @@ type Provision struct {
 	Ref       RequestRef
 	Blueprint BlueprintRef
 	Version   int
+	// Collection is the collection of the new unit, and CollectionID its stable
+	// ID that the caller checked the action on. A unit always has a collection.
+	Collection   collection.Ref
+	CollectionID string
+	// Entry is the audit entry of the new unit. The store sets its time and the
+	// ID of the unit, and appends it with the unit.
+	Entry audit.Entry
 }
 
 // UnitTx makes the empty unit of a create inside the open transaction of
 // the store that holds it. Its writes commit or roll back with that
-// transaction, so a submit never keeps a unit without its request, or a
-// request without its unit. A UnitTx is valid only inside the Store.Submit
-// call that the wiring gives it to.
+// transaction, so no unit stays without its request, and no request names a
+// unit that does not exist. A UnitTx is valid only inside the Store.Submit or
+// the Store.Change that has the Provision.
 //
-// The internal wiring implements it with the code of each tool on the
-// transaction of the SQL store. It passes the SQL store adapter a
-// constructor that takes the transaction of the adapter and returns a
-// UnitTx, and the adapter calls the constructor once in each Submit that
-// has a Provision. It also writes the inventory entry of the unit on that
-// transaction: the store refuses a unit that the inventory does not have. The
-// suite RunUnitTx in package selfservicetest states the
-// rules.
+// Each SQL store adapter implements it with the row writes of each tool. It
+// also writes the inventory entry of the unit on that transaction: the store
+// refuses a unit that the inventory does not have. The suite RunUnitTx in
+// package selfservicetest states the rules.
 type UnitTx interface {
-	// Provision is UnitProvisioner.Provision on the transaction: it is
-	// idempotent by p.Request, and returns ErrUnitName for a name that the
-	// tool refuses or a unit that another request or no request owns, and
-	// ErrInvalid for an empty field of p.
+	// Provision makes an empty unit for p: a Pulumi stack or an OpenTofu
+	// workspace with no state, in p.Collection. It appends p.Entry with the
+	// ID of the unit, and returns the unit with its stable unit ID set. It
+	// returns ErrUnitName for a name that the tool refuses or that is in use,
+	// ErrInvalid for an empty field of p, collection.ErrNoCollection for no
+	// collection, and collection.ErrPlacementCollectionMissing or
+	// collection.ErrCollectionChanged for a collection that is gone. It is not
+	// idempotent: the store calls it only for a request that has no unit.
 	Provision(ctx context.Context, p Provision) (identity.Object, error)
 }
 
-// UnitProvisioner makes and deletes the unit of a request. The internal
+// UnitRemover deletes the empty unit of a create that failed. The internal
 // wiring implements it with each tool package, so no tool package imports
 // this package.
-type UnitProvisioner interface {
-	// Provision makes an empty unit for p: a Pulumi stack or an OpenTofu
-	// workspace with no state, and records the blueprint of the unit for
-	// the inventory. It is idempotent by p.Request: a second call returns
-	// the unit of the first. It returns the unit reference with its stable
-	// unit ID set, and ErrUnitName for a name that the tool refuses or a
-	// unit that another request or no request owns.
-	Provision(ctx context.Context, p Provision) (identity.Object, error)
+type UnitRemover interface {
 	// Remove deletes the unit of request id when it has no state version.
 	// A remove of a unit that does not exist changes nothing. It returns
 	// ErrHasState for a unit with a state version, which stays.

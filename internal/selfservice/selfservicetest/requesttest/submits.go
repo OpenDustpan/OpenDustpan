@@ -276,10 +276,12 @@ func (a answer) Provision(_ context.Context, p selfservice.Provision) (identity.
 }
 
 func provision(s *selfservice.Submission) *selfservice.Provision {
-	return &selfservice.Provision{
-		Request: "", Tool: tool, Unit: UnitName, Ref: s.Request.Ref,
-		Blueprint: selfservice.BlueprintRef{Namespace: Ours, Name: blueprint}, Version: 1,
-	}
+	var p selfservice.Provision
+
+	p.Tool, p.Unit, p.Ref, p.Version = tool, UnitName, s.Request.Ref, 1
+	p.Blueprint = selfservice.BlueprintRef{Namespace: Ours, Name: blueprint}
+
+	return &p
 }
 
 func testUnitWriter(t *testing.T, h *Harness) {
@@ -342,7 +344,7 @@ func testUnitWriter(t *testing.T, h *Harness) {
 	s := fromGit(nil)
 	s.Provision = provision(s)
 	_, _, err := h.Requests(nil).Submit(t.Context(), s, h.Fence)
-	wantErr(t, "Submit(a provision with no writer of units)", err, selfservice.ErrInvalid)
+	wantErr(t, "Submit(a provision with no collection)", err, selfservice.ErrInvalid)
 
 	if after := count(t, h); after != before {
 		t.Errorf("rows after the refused submits = %+v, want %+v", after, before)

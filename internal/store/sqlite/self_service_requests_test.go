@@ -2,7 +2,6 @@ package sqlite_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -11,8 +10,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/quota"
-	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/internal/selfservice/selfservicetest"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -118,59 +118,28 @@ func (d requestDomain) Unit(
 	return u.WithUnitID(string(w.ID)), true, nil
 }
 
-// unitTxDouble is a test double of selfservice.UnitTx. It writes the row of an
-// empty workspace on the transaction of the store, so a rollback of the submit
-// removes the row. It also writes the inventory entry, which each tool writes
-// with its own rows. It is not the adapter of a tool: it writes no blueprint of
-// the unit.
-type unitTxDouble struct {
-	tx *sql.Tx
-}
+// CreateCollection implements selfservicetest.Domain.
+func (d requestDomain) CreateCollection(
+	ctx context.Context, fence namespace.Fence, name collection.Name,
+) (string, error) {
+	d.t.Helper()
 
-// Provision implements selfservice.UnitTx.
-func (u unitTxDouble) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
-	o, err := identity.UnitObject(p.Tool, p.Ref.Namespace, p.Unit)
-	if err != nil {
-		return identity.Object{}, fmt.Errorf("%w: %w", selfservice.ErrUnitName, err)
+	c := collection.Collection{
+		CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), ID: ident.NewID("col-"),
+		Ref: collection.Ref{Namespace: fence.Namespace, Name: name},
 	}
 
-	id := ident.NewID("ws-")
+	var e audit.Entry
 
-	res, err := u.tx.ExecContext(
-		ctx,
-		`INSERT INTO workspaces (id, namespace, name, revision, created_at_ms, updated_at_ms)
-VALUES (?, ?, ?, 1, 0, 0) ON CONFLICT DO NOTHING`,
-		id,
-		p.Ref.Namespace.String(),
-		p.Unit,
-	)
-	if err != nil {
-		return identity.Object{}, fmt.Errorf("insert workspace: %w", err)
+	e.At, e.Namespace, e.Subject = c.CreatedAt, fence.Namespace, "platform"
+	e.Action, e.Object = "collection:create", fence.Namespace.String()+"/"+name.String()
+	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
+
+	if err := d.s.CreateCollection(ctx, c, fence, e); err != nil {
+		return "", fmt.Errorf("create collection %s: %w", name, err)
 	}
 
-	n, err := res.RowsAffected()
-	if err != nil {
-		return identity.Object{}, fmt.Errorf("count workspaces: %w", err)
-	}
-
-	if n == 0 {
-		return identity.Object{}, fmt.Errorf("%w: %s exists", selfservice.ErrUnitName, p.Unit)
-	}
-
-	_, err = u.tx.ExecContext(
-		ctx,
-		`INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms) VALUES (?, ?, ?, ?, ?, 0)`,
-		p.Ref.Namespace.String(),
-		p.Tool,
-		p.Unit,
-		id,
-		p.Unit,
-	)
-	if err != nil {
-		return identity.Object{}, fmt.Errorf("insert inventory entry: %w", err)
-	}
-
-	return o.WithUnitID(id), nil
+	return c.ID, nil
 }
 
 func newRequestHarness(t *testing.T) selfservicetest.Harness {
@@ -183,7 +152,7 @@ func newRequestHarness(t *testing.T) selfservicetest.Harness {
 	s := openPath(t, path)
 
 	return selfservicetest.Harness{
-		Requests:   s.SelfServiceRequests(func(tx *sql.Tx) selfservice.UnitTx { return unitTxDouble{tx: tx} }),
+		Requests:   s.SelfServiceRequests(nil),
 		Blueprints: s.SelfServiceBlueprints(),
 		Domain:     requestDomain{blueprintDomain{t: t, s: s}},
 	}

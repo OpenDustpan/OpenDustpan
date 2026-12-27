@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -57,6 +58,9 @@ type Domain interface {
 	// Unit returns the unit of tool with the tool's own name in the
 	// namespace ns, with its stable unit ID set, and false when none exists.
 	Unit(ctx context.Context, ns namespace.Name, tool, name string) (identity.Object, bool, error)
+	// CreateCollection creates the collection name in the namespace of fence
+	// and returns its stable ID.
+	CreateCollection(ctx context.Context, fence namespace.Fence, name collection.Name) (string, error)
 }
 
 // Factory returns a fresh harness for one case.
@@ -99,6 +103,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a revision from git supersedes a create and takes its unit and reservation", testSupersedeCreate},
 		{"a supersede of a change that is in git is ErrConflict", testSupersedeDelivered},
 		{"a create from git makes its unit in the submit", testSubmitProvisions},
+		{"a change makes the unit of a create one time", testChangeProvisions},
+		{"a refused change makes no unit", testChangeProvisionRefused},
 		{"a revision past its deadline with a running job keeps its unit and its reservation", testExpireRunning},
 		{"list selects by blueprint and by state", testList},
 		{"a write never takes an operation that ended for its start", testEndedOperation},
@@ -202,15 +208,16 @@ func RunBlueprints(t *testing.T, newHarness BlueprintFactory) {
 				t.Fatalf("CreateNamespace() = %v", err)
 			}
 
-			tc.run(t, h, fixture{unit: identity.Object{}, fence: fence})
+			tc.run(t, h, fixture{unit: identity.Object{}, fence: fence, collection: ""})
 		})
 	}
 }
 
-// fixture is the namespace and the unit of one case.
+// fixture is the namespace, the unit and the ID of the collection of one case.
 type fixture struct {
-	unit  identity.Object
-	fence namespace.Fence
+	unit       identity.Object
+	fence      namespace.Fence
+	collection string
 }
 
 func setUp(t *testing.T, h Harness) fixture {
@@ -221,12 +228,17 @@ func setUp(t *testing.T, h Harness) fixture {
 		t.Fatalf("CreateNamespace() = %v", err)
 	}
 
-	u, err := h.Domain.CreateUnit(t.Context(), fence, "opentofu", "databases/orders-db")
+	u, err := h.Domain.CreateUnit(t.Context(), fence, "opentofu", "databases-orders-db")
 	if err != nil {
 		t.Fatalf("CreateUnit() = %v", err)
 	}
 
-	f := fixture{unit: u, fence: fence}
+	id, err := h.Domain.CreateCollection(t.Context(), fence, unitCollection)
+	if err != nil {
+		t.Fatalf("CreateCollection() = %v", err)
+	}
+
+	f := fixture{unit: u, fence: fence, collection: id}
 
 	// Each document of the suite pins version 1 of this blueprint.
 	b := BlueprintHarness{Blueprints: h.Blueprints, Domain: h.Domain}
@@ -286,7 +298,7 @@ func submission(f fixture, req selfservice.Request, op selfservice.Operation, si
 				Delivery:   "",
 			},
 			Ensure:    "",
-			UnitName:  "databases/orders-db",
+			UnitName:  "databases-orders-db",
 			QuotaKeys: nil,
 			Last:      0,
 			Applied:   0,
@@ -327,7 +339,7 @@ func submit(t *testing.T, h Harness, s *selfservice.Submission, f fixture) (self
 func change(req *selfservice.Request, to selfservice.RevisionState) selfservice.RevisionChange {
 	c := selfservice.RevisionChange{
 		Ref: req.Ref, To: to, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil, Unit: identity.Object{},
-		Number: 1, Version: req.Version,
+		Provision: nil, Number: 1, Version: req.Version,
 	}
 
 	if to == selfservice.StateApplied {

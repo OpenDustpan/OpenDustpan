@@ -51,11 +51,8 @@ func runningCreate(t *testing.T, h Harness, f fixture) selfservice.Revision {
 	// The expire schedule extends a deadline only from ExtendLead before it.
 	s.Revision.Deadline = time.Now().UTC().Add(2 * time.Hour)
 	s.Quota.Reservation.EndsAt = s.Revision.Deadline
-	s.Request.Unit, s.Request.UnitName = identity.Object{}, "databases/expire"
-	s.Provision = &selfservice.Provision{
-		Request: "", Tool: "opentofu", Unit: "databases/expire", Ref: ref(),
-		Blueprint: selfservice.BlueprintRef{Namespace: ns, Name: "postgres"}, Version: 1,
-	}
+	s.Request.Unit, s.Request.UnitName = identity.Object{}, "databases-expire"
+	s.Provision = provisionOf(f, "databases-expire")
 	req, _ := submit(t, h, s, f)
 
 	c := change(&req, selfservice.StateRunning)
@@ -69,7 +66,7 @@ func runningCreate(t *testing.T, h Harness, f fixture) selfservice.Revision {
 func wantKept(t *testing.T, h Harness, rev *selfservice.Revision, now time.Time) {
 	t.Helper()
 
-	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases/expire"); err != nil || !ok {
+	if _, ok, err := h.Domain.Unit(t.Context(), ns, "opentofu", "databases-expire"); err != nil || !ok {
 		t.Fatalf("Unit() after Extend = %v, %v, want the unit", ok, err)
 	}
 
