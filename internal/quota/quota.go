@@ -261,22 +261,39 @@ func (*ExceededError) Is(target error) bool {
 	return target == ErrExceeded
 }
 
-// Evaluate returns each check that a change of adding more would pass, with
-// the usage of usages: Used plus adding above Max. A check whose key has no
-// usage counts 0. It returns nil when each check passes.
+// Evaluate returns each check that a change of adding more would pass: Used
+// plus adding above Max. usages has the usage of each check, in the order of
+// checks. Two checks can have one key, for example with two windows, so the
+// place pairs them and not the key. A check with no usage of its key at its
+// place fails, because nobody counted it. It returns nil when each check
+// passes.
 func Evaluate(checks []Check, usages []Usage, adding int) []Exceeded {
-	used := make(map[Key]int, len(usages))
-	for _, u := range usages {
-		used[u.Key] += u.Used()
-	}
-
 	var out []Exceeded
 
-	for _, c := range checks {
-		if n := used[c.Key]; n+adding > c.Max {
+	for i, c := range checks {
+		counted, n := i < len(usages) && usages[i].Key == c.Key, 0
+		if counted {
+			n = usages[i].Used()
+		}
+
+		if !counted || n+adding > c.Max {
 			out = append(out, Exceeded{Key: c.Key, Used: n, Max: c.Max})
 		}
 	}
 
 	return out
+}
+
+// KeysOf returns each key of checks one time, in the order of checks. A record
+// of a request counts one time for each key, however many limits the key has.
+func KeysOf(checks []Check) []Key {
+	keys := make([]Key, 0, len(checks))
+
+	for _, c := range checks {
+		if !slices.Contains(keys, c.Key) {
+			keys = append(keys, c.Key)
+		}
+	}
+
+	return keys
 }

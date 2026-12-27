@@ -47,10 +47,12 @@ const (
 //     their values.
 //   - helper-bad: send a line that is not a request to the helper socket, and
 //     print helper-closed when the launcher closes the connection.
+//   - helper-git: ask the git helper for the repository acme/infra, for
+//     another repository and with no path, and print each answer.
 func stepProgram(mode string) {
 	switch mode {
-	case "helper-bad":
-		badHelperRequest()
+	case "helper-bad", "helper-git":
+		helperProgram(mode)
 	case "pid-wait":
 		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
 			return
@@ -116,6 +118,36 @@ func badHelperRequest() {
 
 	if _, err = fmt.Fprintln(os.Stdout, "helper-closed"); err != nil {
 		return
+	}
+}
+
+// helperProgram runs the programs of the helper socket tests.
+func helperProgram(mode string) {
+	if mode == "helper-git" {
+		gitHelperRequests()
+
+		return
+	}
+
+	badHelperRequest()
+}
+
+// gitHelperRequests runs the git helper for three requests and prints whether
+// each one got a credential.
+func gitHelperRequests() {
+	for _, path := range []string{"path=acme/infra.git\n", "path=acme/other.git\n", ""} {
+		var out strings.Builder
+
+		err := helper.Run(context.Background(), &helper.Call{
+			Mode: launcher.ModeGitHelper, Args: []string{"get"},
+			Stdin:  strings.NewReader("protocol=https\nhost=git.example.test\n" + path),
+			Stdout: &out, Socket: os.Getenv(launcher.EnvHelperSocket), Dial: helper.UnixDialer,
+		})
+
+		line := fmt.Sprintf("credential=%v refused=%v\n", out.Len() > 0, errors.Is(err, helper.ErrRefused))
+		if _, err = os.Stdout.WriteString(line); err != nil {
+			return
+		}
 	}
 }
 
