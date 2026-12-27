@@ -64,18 +64,15 @@ func (t triggers) Put(ctx context.Context, tr trigger.Trigger, fence namespace.F
 	if tr.RunAsID != "" {
 		return trigger.ErrRunAs
 	}
-	return t.writeTrigger(ctx, tr, fence, e, triggerstore.WriteChecks{Binding: nil, SchedulePool: false})
+	return t.writeTrigger(ctx, tr, fence, e, triggerstore.WriteChecks{Binding: nil, JobPool: false})
 }
 
-// PutSchedule requires a current jobs pool for a manager save.
-func (t triggers) PutSchedule(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+// PutWithPool requires a current jobs pool for a manager save that is on.
+func (t triggers) PutWithPool(ctx context.Context, tr trigger.Trigger, f namespace.Fence, e audit.Entry) error {
 	if tr.RunAsID != "" {
 		return trigger.ErrRunAs
 	}
-	if tr.Kind != trigger.KindSchedule {
-		return trigger.ErrInvalid
-	}
-	return t.writeTrigger(ctx, tr, f, e, triggerstore.WriteChecks{Binding: nil, SchedulePool: true})
+	return t.writeTrigger(ctx, tr, f, e, triggerstore.SaveChecks(tr, nil))
 }
 
 // PutBound checks the binding in the fenced write transaction.
@@ -89,9 +86,7 @@ func (t triggers) PutBound(
 	if tr.RunAsID == "" || e.Subject != tr.LastSaver {
 		return trigger.ErrRunAs
 	}
-	return t.writeTrigger(ctx, tr, f, e, triggerstore.WriteChecks{
-		Binding: &b, SchedulePool: tr.Kind == trigger.KindSchedule,
-	})
+	return t.writeTrigger(ctx, tr, f, e, triggerstore.SaveChecks(tr, &b))
 }
 
 // Get implements trigger.Store. A row that fails its checks is not served.
@@ -431,9 +426,9 @@ func (t triggers) writeTrigger(
 			}
 		}
 		// Defense in depth: DeletePool takes the same writer lock.
-		if checks.SchedulePool {
+		if checks.JobPool {
 			pools, err := listRunnerPools(ctx, q, tr.Unit.Namespace)
-			if poolErr := triggerstore.CheckSchedulePool(tr.Unit.Namespace, pools, err); poolErr != nil {
+			if poolErr := triggerstore.CheckJobPool(tr.Unit.Namespace, pools, err); poolErr != nil {
 				return poolErr
 			}
 		}
