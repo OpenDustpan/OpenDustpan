@@ -117,6 +117,13 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	return next, nil
 }
 
+// startsTimeout reports whether the event ev, which moved cur to next, starts the
+// timeout of the state of next. A merge starts the timeout of the state version
+// again.
+func startsTimeout(cur, next *job.Job, ev job.Event) bool {
+	return next.State != cur.State || ev == job.EventMerged
+}
+
 // applied is a change of a job from cur to next.
 type applied struct {
 	cur, next *job.Job
@@ -146,7 +153,7 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 
 	// closeLate can end the job, so the time comes after it. The key of the
 	// cleanup holds this time, so it comes before afterChange.
-	if next.State != cur.State {
+	if startsTimeout(cur, next, c.Event) {
 		next.StateChangedAt = now
 	}
 

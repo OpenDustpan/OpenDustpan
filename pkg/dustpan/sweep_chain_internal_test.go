@@ -52,6 +52,7 @@ func sweepChainServer(
 		reconciler:           nil,
 		artifactSweeper:      nil,
 		writeBackCleaner:     nil,
+		writeBackReviews:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,

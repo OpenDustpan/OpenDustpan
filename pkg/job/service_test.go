@@ -593,6 +593,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	}
 
 	cfg := job.ServiceConfig{
+		Reviews:       nil,
 		DeletedLimits: nil,
 		Store:         r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
@@ -1242,16 +1243,19 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 	t.Helper()
 
 	cfg := job.ServiceConfig{
+		Reviews:       nil,
+		Store:         r.store,
+		Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
+		Planner:       r.planner,
 		DeletedLimits: nil,
-		Store:         r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected:  r.refProtected,
+		Executors:     []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:       r.decider,
+		Authorizer:    r.authz,
+		Gates:         r.gates,
+		Fences:        svcFences{err: nil},
+		Denials:       r.denials,
+		Freezes:       svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1979,10 +1983,11 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 
 	full := func(r *rig) job.ServiceConfig {
 		return job.ServiceConfig{
-			DeletedLimits: nil,
+			Reviews:       nil,
 			Store:         r.store,
 			Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
 			Planner:       r.planner,
+			DeletedLimits: nil,
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
