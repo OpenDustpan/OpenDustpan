@@ -8,7 +8,7 @@ import (
 
 // The restore row stores the repair of a live database file that is not
 // private. It does not store the path, which only the server log names. The
-// restore tries the step again, because the operator can repair the file.
+// restore ends at the first refusal, because only a person can repair the file.
 func TestStoredTextOfALiveFileNamesTheRepair(t *testing.T) {
 	t.Parallel()
 
@@ -28,8 +28,8 @@ func TestStoredTextOfALiveFileNamesTheRepair(t *testing.T) {
 			t.Errorf("stored text = %q, want the text of the error with %q and no path", text, tc.command)
 		}
 
-		if permanentRestoreError(cause) {
-			t.Errorf("%v is permanent, want a new try", tc.err)
+		if !permanentRestoreError(cause) {
+			t.Errorf("%v gets a new try, want the end of the restore", tc.err)
 		}
 	}
 }

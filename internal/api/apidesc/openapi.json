@@ -3402,6 +3402,7 @@
             "stack.reveal-path-too-long": "#/components/schemas/StackRevealPathTooLongError",
             "state-version.reveal-path-too-long": "#/components/schemas/StateVersionRevealPathTooLongError",
             "store.failover-setting-invalid": "#/components/schemas/StoreFailoverSettingInvalidError",
+            "unit-settings.apply-timing-forbidden": "#/components/schemas/UnitSettingsApplyTimingForbiddenError",
             "unit.no-state": "#/components/schemas/UnitNoStateError",
             "workspace.no-state-at": "#/components/schemas/WorkspaceNoStateAtError"
           },
@@ -3509,6 +3510,9 @@
           },
           {
             "$ref": "#/components/schemas/StoreFailoverSettingInvalidError"
+          },
+          {
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingForbiddenError"
           },
           {
             "$ref": "#/components/schemas/UnitNoStateError"
@@ -3983,6 +3987,8 @@
           "trust-rule.principal-refused",
           "trust-rule.sign-in-required",
           "trust-rule.spiffe-wildcard",
+          "unit-settings.apply-timing-forbidden",
+          "unit-settings.apply-timing-unavailable",
           "unit-settings.bulk-size",
           "unit-settings.connection-lacks-capability",
           "unit-settings.connection-unknown",
@@ -4026,6 +4032,7 @@
           "workspace.already-exists",
           "workspace.changed-concurrently",
           "workspace.client-encrypted",
+          "workspace.delete-override",
           "workspace.invalid-name",
           "workspace.lock-mismatch",
           "workspace.locked",
@@ -4035,6 +4042,7 @@
           "workspace.not-locked",
           "workspace.override-refused",
           "workspace.pending-state-version",
+          "workspace.state-changed",
           "workspace.too-many-pending"
         ],
         "type": "string"
@@ -13183,6 +13191,9 @@
       },
       "UnitDefaults": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTiming"
+          },
           "namespace": {
             "type": "string"
           },
@@ -13198,6 +13209,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "namespace",
           "pool",
           "updatedAt",
@@ -13205,13 +13217,47 @@
         ],
         "type": "object"
       },
+      "UnitDefaultsApplyTiming": {
+        "properties": {
+          "allowOverride": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowOverride",
+          "value"
+        ],
+        "type": "object"
+      },
+      "UnitDefaultsApplyTimingRequest": {
+        "properties": {
+          "allowOverride": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowOverride",
+          "value"
+        ],
+        "type": "object"
+      },
       "UnitDefaultsRequest": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTimingRequest"
+          },
           "pool": {
             "type": "string"
           }
         },
         "required": [
+          "applyTiming",
           "pool"
         ],
         "type": "object"
@@ -13502,6 +13548,47 @@
         ],
         "type": "object"
       },
+      "UnitSettingsApplyTimingForbiddenError": {
+        "description": "The error answer with the code unit-settings.apply-timing-forbidden.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingForbiddenErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "unit-settings.apply-timing-forbidden"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "UnitSettingsApplyTimingForbiddenErrorArgs": {
+        "description": "The arguments of the text of the error with the code unit-settings.apply-timing-forbidden.",
+        "properties": {
+          "level": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "type": "object"
+      },
       "UnitSettingsBoolField": {
         "properties": {
           "origin": {
@@ -13542,6 +13629,9 @@
       },
       "UnitSettingsEffective": {
         "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitSettingsStringField"
+          },
           "connection": {
             "$ref": "#/components/schemas/UnitSettingsStringField"
           },
@@ -13574,6 +13664,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "connection",
           "delivery",
           "directory",
@@ -13589,6 +13680,9 @@
       },
       "UnitSettingsFields": {
         "properties": {
+          "applyTiming": {
+            "type": "string"
+          },
           "codeLocation": {
             "$ref": "#/components/schemas/UnitSettingsCodeLocation"
           },
@@ -13612,6 +13706,7 @@
           }
         },
         "required": [
+          "applyTiming",
           "codeLocation",
           "executor",
           "pool",

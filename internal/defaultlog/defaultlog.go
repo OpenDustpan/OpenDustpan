@@ -76,7 +76,7 @@ func (w *writer) Write(line []byte) (int, error) {
 // source returns the file name and the line number of the code that wrote to the
 // logger, for example "transport.go:2668". A log.Logger calls Write in the
 // goroutine of its caller, so the stack holds that code. It is the first frame
-// outside the packages of the logger.
+// outside the packages of the logger and outside the log helpers of a library.
 func source() string {
 	pcs := make([]uintptr, maxFrames)
 
@@ -87,12 +87,28 @@ func source() string {
 		switch packageOf(frame.Function) {
 		case "", "log", "log/slog", ownPackage:
 		default:
+			if isLogHelper(frame.Function) {
+				break
+			}
+
 			return path.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
 		}
 
 		if !more {
 			return noSource
 		}
+	}
+}
+
+// isLogHelper reports whether a function of a stack is a log helper of net/http,
+// for example "net/http.(*Server).logf". All lines of a server go through it, so
+// its caller tells more.
+func isLogHelper(function string) bool {
+	switch function[strings.LastIndexByte(function, '.')+1:] {
+	case "logf", "vlogf", "condlogf":
+		return true
+	default:
+		return false
 	}
 }
 
