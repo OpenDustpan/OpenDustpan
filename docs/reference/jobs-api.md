@@ -584,7 +584,7 @@ path of an input starts with `/inputs`, and an option has a path such as
 |---|---|
 | `value` | `value` holds the value |
 | `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, or when the value holds a copy of a sensitive value. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
-| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value. The reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object |
+| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value, also when there is no `reason`. A null and an empty object or list do not count as a part. When there is no `reason`, the reveal does not show that part either. When there is a `reason`, the reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object. It also does not show a part that is more than 32 levels deep or has a path of more than 1024 bytes |
 | `absent` | This side has no value |
 | `omitted` | The value is larger than 16 KiB, so no answer shows it. `size` is its size in bytes |
 
