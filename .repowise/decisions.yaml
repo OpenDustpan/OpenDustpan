@@ -5111,3 +5111,15 @@ decisions:
   accepted_artifact: "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"
   evidence:
   - "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"
+- id: "adr-0473"
+  title: "ADR 473: Allow the namespace ID for publishing and installs"
+  decision: "1. **Namespace ID (owner, 2026-12-27).** “Allow the namespace ID for publishing and installs”.\n\nLater changes, from the status line of ADR 473: Decided by the project owner on 27 December 2026."
+  reason: "A namespace such as `Team_A` cannot use its name in a private provider or module address. RFC 153 considers how to publish and install without renaming the namespace."
+  scope:
+  - "docs/adr/0473-registry-namespace-ids.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-27"
+  accepted_artifact: "docs/adr/0473-registry-namespace-ids.md"
+  evidence:
+  - "docs/adr/0473-registry-namespace-ids.md"

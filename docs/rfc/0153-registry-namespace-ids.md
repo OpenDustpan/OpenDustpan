@@ -1,13 +1,14 @@
 ---
 rfc: 153
 title: Which address can every namespace publish under?
-status: draft
+status: accepted
 created: 2026-12-27
+adr: 473
 ---
 
 # RFC 153. Which address can every namespace publish under?
 
-Status: draft.
+Status: accepted. The owner chose option 3 on 2026-12-27.
 
 ## Problem
 
@@ -45,4 +46,4 @@ None.
 
 ## Outcome
 
-Pending.
+[ADR 473](../adr/0473-registry-namespace-ids.md) records the decision.

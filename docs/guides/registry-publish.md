@@ -6,6 +6,11 @@ The server unpacks each archive, computes its h1 hash, and reads the plugin
 protocol versions from the manifest file of the release. For the full list of
 rules, see [Publish a provider or a module to the private registry](private-registry.md).
 
+For a namespace such as `Team_A`, use its name for keys and uploads.
+For the PUT that publishes the version and the source that installs it,
+use [the ID of the namespace](private-registry.md#use-an-address-that-never-changes) in place
+of `acme`.
+
 ## What you need
 
 - A token with the action `registry:publish` on the namespace `acme`.

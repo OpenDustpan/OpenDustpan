@@ -21,7 +21,9 @@ const DefaultMaxModuleArchiveBytes int64 = 64 << 20
 
 // ModulePublishRequest is a request to publish one module release.
 type ModulePublishRequest struct {
-	Namespace namespace.Name
+	// NamespaceID pins an ID address to the namespace resolved by the route.
+	NamespaceID namespace.ID
+	Namespace   namespace.Name
 	// Name and System are the module name and its target system, for example
 	// "vpc" and "aws".
 	Name    string
@@ -64,11 +66,25 @@ func (s *Service) PublishModule(ctx context.Context, c *Caller, req ModulePublis
 		return registry.Release{}, err
 	}
 
-	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
+	rec, err := s.publishNamespace(ctx, c, req.Namespace, req.NamespaceID)
 	if err != nil {
-		return registry.Release{}, fmt.Errorf("find namespace: %w", err)
+		return registry.Release{}, err
 	}
 
+	if authErr := s.authorizePublish(ctx, c, rec, registry.KindModule, req.Name); authErr != nil {
+		return registry.Release{}, authErr
+	}
+
+	return s.publishModuleIn(ctx, c, req, addr, rec)
+}
+
+func (s *Service) publishModuleIn(
+	ctx context.Context,
+	c *Caller,
+	req ModulePublishRequest,
+	addr registry.Address,
+	rec namespace.Namespace,
+) (registry.Release, error) {
 	view, err := s.scope(rec)
 	if err != nil {
 		return registry.Release{}, err
@@ -145,11 +161,12 @@ func modulePublishing(
 	return publishing{
 		view: view,
 		req: PublishRequest{
-			Namespace: req.Namespace,
-			Name:      req.Name,
-			Version:   req.Version,
-			Protocols: nil,
-			Files:     nil,
+			NamespaceID: "",
+			Namespace:   req.Namespace,
+			Name:        req.Name,
+			Version:     req.Version,
+			Protocols:   nil,
+			Files:       nil,
 		},
 		addr:  addr,
 		files: nil,
@@ -160,6 +177,10 @@ func modulePublishing(
 // checkModuleRequest checks the address and the version of req before any read
 // of the store or of the blob store. Every field comes from outside the process.
 func checkModuleRequest(req ModulePublishRequest) (registry.Address, error) {
+	if req.NamespaceID == "" && !registry.SafeNamespaceName(req.Namespace) {
+		return registry.Address{}, fmt.Errorf("%w: publish using the namespace ID", registry.ErrInvalid)
+	}
+
 	addr := registry.Address{Namespace: req.Namespace, Kind: registry.KindModule, Name: req.Name, System: req.System}
 	if err := addr.Validate(); err != nil {
 		return addr, fmt.Errorf("check the address: %w", err)
@@ -234,6 +255,10 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 func (s *Service) IndexedModuleReleases(
 	ctx context.Context, addr registry.Address, id namespace.ID,
 ) ([]registry.Release, error) {
+	if err := s.checkNamespaceID(ctx, addr.Namespace, id); err != nil {
+		return nil, err
+	}
+
 	out, err := s.ModuleReleases(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -293,6 +318,10 @@ func (s *Service) ModuleRelease(
 	// routes.
 	if addr.Kind != registry.KindModule {
 		return registry.Release{}, registry.ErrNotFound
+	}
+
+	if err := s.checkNamespaceID(ctx, addr.Namespace, id); err != nil {
+		return registry.Release{}, err
 	}
 
 	rel, err := s.releaseAt(ctx, addr, version)
