@@ -303,6 +303,21 @@ The server escapes each control character in a log value as visible text, for ex
 Thus a value cannot start a new log line.
 The server also escapes invisible format characters, for example U+200D, as `\u` escapes, such as `\u200d`.
 
+### Find a refusal of the runner API
+
+Each answer has a request ID in the header `X-Request-Id`.
+When the runner API refuses a request, the server writes the line `runner request refused` with this ID as `request_id`.
+The line also holds the `status` and the `code` of the answer.
+It can hold `error`, when the answer does not give the full reason.
+A value that the client sent in quotes shows as `[removed]`.
+A refusal before the server verifies the key or the token of the caller logs at `debug`, with no `error`.
+Examples are a release that the server does not accept and a proof that is not valid.
+Thus a caller with no credentials cannot fill the log.
+To find a runner that the server refuses for its release or its join token, look in the audit log.
+The actions `runner.request.refused` and `runner.join.refused` give the reason.
+`--log-level debug` also shows the line with the request ID.
+An answer with a status of 500 or more has the line `runner request failed`.
+
 ### Find who fills the memory of large requests
 
 Many answers of `503` on the state and update routes can mean that a few accounts hold the memory budget of large request bodies.
