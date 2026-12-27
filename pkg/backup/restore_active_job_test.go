@@ -26,10 +26,9 @@ func TestRestoreRefusedForAJobIsExplained(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		work []string
-		full bool
 	}{
-		{name: "one job", work: many[:1], full: true},
-		{name: "more jobs than a reason holds", work: many, full: false},
+		{name: "one job", work: many[:1]},
+		{name: "more jobs than a reason holds", work: many},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -53,31 +52,30 @@ func TestRestoreRefusedForAJobIsExplained(t *testing.T) {
 				t.Fatalf("report = %+v, want the code %s", row.DevReport, backup.CodeActiveWork)
 			}
 
-			wantRefusedEntry(t, setup.live.devSnapshot().appends, tc.work[0], refusal.Error(), tc.full)
+			wantRefusedEntry(t, setup.live.devSnapshot().appends, tc.work[0], refusal.Error())
 		})
 	}
 }
 
 // wantRefusedEntry fails unless the last entry of appends is a denial whose
-// reason names job. The reason is text when full is set, and a cut text when
-// not.
-//
-//nolint:revive // The flag is the expected outcome of the table.
-func wantRefusedEntry(t *testing.T, appends []audit.Entry, job, text string, full bool) {
+// reason names job. The reason is text, cut at the limit when text is longer.
+func wantRefusedEntry(t *testing.T, appends []audit.Entry, job, text string) {
 	t.Helper()
 
 	if len(appends) == 0 {
 		t.Fatal("the refused restore wrote no entry")
 	}
 
-	last := appends[len(appends)-1]
-	if last.Outcome != audit.OutcomeDenied || !strings.Contains(last.Reason, job) {
-		t.Fatalf("end entry = %s, reason %q; want a denial that names the job", last.Outcome, last.Reason)
+	const cut = "..."
+
+	want := text
+	if runes := []rune(text); len(runes) > audit.MaxReasonLen {
+		want = string(runes[:audit.MaxReasonLen-len(cut)]) + cut
 	}
 
-	if (last.Reason == text) != full || strings.HasSuffix(last.Reason, "...") == full ||
-		len([]rune(last.Reason)) > audit.MaxReasonLen {
-		t.Fatalf("reason = %q, want the full text = %v inside the limit", last.Reason, full)
+	last := appends[len(appends)-1]
+	if last.Outcome != audit.OutcomeDenied || last.Reason != want || !strings.Contains(last.Reason, job) {
+		t.Fatalf("end entry = %s, reason %q; want a denial with the reason %q", last.Outcome, last.Reason, want)
 	}
 }
 
