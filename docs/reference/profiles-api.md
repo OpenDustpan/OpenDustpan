@@ -787,7 +787,8 @@ imported profile can make a cycle.
 
 Each answer that returns one profile has an `ETag` header and an `etag`
 field. The read of a revision has the header too, with
-the tag of the newest revision. The tag names the newest revision: `"prf-k3v9q2m7x4t8p1w6z5r0.3"`. A write on
+the tag of the newest revision. So to save an edit, start from the document of
+`latest`, not from an earlier revision. The tag names the newest revision: `"prf-k3v9q2m7x4t8p1w6z5r0.3"`. A write on
 `/revisions` needs `If-Match` with the tag that the caller read. A missing
 header answers 428. A tag that is not the newest revision answers 412. A
 weak tag (`W/"..."`) answers 412, because the server compares tags in the

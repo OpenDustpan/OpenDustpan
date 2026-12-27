@@ -1,7 +1,7 @@
 # profile-entry-ids Specification
 
 ## Purpose
-Give each entry map and each login block of a profile a stable ID, so that a rename or a move keeps it and a stored secret stays bound to its entry.
+Give each entry map and each login block of a profile a stable ID, so that a rename or a move keeps it and a stored secret stays bound to its entry. It stops at the entry map: a plain value with no map has no ID, and an ID is not valid in another profile.
 
 ## Requirements
 

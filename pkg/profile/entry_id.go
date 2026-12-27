@@ -16,7 +16,9 @@ const (
 	blockID = "id"
 	// idRepair says how to repair a wrong ID. A stored secret needs its own ID back:
 	// without it, the save needs profile:open.
-	idRepair = "put the ID of a stored entry back. For a new entry, remove the ID, and the server makes one"
+	// The save, the create and the read of a stored document use the same text.
+	idRepair = "put the ID of a stored entry or block back, as the read of the newest revision shows it. " +
+		"In a new entry, block or profile, remove the ID, and the server makes one"
 )
 
 var entryIDRx = regexp.MustCompile(`^ent-[a-z2-7]{26}$`)
@@ -137,14 +139,9 @@ func (d *Document) checkUniqueIDs() error {
 func (d *Document) checkKnownIDs(before *Document) error {
 	known := before.orEmpty().identities()
 
-	repair := "read the profile again and " + idRepair
-	if before == nil {
-		repair = "remove each ID of a new profile, and the server makes them"
-	}
-
 	for _, i := range d.identities() {
 		if !slices.ContainsFunc(known, func(k identified) bool { return k.id == i.id && k.block == i.block }) {
-			return fmt.Errorf("%w: %s has an ID that the revision before does not hold: %s", ErrInvalid, i.at, repair)
+			return fmt.Errorf("%w: %s has an ID that the revision before does not hold: %s", ErrInvalid, i.at, idRepair)
 		}
 	}
 

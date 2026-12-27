@@ -1,7 +1,7 @@
 # profile-entry-access Specification
 
 ## Purpose
-Say which jobs can get each static secret of a profile, which login blocks and secrets an untrusted preview or the apply of a review unit can get, and who can change this.
+Say which jobs can get each static secret of a profile, which login blocks and secrets an untrusted preview or the apply of a review unit can get, and who can change this. It stops at the record: no job opens a profile yet, and `$access` does not limit a person with `profile:open`.
 
 ## Requirements
 
