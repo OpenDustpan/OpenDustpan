@@ -167,7 +167,9 @@ fi
 if ! tags="$(gh api "repos/$repo/releases" --paginate --jq '.[].tag_name')"; then
   refuse "could not list the releases of $repo; check the token, then run: gh release list --repo $repo"
 fi
-if printf '%s\n' "$tags" | grep -Fxq -- "$version"; then
+# grep reads a here-string and not a pipe: grep -q stops at the match, so the
+# writer of a pipe can get SIGPIPE, and pipefail then hides the match.
+if grep -Fxq -- "$version" <<<"$tags"; then
   refuse "a release for $version exists; list releases with: gh release list --repo $repo"
 fi
 

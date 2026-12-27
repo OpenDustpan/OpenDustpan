@@ -13,6 +13,7 @@ func Reference() string {
 	var out strings.Builder
 
 	writeServeSettings(&out)
+	writeLibraryLines(&out)
 	writeConfigFile(&out)
 	writeSecrets(&out)
 	writeStepInputs(&out)
@@ -59,6 +60,31 @@ func writeServeSettings(out *strings.Builder) {
 	out.WriteString("server does not detect a missing last batch: if the last journal batch of an\n")
 	out.WriteString("update is never sent, complete does not refuse it. Cancel the update when its\n")
 	out.WriteString("batches stop arriving.\n")
+	out.WriteString("\n")
+}
+
+// writeLibraryLines writes the section about the records that take the place of
+// the lines of a library.
+func writeLibraryLines(out *strings.Builder) {
+	out.WriteString("### A record with no text of a library\n")
+	out.WriteString("\n")
+	out.WriteString("The Go libraries of the server and of the commands write some lines to a log of\n")
+	out.WriteString("their own. Such a line can hold bytes of a request or of an answer, and these\n")
+	out.WriteString("bytes can hold a token. The server and the commands do not write that text. They\n")
+	out.WriteString("write one warning in its place:\n")
+	out.WriteString("\n")
+	out.WriteString("- the message `a library wrote a line to the default log, and this record leaves out its text`.\n")
+	out.WriteString("- `library_line`: the file and the line of the Go source, for example `transport.go:2668`.\n")
+	out.WriteString(
+		"- `dropped`: the count of the lines before it that got no record. The limit is 10 records in one minute.\n",
+	)
+	out.WriteString("\n")
+	out.WriteString("A TLS handshake that fails at the server gives this record too. The record does\n")
+	out.WriteString("not hold the reason. Read the reason in the log of the client.\n")
+	out.WriteString("\n")
+	out.WriteString("When a request handler panics, the server writes the ERROR line `a request handler panicked`.\n")
+	out.WriteString("The line has the request ID, the type of the panic value and the stack. It does not\n")
+	out.WriteString("hold the value.\n")
 	out.WriteString("\n")
 }
 
