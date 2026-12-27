@@ -274,7 +274,7 @@ _Avoid_: Pull request, merge request (except when naming the feature of one forg
 _Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
 **Apply timing**:
-The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace and a collection can set it for their units and forbid another value. In code: `unitsettings.ApplyTiming`.
 _Avoid_: Apply mode, merge mode, deploy strategy
 
 **Merge state**:
