@@ -180,7 +180,7 @@ func (r claimRunner) InTx(ctx context.Context, e audit.Entry, fn func(groupclaim
 	}
 
 	return runServerAuditTx(ctx, r.s.inTx, func(tx serverAuditTx) error {
-		return fn(claimTx{claimReads: claimReads(tx), facts: r.s.currentSignInFacts(), srv: tx})
+		return fn(claimTx{claimReads: claimReads(tx), facts: r.s.facts(), srv: tx})
 	})
 }
 

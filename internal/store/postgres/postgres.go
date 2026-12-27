@@ -70,7 +70,7 @@ type Store struct {
 	gate *gatestore.Store
 	// signInFacts are the values of the configuration that decide who can sign
 	// in (see SetSignInFacts). No value is a configuration with no provider and
-	// no static value. Read them with currentSignInFacts.
+	// no static value. Read them with facts.
 	signInFacts atomic.Pointer[signinpath.Facts]
 	// stagingMu guards stagingSchema: one staged restore at a time.
 	stagingMu     sync.Mutex

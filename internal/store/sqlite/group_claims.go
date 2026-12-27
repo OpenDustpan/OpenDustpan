@@ -200,7 +200,7 @@ func (r claimRunner) InTx(ctx context.Context, e audit.Entry, fn func(groupclaim
 	defer r.s.mu.RUnlock()
 
 	return r.s.inTx(ctx, func(q *db.Queries) error {
-		return fn(claimTx{q: q, facts: r.s.currentSignInFacts()})
+		return fn(claimTx{q: q, facts: r.s.facts()})
 	})
 }
 
