@@ -322,7 +322,12 @@ func (r *launched) needsThePlan(ctx context.Context, t *testing.T) {
 	r.endsTheOtherSteps(ctx, t)
 
 	wantInvalid(t, "report a success with no stored plan", func() (int, []byte) {
-		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return r.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		)
 	})
 
 	r.storesThePlan(ctx, t)

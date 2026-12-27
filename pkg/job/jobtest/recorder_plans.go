@@ -105,7 +105,7 @@ func testFinishNoPlan(t *testing.T, h RecorderHarness) {
 			putPlanKinds(t, h, a, tc.stored)
 		}
 
-		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("Finish, %s = %v, want %v", tc.name, err, tc.want)
 		}
