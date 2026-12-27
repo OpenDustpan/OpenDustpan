@@ -477,7 +477,8 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
 - A key belongs to one collection, stack or workspace too. When you delete the
   object and make a new one with the same name, the key of a request on the old
   object gets 422 with `request.idempotency-key-reused`. Send a new key. While
-  no object has the name, the key gets the first answer.
+  no object has the name, the key gets the first answer. The key of a request on
+  a collection that did not exist also gets 422 after you make the collection.
 - When a new object takes the name while the first request runs, the request
   gets 404 and changes nothing. The code is `collection.not-found` or
   `unit.not-found`.
