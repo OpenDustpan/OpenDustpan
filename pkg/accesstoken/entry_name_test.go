@@ -96,7 +96,7 @@ func TestTokenEntriesNameTheNamespacePrincipal(t *testing.T) {
 	check("revoke", rot.New.ID)
 
 	idle, _ := f.createLong(t, p, "idle")
-	f.clock.Advance(time.Since(f.clock.Now()))
+	f.clock.Advance(accesstoken.DefaultInactivity + time.Hour)
 
 	if _, err := f.svc.SweepInactive(t.Context(), caller()); err != nil {
 		t.Fatalf("sweep: %v", err)
