@@ -34,7 +34,7 @@ func guardClock() time.Time {
 func assignmentOf(jobID, phase string) protocol.Assignment {
 	return protocol.Assignment{
 		Namespace: "acme", Unit: "", Tool: "opentofu", Job: jobID, Phase: phase, Sweep: "",
-		ServerURL: "https://dustpan.example.com", Source: nil, Steps: nil, Plan: nil,
+		ServerURL: "https://dustpan.example.com", Source: nil, FileSet: nil, Variables: false, Steps: nil, Plan: nil,
 		GitCredentials: "", GitHelper: "", Profile: "",
 	}
 }
@@ -353,6 +353,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		stepRoot:        "",
 		stepDirPath:     "",
 		helperDenials:   nil,
+		gitRefusals:     nil,
 		stepRootDir:     stepRoot,
 		stepDirInfo:     nil,
 		procFS:          os.DirFS("/proc"),
@@ -382,11 +383,18 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		renewSent:       time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
-		changed:  nil,
-		checkout: filepath.Join(workDir, "checkout"),
-		home:     filepath.Join(workDir, "home"),
-		tmp:      filepath.Join(workDir, "tmp"),
+		events:          make(chan struct{}, 1),
+		checkout:        filepath.Join(workDir, "checkout"),
+		home:            filepath.Join(workDir, "home"),
+		tmp:             filepath.Join(workDir, "tmp"),
+		codeDir:         "",
+		codeNotes:       nil,
+		sourceFailure:   "",
+		renewSent:       time.Time{},
+		endWork:         nil,
+		changed:         nil,
+		beganChange:     false,
+		taken:           false,
 	}
 }
 

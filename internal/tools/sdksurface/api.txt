@@ -96,6 +96,7 @@ const pkg/accesstoken.MinExchangeLifetime time.Duration = 60000000000
 const pkg/accesstoken.MinInactivity time.Duration = 3600000000000
 const pkg/accesstoken.PolicyRef untyped string = "token-policy"
 const pkg/accesstoken.ReasonAccountInactive pkg/accesstoken.Reason = "account inactive"
+const pkg/accesstoken.ReasonBreakGlass pkg/accesstoken.Reason = "break-glass account"
 const pkg/accesstoken.ReasonDisabled pkg/accesstoken.Reason = "disabled"
 const pkg/accesstoken.ReasonExpired pkg/accesstoken.Reason = "expired"
 const pkg/accesstoken.ReasonHousekeeping pkg/accesstoken.Reason = "housekeeping principal"
@@ -671,7 +672,7 @@ const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rul
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
 const pkg/gate.AuditSetOwnershipRule untyped string = "namespace:set-ownership-rule"
 const pkg/gate.AuditSetPathSet untyped string = "namespace:set-path-set"
-const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
+const pkg/gate.BreakGateErrorAction string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
 const pkg/gate.BudgetOK pkg/gate.BudgetLevel = "ok"
@@ -893,6 +894,7 @@ const pkg/identity.ActionCollectionRead pkg/identity.Action = "collection:read"
 const pkg/identity.ActionCollectionReadAccess pkg/identity.Action = "collection:read-access"
 const pkg/identity.ActionCollectionSetContext pkg/identity.Action = "collection:set-context"
 const pkg/identity.ActionCollectionUpdate pkg/identity.Action = "collection:update"
+const pkg/identity.ActionInstallationBreakGateError pkg/identity.Action = "installation:break-gate-error"
 const pkg/identity.ActionInstallationManageGates pkg/identity.Action = "installation:manage-gates"
 const pkg/identity.ActionInstallationReadGates pkg/identity.Action = "installation:read-gates"
 const pkg/identity.ActionInstallationStoreCheck pkg/identity.Action = "installation:store-check"
@@ -905,6 +907,7 @@ const pkg/identity.ActionJobReadPlans pkg/identity.Action = "job:read-plans"
 const pkg/identity.ActionJobReconcile pkg/identity.Action = "job:reconcile"
 const pkg/identity.ActionNamespaceAdmin pkg/identity.Action = "namespace:admin"
 const pkg/identity.ActionNamespaceBreakFreeze pkg/identity.Action = "namespace:break-freeze"
+const pkg/identity.ActionNamespaceBreakGateError pkg/identity.Action = "namespace:break-gate-error"
 const pkg/identity.ActionNamespaceManageAccess pkg/identity.Action = "namespace:manage-access"
 const pkg/identity.ActionNamespaceManageAgent pkg/identity.Action = "namespace:manage-agent"
 const pkg/identity.ActionNamespaceManageAgentRuns pkg/identity.Action = "namespace:manage-agent-runs"
@@ -1407,7 +1410,7 @@ const pkg/launcher.MaxCredentialFileBytes untyped int = 65536
 const pkg/launcher.MaxCredentialFiles untyped int = 64
 const pkg/launcher.MaxHandoff untyped int = 512
 const pkg/launcher.MaxHelperConns untyped int = 16
-const pkg/launcher.MaxHelperRequest untyped int = 1024
+const pkg/launcher.MaxHelperRequest untyped int = 2048
 const pkg/launcher.MaxMaskLen untyped int = 65536
 const pkg/launcher.MaxMaskValues untyped int = 256
 const pkg/launcher.MaxSecretsDirBytes int = 55
@@ -1470,6 +1473,7 @@ const pkg/launcher/helper.KindOpenTofu untyped string = "opentofu"
 const pkg/launcher/helper.MaxAnswer untyped int = 16384
 const pkg/launcher/helper.MaxHost untyped int = 261
 const pkg/launcher/helper.MaxInput untyped int = 65536
+const pkg/launcher/helper.MaxRepository untyped int = 1024
 const pkg/launcher/helper.Timeout time.Duration = 30000000000
 const pkg/launcher/procwalk.HelperModePID1 untyped string = "pid1"
 const pkg/launcher/procwalk.HelperModeSubreaper untyped string = "subreaper"
@@ -1508,9 +1512,17 @@ const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
 const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
 const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
+const pkg/launcher/stepchild.CheckoutCorrupt untyped string = "corrupt"
+const pkg/launcher/stepchild.CheckoutFailed untyped string = "failed"
+const pkg/launcher/stepchild.CheckoutNotEmpty untyped string = "not-empty"
+const pkg/launcher/stepchild.CheckoutOK untyped string = "ok"
+const pkg/launcher/stepchild.CheckoutTooLarge untyped string = "too-large"
 const pkg/launcher/stepchild.FilePayload untyped rune = 70
 const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
+const pkg/launcher/stepchild.MaxCheckout time.Duration = 600000000000
+const pkg/launcher/stepchild.MaxCheckoutAnswer untyped int = 65536
+const pkg/launcher/stepchild.MaxCheckoutReason untyped int = 1024
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
 const pkg/launcher/stepchild.MaxSocketPath untyped int = 107
@@ -1884,6 +1896,8 @@ const pkg/outputshare/outputsharetest.OutputNestedName untyped string = "nested"
 const pkg/outputshare/outputsharetest.OutputPlainName untyped string = "plain"
 const pkg/outputshare/outputsharetest.OutputPlainValue untyped string = "a"
 const pkg/outputshare/outputsharetest.OutputSecretName untyped string = "secret"
+const pkg/outputshare/outputsharetest.OutputShapeName untyped string = "shape"
+const pkg/outputshare/outputsharetest.OutputShapeValue untyped string = "{\"path\":\"/resources/0/outputs/shape\",\"secret\":true}"
 const pkg/outputshare/outputsharetest.Pending untyped string = "no adapter implements this output sharing port yet; the slice that adds the first adapter writes this case"
 const pkg/outputshare/outputsharetest.ToolOpenTofu untyped string = "opentofu"
 const pkg/outputshare/outputsharetest.ToolPulumi untyped string = "pulumi"
@@ -2166,6 +2180,7 @@ const pkg/runner.EventRunnerDrained pkg/runner.Event = "runner-drained"
 const pkg/runner.EventRunnerJoined pkg/runner.Event = "runner-joined"
 const pkg/runner.EventRunnerRejoined pkg/runner.Event = "runner-rejoined"
 const pkg/runner.EventRunnerRetired pkg/runner.Event = "runner-retired"
+const pkg/runner.FileSetAssignmentVersion untyped int = 2
 const pkg/runner.GitCredentialsCustom pkg/runner.GitCredentialMode = "custom"
 const pkg/runner.GitCredentialsForge pkg/runner.GitCredentialMode = "forge"
 const pkg/runner.GitCredentialsNone pkg/runner.GitCredentialMode = "none"
@@ -2298,6 +2313,10 @@ const pkg/runner/protocol.ErrorUnprocessable untyped string = "unprocessable"
 const pkg/runner/protocol.ErrorVersionAhead untyped string = "version-ahead"
 const pkg/runner/protocol.ErrorVersionUnsupported untyped string = "version-unsupported"
 const pkg/runner/protocol.ErrorWrongSessionKind untyped string = "wrong-session-kind"
+const pkg/runner/protocol.GitRefusedMore pkg/runner/protocol.GitRefusedReason = "git-more-refusals"
+const pkg/runner/protocol.GitRefusedNoPath pkg/runner/protocol.GitRefusedReason = "git-no-path"
+const pkg/runner/protocol.GitRefusedPath pkg/runner/protocol.GitRefusedReason = "git-path-invalid"
+const pkg/runner/protocol.GitRefusedRepository pkg/runner/protocol.GitRefusedReason = "git-other-repository"
 const pkg/runner/protocol.HeaderCommit untyped string = "Dustpan-Commit"
 const pkg/runner/protocol.HeaderContentSHA256 untyped string = "Dustpan-Content-SHA256"
 const pkg/runner/protocol.HeaderPackSHA256 untyped string = "Dustpan-Pack-SHA256"
@@ -2318,6 +2337,9 @@ const pkg/runner/protocol.HelperDeniedSharedSymlink pkg/runner/protocol.HelperDe
 const pkg/runner/protocol.HelperDeniedSharedTooLarge pkg/runner/protocol.HelperDeniedReason = "shared-too-large"
 const pkg/runner/protocol.HelperDeniedStep pkg/runner/protocol.HelperDeniedReason = "step"
 const pkg/runner/protocol.MaxBody untyped int = 4194304
+const pkg/runner/protocol.MaxGitRefusalCount untyped int = 2147483647
+const pkg/runner/protocol.MaxGitRefusals untyped int = 16
+const pkg/runner/protocol.MaxGitRepository untyped int = 1024
 const pkg/runner/protocol.MaxHelperDenialCount untyped int = 2147483647
 const pkg/runner/protocol.MaxLogBytesPerPhase untyped int = 1073741824
 const pkg/runner/protocol.MaxLogBytesPerStep untyped int = 268435456
@@ -2343,6 +2365,8 @@ const pkg/runner/protocol.PathProxyUpstreamCredential untyped string = "/runner/
 const pkg/runner/protocol.PathRotate untyped string = "/runner/v1/rotate"
 const pkg/runner/protocol.PathSession untyped string = "/runner/v1/session"
 const pkg/runner/protocol.PathSessionCredentials untyped string = "/runner/v1/session/credentials"
+const pkg/runner/protocol.PathSessionFilesManifest untyped string = "/runner/v1/session/files/manifest"
+const pkg/runner/protocol.PathSessionFilesTar untyped string = "/runner/v1/session/files/tar"
 const pkg/runner/protocol.PathSessionFinish untyped string = "/runner/v1/session/finish"
 const pkg/runner/protocol.PathSessionLog untyped string = "/runner/v1/session/steps/{step}/logs/{seq}"
 const pkg/runner/protocol.PathSessionPlanCommit untyped string = "/runner/v1/session/plan/commit"
@@ -2354,6 +2378,7 @@ const pkg/runner/protocol.PathSessionSourceObject untyped string = "/runner/v1/s
 const pkg/runner/protocol.PathSessionStepBegin untyped string = "/runner/v1/session/steps/{step}/begin"
 const pkg/runner/protocol.PathSessionStepEnd untyped string = "/runner/v1/session/steps/{step}/end"
 const pkg/runner/protocol.PathSessionSweepReport untyped string = "/runner/v1/session/sweep-report"
+const pkg/runner/protocol.PathSessionVariables untyped string = "/runner/v1/session/variables"
 const pkg/runner/protocol.Prefix untyped string = "/runner/v1"
 const pkg/runner/protocol.ReleaseReasonImagePullFailed untyped string = "image-pull-failed"
 const pkg/runner/protocol.ReleaseReasonLauncherExit untyped string = "launcher-exit"
@@ -2741,6 +2766,7 @@ func (*pkg/access.Service).CreateNamespace(ctx context.Context, e pkg/audit.Entr
 func (*pkg/access.Service).CreateNamespaceRecording(ctx context.Context, e pkg/audit.Entry, creator pkg/identity.Principal, ns pkg/namespace.Namespace, opts pkg/access.RecordingOptions) (*pkg/access.Grant, error)
 func (*pkg/access.Service).CreateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, in pkg/access.RoleInput) (pkg/access.Role, error)
 func (*pkg/access.Service).DeleteRole(ctx context.Context, e pkg/audit.Entry, id string) error
+func (*pkg/access.Service).EachPersonWith(ctx context.Context, action pkg/identity.Action, obj pkg/identity.Object, visit func(pkg/principal.Principal) (bool, error)) error
 func (*pkg/access.Service).GetGrant(ctx context.Context, id string) (pkg/access.Grant, error)
 func (*pkg/access.Service).GetRole(ctx context.Context, id string) (pkg/access.Role, error)
 func (*pkg/access.Service).Grant(ctx context.Context, e pkg/audit.Entry, granter pkg/identity.Principal, in pkg/access.GrantInput) (pkg/access.Grant, error)
@@ -3031,6 +3057,8 @@ func (*pkg/gate.ConfigService).PutOwnershipRule(ctx context.Context, r pkg/gate.
 func (*pkg/gate.ConfigService).PutPathSet(ctx context.Context, p pkg/gate.PathSet, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.PathSet, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
+func (*pkg/gate.Record).GatesInError() []pkg/gate.PolicyResult
+func (*pkg/gate.Record).UnansweredGates() []pkg/gate.PolicyResult
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
 func (*pkg/gate.RefusalError).Error() string
 func (*pkg/gate.RefusalError).Unwrap() error
@@ -3047,6 +3075,9 @@ func (*pkg/gate.UnrecordedRefusalError).Unwrap() error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
 func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text string) error
 func (*pkg/gate/cedargo.Engine).Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error)
+func (*pkg/gate/cedargo.Engine).LimitActions(ctx context.Context, text string) ([]string, error)
+func (*pkg/gate/cedargo.Engine).LimitGroups(ctx context.Context, text string) ([]string, error)
+func (*pkg/gate/cedargo.Engine).LimitPrincipals(ctx context.Context, text string) ([]string, error)
 func (*pkg/gate/cedargo.Engine).Version() string
 func (*pkg/gate/jobgate.Decider).Decide(ctx context.Context, in pkg/job.DecisionInput) (pkg/job.Decision, error)
 func (*pkg/gate/jobgate.Decider).Recheck(ctx context.Context, j *pkg/job.Job) (pkg/job.Decision, error)
@@ -3152,6 +3183,7 @@ func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ApplyStepRuns() bool
+func (*pkg/job.Job).ChangeBegan() bool
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).HasApplyPhase() bool
 func (*pkg/job.Job).Hold() pkg/job.WaitHold
@@ -3220,11 +3252,16 @@ func (*pkg/launcher/session.Session).EndStep(ctx context.Context, step string, e
 func (*pkg/launcher/session.Session).Finish(ctx context.Context, f pkg/runner/protocol.Finish) error
 func (*pkg/launcher/session.Session).Get(ctx context.Context, path string) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).GetPlanPart(ctx context.Context, kind string, maxSize int64, w io.Writer) error
+func (*pkg/launcher/session.Session).GetSource(ctx context.Context, w io.Writer, limit int64) (pkg/launcher/session.Source, error)
 func (*pkg/launcher/session.Session).Post(ctx context.Context, path string, body any) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).PutLog(ctx context.Context, step string, seq int, chunk []byte) error
 func (*pkg/launcher/session.Session).PutLogChunk(ctx context.Context, path string, chunk []byte) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).PutPlanPart(ctx context.Context, p pkg/runner/protocol.PlanPart, body io.Reader) error
 func (*pkg/launcher/session.Session).Renew(ctx context.Context) (pkg/runner/protocol.RenewResponse, error)
+func (*pkg/launcher/session.SourceFailedError).Error() string
+func (*pkg/launcher/session.SourceFailedError).Format(f fmt.State, verb rune)
+func (*pkg/launcher/session.SourceFailedError).Reason() string
+func (*pkg/launcher/session.SourceFailedError).Unwrap() error
 func (*pkg/localuser.Reservation).Release()
 func (*pkg/localuser.Reservation).Verify(password string, current pkg/localuser.HashParams) (pkg/localuser.Verdict, error)
 func (*pkg/localuser/argon2id.Budget).Acquire(ctx context.Context, kib uint32) (func(), error)
@@ -3391,6 +3428,8 @@ func (*pkg/profile.Document).Text() []byte
 func (*pkg/profile.Entry).EffectiveAccess() string
 func (*pkg/profile.FlagError).Error() string
 func (*pkg/profile.FlagError).Unwrap() []error
+func (*pkg/profile.HiddenReadsError).Error() string
+func (*pkg/profile.HiddenReadsError).Unwrap() error
 func (*pkg/profile.InUseError).Error() string
 func (*pkg/profile.InUseError).Unwrap() error
 func (*pkg/profile.RoutingError).Error() string
@@ -3691,6 +3730,8 @@ func (*pkg/unitsettings.OverrideError).Error() string
 func (*pkg/unitsettings.OverrideError).Unwrap() error
 func (*pkg/unitsettings.Settings).Canonical() pkg/unitsettings.Settings
 func (*pkg/unitsettings.Settings).Validate() error
+func (*pkg/workspace.BackupStates).OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error)
+func (*pkg/workspace.BackupStates).PrepareStateBlobs(ctx context.Context, keys []pkg/blob.Key) (*pkg/workspace.StateBlobPage, error)
 func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string) error
 func (*pkg/workspace.ClaimRegistry).ClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error)
 func (*pkg/workspace.ClaimRegistry).ExpireLeases(ctx context.Context, fence pkg/namespace.Fence, limit int) (int, error)
@@ -3737,6 +3778,7 @@ func (*pkg/workspace.Service).Current(ctx context.Context, id pkg/workspace.ID) 
 func (*pkg/workspace.Service).DeletePurgedBlobs(ctx context.Context, ns pkg/namespace.ID, id pkg/workspace.ID) error
 func (*pkg/workspace.Service).DiffStates(ctx context.Context, to pkg/workspace.StateVersionID, from pkg/workspace.StateVersionID, cursor string, size int) (pkg/workspace.StateDiff, error)
 func (*pkg/workspace.Service).DiscardJSONRendering(ctx context.Context, id pkg/workspace.StateVersionID, tok internal/token.Token, content io.Reader) error
+func (*pkg/workspace.Service).ForBackup(owners pkg/workspace.StateOwners) (*pkg/workspace.BackupStates, error)
 func (*pkg/workspace.Service).ForceDelete(ctx context.Context, ref pkg/workspace.Ref, checked pkg/workspace.CheckedState, e pkg/audit.Entry) error
 func (*pkg/workspace.Service).ForceUnlock(ctx context.Context, id pkg/workspace.ID, by string, allow pkg/namespace.Overrides, record func() error, entry pkg/audit.Entry) (pkg/workspace.Workspace, bool, error)
 func (*pkg/workspace.Service).ForceUnlockLock(ctx context.Context, id pkg/workspace.ID, expect pkg/workspace.Lock, by string, allow pkg/namespace.Overrides, record func() error, entry pkg/audit.Entry) (pkg/workspace.Workspace, bool, error)
@@ -3752,8 +3794,6 @@ func (*pkg/workspace.Service).LockWithIDForJob(ctx context.Context, id pkg/works
 func (*pkg/workspace.Service).MaxStateBytes() int64
 func (*pkg/workspace.Service).MergeStateUpload(ctx context.Context, id pkg/workspace.StateVersionID, tok internal/token.Token, content io.Reader) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).Open(ctx context.Context, sv pkg/workspace.StateVersion) (io.ReadCloser, error)
-func (*pkg/workspace.Service).OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error)
-func (*pkg/workspace.Service).PrepareStateBlobs(ctx context.Context, keys []pkg/blob.Key) (*pkg/workspace.StateBlobPage, error)
 func (*pkg/workspace.Service).PurgeDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, e pkg/audit.Entry) (pkg/namespace.ID, error)
 func (*pkg/workspace.Service).PurgeExpired(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, dueBy time.Time, e pkg/audit.Entry) (pkg/namespace.ID, error)
 func (*pkg/workspace.Service).Query(ctx context.Context, q pkg/workspace.ListQuery) (pkg/workspace.ListPage, error)
@@ -3998,13 +4038,17 @@ func (pkg/gate.Approvers).Empty() bool
 func (pkg/gate.Approvers).NamesNobody() bool
 func (pkg/gate.Approvers).Validate() error
 func (pkg/gate.BreakGlassPass).ExpiresAt() time.Time
+func (pkg/gate.BreakGlassPass).FinalGates() bool
 func (pkg/gate.BreakGlassPass).ID() string
 func (pkg/gate.BreakGlassPass).IssuedAt() time.Time
 func (pkg/gate.BreakGlassPass).Key() pkg/gate.BreakGlassKey
 func (pkg/gate.BreakGlassPass).Reason() string
 func (pkg/gate.BreakGlassPass).Record() pkg/gate.RecordID
+func (pkg/gate.BreakGlassPass).UnansweredGates() bool
 func (pkg/gate.BreakGlassPass).Valid() bool
 func (pkg/gate.BreakGlassPass).ValidAt(at time.Time) bool
+func (pkg/gate.BreakGlassPass).WithFinalGates() pkg/gate.BreakGlassPass
+func (pkg/gate.BreakGlassPass).WithUnansweredGates() pkg/gate.BreakGlassPass
 func (pkg/gate.Facts).MarshalJSON() ([]byte, error)
 func (pkg/gate.FreshAuth).MarshalJSON() ([]byte, error)
 func (pkg/gate.Gate).PolicyID() pkg/gate.PolicyID
@@ -5020,8 +5064,10 @@ func pkg/freshstep.NewGuard(p pkg/freshstep.Policy, check func(ctx context.Conte
 func pkg/freshstep.NewPolicy(read func(ctx context.Context) (bool, error)) pkg/freshstep.SettingPolicy
 func pkg/gate.ApprovalOutcome(id pkg/gate.ID) pkg/gate.Outcome
 func pkg/gate.BlueprintScope(name string, version int) (pkg/gate.Scope, error)
+func pkg/gate.BreakGlassIssueEntry(e pkg/audit.Entry, p pkg/gate.BreakGlassPass, rec pkg/gate.Record) pkg/audit.Entry
 func pkg/gate.BreakGlassUseEntry(rec pkg/gate.Record, key pkg/gate.BreakGlassKey) pkg/audit.Entry
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
+func pkg/gate.CheckBreakGlassReason(reason string) error
 func pkg/gate.CheckPassID(s string) error
 func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
@@ -5043,6 +5089,7 @@ func pkg/gate.NewPruneRequest(cutoff time.Time, batch int) (pkg/gate.PruneReques
 func pkg/gate.NewRecordID() pkg/gate.RecordID
 func pkg/gate.NewService(cfg pkg/gate.ServiceConfig) (*pkg/gate.Service, error)
 func pkg/gate.NoFreshAuth() pkg/gate.FreshAuth
+func pkg/gate.ObjectChain(obj pkg/identity.Object, c pkg/collection.Name) ([]pkg/gate.Scope, error)
 func pkg/gate.OwnersRequirement(id pkg/gate.ID) pkg/gate.RequirementName
 func pkg/gate.ParseCarryOver(scope pkg/gate.Scope, s string) (pkg/gate.CarryOver, error)
 func pkg/gate.ParseDecisionPoint(s string) (pkg/gate.DecisionPoint, error)
@@ -5278,6 +5325,7 @@ func pkg/job.ReviewRejected(j *pkg/job.Job, reason string) pkg/job.Change
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
 func pkg/job.SameEditStart(first *pkg/job.Job, next *pkg/job.Job) bool
 func pkg/job.SetCleanupRecord(j *pkg/job.Job, c pkg/job.Cleanup, now time.Time) (bool, error)
+func pkg/job.SetsReason(from pkg/job.State, to pkg/job.State, ev pkg/job.Event) bool
 func pkg/job.SourceKinds() []pkg/job.SourceKind
 func pkg/job.StartRequirements(spec pkg/job.Spec, bg *pkg/job.BreakGlass) ([]pkg/job.Requirement, error)
 func pkg/job.States() []pkg/job.State
@@ -5350,6 +5398,7 @@ func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
 func pkg/launcher.CopyBinary(src string, dest string) error
 func pkg/launcher.DeliveryFor(t pkg/launcher.Tool) (pkg/launcher.Delivery, error)
 func pkg/launcher.DispositionFor(c pkg/launcher.ExitCode) pkg/launcher.Disposition
+func pkg/launcher.ForgeGitConfig(host string) ([]byte, error)
 func pkg/launcher.GitConfig(helper string) ([]byte, error)
 func pkg/launcher.HelpRequested(argv []string) bool
 func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
@@ -5368,9 +5417,12 @@ func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
 func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
+func pkg/launcher/helper.RepositoryOf(path string) (string, bool)
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
+func pkg/launcher/helper.SameRepository(a string, b string) bool
 func pkg/launcher/helper.UnixDialer(ctx context.Context, path string) (net.Conn, error)
 func pkg/launcher/helper.ValidHost(h string) bool
+func pkg/launcher/helper.ValidRepository(repo string) (#rv1 bool)
 func pkg/launcher/procwalk.CheckHelperArgs(args []string) (string, error)
 func pkg/launcher/procwalk.HelperMain(args []string, stderr io.Writer, in *pkg/launcher/procwalk.HelperIO) int
 func pkg/launcher/procwalk.New(sys pkg/launcher/procwalk.Sys) *pkg/launcher/procwalk.Walker
@@ -5387,12 +5439,19 @@ func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
+func pkg/launcher/stepchild.CheckoutResult(notes []string, err error) pkg/launcher/stepchild.CheckoutAnswer
+func pkg/launcher/stepchild.DefaultCheckoutLimits() pkg/launcher/stepchild.CheckoutLimits
+func pkg/launcher/stepchild.EncodeCheckout(in *pkg/launcher/stepchild.CheckoutInput) ([]byte, error)
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
+func pkg/launcher/stepchild.OneReason(text string) string
 func pkg/launcher/stepchild.OpenCheckout(dir string, uid int) (*os.Root, error)
+func pkg/launcher/stepchild.ReadCheckoutAnswer(raw []byte) (pkg/launcher/stepchild.CheckoutAnswer, error)
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
+func pkg/launcher/stepchild.RunLimit(args []string) time.Duration
+func pkg/launcher/stepchild.WriteCheckout(ctx context.Context, input *pkg/launcher/stepchild.CheckoutInput, pack *os.File, spool *os.File) ([]string, error)
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -5830,6 +5889,7 @@ func pkg/runner/client.CryptoRandom(r io.Reader, log *log/slog.Logger) func(n in
 func pkg/runner/client.New(cfg pkg/runner/client.Config) (*pkg/runner/client.Loop, error)
 func pkg/runner/client.Run(ctx context.Context, cfg pkg/runner/client.Config, handle pkg/runner/client.Handler) error
 func pkg/runner/protocol.FromStd(d time.Duration) pkg/runner/protocol.Duration
+func pkg/runner/protocol.GitRefusedReasons() []pkg/runner/protocol.GitRefusedReason
 func pkg/runner/protocol.HelperDeniedReasons() []pkg/runner/protocol.HelperDeniedReason
 func pkg/runner/protocol.NeedsNonce(p string) bool
 func pkg/runner/runneronly/sandboxroute.Probe(ctx context.Context, addr string, limit time.Duration) (pkg/runner/runneronly/sandboxroute.Result, error)
@@ -5979,6 +6039,7 @@ func pkg/stack.NewService(cfg pkg/stack.Config) (*pkg/stack.Service, error)
 func pkg/stack.NewUpdates(cfg pkg/stack.UpdatesConfig) (*pkg/stack.Updates, error)
 func pkg/stack.PageStacks(all []pkg/stack.Stack, q pkg/stack.PageQuery) []pkg/stack.Stack
 func pkg/stack.ParseCompletion(s string) (pkg/stack.UpdateStatus, error)
+func pkg/stack.ParseFeatures(data []byte) ([]string, error)
 func pkg/stack.ParseName(s string) (pkg/stack.Name, error)
 func pkg/stack.ParseProjectName(s string) (pkg/stack.ProjectName, error)
 func pkg/stack.ParseRef(ns string, project string, stack string) (pkg/stack.Ref, error)
@@ -6817,6 +6878,7 @@ type pkg/freshstep.SettingPolicy struct{}
 type pkg/gate.AccessCall struct{Principal pkg/identity.Principal; Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/gate.AccessFacts struct{Schema pkg/gate.SchemaVersion "json:\"schema\""; Principal pkg/gate.PrincipalFacts "json:\"principal\""; AuthAgeSeconds int64 "json:\"authAgeSeconds\""; Unit pkg/gate.AccessUnitFacts "json:\"unit\""; Ref string "json:\"ref\""; RefProtected bool "json:\"refProtected\""; EventSource string "json:\"eventSource\""}
 type pkg/gate.AccessLimit struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Policy string}
+type pkg/gate.AccessRefusal struct{Object string "json:\"object\""; Digest string "json:\"digest\""; Limits []pkg/gate.PolicyResult "json:\"limits\""}
 type pkg/gate.AccessUnitFacts struct{Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
 type pkg/gate.Answer struct{StateIndependent []pkg/gate.PolicyID; RequestID string; Matched []pkg/gate.PolicyID; Diagnostics []pkg/gate.Diagnostic}
 type pkg/gate.ApprovalDefault struct{Scope pkg/gate.Scope; Version int64; Count int; FreshAuth pkg/gate.FreshAuth; Approvers pkg/gate.Approvers; Unless string; Reads []pkg/gate.ID}
@@ -6836,15 +6898,17 @@ type pkg/gate.CarriedFrom struct{Revision int "json:\"revision\""; Digest string
 type pkg/gate.CarryOver string
 type pkg/gate.CarryOverSetting struct{Scope pkg/gate.Scope; Version int64; Value pkg/gate.CarryOver}
 type pkg/gate.Cause string
-type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
+type pkg/gate.Change struct{Point pkg/gate.DecisionPoint; Namespace pkg/namespace.Name; Ref pkg/gate.ChangeRef; Subject pkg/gate.Subject; Source pkg/gate.SourceFacts; Author string; Operation pkg/gate.OperationKind; Units []pkg/identity.Object; Holders []pkg/gate.Scope; PlanLock bool; BreakGlass string; Caller *pkg/identity.Principal; Fence pkg/namespace.Fence; State *pkg/gate.StateChange; PathSets []pkg/gate.PathSet}
 type pkg/gate.ChangeFacts struct{InputKeys []string "json:\"inputKeys\""; SecretKeys []string "json:\"secretKeys\""; TruncatedKeys []string "json:\"truncatedKeys\""; Paths []string "json:\"paths\""}
 type pkg/gate.ChangeKind string
 type pkg/gate.ChangeRef struct{Kind pkg/gate.ChangeKind "json:\"kind\""; ID string "json:\"id\""}
 type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
+type pkg/gate.CheckedObjects[T pkg/gate.Object] interface{PutChecked(ctx context.Context, obj T, read pkg/gate.CheckedWrite, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); pkg/gate.Objects[T]}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
+type pkg/gate.CheckedWrite struct{Prev int64; Others []pkg/gate.ObjectRef}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigService struct{}
-type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Fresh func(ctx context.Context) error; Now func() time.Time}
+type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; LimitGroups func(ctx context.Context, caller pkg/identity.Principal, text string) error; Managers pkg/gate.managerSource; Fresh func(ctx context.Context) error; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
 type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
@@ -6854,7 +6918,7 @@ type pkg/gate.DevSubjectMatcher func(subject string) bool
 type pkg/gate.Diagnostic struct{Policy pkg/gate.PolicyID; Message string}
 type pkg/gate.DocumentFacts struct{Truncated []string "json:\"truncated\""}
 type pkg/gate.DriftFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; AgeSeconds int64 "json:\"ageSeconds\""}
-type pkg/gate.Engine interface{Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error); CheckLimitMembership(ctx context.Context, text string) error; Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error); Version() string}
+type pkg/gate.Engine interface{Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error); CheckLimitMembership(ctx context.Context, text string) error; Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error); LimitActions(ctx context.Context, text string) ([]string, error); LimitGroups(ctx context.Context, text string) ([]string, error); LimitPrincipals(ctx context.Context, text string) ([]string, error); Version() string}
 type pkg/gate.ExternalCheckFacts struct{Passed []string "json:\"passed\""; Failed []string "json:\"failed\""; Pending []string "json:\"pending\""; TimedOut []string "json:\"timedOut\""}
 type pkg/gate.Facts struct{Schema pkg/gate.SchemaVersion "json:\"schema\""; Principal pkg/gate.PrincipalFacts "json:\"principal\""; Source pkg/gate.SourceFacts "json:\"source\""; Unit pkg/gate.UnitFacts "json:\"unit\""; Operation pkg/gate.OperationFacts "json:\"operation\""; Change pkg/gate.ChangeFacts "json:\"change\""; Plan pkg/gate.PlanFacts "json:\"plan\""; Cost pkg/gate.CostFacts "json:\"cost\""; Budget pkg/gate.BudgetFacts "json:\"budget\""; Drift pkg/gate.DriftFacts "json:\"drift\""; ResourcePolicy pkg/gate.ResourcePolicyFacts "json:\"resourcePolicy\""; ExternalChecks pkg/gate.ExternalCheckFacts "json:\"externalChecks\""; Quota pkg/gate.QuotaFacts "json:\"quota\""; Dependents pkg/gate.DependentFacts "json:\"dependents\""; Paths pkg/gate.PathFacts "json:\"paths\""; Document pkg/gate.DocumentFacts "json:\"document\""; State pkg/gate.StateFacts "json:\"state\""; Profile pkg/gate.ProfileFacts "json:\"profile\""}
 type pkg/gate.FenceSource interface{Fence(ctx context.Context, ns pkg/namespace.Name) (pkg/namespace.Fence, error)}
@@ -6890,7 +6954,7 @@ type pkg/gate.PlanFacts struct{Available bool "json:\"available\""; Add int64 "j
 type pkg/gate.Policy struct{ID pkg/gate.PolicyID; Version int64; Kind pkg/gate.PolicyKind; Point pkg/gate.DecisionPoint; Condition string; Unless string; Text string}
 type pkg/gate.PolicyID struct{Scope pkg/gate.Scope; ID pkg/gate.ID}
 type pkg/gate.PolicyKind string
-type pkg/gate.PolicyResult struct{Policy pkg/gate.PolicyID "json:\"policy\""; Version int64 "json:\"version\""; Mode pkg/gate.Mode "json:\"mode\""; Outcome pkg/gate.Outcome "json:\"outcome\""; Matched bool "json:\"matched\""; Error bool "json:\"error\""; Diagnostic string "json:\"diagnostic\""; Skipped bool "json:\"skipped\""; BrokenBy string "json:\"brokenBy\""; Message string "json:\"message\""}
+type pkg/gate.PolicyResult struct{Policy pkg/gate.PolicyID "json:\"policy\""; Version int64 "json:\"version\""; Mode pkg/gate.Mode "json:\"mode\""; Outcome pkg/gate.Outcome "json:\"outcome\""; Final bool "json:\"final\""; Matched bool "json:\"matched\""; Error bool "json:\"error\""; Unanswered bool "json:\"unanswered\""; Diagnostic string "json:\"diagnostic\""; Skipped bool "json:\"skipped\""; BrokenBy string "json:\"brokenBy\""; Message string "json:\"message\""}
 type pkg/gate.PolicySet struct{Schema pkg/gate.Schema; Policies []pkg/gate.Policy}
 type pkg/gate.PrincipalFacts struct{Kind pkg/gate.PrincipalKind "json:\"kind\""; Credential pkg/gate.CredentialKind "json:\"credential\""}
 type pkg/gate.PrincipalKind string
@@ -6899,7 +6963,7 @@ type pkg/gate.ProfileAccess string
 type pkg/gate.ProfileFacts struct{Name string "json:\"name\""; Access pkg/gate.ProfileAccess "json:\"access\""; RefProtected bool "json:\"refProtected\""; JobOpen bool "json:\"jobOpen\""; RoutingChange bool "json:\"routingChange\""; ImportsAdded []string "json:\"importsAdded\""}
 type pkg/gate.PruneRequest struct{}
 type pkg/gate.QuotaFacts struct{Available bool "json:\"available\""; MaxPercentUsed int64 "json:\"maxPercentUsed\""; Exceeded []string "json:\"exceeded\""}
-type pkg/gate.Record struct{ID pkg/gate.RecordID "json:\"id\""; Point pkg/gate.DecisionPoint "json:\"decisionPoint\""; Change pkg/gate.ChangeRef "json:\"change\""; Namespace pkg/namespace.Name "json:\"namespace\""; At time.Time "json:\"at\""; Subject string "json:\"subject\""; Schema pkg/gate.SchemaVersion "json:\"schema\""; PathSets []pkg/gate.PathSetVersion "json:\"pathSets\""; Units []pkg/gate.UnitResult "json:\"units\""; Requirements []pkg/gate.Requirement "json:\"requirements\""; Warnings []string "json:\"warnings\""; AutoApply bool "json:\"autoApply\""; Controls []pkg/gate.FixedControl "json:\"controls\""; BreakGlass string "json:\"breakGlass\""; Result pkg/gate.Result "json:\"result\""; Action string "json:\"action\""; Count int "json:\"count\""; LastAt time.Time "json:\"lastAt\""}
+type pkg/gate.Record struct{ID pkg/gate.RecordID "json:\"id\""; Point pkg/gate.DecisionPoint "json:\"decisionPoint\""; Change pkg/gate.ChangeRef "json:\"change\""; Namespace pkg/namespace.Name "json:\"namespace\""; At time.Time "json:\"at\""; Subject string "json:\"subject\""; SubjectID string "json:\"principalID\""; Schema pkg/gate.SchemaVersion "json:\"schema\""; PathSets []pkg/gate.PathSetVersion "json:\"pathSets\""; Units []pkg/gate.UnitResult "json:\"units\""; Requirements []pkg/gate.Requirement "json:\"requirements\""; Warnings []string "json:\"warnings\""; AutoApply bool "json:\"autoApply\""; Controls []pkg/gate.FixedControl "json:\"controls\""; BreakGlass string "json:\"breakGlass\""; Result pkg/gate.Result "json:\"result\""; OnlyGateErrors bool "json:\"onlyGateErrors\""; Action string "json:\"action\""; Access *pkg/gate.AccessRefusal "json:\"access\""; Count int "json:\"count\""; LastAt time.Time "json:\"lastAt\""}
 type pkg/gate.RecordID string
 type pkg/gate.RecordQuery struct{Point pkg/gate.DecisionPoint; From time.Time; To time.Time; Limit int}
 type pkg/gate.Records interface{Get(ctx context.Context, ns pkg/namespace.Name, id pkg/gate.RecordID) (pkg/gate.Record, error); ListByChange(ctx context.Context, ns pkg/namespace.Name, change pkg/gate.ChangeRef) ([]pkg/gate.Record, error); NoteRefusal(ctx context.Context, r pkg/gate.Record, window time.Duration, fence pkg/namespace.Fence) (pkg/gate.RecordID, error); PruneExpired(ctx context.Context, ns pkg/namespace.Name, req pkg/gate.PruneRequest, fence pkg/namespace.Fence, e pkg/audit.Entry) ([]pkg/gate.RecordID, error); Put(ctx context.Context, r pkg/gate.Record, fence pkg/namespace.Fence) error; Query(ctx context.Context, ns pkg/namespace.Name, q pkg/gate.RecordQuery) ([]pkg/gate.Record, error)}
@@ -6914,7 +6978,7 @@ type pkg/gate.Schema struct{Version pkg/gate.SchemaVersion; PathSets []pkg/gate.
 type pkg/gate.SchemaVersion struct{Subject string; Major int; Minor int}
 type pkg/gate.Scope struct{}
 type pkg/gate.Service struct{}
-type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Now func() time.Time; Log *log/slog.Logger}
+type pkg/gate.ServiceConfig struct{Store pkg/gate.Store; Engine pkg/gate.Engine; Producers []pkg/gate.Producer; Units pkg/gate.UnitSource; Subjects pkg/gate.SubjectSource; Fences pkg/gate.FenceSource; KindReader pkg/gate.KindReader; IsDev pkg/gate.DevSubjectMatcher; BreakGlass pkg/gate.BreakGlassStore; Authorizer pkg/identity.Authorizer; Now func() time.Time; Log *log/slog.Logger}
 type pkg/gate.Settings interface{ApprovalDefault(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.ApprovalDefault, error); CarryOver(ctx context.Context, scope pkg/gate.Scope) (pkg/gate.CarryOverSetting, error); DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListApprovalDefaultsEveryScope(ctx context.Context) ([]pkg/gate.ApprovalDefault, error); PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error); PutCarryOver(ctx context.Context, s pkg/gate.CarryOverSetting, prev int64, fence pkg/namespace.Fence, e pkg/audit.Entry) (int64, error)}
 type pkg/gate.Signature struct{Subject string "json:\"subject\""; At time.Time "json:\"at\""; CarriedFrom *pkg/gate.CarriedFrom "json:\"carriedFrom\""}
 type pkg/gate.SourceFacts struct{Kind pkg/gate.SourceKind "json:\"kind\""; Ref string "json:\"ref\""; Protected bool "json:\"protected\""; Commit string "json:\"commit\""; UpstreamUnit string "json:\"upstreamUnit\""}
@@ -6923,13 +6987,13 @@ type pkg/gate.State string
 type pkg/gate.StateChange struct{Current string; Resources int64; Removed []string; Unavailable string}
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange; BreakGlass string}
-type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.ReplaceObjects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
+type pkg/gate.Store interface{AccessLimits() pkg/gate.CheckedObjects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.ReplaceObjects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
 type pkg/gate.UnitInfo struct{Current pkg/identity.Object; Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
-type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
+type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; UnitID string "json:\"unitID\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
 type pkg/gate.UnrecordedRefusalError struct{Refusal *pkg/gate.RefusalError; Err error}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
@@ -7358,13 +7422,13 @@ type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
 type pkg/launcher.StreamMasker struct{}
 type pkg/launcher.TmpfsVolume struct{}
-type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
+type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string, repositoryPath string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
 type pkg/launcher.VolumeKind string
-type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
+type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""; Refused pkg/runner/protocol.GitRefusedReason "json:\"refused,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
-type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""}
+type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""; Path string "json:\"path,omitempty\""; PathInvalid bool "json:\"pathInvalid,omitempty\""}
 type pkg/launcher/procwalk.HelperIO struct{Environ []string; Sys pkg/launcher/procwalk.HelperSystem}
 type pkg/launcher/procwalk.HelperSystem struct{SetNoNewPrivs func() error; SetNotDumpable func() error; Getpid func() int; Getppid func() int; Getsid func() (int, error); KillAll func() error; ReadFile func(name string) ([]byte, error); ReadDir func(name string) ([]string, error); PidfdOpen func(pid int) (pkg/launcher/procwalk.Pidfd, error)}
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
@@ -7391,16 +7455,23 @@ type pkg/launcher/run.StepState struct{Name string "json:\"name\""; State string
 type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
+type pkg/launcher/session.Download struct{Response pkg/launcher/session.Response; Header func(name string) string; Written int64}
+type pkg/launcher/session.Downloader interface{Download(ctx context.Context, req *pkg/launcher/session.Request, w io.Writer, limit int64) (*pkg/launcher/session.Download, error)}
 type pkg/launcher/session.Error struct{Status int; Code string; RetryAfter time.Duration}
 type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string; NewConn bool}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
 type pkg/launcher/session.SafeError interface{SafeText() string; error}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
+type pkg/launcher/session.Source struct{Commit string; PackSHA256 string; Size int64}
+type pkg/launcher/session.SourceFailedError struct{}
 type pkg/launcher/session.StreamRequest struct{Request pkg/launcher/session.Request; Body io.Reader; Size int64; Sink io.Writer; SinkMax int64}
 type pkg/launcher/session.StreamTransport interface{Stream(ctx context.Context, req *pkg/launcher/session.StreamRequest) (*pkg/launcher/session.Response, error); pkg/launcher/session.Transport}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
+type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""; Notes []string "json:\"notes,omitempty\""}
+type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/stepchild.CheckoutLimits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""; Outputs []string "json:\"outputs,omitempty\""}
+type pkg/launcher/stepchild.CheckoutLimits struct{Pack int64 "json:\"pack\""; Bytes int64 "json:\"bytes\""; Entries int "json:\"entries\""; Objects int "json:\"objects\""; Delta int64 "json:\"delta\""; Tree int64 "json:\"tree\""}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
-type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int}
+type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int; File func(fd uintptr, name string) *os.File}
 type pkg/localuser.Algorithm string
 type pkg/localuser.Blocklist interface{Blocked(ctx context.Context, candidate string) (bool, error)}
 type pkg/localuser.Credential struct{User pkg/localuser.User; Hash pkg/localuser.PasswordHash; SessionGeneration uint64}
@@ -7664,21 +7735,22 @@ type pkg/outputshare.Decision struct{Kind pkg/outputshare.ReadKind; Rules []pkg/
 type pkg/outputshare.Default string
 type pkg/outputshare.DeniedError struct{Err error; Check string; Producer pkg/identity.Object; Consumer pkg/identity.Object; Hidden bool}
 type pkg/outputshare.ID string
-type pkg/outputshare.Output struct{Name string; Secret bool; Value encoding/json.RawMessage}
+type pkg/outputshare.Output struct{Name string; Secret bool; Value encoding/json.RawMessage; HoldsSecret bool}
 type pkg/outputshare.OutputName struct{Name string; Secret bool}
 type pkg/outputshare.Outputs interface{Outputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)}
 type pkg/outputshare.Placement struct{Unit pkg/identity.Object; Collection pkg/identity.Object}
 type pkg/outputshare.ReadKind string
 type pkg/outputshare.ReadRequest struct{Caller pkg/identity.Principal; Producer pkg/outputshare.Placement; Attachment pkg/outputshare.AttachmentRef; Latest string; Secrets bool; Loaded []pkg/outputshare.OutputName; Single bool}
+type pkg/outputshare.Removal struct{Producer pkg/identity.Object; ID pkg/outputshare.ID; Version int64}
 type pkg/outputshare.Rule struct{CreatedAt time.Time; ID pkg/outputshare.ID; CreatedBy string; Producer pkg/identity.Object; Consumer pkg/outputshare.Consumer; Shares pkg/outputshare.Selection; Version int64}
 type pkg/outputshare.Selection struct{}
 type pkg/outputshare.Settings interface{SetSetting(ctx context.Context, ns pkg/namespace.Name, d pkg/outputshare.Default, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Setting(ctx context.Context, ns pkg/namespace.Name) (pkg/outputshare.Default, error)}
 type pkg/outputshare.State struct{ID string; ClientEncrypted bool}
 type pkg/outputshare.States interface{Latest(ctx context.Context, u pkg/identity.Object) (pkg/outputshare.State, error)}
-type pkg/outputshare.Store interface{Delete(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Find(ctx context.Context, producer pkg/outputshare.Placement, consumer pkg/outputshare.Placement) ([]pkg/outputshare.Rule, error); Get(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID) (pkg/outputshare.Rule, error); List(ctx context.Context, producer pkg/identity.Object) ([]pkg/outputshare.Rule, error); Put(ctx context.Context, r pkg/outputshare.Rule, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Replace(ctx context.Context, c pkg/outputshare.Change, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/outputshare.Rule, error); pkg/outputshare.Settings}
+type pkg/outputshare.Store interface{Delete(ctx context.Context, r pkg/outputshare.Removal, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Find(ctx context.Context, producer pkg/outputshare.Placement, consumer pkg/outputshare.Placement) ([]pkg/outputshare.Rule, error); Get(ctx context.Context, producer pkg/identity.Object, id pkg/outputshare.ID) (pkg/outputshare.Rule, error); List(ctx context.Context, producer pkg/identity.Object) ([]pkg/outputshare.Rule, error); Put(ctx context.Context, r pkg/outputshare.Rule, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Replace(ctx context.Context, c pkg/outputshare.Change, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/outputshare.Rule, error); pkg/outputshare.Settings}
 type pkg/outputshare/outputsharetest.CollectionUnits interface{CreateCollection(ctx context.Context, c pkg/collection.Collection, fence pkg/namespace.Fence, e pkg/audit.Entry) error; DeleteCollection(ctx context.Context, ref pkg/collection.Ref, fence pkg/namespace.Fence, e pkg/audit.Entry) error; GetCollection(ctx context.Context, ref pkg/collection.Ref) (pkg/collection.Collection, error); SetUnitCollection(ctx context.Context, m pkg/collection.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/outputshare/outputsharetest.Factory func(t *testing.T) pkg/outputshare/outputsharetest.Harness
-type pkg/outputshare/outputsharetest.Harness struct{Store pkg/outputshare.Store; Settings pkg/outputshare.Settings; Checker pkg/outputshare.Checker; Attachments pkg/outputshare.Attachments; States pkg/outputshare.States; Outputs pkg/outputshare.Outputs; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, tool string, ns pkg/namespace.Name, name string, collection string) pkg/outputshare.Placement; RemoveUnit func(t *testing.T, unit pkg/outputshare.Placement); PurgeUnit func(t *testing.T, unit pkg/outputshare.Placement); RenameUnit func(t *testing.T, unit pkg/outputshare.Placement, newName string) pkg/outputshare.Placement; MoveUnit func(t *testing.T, unit pkg/outputshare.Placement, collection string) pkg/outputshare.Placement; RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; UnitFault func(t *testing.T, tool string, ns pkg/namespace.Name, name string) error; Authority func(t *testing.T, ns pkg/namespace.Name) string; Profile func(t *testing.T, ns pkg/namespace.Name, profile string, producer pkg/outputshare.Placement, imports string) pkg/outputshare.AttachmentRef; Attach func(t *testing.T, object pkg/identity.Object, profile string, authority string) string; SaveState func(t *testing.T, unit pkg/outputshare.Placement, encrypted bool) string; SaveOutputs func(t *testing.T, unit pkg/outputshare.Placement) string; DeleteUnit func(t *testing.T, unit pkg/outputshare.Placement); DeleteOnRead func(t *testing.T, unit pkg/outputshare.Placement, read int) (fired func() bool); Grant func(t *testing.T, principal string, action pkg/identity.Action, object pkg/identity.Object); Job func(t *testing.T, unit pkg/outputshare.Placement, starter string) pkg/identity.Principal; Disable func(t *testing.T, principal string); Audited func(t *testing.T, ns string) []string; AuditEntries func(t *testing.T, ns string) []pkg/audit.Entry; Calls func(t *testing.T) []string; StoreRaw func(t *testing.T, r pkg/outputshare.Rule); StoreRawOutput func(t *testing.T, ns pkg/namespace.Name, id pkg/outputshare.ID, name string, secret bool); SettingRaw func(t *testing.T, ns pkg/namespace.Name, value string)}
+type pkg/outputshare/outputsharetest.Harness struct{Store pkg/outputshare.Store; Settings pkg/outputshare.Settings; Records pkg/idempotency.Store; Checker pkg/outputshare.Checker; Attachments pkg/outputshare.Attachments; States pkg/outputshare.States; Outputs pkg/outputshare.Outputs; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, tool string, ns pkg/namespace.Name, name string, collection string) pkg/outputshare.Placement; RemoveUnit func(t *testing.T, unit pkg/outputshare.Placement); PurgeUnit func(t *testing.T, unit pkg/outputshare.Placement); RenameUnit func(t *testing.T, unit pkg/outputshare.Placement, newName string) pkg/outputshare.Placement; MoveUnit func(t *testing.T, unit pkg/outputshare.Placement, collection string) pkg/outputshare.Placement; RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; UnitFault func(t *testing.T, tool string, ns pkg/namespace.Name, name string) error; Authority func(t *testing.T, ns pkg/namespace.Name) string; Profile func(t *testing.T, ns pkg/namespace.Name, profile string, producer pkg/outputshare.Placement, imports string) pkg/outputshare.AttachmentRef; Attach func(t *testing.T, object pkg/identity.Object, profile string, authority string) string; SaveState func(t *testing.T, unit pkg/outputshare.Placement, encrypted bool) string; SaveOutputs func(t *testing.T, unit pkg/outputshare.Placement) string; DeleteUnit func(t *testing.T, unit pkg/outputshare.Placement); DeleteOnRead func(t *testing.T, unit pkg/outputshare.Placement, read int) (fired func() bool); Grant func(t *testing.T, principal string, action pkg/identity.Action, object pkg/identity.Object); Job func(t *testing.T, unit pkg/outputshare.Placement, starter string) pkg/identity.Principal; Disable func(t *testing.T, principal string); Audited func(t *testing.T, ns string) []string; AuditEntries func(t *testing.T, ns string) []pkg/audit.Entry; Calls func(t *testing.T) []string; StoreRaw func(t *testing.T, r pkg/outputshare.Rule); StoreRawOutput func(t *testing.T, ns pkg/namespace.Name, id pkg/outputshare.ID, name string, secret bool); SettingRaw func(t *testing.T, ns pkg/namespace.Name, value string)}
 type pkg/outputshare/outputsharetest.HostileRuleRow struct{Name string; Row [8]string; OK bool}
 type pkg/outputshare/outputsharetest.StackUnits interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; RenameStack(ctx context.Context, oldRef pkg/stack.Ref, newName pkg/stack.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/outputshare/outputsharetest.UnitStore interface{pkg/outputshare/outputsharetest.WorkspaceUnits; pkg/outputshare/outputsharetest.StackUnits; pkg/outputshare/outputsharetest.CollectionUnits}
@@ -7792,6 +7864,7 @@ type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namesp
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
 type pkg/profile.FlagError struct{Changes []string}
+type pkg/profile.HiddenReadsError struct{Revision int}
 type pkg/profile.ID string
 type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}
@@ -8031,15 +8104,19 @@ type pkg/runner/client.Handler func(ctx context.Context, work pkg/runner/protoco
 type pkg/runner/client.KeyStore interface{Promote(ctx context.Context, key crypto/ed25519.PrivateKey) error; SaveNext(ctx context.Context, next crypto/ed25519.PrivateKey) error}
 type pkg/runner/client.Loop struct{}
 type pkg/runner/client.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/runner/client.Answer, error)}
-type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
+type pkg/runner/protocol.Assignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit,omitempty\""; Tool string "json:\"tool,omitempty\""; Job string "json:\"job,omitempty\""; Phase string "json:\"phase,omitempty\""; Sweep string "json:\"sweep,omitempty\""; ServerURL string "json:\"serverURL\""; Source *pkg/runner/protocol.Source "json:\"source,omitempty\""; FileSet *pkg/runner/protocol.FileSet "json:\"fileSet,omitempty\""; Variables bool "json:\"variables,omitempty\""; Steps []pkg/runner/protocol.Step "json:\"steps\""; Plan *pkg/runner/protocol.Plan "json:\"plan,omitempty\""; GitCredentials string "json:\"gitCredentials\""; GitHelper string "json:\"gitHelper,omitempty\""; Profile string "json:\"profile,omitempty\""}
 type pkg/runner/protocol.CleanupMode string
 type pkg/runner/protocol.CredentialFile struct{Name string "json:\"name\""; Content []byte "json:\"content\""; PathVariable string "json:\"pathVariable,omitempty\""}
 type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
 type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
+type pkg/runner/protocol.FileSet struct{Digest string "json:\"digest\""; ManifestSize int64 "json:\"manifestSize\""; TarSize int64 "json:\"tarSize\""; Limits pkg/runner/protocol.FileSetLimits "json:\"limits\""}
+type pkg/runner/protocol.FileSetLimits struct{Manifest int64 "json:\"manifest\""; Tar int64 "json:\"tar\""; Content int64 "json:\"content\""; File int64 "json:\"file\""; Entries int "json:\"entries\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""; ResourcesLeft *pkg/runner/protocol.ResourcesLeft "json:\"resourcesLeft,omitempty\""; LeaseLost bool "json:\"leaseLost,omitempty\""}
-type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
+type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Repository string "json:\"repository\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
+type pkg/runner/protocol.GitRefusal struct{Reason pkg/runner/protocol.GitRefusedReason "json:\"reason\""; Repository string "json:\"repository,omitempty\""; Count int64 "json:\"count\""}
+type pkg/runner/protocol.GitRefusedReason string
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.Heartbeat struct{Claims []string "json:\"claims\""; Free int "json:\"free\""}
 type pkg/runner/protocol.HeartbeatResponse struct{Cancel []string "json:\"cancel,omitempty\""; Lost []string "json:\"lost,omitempty\""; RotateKey bool "json:\"rotateKey,omitempty\""; Draining bool "json:\"draining,omitempty\""}
@@ -8063,11 +8140,13 @@ type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; 
 type pkg/runner/protocol.RenewResponse struct{ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease,omitempty\""; Canceled bool "json:\"canceled,omitempty\""; SessionOpen bool "json:\"sessionOpen,omitempty\""}
 type pkg/runner/protocol.ResourcesLeft struct{Count *int64 "json:\"count\""; State string "json:\"state\""}
 type pkg/runner/protocol.RotateRequest struct{PublicKey []byte "json:\"publicKey\""; NextProof []byte "json:\"nextProof\""}
+type pkg/runner/protocol.RunVariable struct{Name string "json:\"name\""; Value string "json:\"value\""}
+type pkg/runner/protocol.RunVariables struct{Variables []pkg/runner/protocol.RunVariable "json:\"variables\""}
 type pkg/runner/protocol.SessionRequest struct{HandoffToken string "json:\"handoffToken\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""; Release string "json:\"release\""; StepUser encoding/json.RawMessage "json:\"stepUser,omitempty\""}
 type pkg/runner/protocol.SessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; AssignmentVersion int "json:\"assignmentVersion\""; Assignment pkg/runner/protocol.Assignment "json:\"assignment\""}
 type pkg/runner/protocol.Source struct{Commit string "json:\"commit\""; ObjectFormat string "json:\"objectFormat\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Directory string "json:\"directory\""; Submodules []pkg/runner/protocol.Submodule "json:\"submodules,omitempty\""; LargeFiles []pkg/runner/protocol.LargeFile "json:\"largeFiles,omitempty\""}
 type pkg/runner/protocol.Step struct{Name string "json:\"name\""; Role string "json:\"role\""; Args []string "json:\"args\""; Env map[string]string "json:\"env,omitempty\""; Dir string "json:\"dir,omitempty\""; Timeout pkg/runner/protocol.Duration "json:\"timeout\""; AllowFailure bool "json:\"allowFailure,omitempty\""; ChangesResources bool "json:\"changesResources,omitempty\""; CountResources bool "json:\"countResources,omitempty\""; Outputs []pkg/runner/protocol.Output "json:\"outputs,omitempty\""}
-type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; StartedAt time.Time "json:\"startedAt\""; FinishedAt time.Time "json:\"finishedAt\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""; RunAs encoding/json.RawMessage "json:\"runAs,omitempty\""; HelperDenials []pkg/runner/protocol.HelperDenial "json:\"helperDenials,omitempty\""}
+type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; StartedAt time.Time "json:\"startedAt\""; FinishedAt time.Time "json:\"finishedAt\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""; RunAs encoding/json.RawMessage "json:\"runAs,omitempty\""; HelperDenials []pkg/runner/protocol.HelperDenial "json:\"helperDenials,omitempty\""; GitRefusals []pkg/runner/protocol.GitRefusal "json:\"gitRefusals,omitempty\""}
 type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit string "json:\"commit\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""}
 type pkg/runner/protocol.SweepFailure string
 type pkg/runner/protocol.UpstreamCredentialResponse struct{Username string "json:\"username\""; Password string "json:\"password\""}
@@ -8539,7 +8618,7 @@ type pkg/tempadmin.SettingLoader interface{Load(ctx context.Context, scope pkg/s
 type pkg/tempadmin.Store interface{CreateTempAdmin(ctx context.Context, r pkg/tempadmin.TempAdmin, e pkg/audit.Entry) error; ExpireTempAdmin(ctx context.Context, principalID string, e pkg/audit.Entry) error; GetTempAdmin(ctx context.Context, principalID string) (pkg/tempadmin.TempAdmin, error); GetTempAdminBySubject(ctx context.Context, subject string) (pkg/tempadmin.TempAdmin, error); ListTempAdmins(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error); ListTempAdminsAwaitingReview(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error); MarkTempAdminReviewOpened(ctx context.Context, principalID string, at time.Time) error}
 type pkg/tempadmin.TempAdmin struct{CreatedAt time.Time; ExpiresAt time.Time; EndedAt time.Time; ReviewOpenedAt time.Time; PrincipalID string; Subject string; CreatedBy string; Reason string}
 type pkg/tempadmin/tempadmintest.Factory func(t *testing.T) pkg/tempadmin/tempadmintest.Store
-type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/tempadmin.LastAdministratorReader; pkg/principal.RecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/access.GrantStore; pkg/accesstoken.Store}
+type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/tempadmin.LastAdministratorReader; pkg/principal.RecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/access.GrantStore; pkg/accesstoken.Store; pkg/session.ProviderConfigStore}
 type pkg/tlspolicy.Policy struct{}
 type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
@@ -8623,6 +8702,7 @@ type pkg/unitsettings.WriteBack struct{Delivery pkg/job.Delivery "json:\"deliver
 type pkg/unitsettings/unitsettingstest.Factory func(t *testing.T) pkg/unitsettings/unitsettingstest.Harness
 type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Records pkg/idempotency.Store}
 type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error; HeldLockID string}
+type pkg/workspace.BackupStates struct{}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
 type pkg/workspace.CheckedState struct{}
@@ -8694,6 +8774,8 @@ type pkg/workspace.StateDiff struct{Added []string; Removed []string; Changed []
 type pkg/workspace.StateDiffChanged struct{Address string; ChangedPaths []string; ChangedSecrets []string}
 type pkg/workspace.StateInstance struct{Attributes any}
 type pkg/workspace.StateListQuery struct{Cursor string; Size int; Filter string}
+type pkg/workspace.StateOwner struct{ID pkg/workspace.ID; Namespace pkg/namespace.Name; NamespaceID pkg/namespace.ID; Name pkg/workspace.Name; Deleted bool}
+type pkg/workspace.StateOwners interface{ListStateOwners(ctx context.Context, ids []pkg/workspace.ID) ([]pkg/workspace.StateOwner, error)}
 type pkg/workspace.StatePage struct{Resources []pkg/workspace.StateResource; NextCursor string; Incomplete bool}
 type pkg/workspace.StateResource struct{Address string; Type string; Provider string; Module string; Changed bool}
 type pkg/workspace.StateStatus string
@@ -8701,7 +8783,7 @@ type pkg/workspace.StateStore interface{CountPendingStateVersions(ctx context.Co
 type pkg/workspace.StateVersion struct{CreatedAt time.Time; FinalizedAt time.Time; UploadExpiresAt time.Time; Upload internal/token.Digest; ID pkg/workspace.StateVersionID; Workspace pkg/workspace.ID; Holder string; LockID string; Lineage string; Status pkg/workspace.StateStatus; Content pkg/blob.Key; Outputs []byte; MD5 [16]byte; Serial int64; Size int64; Received pkg/workspace.UploadReceipt; Force bool; UnlockedWrite bool; Sealed bool; ClientEncrypted pkg/workspace.ClientEncrypted; SensitiveMarks pkg/workspace.SensitiveMarks; RestoredFrom pkg/workspace.StateVersionID; FenceBy string; Origin pkg/identity.StateOrigin}
 type pkg/workspace.StateVersionID string
 type pkg/workspace.StateWithMarks struct{State []byte; Marks pkg/workspace.SensitiveMarks}
-type pkg/workspace.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; DeleteWorkspace(ctx context.Context, ref pkg/workspace.Ref, guard pkg/workspace.DeleteGuard, fence pkg/namespace.Fence, d pkg/inventory.Deletion) error; GetWorkspace(ctx context.Context, ref pkg/workspace.Ref) (pkg/workspace.Workspace, error); GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error); GetWorkspacesByID(ctx context.Context, ids []pkg/workspace.ID) ([]pkg/workspace.Workspace, error); ListWorkspaces(ctx context.Context, ns pkg/namespace.Name) ([]pkg/workspace.Workspace, error); QueryWorkspaces(ctx context.Context, q pkg/workspace.ListQuery) (pkg/workspace.ListPage, error); ReleaseUnfenced(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; SaveWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; SaveWorkspaceRecording(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; pkg/workspace.DeletedStore}
+type pkg/workspace.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; DeleteWorkspace(ctx context.Context, ref pkg/workspace.Ref, guard pkg/workspace.DeleteGuard, fence pkg/namespace.Fence, d pkg/inventory.Deletion) error; GetWorkspace(ctx context.Context, ref pkg/workspace.Ref) (pkg/workspace.Workspace, error); GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error); ListWorkspaces(ctx context.Context, ns pkg/namespace.Name) ([]pkg/workspace.Workspace, error); QueryWorkspaces(ctx context.Context, q pkg/workspace.ListQuery) (pkg/workspace.ListPage, error); ReleaseUnfenced(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; SaveWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; SaveWorkspaceRecording(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence, e pkg/audit.Entry) error; pkg/workspace.DeletedStore}
 type pkg/workspace.StoredOutput struct{Sensitive bool "json:\"sensitive\""; Value encoding/json.RawMessage "json:\"value\""; Type encoding/json.RawMessage "json:\"type\""}
 type pkg/workspace.StreamAuthority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override, int64) error}
 type pkg/workspace.StreamInput struct{Holder string; LockID string; MD5 string; ExpectCurrent *pkg/workspace.StateVersionID}
@@ -8742,6 +8824,7 @@ var pkg/access.ErrUnitMissing error
 var pkg/access.ErrUnitMoved error
 var pkg/access.ErrUnknownAction error
 var pkg/accesstoken.ErrAlreadyExists error
+var pkg/accesstoken.ErrBreakGlassToken error
 var pkg/accesstoken.ErrEnded error
 var pkg/accesstoken.ErrInvalid error
 var pkg/accesstoken.ErrInvalidMakerID error
@@ -9023,8 +9106,10 @@ var pkg/gate.ErrLimitGroupReach error
 var pkg/gate.ErrLimitMembership error
 var pkg/gate.ErrLimited error
 var pkg/gate.ErrNoAnswer error
+var pkg/gate.ErrNoLastingManager error
 var pkg/gate.ErrNotApprover error
 var pkg/gate.ErrNotFound error
+var pkg/gate.ErrPassRefused error
 var pkg/gate.ErrRuleFailed error
 var pkg/gate.ErrUnavailable error
 var pkg/gate.ErrUnitNotFound error
@@ -9158,9 +9243,11 @@ var pkg/launcher.ErrPodRefused error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
 var pkg/launcher.ErrSharedRefused error
+var pkg/launcher.ErrUnsafeGitHost error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
 var pkg/launcher/helper.ErrNoLauncher error
+var pkg/launcher/helper.ErrRefused error
 var pkg/launcher/helper.ErrUsage error
 var pkg/launcher/procwalk.ErrBadPID error
 var pkg/launcher/procwalk.ErrGone error
@@ -9211,10 +9298,13 @@ var pkg/launcher/session.ErrClaimLost error
 var pkg/launcher/session.ErrInvalid error
 var pkg/launcher/session.ErrPlanStale error
 var pkg/launcher/session.ErrRefused error
+var pkg/launcher/session.ErrSourceNotReady error
 var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
+var pkg/launcher/session.ErrWrite error
 var pkg/launcher/stepchild.ErrArgs error
+var pkg/launcher/stepchild.ErrCheckout error
 var pkg/launcher/stepchild.ErrEntry error
 var pkg/launcher/stepchild.ErrEnvironment error
 var pkg/launcher/stepchild.ErrFile error
@@ -9222,9 +9312,11 @@ var pkg/launcher/stepchild.ErrFileNode error
 var pkg/launcher/stepchild.ErrHarden error
 var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
+var pkg/launcher/stepchild.ErrNoCode error
 var pkg/launcher/stepchild.ErrNoFile error
 var pkg/launcher/stepchild.ErrNotDirectory error
 var pkg/launcher/stepchild.ErrOpenProgram error
+var pkg/launcher/stepchild.ErrOutputTaken error
 var pkg/launcher/stepchild.ErrOwner error
 var pkg/launcher/stepchild.ErrPlanted error
 var pkg/launcher/stepchild.ErrPluginDir error
@@ -9725,6 +9817,7 @@ var pkg/workspace.ErrMissingSealer error
 var pkg/workspace.ErrNoRecorder error
 var pkg/workspace.ErrNoState error
 var pkg/workspace.ErrNoStateAt error
+var pkg/workspace.ErrNoStateOwners error
 var pkg/workspace.ErrNotFound error
 var pkg/workspace.ErrNotLocked error
 var pkg/workspace.ErrOutsideClaim error

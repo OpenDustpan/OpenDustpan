@@ -104,6 +104,7 @@ func (e swEnv) evaluateWeb(t *testing.T) (gate.Decision, error) {
 		Holders:    nil,
 		PlanLock:   false,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      e.fence,
 		State:      nil,
 		PathSets:   nil,
@@ -281,6 +282,7 @@ func TestNewServiceNeedsKindReader(t *testing.T) {
 		KindReader: nil,
 		IsDev:      principalpkg.IsDevSubject,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -302,6 +304,7 @@ func TestNewServiceNeedsDevSubjectMatcher(t *testing.T) {
 		KindReader: fixedKind("production"),
 		IsDev:      nil,
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})

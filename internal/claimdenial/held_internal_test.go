@@ -22,9 +22,9 @@ func TestHoldIsBounded(t *testing.T) {
 		pending = append(pending, denylimit.Pending{
 			Key: denylimit.Key{
 				Principal: "job-" + strconv.Itoa(i),
-				Action:    kind,
+				Action:    "job-unread",
 				Kind:      kind,
-				Scope:     "job-unread",
+				Scope:     "",
 			},
 			Suppressed: 1,
 			Overflow:   false,

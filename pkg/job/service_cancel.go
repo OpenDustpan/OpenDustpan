@@ -86,7 +86,7 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return s.reviewed(ctx, &j, seen.change, fence, s.cancelEntry(ctx, &j, a, seen.change.Event, reason))
 	}
 
-	c := cancelOf(&j, reason)
+	c := cancelOf(&j, &a, s.now(), reason)
 	entry := withUnread(s.cancelEntry(ctx, &j, a, EventCancel, reason), seen.err)
 
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{entry})
@@ -97,17 +97,19 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 	return stored, nil
 }
 
-// cancelOf returns the change that cancels j for reason.
-func cancelOf(j *Job, reason string) Change {
+// cancelOf returns the change that cancels j for the reason that a gave at the time at.
+func cancelOf(j *Job, a *Actor, at time.Time, reason string) Change {
 	// The cancel of a phase that waits for its next claim ends the job here, with
 	// no executor that can tell of the push. The audit entry keeps the reason of
 	// the caller.
-	if j.State == StateDispatched && j.pushUnknown() {
-		reason = reasonPushUnknown(j.ID)
+	ended := cancelReason(a.Principal.Subject, at, reason)
+	if unknown := j.deliveryUnknown(); j.State == StateDispatched && unknown != "" {
+		// The text to search for comes first, so a long reason cannot cut it.
+		ended = cutRunes(unknown+" The job was "+ended, audit.MaxReasonLen)
 	}
 
 	return Change{
-		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: reason, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: ended, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
 	}
@@ -145,6 +147,34 @@ func (s *service) reviewed(
 	}
 
 	return stored, nil
+}
+
+// maxCancelSubject is the count of characters of the subject that cancelReason keeps.
+// The audit entry of the cancel has the full subject.
+const maxCancelSubject = 128
+
+// cancelReason returns the reason of a job that the principal subject canceled at the time
+// at, with the reason reason, which can be empty. It names the person and the time, so a reader of
+// the job knows who stopped it. It is display text only: no code parses it. It has at
+// most audit.MaxReasonLen characters.
+func cancelReason(subject string, at time.Time, reason string) string {
+	// Defense in depth: the authenticator and the check of the reason refuse a control
+	// character too. This text does not rely on them.
+	out := "canceled by " + cutRunes(logText(subject), maxCancelSubject) + " at " + at.UTC().Format(time.RFC3339)
+	if reason != "" {
+		out += ": " + logText(reason)
+	}
+
+	return cutRunes(out, audit.MaxReasonLen)
+}
+
+// cutRunes returns the first limit characters of s.
+func cutRunes(s string, limit int) string {
+	if r := []rune(s); len(r) > limit {
+		return string(r[:limit])
+	}
+
+	return s
 }
 
 // cancelDamaged cancels the job id, whose stored body does not decode, so that

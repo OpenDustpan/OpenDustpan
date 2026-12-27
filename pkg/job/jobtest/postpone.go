@@ -122,7 +122,7 @@ func testPostponeGate(t *testing.T, rh RecorderHarness) {
 		}
 
 		if begins {
-			in := job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
+			in := job.DeliveryIntent{Branch: "main", Changes: someChanges}
 			if err = rh.Recorder.BeginCommit(t.Context(), a.Claim, in); err != nil {
 				t.Fatalf("BeginCommit = %v", err)
 			}

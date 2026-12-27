@@ -158,15 +158,19 @@ The server SHALL delete the branch of a job that ended without success only when
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
+When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `failed` with a reason that says that it is not known if the commit is on the branch and that names the trailer of the commit. When the open of a review request began and the job has no record of a delivery, the server SHALL end the canceled job as `failed` with a reason that says that the result is not known and that names the branch of the review request. When the job has a record of its delivery, it SHALL wait for the state version, however the deliver phase ends.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
-- **THEN** the job is `canceled`, and the reason says that the commit can be on the branch and names the trailer
+- **THEN** the job is `failed`, and the reason says that it is not known if the commit is on the branch and names the trailer
 
 #### Scenario: Cancel while the result of the push is not known
 - **WHEN** the push gets a timeout, the lookup of the commit fails, and a person cancels the job
-- **THEN** the job is `canceled` with the same reason
+- **THEN** the job is `failed` with the same reason
+
+#### Scenario: Cancel after the record of the delivery
+- **WHEN** a person cancels the job, the deliver phase records its delivery, and the executor then stops
+- **THEN** the job is `awaiting-state` and names the commit
 
 #### Scenario: Unknown result with no cancel
 - **WHEN** the push gets a timeout and the lookup of the commit fails
