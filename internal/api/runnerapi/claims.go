@@ -710,6 +710,8 @@ func (h *Handler) authenticateClaimCaller(ctx context.Context, r *http.Request) 
 			return claimCaller{}, err
 		}
 
+		markVerified(ctx)
+
 		return claimCaller{principal: principal, tokenUnit: identity.Object{}}, nil
 	}
 
@@ -747,6 +749,8 @@ func (h *Handler) authenticateJobToken(
 
 		return claimCaller{}, err
 	}
+
+	markVerified(ctx)
 
 	return claimCaller{principal: principal, tokenUnit: tokenUnit}, nil
 }

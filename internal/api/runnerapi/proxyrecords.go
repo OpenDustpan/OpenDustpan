@@ -429,8 +429,9 @@ func (h *Handler) refuseProxyRecords(
 ) {
 	h.recordRefusedRecords(r, c, sp.pool.Namespace, string(sp.claim.Job), refused.reason)
 
-	h.writeJSON(r.Context(), w, refused.status, protocol.Error{
-		Code: refused.code, Message: refused.message, Supported: "",
+	h.writeRefusal(r.Context(), w, refusedRequest{
+		err: refused, status: refused.status, reason: refused.reason,
+		body: protocol.Error{Code: refused.code, Message: refused.message, Supported: ""},
 	})
 }
 
