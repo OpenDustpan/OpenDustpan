@@ -1054,8 +1054,6 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
-	setSignInFacts(cfg)
-
 	if cacheErr := wrapBlobCache(cfg); cacheErr != nil {
 		return nil, cacheErr
 	}
@@ -1119,7 +1117,16 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
-	return assemble(cfg, base, svc, earlyParts{backups: backups, gates: ports.gates})
+	srv, err := assemble(cfg, base, svc, earlyParts{backups: backups, gates: ports.gates})
+	if err != nil {
+		return nil, err
+	}
+
+	// This write changes the store, which another server can use too. So it
+	// comes last: a server that is refused changes nothing.
+	setSignInFacts(cfg)
+
+	return srv, nil
 }
 
 // earlyParts holds what NewServer builds before assemble: the installation
