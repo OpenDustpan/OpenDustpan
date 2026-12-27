@@ -44,6 +44,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 
 			r := &phaseRun{
 				cfg:             &cfg,
+				variables:       nil,
 				log:             slog.New(slog.DiscardHandler),
 				mask:            nil,
 				sess:            nil,
@@ -76,7 +77,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				tmp:             "",
 				codeDir:         "",
 				codeNotes:       nil,
-				sourceFailure:   "",
+				inputFailure:    "",
 				identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 				stepRoot:        "",
 				stepDirPath:     "",
@@ -229,6 +230,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		leaseEnds:       time.Hour,
 		lease:           time.Hour,
 		cfg:             &cfg,
+		variables:       nil,
 		log:             slog.New(slog.DiscardHandler),
 		mask:            nil,
 		sess:            nil,
@@ -265,7 +267,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		tmp:             "",
 		codeDir:         "",
 		codeNotes:       nil,
-		sourceFailure:   "",
+		inputFailure:    "",
 		identity:        id,
 		stepRoot:        "",
 		stepDirPath:     "",

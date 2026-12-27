@@ -1175,6 +1175,74 @@ func (q *Queries) ClaimDurableScheduleTick(ctx context.Context, arg ClaimDurable
 	return result.RowsAffected(), nil
 }
 
+const claimFollowsDelivery = `-- name: ClaimFollowsDelivery :execrows
+UPDATE follows_deliveries
+SET claim_id = $1, attempt_count = attempt_count + 1,
+    next_attempt_ms = $2
+WHERE namespace_id = $3
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = $4 AND n.failover_version = $5)
+  AND trigger_id = $6
+  AND version_id = $7
+  AND outcome = 'pending'
+  AND source_unit_id = $8
+  AND target_unit_id = $9
+  AND run_as_id = $10
+  AND published_at_ms = $11
+  AND attempt_count = $12
+  AND claim_id = $13
+  AND next_attempt_ms = $14
+  AND next_attempt_ms <= $15
+  AND $1 <> ''
+  AND $1 <> claim_id
+  AND $2 > $15
+`
+
+type ClaimFollowsDeliveryParams struct {
+	ClaimID          string
+	NextAttemptMs    int64
+	NamespaceID      string
+	Namespace        string
+	FenceVersion     int64
+	TriggerID        string
+	VersionID        string
+	SourceUnitID     string
+	TargetUnitID     string
+	RunAsID          string
+	PublishedAtMs    int64
+	AttemptCount     int64
+	OldClaimID       string
+	OldNextAttemptMs int64
+	NowMs            int64
+}
+
+// Run after LockDueFollowsDelivery and claim validation in the fenced transaction.
+// Defense in depth: repeat the fence, snapshot and due checks at the write,
+// even under the lock. The caller must see exactly one changed row.
+func (q *Queries) ClaimFollowsDelivery(ctx context.Context, arg ClaimFollowsDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimFollowsDelivery,
+		arg.ClaimID,
+		arg.NextAttemptMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.OldClaimID,
+		arg.OldNextAttemptMs,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimInstallationKind = `-- name: ClaimInstallationKind :execrows
 UPDATE installation
 SET kind = $1
@@ -2578,6 +2646,25 @@ func (q *Queries) CountPasskeys(ctx context.Context, principalID string) (int64,
 	return count, err
 }
 
+const countPendingConfigVersions = `-- name: CountPendingConfigVersions :one
+SELECT COUNT(*) FROM configuration_versions
+WHERE workspace_id = $1 AND state = 'pending' AND upload_expires_at_ms > $2
+`
+
+type CountPendingConfigVersionsParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+// The versions of a workspace that wait for an upload whose capability is
+// valid at now_ms.
+func (q *Queries) CountPendingConfigVersions(ctx context.Context, arg CountPendingConfigVersionsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingConfigVersions, arg.WorkspaceID, arg.NowMs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingStateVersions = `-- name: CountPendingStateVersions :one
 SELECT COUNT(*)
 FROM state_versions
@@ -2652,6 +2739,20 @@ type CountProfileTagsParams struct {
 // The number of tags of a profile. latest is not a row.
 func (q *Queries) CountProfileTags(ctx context.Context, arg CountProfileTagsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countProfileTags, arg.NamespaceID, arg.ProfileID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countProviderMembersOfGroup = `-- name: CountProviderMembersOfGroup :one
+SELECT COUNT(*) FROM group_members
+WHERE group_id = $1 AND source <> 'local' AND removed_at_ms IS NULL
+`
+
+// The current memberships of one group that an identity provider manages,
+// active or suspended: each source except local.
+func (q *Queries) CountProviderMembersOfGroup(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countProviderMembersOfGroup, groupID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -2766,6 +2867,17 @@ WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
 
 func (q *Queries) CountRegistryKeys(ctx context.Context, namespace string) (int64, error) {
 	row := q.db.QueryRow(ctx, countRegistryKeys, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countRemoteRuns = `-- name: CountRemoteRuns :one
+SELECT COUNT(*) FROM remote_runs WHERE workspace_id = $1
+`
+
+func (q *Queries) CountRemoteRuns(ctx context.Context, workspaceID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countRemoteRuns, workspaceID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -4168,30 +4280,32 @@ const createSignInProvider = `-- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 ON CONFLICT DO NOTHING
 `
 
 type CreateSignInProviderParams struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       bool
-	Enabled          bool
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
+	ProviderID          string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          bool
+	Enabled             bool
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	Mode                string
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
 }
 
 func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProviderParams) (int64, error) {
@@ -4214,6 +4328,8 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
+		arg.CasServerUrl,
+		arg.CasSubjectAttribute,
 	)
 	if err != nil {
 		return 0, err
@@ -4866,6 +4982,15 @@ WHERE unit_id = $1
 // transaction as the purge of its rows (ADR 47, ADR 51).
 func (q *Queries) DeleteCollectionMembersOfUnit(ctx context.Context, unitID string) error {
 	_, err := q.db.Exec(ctx, deleteCollectionMembersOfUnit, unitID)
+	return err
+}
+
+const deleteConfigVersionsOfWorkspace = `-- name: DeleteConfigVersionsOfWorkspace :exec
+DELETE FROM configuration_versions WHERE workspace_id = $1
+`
+
+func (q *Queries) DeleteConfigVersionsOfWorkspace(ctx context.Context, workspaceID string) error {
+	_, err := q.db.Exec(ctx, deleteConfigVersionsOfWorkspace, workspaceID)
 	return err
 }
 
@@ -6206,6 +6331,15 @@ func (q *Queries) DeleteRegistryKey(ctx context.Context, arg DeleteRegistryKeyPa
 	return result.RowsAffected(), nil
 }
 
+const deleteRemoteRunsOfWorkspace = `-- name: DeleteRemoteRunsOfWorkspace :exec
+DELETE FROM remote_runs WHERE workspace_id = $1
+`
+
+func (q *Queries) DeleteRemoteRunsOfWorkspace(ctx context.Context, workspaceID string) error {
+	_, err := q.db.Exec(ctx, deleteRemoteRunsOfWorkspace, workspaceID)
+	return err
+}
+
 const deleteRole = `-- name: DeleteRole :execrows
 UPDATE roles SET deleted_at_ms = $1 WHERE id = $2 AND deleted_at_ms IS NULL
 `
@@ -7109,6 +7243,36 @@ func (q *Queries) EndRegistryBlobHolds(ctx context.Context, namespace string) (i
 	return now_ms, err
 }
 
+const endRemoteRun = `-- name: EndRemoteRun :execrows
+UPDATE remote_runs SET end_state = $1, reason = $2, ended_at_ms = $3
+WHERE remote_runs.id = $4 AND end_state = ''
+  AND NOT EXISTS (SELECT 1 FROM jobs AS j WHERE j.id = $5)
+`
+
+type EndRemoteRunParams struct {
+	EndState  string
+	Reason    string
+	EndedAtMs int64
+	ID        string
+	JobID     string
+}
+
+// Ends a run one time. A run that ended stays as it is, and a run whose job
+// exists ends with its job.
+func (q *Queries) EndRemoteRun(ctx context.Context, arg EndRemoteRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endRemoteRun,
+		arg.EndState,
+		arg.Reason,
+		arg.EndedAtMs,
+		arg.ID,
+		arg.JobID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const endRestore = `-- name: EndRestore :execrows
 UPDATE restores
 SET state = $1, error = $2, ended_at_ms = $3, dev_report = $4, maintenance_entered = false
@@ -7365,6 +7529,81 @@ func (q *Queries) ExistsOutputSharingUnit(ctx context.Context, arg ExistsOutputS
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const expireDueFollowsDelivery = `-- name: ExpireDueFollowsDelivery :one
+UPDATE follows_deliveries
+SET outcome = 'expired', ended_at_ms = $1,
+    reason = CASE WHEN reason = '' THEN 'not-tried' ELSE reason END,
+    claim_id = '', next_attempt_ms = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = $2
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = $3 AND n.failover_version = $4)
+  AND trigger_id = $5
+  AND version_id = $6
+  AND outcome = 'pending'
+  AND source_unit_id = $7
+  AND target_unit_id = $8
+  AND run_as_id = $9
+  AND published_at_ms = $10
+  AND attempt_count = $11
+  AND claim_id = $12
+  AND next_attempt_ms = $13
+  AND next_attempt_ms <= $1
+  AND published_at_ms BETWEEN 1 AND CAST($1 AS BIGINT) - 86400000
+  AND ended_at_ms = 0 AND started_by = ''
+  AND reason = $14 AND limit_name = $15 AND limit_value = $16
+  AND ((reason IN ('', 'internal', 'unavailable') AND limit_name = '' AND limit_value = 0)
+    OR (reason = 'job.limit' AND limit_name IN ('unit', 'namespace') AND limit_value > 0))
+RETURNING reason
+`
+
+type ExpireDueFollowsDeliveryParams struct {
+	NowMs         int64
+	NamespaceID   string
+	Namespace     string
+	FenceVersion  int64
+	TriggerID     string
+	VersionID     string
+	SourceUnitID  string
+	TargetUnitID  string
+	RunAsID       string
+	PublishedAtMs int64
+	AttemptCount  int64
+	ClaimID       string
+	NextAttemptMs int64
+	Reason        string
+	LimitName     string
+	LimitValue    int64
+}
+
+// Only after refuseBadHistory and the claim check of the locked candidate.
+// Defense in depth: the conditions on the history do not rely on either.
+// A lease taken just
+// before the deadline can keep the row out of the due set past 24 hours.
+// Return the stored reason for the audit in this transaction.
+func (q *Queries) ExpireDueFollowsDelivery(ctx context.Context, arg ExpireDueFollowsDeliveryParams) (string, error) {
+	row := q.db.QueryRow(ctx, expireDueFollowsDelivery,
+		arg.NowMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.ClaimID,
+		arg.NextAttemptMs,
+		arg.Reason,
+		arg.LimitName,
+		arg.LimitValue,
+	)
+	var reason string
+	err := row.Scan(&reason)
+	return reason, err
 }
 
 const expireGrants = `-- name: ExpireGrants :many
@@ -7762,6 +8001,39 @@ func (q *Queries) FinishBackup(ctx context.Context, arg FinishBackupParams) (int
 		arg.State,
 		arg.Error,
 		arg.EndedAtMs,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const finishConfigVersion = `-- name: FinishConfigVersion :execrows
+UPDATE configuration_versions
+SET state = $1, body_mac = $2, uploaded_at_ms = $3,
+    file_set = $4, reason = $5
+WHERE id = $6 AND state = 'pending'
+`
+
+type FinishConfigVersionParams struct {
+	State        string
+	BodyMac      []byte
+	UploadedAtMs int64
+	FileSet      string
+	Reason       string
+	ID           string
+}
+
+// Stores the result of the upload of a version that waits. The first upload
+// takes the version.
+func (q *Queries) FinishConfigVersion(ctx context.Context, arg FinishConfigVersionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishConfigVersion,
+		arg.State,
+		arg.BodyMac,
+		arg.UploadedAtMs,
+		arg.FileSet,
+		arg.Reason,
 		arg.ID,
 	)
 	if err != nil {
@@ -8899,6 +9171,32 @@ func (q *Queries) GetCollectionNameByID(ctx context.Context, arg GetCollectionNa
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const getConfigVersion = `-- name: GetConfigVersion :one
+SELECT id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms,
+       uploaded_at_ms, body_mac, file_set, reason
+FROM configuration_versions WHERE id = $1
+`
+
+func (q *Queries) GetConfigVersion(ctx context.Context, id string) (ConfigurationVersion, error) {
+	row := q.db.QueryRow(ctx, getConfigVersion, id)
+	var i ConfigurationVersion
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Speculative,
+		&i.State,
+		&i.UploadDigest,
+		&i.UploadExpiresAtMs,
+		&i.UploadedAtMs,
+		&i.BodyMac,
+		&i.FileSet,
+		&i.Reason,
+	)
+	return i, err
 }
 
 const getCoveringManualLocks = `-- name: GetCoveringManualLocks :one
@@ -11004,6 +11302,39 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 	return i, err
 }
 
+const getLiveConfigVersion = `-- name: GetLiveConfigVersion :one
+SELECT v.id, v.workspace_id, v.created_by, v.created_at_ms, v.speculative, v.state, v.upload_digest,
+       v.upload_expires_at_ms, v.uploaded_at_ms, v.body_mac, v.file_set, v.reason
+FROM configuration_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE v.id = $1 AND w.namespace = $2 AND w.deleted_at_ms IS NULL
+`
+
+type GetLiveConfigVersionParams struct {
+	ID        string
+	Namespace string
+}
+
+// One version of a live workspace of the namespace.
+func (q *Queries) GetLiveConfigVersion(ctx context.Context, arg GetLiveConfigVersionParams) (ConfigurationVersion, error) {
+	row := q.db.QueryRow(ctx, getLiveConfigVersion, arg.ID, arg.Namespace)
+	var i ConfigurationVersion
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Speculative,
+		&i.State,
+		&i.UploadDigest,
+		&i.UploadExpiresAtMs,
+		&i.UploadedAtMs,
+		&i.BodyMac,
+		&i.FileSet,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const getLiveIdempotencyFingerprint = `-- name: GetLiveIdempotencyFingerprint :one
 SELECT fingerprint FROM idempotency_records
 WHERE principal = $1 AND method = $2 AND path = $3
@@ -11097,6 +11428,36 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 		&i.DeletedAtMs,
 		&i.PurgeAfterMs,
 		&i.DeletionProtection,
+	)
+	return i, err
+}
+
+const getLiveRemoteRun = `-- name: GetLiveRemoteRun :one
+SELECT r.id, r.workspace_id, r.configuration_version_id, r.created_by, r.created_at_ms, r.message, r.end_state,
+       r.reason, r.ended_at_ms
+FROM remote_runs AS r JOIN workspaces AS w ON w.id = r.workspace_id
+WHERE r.id = $1 AND w.namespace = $2 AND w.deleted_at_ms IS NULL
+`
+
+type GetLiveRemoteRunParams struct {
+	ID        string
+	Namespace string
+}
+
+// One run of a live workspace of the namespace.
+func (q *Queries) GetLiveRemoteRun(ctx context.Context, arg GetLiveRemoteRunParams) (RemoteRun, error) {
+	row := q.db.QueryRow(ctx, getLiveRemoteRun, arg.ID, arg.Namespace)
+	var i RemoteRun
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ConfigurationVersionID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Message,
+		&i.EndState,
+		&i.Reason,
+		&i.EndedAtMs,
 	)
 	return i, err
 }
@@ -11821,6 +12182,27 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 		&i.CreatedBy,
 		&i.Version,
 	)
+	return i, err
+}
+
+const getNotificationSubscriptionVersionForShare = `-- name: GetNotificationSubscriptionVersionForShare :one
+SELECT scope, version
+FROM notification_subscriptions
+WHERE id = $1
+FOR SHARE
+`
+
+type GetNotificationSubscriptionVersionForShareRow struct {
+	Scope   string
+	Version int64
+}
+
+// Locks the row, so a write of the subscription waits for the transaction that
+// stores a delivery of it.
+func (q *Queries) GetNotificationSubscriptionVersionForShare(ctx context.Context, id string) (GetNotificationSubscriptionVersionForShareRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationSubscriptionVersionForShare, id)
+	var i GetNotificationSubscriptionVersionForShareRow
+	err := row.Scan(&i.Scope, &i.Version)
 	return i, err
 }
 
@@ -12807,6 +13189,28 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 	return i, err
 }
 
+const getRemoteRun = `-- name: GetRemoteRun :one
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE id = $1
+`
+
+func (q *Queries) GetRemoteRun(ctx context.Context, id string) (RemoteRun, error) {
+	row := q.db.QueryRow(ctx, getRemoteRun, id)
+	var i RemoteRun
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ConfigurationVersionID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.Message,
+		&i.EndState,
+		&i.Reason,
+		&i.EndedAtMs,
+	)
+	return i, err
+}
+
 const getRestore = `-- name: GetRestore :one
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
        cleanup_deferrals, cleanup_wait
@@ -13451,7 +13855,7 @@ func (q *Queries) GetSelfServiceBlueprintVersionOfDraft(ctx context.Context, arg
 
 const getSelfServiceRequest = `-- name: GetSelfServiceRequest :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -13477,6 +13881,7 @@ type GetSelfServiceRequestRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -13501,6 +13906,7 @@ func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceR
 		&i.UnitName,
 		&i.UnitTool,
 		&i.UnitID,
+		&i.UnitRevision,
 		&i.QuotaScopesJson,
 		&i.LastRevision,
 		&i.AppliedRevision,
@@ -13514,7 +13920,7 @@ func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceR
 
 const getSelfServiceRequestByID = `-- name: GetSelfServiceRequestByID :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -13539,6 +13945,7 @@ type GetSelfServiceRequestByIDRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -13562,6 +13969,7 @@ func (q *Queries) GetSelfServiceRequestByID(ctx context.Context, arg GetSelfServ
 		&i.UnitName,
 		&i.UnitTool,
 		&i.UnitID,
+		&i.UnitRevision,
 		&i.QuotaScopesJson,
 		&i.LastRevision,
 		&i.AppliedRevision,
@@ -13575,7 +13983,7 @@ func (q *Queries) GetSelfServiceRequestByID(ctx context.Context, arg GetSelfServ
 
 const getSelfServiceRequestOfUnit = `-- name: GetSelfServiceRequestOfUnit :one
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -13602,6 +14010,7 @@ type GetSelfServiceRequestOfUnitRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -13624,6 +14033,7 @@ func (q *Queries) GetSelfServiceRequestOfUnit(ctx context.Context, arg GetSelfSe
 		&i.UnitName,
 		&i.UnitTool,
 		&i.UnitID,
+		&i.UnitRevision,
 		&i.QuotaScopesJson,
 		&i.LastRevision,
 		&i.AppliedRevision,
@@ -13996,7 +14406,7 @@ func (q *Queries) GetSettingsState(ctx context.Context, scopeID string) (GetSett
 const getSignInProvider = `-- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 WHERE provider_id = $1
 `
@@ -14023,6 +14433,8 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.NameClaim,
 		&i.UsernameClaim,
 		&i.EmailClaim,
+		&i.CasServerUrl,
+		&i.CasSubjectAttribute,
 	)
 	return i, err
 }
@@ -16164,6 +16576,38 @@ func (q *Queries) InsertChangeOrderUnit(ctx context.Context, arg InsertChangeOrd
 		arg.Tool,
 		arg.Name,
 		arg.Position,
+	)
+	return err
+}
+
+const insertConfigVersion = `-- name: InsertConfigVersion :exec
+INSERT INTO configuration_versions (
+    id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms
+) VALUES (
+    $1, $2, $3, $4, $5,
+    'pending', $6, $7
+)
+`
+
+type InsertConfigVersionParams struct {
+	ID                string
+	WorkspaceID       string
+	CreatedBy         string
+	CreatedAtMs       int64
+	Speculative       bool
+	UploadDigest      []byte
+	UploadExpiresAtMs int64
+}
+
+func (q *Queries) InsertConfigVersion(ctx context.Context, arg InsertConfigVersionParams) error {
+	_, err := q.db.Exec(ctx, insertConfigVersion,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.Speculative,
+		arg.UploadDigest,
+		arg.UploadExpiresAtMs,
 	)
 	return err
 }
@@ -18310,6 +18754,40 @@ func (q *Queries) InsertRegistryRelease(ctx context.Context, arg InsertRegistryR
 	return result.RowsAffected(), nil
 }
 
+const insertRemoteRun = `-- name: InsertRemoteRun :execrows
+INSERT INTO remote_runs (id, workspace_id, configuration_version_id, created_by, created_at_ms, message)
+SELECT CAST($1 AS TEXT), v.workspace_id, v.id, CAST($2 AS TEXT),
+       CAST($3 AS BIGINT), CAST($4 AS TEXT)
+FROM configuration_versions AS v
+WHERE v.id = $5 AND v.workspace_id = $6 AND v.state = 'uploaded'
+`
+
+type InsertRemoteRunParams struct {
+	ID                     string
+	CreatedBy              string
+	CreatedAtMs            int64
+	Message                string
+	ConfigurationVersionID string
+	WorkspaceID            string
+}
+
+// Stores a run only when its version is an uploaded one of the same workspace.
+// The foreign key of the version and the workspace refuses the pair too.
+func (q *Queries) InsertRemoteRun(ctx context.Context, arg InsertRemoteRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertRemoteRun,
+		arg.ID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.Message,
+		arg.ConfigurationVersionID,
+		arg.WorkspaceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertRestore = `-- name: InsertRestore :execrows
 INSERT INTO restores (id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report)
 VALUES ($1, 'checking', $2, '', $3, $4, NULL, '', $5)
@@ -18682,14 +19160,14 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 
 const insertSelfServiceRequest = `-- name: InsertSelfServiceRequest :exec
 INSERT INTO self_service_requests (
-    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, unit_revision, quota_scopes_json,
     last_revision, applied_revision, version, created_at_ms, updated_at_ms
 )
 VALUES (
     $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
     $4, $5, $6, $7, $8,
     $9, $10, $11, $12,
-    $13, $14, $15
+    $13, $14, $15, $16
 )
 `
 
@@ -18703,6 +19181,7 @@ type InsertSelfServiceRequestParams struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -18723,6 +19202,7 @@ func (q *Queries) InsertSelfServiceRequest(ctx context.Context, arg InsertSelfSe
 		arg.UnitName,
 		arg.UnitTool,
 		arg.UnitID,
+		arg.UnitRevision,
 		arg.QuotaScopesJson,
 		arg.LastRevision,
 		arg.AppliedRevision,
@@ -21195,6 +21675,59 @@ func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfil
 			&i.PurgeAfterMs,
 			&i.DeletionProtection,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueFollowsNamespaces = `-- name: ListDueFollowsNamespaces :many
+WITH cursor_id AS (SELECT CAST($4 AS TEXT) AS after_id)
+SELECT n.id, n.name
+FROM namespaces AS n CROSS JOIN cursor_id
+WHERE n.primary_installation = $1 AND EXISTS (
+    SELECT 1 FROM follows_deliveries AS d
+    WHERE d.namespace_id = n.id AND d.outcome = 'pending'
+      AND d.next_attempt_ms <= $2
+)
+ORDER BY CASE WHEN n.id COLLATE "C" > cursor_id.after_id THEN 0 ELSE 1 END,
+         n.id COLLATE "C"
+LIMIT CAST($3 AS BIGINT)
+`
+
+type ListDueFollowsNamespacesParams struct {
+	Home    string
+	NowMs   int64
+	MaxRows int64
+	AfterID string
+}
+
+type ListDueFollowsNamespacesRow struct {
+	ID   string
+	Name string
+}
+
+// Only the namespaces of the installation home. The fence refuses a claim in
+// another one, so it must not use a place in the round.
+func (q *Queries) ListDueFollowsNamespaces(ctx context.Context, arg ListDueFollowsNamespacesParams) ([]ListDueFollowsNamespacesRow, error) {
+	rows, err := q.db.Query(ctx, listDueFollowsNamespaces,
+		arg.Home,
+		arg.NowMs,
+		arg.MaxRows,
+		arg.AfterID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueFollowsNamespacesRow
+	for rows.Next() {
+		var i ListDueFollowsNamespacesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -26097,6 +26630,49 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 	return items, nil
 }
 
+const listRemoteRuns = `-- name: ListRemoteRuns :many
+SELECT id, workspace_id, configuration_version_id, created_by, created_at_ms, message, end_state, reason, ended_at_ms
+FROM remote_runs WHERE workspace_id = $1
+ORDER BY created_at_ms DESC, id DESC
+LIMIT $3::bigint OFFSET $2::bigint
+`
+
+type ListRemoteRunsParams struct {
+	WorkspaceID string
+	RowOffset   int64
+	RowLimit    int64
+}
+
+func (q *Queries) ListRemoteRuns(ctx context.Context, arg ListRemoteRunsParams) ([]RemoteRun, error) {
+	rows, err := q.db.Query(ctx, listRemoteRuns, arg.WorkspaceID, arg.RowOffset, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RemoteRun
+	for rows.Next() {
+		var i RemoteRun
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ConfigurationVersionID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Message,
+			&i.EndState,
+			&i.Reason,
+			&i.EndedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRestores = `-- name: ListRestores :many
 SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
        cleanup_deferrals, cleanup_wait
@@ -26630,7 +27206,7 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 
 const listSelfServiceRequests = `-- name: ListSelfServiceRequests :many
 SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
-       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       r.unit_revision, r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
        CAST(COALESCE((
            SELECT MAX(i.name) FROM inventory AS i
            WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
@@ -26668,6 +27244,7 @@ type ListSelfServiceRequestsRow struct {
 	UnitName        string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -26705,6 +27282,7 @@ func (q *Queries) ListSelfServiceRequests(ctx context.Context, arg ListSelfServi
 			&i.UnitName,
 			&i.UnitTool,
 			&i.UnitID,
+			&i.UnitRevision,
 			&i.QuotaScopesJson,
 			&i.LastRevision,
 			&i.AppliedRevision,
@@ -26847,7 +27425,7 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 ORDER BY provider_id COLLATE "C"
 `
@@ -26880,6 +27458,8 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.NameClaim,
 			&i.UsernameClaim,
 			&i.EmailClaim,
+			&i.CasServerUrl,
+			&i.CasSubjectAttribute,
 		); err != nil {
 			return nil, err
 		}
@@ -28742,6 +29322,50 @@ func (q *Queries) LockChangeOrderCreates(ctx context.Context, namespace string) 
 	return err
 }
 
+const lockDueFollowsDelivery = `-- name: LockDueFollowsDelivery :one
+SELECT namespace_id, trigger_id, source_unit_id, version_id, target_unit_id, run_as_id, outcome, reason, limit_name, limit_value, job_id, started_by, newer_version_id, published_at_ms, ended_at_ms, attempt_count, next_attempt_ms, claim_id, outage_since_ms, notified_at_ms FROM follows_deliveries
+WHERE namespace_id = $1 AND outcome = 'pending'
+  AND next_attempt_ms <= $2
+ORDER BY next_attempt_ms, trigger_id COLLATE "C", version_id COLLATE "C"
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+`
+
+type LockDueFollowsDeliveryParams struct {
+	NamespaceID string
+	NowMs       int64
+}
+
+// Inside the fenced write transaction, take one candidate for validation.
+// Include malformed and expired pending rows so the caller can end them.
+func (q *Queries) LockDueFollowsDelivery(ctx context.Context, arg LockDueFollowsDeliveryParams) (FollowsDelivery, error) {
+	row := q.db.QueryRow(ctx, lockDueFollowsDelivery, arg.NamespaceID, arg.NowMs)
+	var i FollowsDelivery
+	err := row.Scan(
+		&i.NamespaceID,
+		&i.TriggerID,
+		&i.SourceUnitID,
+		&i.VersionID,
+		&i.TargetUnitID,
+		&i.RunAsID,
+		&i.Outcome,
+		&i.Reason,
+		&i.LimitName,
+		&i.LimitValue,
+		&i.JobID,
+		&i.StartedBy,
+		&i.NewerVersionID,
+		&i.PublishedAtMs,
+		&i.EndedAtMs,
+		&i.AttemptCount,
+		&i.NextAttemptMs,
+		&i.ClaimID,
+		&i.OutageSinceMs,
+		&i.NotifiedAtMs,
+	)
+	return i, err
+}
+
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels, avoid_owners, avoid_until_ms
@@ -30151,6 +30775,52 @@ func (q *Queries) PruneEndedNameLocks(ctx context.Context, arg PruneEndedNameLoc
 	return items, nil
 }
 
+const pruneFollowsDeliveries = `-- name: PruneFollowsDeliveries :execrows
+WITH victims AS (
+    SELECT d.namespace_id, d.trigger_id, d.version_id
+    FROM follows_deliveries AS d
+    WHERE d.namespace_id = $1
+      AND d.outcome IN ('refused', 'canceled', 'superseded', 'expired')
+      AND d.ended_at_ms > 0
+      AND d.ended_at_ms < CAST($2 AS BIGINT) - 2592000000
+      AND (
+          NOT EXISTS (
+              SELECT 1 FROM triggers AS t
+              WHERE t.namespace_id = d.namespace_id AND t.id = d.trigger_id
+          )
+          OR d.version_id <> (
+              SELECT n.version_id FROM follows_deliveries AS n
+              WHERE n.namespace_id = d.namespace_id AND n.trigger_id = d.trigger_id
+              ORDER BY n.published_at_ms DESC, n.version_id COLLATE "C" DESC
+              LIMIT 1
+          )
+      )
+    ORDER BY d.ended_at_ms, d.trigger_id COLLATE "C", d.version_id COLLATE "C"
+    LIMIT GREATEST(100, CAST($3 AS BIGINT))
+    FOR UPDATE OF d SKIP LOCKED
+)
+DELETE FROM follows_deliveries AS f
+USING victims AS v
+WHERE f.namespace_id = v.namespace_id AND f.trigger_id = v.trigger_id AND f.version_id = v.version_id
+`
+
+type PruneFollowsDeliveriesParams struct {
+	NamespaceID string
+	NowMs       int64
+	Written     int64
+}
+
+// Run in the publication transaction. Keep 30 days of ended rows and
+// the last publication of each live trigger. For equal millisecond times,
+// the larger version ID in byte order wins on both stores.
+func (q *Queries) PruneFollowsDeliveries(ctx context.Context, arg PruneFollowsDeliveriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneFollowsDeliveries, arg.NamespaceID, arg.NowMs, arg.Written)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pruneGateRecords = `-- name: PruneGateRecords :many
 DELETE FROM gate_records
 WHERE id IN (
@@ -31075,6 +31745,67 @@ type RedeliverNotificationDeliveryParams struct {
 
 func (q *Queries) RedeliverNotificationDelivery(ctx context.Context, arg RedeliverNotificationDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, redeliverNotificationDelivery, arg.ID, arg.Scope, arg.MaxRedeliveries)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const refuseCorruptDelivery = `-- name: RefuseCorruptDelivery :execrows
+UPDATE follows_deliveries
+SET outcome = 'refused', reason = 'trigger.delivery-corrupt', ended_at_ms = $1,
+    claim_id = '', next_attempt_ms = 0, job_id = '', started_by = '', newer_version_id = '',
+    limit_name = '', limit_value = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = $2
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = $3 AND n.failover_version = $4)
+  AND trigger_id = $5
+  AND version_id = $6
+  AND outcome = 'pending'
+  AND source_unit_id = $7
+  AND target_unit_id = $8
+  AND run_as_id = $9
+  AND published_at_ms = $10
+  AND attempt_count = $11
+  AND claim_id = $12
+  AND next_attempt_ms = $13
+  AND next_attempt_ms <= $1
+`
+
+type RefuseCorruptDeliveryParams struct {
+	NowMs         int64
+	NamespaceID   string
+	Namespace     string
+	FenceVersion  int64
+	TriggerID     string
+	VersionID     string
+	SourceUnitID  string
+	TargetUnitID  string
+	RunAsID       string
+	PublishedAtMs int64
+	AttemptCount  int64
+	ClaimID       string
+	NextAttemptMs int64
+}
+
+// Defense in depth: the selection already holds the row lock and the
+// namespace fence. Match the same claim snapshot at the terminal write.
+func (q *Queries) RefuseCorruptDelivery(ctx context.Context, arg RefuseCorruptDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, refuseCorruptDelivery,
+		arg.NowMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.ClaimID,
+		arg.NextAttemptMs,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -33757,21 +34488,23 @@ func (q *Queries) ShredItemKey(ctx context.Context, arg ShredItemKeyParams) (int
 	return result.RowsAffected(), nil
 }
 
-const skipPendingNotificationDeliveriesOfSubscription = `-- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+const skipPendingNotificationDeliveriesOfSink = `-- name: SkipPendingNotificationDeliveriesOfSink :exec
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = $1, owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = $2 AND subscription_id = $3 AND state = 'pending'
+WHERE scope = $2 AND sink_id = $3 AND state = 'pending'
 `
 
-type SkipPendingNotificationDeliveriesOfSubscriptionParams struct {
-	DeliveredAtMs  int64
-	Scope          string
-	SubscriptionID string
+type SkipPendingNotificationDeliveriesOfSinkParams struct {
+	DeliveredAtMs int64
+	Scope         string
+	SinkID        string
 }
 
-func (q *Queries) SkipPendingNotificationDeliveriesOfSubscription(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSubscription, arg.DeliveredAtMs, arg.Scope, arg.SubscriptionID)
+// The sink of the delivery decides, not its subscription: the subscription can
+// send to another sink now and come back later.
+func (q *Queries) SkipPendingNotificationDeliveriesOfSink(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSinkParams) error {
+	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSink, arg.DeliveredAtMs, arg.Scope, arg.SinkID)
 	return err
 }
 
@@ -35362,16 +36095,18 @@ func (q *Queries) UpdateSelfServiceBlueprintDraft(ctx context.Context, arg Updat
 const updateSelfServiceRequest = `-- name: UpdateSelfServiceRequest :execrows
 UPDATE self_service_requests
 SET ensure = $1, unit_tool = $2, unit_id = $3,
-    quota_scopes_json = $4, last_revision = $5,
-    applied_revision = $6, version = version + 1, updated_at_ms = $7
-WHERE self_service_requests.id = $8 AND version = $9
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $10)
+    unit_revision = $4, quota_scopes_json = $5,
+    last_revision = $6,
+    applied_revision = $7, version = version + 1, updated_at_ms = $8
+WHERE self_service_requests.id = $9 AND version = $10
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $11)
 `
 
 type UpdateSelfServiceRequestParams struct {
 	Ensure          string
 	UnitTool        string
 	UnitID          string
+	UnitRevision    int64
 	QuotaScopesJson string
 	LastRevision    int64
 	AppliedRevision int64
@@ -35388,6 +36123,7 @@ func (q *Queries) UpdateSelfServiceRequest(ctx context.Context, arg UpdateSelfSe
 		arg.Ensure,
 		arg.UnitTool,
 		arg.UnitID,
+		arg.UnitRevision,
 		arg.QuotaScopesJson,
 		arg.LastRevision,
 		arg.AppliedRevision,
@@ -35450,27 +36186,30 @@ SET issuer = $1, display_name = $2, client_id = $3,
     authorization_url = $8, token_url = $9,
     userinfo_url = $10, name_claim = $11,
     username_claim = $12, email_claim = $13,
-    updated_at_ms = $14, version = $15
-WHERE provider_id = $16 AND version = $15 - 1
+    cas_server_url = $14, cas_subject_attribute = $15,
+    updated_at_ms = $16, version = $17
+WHERE provider_id = $18 AND version = $17 - 1
 `
 
 type UpdateSignInProviderParams struct {
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       bool
-	Enabled          bool
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
-	UpdatedAtMs      int64
-	Version          int64
-	ProviderID       string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          bool
+	Enabled             bool
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
+	UpdatedAtMs         int64
+	Version             int64
+	ProviderID          string
 }
 
 // The update applies only to the version that the change read. The mode
@@ -35490,6 +36229,8 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
+		arg.CasServerUrl,
+		arg.CasSubjectAttribute,
 		arg.UpdatedAtMs,
 		arg.Version,
 		arg.ProviderID,
@@ -36274,6 +37015,83 @@ func (q *Queries) ValidPublication(ctx context.Context, arg ValidPublicationPara
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const waitFollowsDelivery = `-- name: WaitFollowsDelivery :execrows
+UPDATE follows_deliveries
+SET claim_id = '', next_attempt_ms = $1,
+    reason = $2, limit_name = $3, limit_value = $4,
+    outage_since_ms = CASE WHEN outage_since_ms = 0 THEN CAST($5 AS BIGINT) ELSE outage_since_ms END
+WHERE namespace_id = $6
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = $7 AND n.failover_version = $8)
+  AND trigger_id = $9
+  AND version_id = $10
+  AND outcome = 'pending'
+  AND source_unit_id = $11
+  AND target_unit_id = $12
+  AND run_as_id = $13
+  AND published_at_ms = $14
+  AND attempt_count = $15
+  AND claim_id = $16 AND claim_id <> ''
+  AND next_attempt_ms = $17
+  AND CAST($1 AS BIGINT) > CAST($5 AS BIGINT)
+  AND $1 <= next_attempt_ms
+  AND published_at_ms > CAST($5 AS BIGINT) - 86400000
+  AND ((($2 = 'unavailable' OR $2 = 'internal')
+        AND $3 = '' AND CAST($4 AS BIGINT) = 0)
+    OR ($2 = 'job.limit'
+        AND ($3 = 'unit' OR $3 = 'namespace') AND $4 > 0))
+`
+
+type WaitFollowsDeliveryParams struct {
+	NextAttemptMs    int64
+	Reason           string
+	LimitName        string
+	LimitValue       int64
+	NowMs            int64
+	NamespaceID      string
+	Namespace        string
+	FenceVersion     int64
+	TriggerID        string
+	VersionID        string
+	SourceUnitID     string
+	TargetUnitID     string
+	RunAsID          string
+	PublishedAtMs    int64
+	AttemptCount     int64
+	ClaimID          string
+	OldNextAttemptMs int64
+}
+
+// Run after receipt, row and lease checks in the fenced transaction.
+// Defense in depth: consume the exact pending claim once. A failed
+// try cannot push the retry past the due time set when taking the claim.
+// A row at its publication deadline expires and takes no wait.
+func (q *Queries) WaitFollowsDelivery(ctx context.Context, arg WaitFollowsDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, waitFollowsDelivery,
+		arg.NextAttemptMs,
+		arg.Reason,
+		arg.LimitName,
+		arg.LimitValue,
+		arg.NowMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.ClaimID,
+		arg.OldNextAttemptMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const workspaceExists = `-- name: WorkspaceExists :one

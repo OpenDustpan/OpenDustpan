@@ -129,7 +129,13 @@ func (f fixture) seedDeliveryAt(
 	}
 
 	store := f.store.Notifications()
-	if err = store.Enqueue(t.Context(), n.Fence(), []notify.Delivery{d}); err != nil {
+
+	routed, err := store.Subscriptions(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err = store.Enqueue(t.Context(), n.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery: %v", err)
 	}
 
@@ -221,7 +227,12 @@ func (f fixture) seedDeliveries(
 		})
 	}
 
-	if err = f.store.Notifications().Enqueue(t.Context(), n.Fence(), ds); err != nil {
+	routed, err := f.store.Notifications().Subscriptions(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err = f.store.Notifications().Enqueue(t.Context(), n.Fence(), ds, routed); err != nil {
 		t.Fatalf("enqueue %d deliveries: %v", count, err)
 	}
 }
@@ -734,6 +745,12 @@ func TestRedeliver(t *testing.T) {
 
 	wantCode(t, "redeliver", f.do(t, send("admin", http.MethodPost, deliveriesBase+"/"+done.ID+"/redeliver", "")),
 		http.StatusNoContent)
+
+	entries := f.entries(t)
+	if last := entries[len(entries)-1]; last.ObjectID != done.ID || len(last.Changes) != 1 ||
+		last.Changes[0].Key != "sink" || last.Changes[0].New != sub.Sink {
+		t.Errorf("the audit entry of the redelivery = %+v, want the delivery and its sink %s", last, sub.Sink)
+	}
 
 	history := decode[historyWire](t, f.do(t, get("admin", subscriptionsBase+"/"+sub.ID+"/deliveries")))
 

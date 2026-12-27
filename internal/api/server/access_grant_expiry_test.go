@@ -107,7 +107,8 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 
 			answer := grantExpiryError(t, body)
 
-			want := `invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`
+			want := `invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}, ` +
+				`and "trustIdentityProvider" as true or false for a group`
 			wantCode := ""
 			if tc.byHandler {
 				wantCode = "request.body-invalid"
