@@ -52,9 +52,10 @@ var (
 const machineRoots = `/(Users|Volumes|build|data|etc|github|home|lib|lib64|mnt|nix|opt|private|root|run|srv|tmp|usr|var|workspace)/`
 
 // machinePattern finds a directory of a machine, also after a scheme with no
-// host, a URL with a host, the name localhost, and an IPv4 address.
+// host or a line break in JSON, a URL with a host, the name localhost, and an
+// IPv4 address.
 var machinePattern = regexp.MustCompile(
-	`(^|[^A-Za-z0-9+/])` + machineRoots + `|://` + machineRoots +
+	`(^|[^A-Za-z0-9+/]|\\[nrt])` + machineRoots + `|://` + machineRoots +
 		`|\b[a-z][a-z0-9+.-]*://[^/"\\\s]+|\blocalhost\b|\b\d{1,3}(\.\d{1,3}){3}\b`,
 )
 
@@ -704,7 +705,7 @@ func TestCleanCorpusFile(t *testing.T) {
 	for _, leak := range []string{
 		home + "/file", "http://127.0.0.1:9999", "http://localhost:4321", "http://192.0.2.7:80", "192.0.2.7",
 		"/usr/local/lib/file.py", "/opt/build/person/src", "https://dustpan.example.org/x",
-		"project:///home/other/x.py", "file:///usr/lib/x.py", "at=/home/other/x", "/nix/store/x",
+		"project:///home/other/x.py", "file:///usr/lib/x.py", "at=/home/other/x", `one\n/home/other/x`, "/nix/store/x",
 		"localhost:4321", "ftp://files.example/x",
 	} {
 		if _, err := cleanCorpusFile(`{"text":"`+leak+`"}`, servers, refused); !errors.Is(err, errCorpusLeak) {

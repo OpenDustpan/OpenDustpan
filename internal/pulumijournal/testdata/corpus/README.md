@@ -71,7 +71,7 @@ difference means that the replay builds another state than the CLI.
 | `refresh-change` | Finds another value of a resource | each |
 | `refresh-links` | Finds that a resource is gone that others name as `parent`, `deletedWith` and `replaceWith` | each |
 | `refresh-pending` | Refreshes a stack that has a pending create, which stays | each |
-| `up-refresh` | Does the same at the start of an update, which creates it again | each |
+| `up-refresh` | Does the same as `refresh` at the start of an update, which creates it again | each |
 | `read` | Reads a resource that the program does not own | each |
 | `import` | Imports a resource | each |
 | `failed-create` | Fails in a create, after another resource is updated | each |
@@ -109,8 +109,8 @@ No recorded case holds these forms, because no program was found that makes the
 CLI send them. The tests of `internal/pulumijournal` that build their entries by
 hand cover them:
 
-- a success or a refresh that removes or changes a resource which the same update
-  made;
+- a success that removes a resource which the same update made;
+- a refresh that removes or changes such a resource;
 - a success that is part of a refresh;
 - a state migration that patches the base or the new states;
 - a state migration after a mark for a delete or a replacement;
