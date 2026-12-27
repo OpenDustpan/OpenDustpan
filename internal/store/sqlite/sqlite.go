@@ -23,12 +23,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// Registers the "sqlite3" database/sql driver. The SQLite library is in
 	// the driver package.
 	_ "github.com/ncruces/go-sqlite3/driver"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
@@ -151,7 +153,11 @@ type Store struct {
 	queries *db.Queries
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
-	path string
+	// signInFacts are the values of the configuration that decide who can sign
+	// in (see SetSignInFacts). No value is a configuration with no provider and
+	// no static value. Read them with facts.
+	signInFacts atomic.Pointer[signinpath.Facts]
+	path        string
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
 	// database file. Lock order: stagingMu, then mu, then enterGate. No path
@@ -299,10 +305,9 @@ var ErrInUse = errors.New("another process holds the SQLite database file")
 // none get the defaults.
 type Option func(*Store)
 
-// WithLogger sets the logger that records the write-ahead log guard warning
-// and the warning for a stored preference that fails its check. The default is
-// a discard logger, so the store stays silent unless the caller passes a
-// logger.
+// WithLogger sets the logger of the store. It records warnings and the causes of
+// failures that an error of the store hides. The default is a discard logger, so
+// the store stays silent unless the caller passes a logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(s *Store) {
 		if logger != nil {
@@ -446,6 +451,7 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 	s := &Store{
 		starts:                   startsignal.Hub{},
 		conn:                     conn,
+		signInFacts:              atomic.Pointer[signinpath.Facts]{},
 		queries:                  db.New(conn),
 		path:                     path,
 		allowWideFileMode:        false,
@@ -729,30 +735,76 @@ func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespac
 	return codec.FromNamespaceRow(codec.NamespaceRow(row)), nil
 }
 
-// SetOverrides implements namespace.Store. It replaces the override switches
-// of the namespace (ADR 44, decision 6).
-func (s *Store) SetOverrides(
-	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence,
+// SetOverridesRecording implements audit.NamespaceRecorder. It replaces the
+// override switches of the namespace and appends e with the old and the new
+// values in one fenced transaction. The write lock of the transaction orders
+// the writes, so no concurrent write can make the entry name a stale value.
+func (s *Store) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
 ) error {
+	if err := checkFencedEntry(fence, e); err != nil {
+		return err
+	}
+
+	// Defense in depth: the caller takes the fence from the namespace that it
+	// names. This check stays so that a new caller cannot write the switches of
+	// one namespace under the fence of another: the fence check of the
+	// transaction compares the row of the fence only.
+	if err := settingFenceBinds(name, fence); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
-			AllowForcedWrites:   ov.Forced,
-			AllowUnlockedWrites: ov.Unlocked,
-			Name:                name.String(),
-		})
-		if err != nil {
-			return fmt.Errorf("update namespace overrides: %w", err)
-		}
-
-		if n == 0 {
-			return namespace.ErrNotFound
-		}
-
-		return nil
+		return setOverridesRecording(ctx, q, name, ov, e)
 	})
+}
+
+// setOverridesRecording writes ov to the row of the namespace called name and
+// appends e with the changes. It writes nothing when the row already holds ov.
+func setOverridesRecording(
+	ctx context.Context, q *db.Queries, name namespace.Name, ov namespace.Overrides, e audit.Entry,
+) error {
+	row, err := q.GetNamespace(ctx, name.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select namespace: %w", err)
+	}
+
+	old := codec.FromNamespaceRow(codec.NamespaceRow(row)).Overrides
+	if old == ov {
+		return nil
+	}
+
+	n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
+		AllowForcedWrites:   ov.Forced,
+		AllowUnlockedWrites: ov.Unlocked,
+		Name:                name.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("update namespace overrides: %w", err)
+	}
+
+	// Defense in depth: the read above found the row, and the transaction
+	// locks it. This check relies on neither, and stays so that a write that
+	// changed no row never gets an entry.
+	if n == 0 {
+		return namespace.ErrNotFound
+	}
+
+	// The entry is a copy, but its changes share the array of the caller.
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(old, ov)...)
+
+	if _, err := appendAuditEntry(ctx, q, e); err != nil {
+		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
 }
 
 // ListNamespaces implements namespace.Store.

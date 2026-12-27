@@ -854,6 +854,8 @@ var storedRestoreSentinels = []error{
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
 	ErrPreBackupNotRun,
+	ErrLiveDatabaseWide,
+	ErrLiveDatabaseLinked,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
 	ErrRestoreRunning,
@@ -914,6 +916,26 @@ type pinnedManifest struct {
 	digest string
 }
 
+// typedRestoreText returns the text of an error of err that carries its facts
+// and is safe to store in the restore row. The text of an AccessMismatchError
+// names namespaces and their IDs: only a caller with server:restore reads a
+// restore row.
+func typedRestoreText(err error) (string, bool) {
+	if notBacked, ok := errors.AsType[*BlobsNotBackedError](err); ok && notBacked != nil {
+		return notBacked.Error(), true
+	}
+
+	if mismatch, ok := errors.AsType[*AccessMismatchError](err); ok && mismatch != nil {
+		return mismatch.Error(), true
+	}
+
+	if live, ok := errors.AsType[*liveRegistryFileError](err); ok && live != nil {
+		return live.Error(), true
+	}
+
+	return "", false
+}
+
 // sanitizeRestoreError maps a restore failure to the stable text stored in
 // the row and returned by GET and List. Stored text never holds driver detail,
 // a capability path, a token, a scope string, or a key fingerprint: only the
@@ -941,8 +963,8 @@ func sanitizeRestoreError(err error) string {
 		return text
 	}
 
-	if notBacked, ok := errors.AsType[*BlobsNotBackedError](err); ok && notBacked != nil {
-		return notBacked.Error()
+	if text, ok := typedRestoreText(err); ok {
+		return text
 	}
 
 	if text, ok := liveBlobsRestoreMessage(err); ok {

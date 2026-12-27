@@ -171,7 +171,7 @@ func caseListOwnScope(t *testing.T, e *env, k kindOps) {
 	scopes := []gate.Scope{e.fx.installation, e.fx.acme, e.fx.prod}
 	ids := map[gate.Scope][]gate.ID{
 		e.fx.installation: {"i2", "i1"},
-		e.fx.acme:         {"a3", "a1", "a2"},
+		e.fx.acme:         {"ab", "a3", "a-b", "a1", "a-1"},
 		e.fx.prod:         {"p1"},
 	}
 
@@ -214,7 +214,7 @@ func caseListEveryScope(t *testing.T, e *env, k kindOps) {
 	scopes := []gate.Scope{e.fx.installation, e.fx.acme, e.fx.globex}
 	ids := map[gate.Scope][]gate.ID{
 		e.fx.installation: {"i2", "i1"},
-		e.fx.acme:         {"a3", "a1", "a2"},
+		e.fx.acme:         {"ab", "a3", "a-b", "a1", "a-1"},
 		e.fx.globex:       {"g1"},
 	}
 

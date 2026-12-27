@@ -37,8 +37,9 @@ func runFakeAdapter(mode string) {
 		runSleeper()
 
 		return
-	case "grandchildclean":
-		// An adapter that starts a child and then answers as the default mode.
+	case "grandchild", "grandchildclean":
+		// An adapter that starts a child before it reads a request. It then
+		// answers no request, or answers as the default mode.
 		startGrandchild()
 	case "waitstdin":
 		// An adapter that answers shutdown, closes its output, and then waits
@@ -145,12 +146,7 @@ func fakeReply(mode string, id json.RawMessage, method string) (string, bool) {
 		return ok(`"` + strings.Repeat("x", conformance.MaxMessageBytes) + `"`), false
 	case "exitearly":
 		return "", true
-	case "hang":
-		<-time.After(time.Minute)
-
-		return "", true
-	case "grandchild":
-		startGrandchild()
+	case "hang", "grandchild":
 		<-time.After(time.Minute)
 
 		return "", true

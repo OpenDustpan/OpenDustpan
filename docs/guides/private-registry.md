@@ -209,6 +209,48 @@ version can still appear in the index. Provider and plugin downloads share the t
 `--max-plugin-spools`. When all slots are in use, retry the download after
 the time in the `Retry-After` header of the HTTP 503 response.
 
+## Use an address that never changes
+
+Write the ID of the namespace in the address, in place of the name. The ID
+belongs to one namespace for ever. A name does not promise that, so an address
+with the ID is the safer choice for a configuration that many teams keep.
+
+List the namespaces to read the `id`:
+
+```sh
+printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
+  https://dustpan.example.com/api/server/namespaces
+```
+
+Write the ID in the address of the provider:
+
+```hcl
+terraform {
+  required_providers {
+    payments = {
+      source  = "dustpan.example.com/ns-4q2n7xk5b6d3m4p2a7wz/payments"
+      version = "1.0.0"
+    }
+  }
+}
+```
+
+The address of a module and the provider mirror accept the ID too. OpenTofu
+treats the address with the name and the address with the ID as two providers,
+so use one of them in a configuration and in its state. The ID does not change
+who can read: the token needs `registry:read` on the namespace.
+
+The ID works only in the addresses of OpenTofu: the provider address, the
+module address and the provider mirror. The package lookup of the Pulumi CLI
+and the management API under `/api/dustpan/v1/namespaces/{namespace}/registry`
+accept only the name.
+
+A value of `ns-` and 20 lowercase letters and digits is always an ID here,
+never a name. An ID that no namespace has gets 404 with the code
+`registry.not-found`, or 403 when the token cannot read the registry of each
+namespace. Run the command above to read the ID.
+The server refuses a new namespace with a name of this form.
+
 ## Install through the provider mirror
 
 As an alternative to the version list and the download document above,
@@ -248,9 +290,9 @@ When the mirror answers an error, the one command that helps is:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| An input that the address rule does not allow. | The server answers 400 with a body that names the input. List the published providers with `GET /api/dustpan/v1/namespaces/{id}/registry/providers`. | `GET /api/dustpan/v1/namespaces/{id}/registry/providers` |
-| A bad checksum, a missing signature, or a bad signature at publish. | The server answers 422 with a body that names the bad file or key. List the signing keys with `GET /api/dustpan/v1/namespaces/{id}/registry/keys`. | `GET /api/dustpan/v1/namespaces/{id}/registry/keys` |
-| An unknown address or version. | The server answers 404 with a body that names the address and version. List the versions with `GET /api/dustpan/v1/namespaces/{id}/registry/providers/{addr}/versions`. | `GET /api/dustpan/v1/namespaces/{id}/registry/providers/{addr}/versions` |
+| An input that the address rule does not allow. | The server answers 400 with a body that names the input. List the published providers with `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers`. | `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers` |
+| A bad checksum, a missing signature, or a bad signature at publish. | The server answers 422 with a body that names the bad file or key. List the signing keys with `GET /api/dustpan/v1/namespaces/{namespace}/registry/keys`. | `GET /api/dustpan/v1/namespaces/{namespace}/registry/keys` |
+| An unknown address or version. | The server answers 404 with a body that names the address and version. List the versions with `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers/{addr}/versions`. | `GET /api/dustpan/v1/namespaces/{namespace}/registry/providers/{addr}/versions` |
 
 ## List the providers of a namespace
 
@@ -277,7 +319,7 @@ Remove a key when it is no longer safe:
 
 ```sh
 printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X DELETE -H @- \
-  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys/<fingerprint>
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys/<fingerprint>"
 ```
 
 The releases that the key signed stay in the record. The management list
@@ -524,7 +566,6 @@ A request has at most one manifest file. To find the cause, run
 | One module archive when unpacked | 1 GiB |
 | Entries in one module archive | 20,000 |
 | All files of one release | 2 GiB |
-| All files of one namespace, for a backup and a restore | 2 GiB |
 | Archives for one version | 64 |
 | Trusted keys for one namespace | 16 |
 | Validity of a signed file address | 300 seconds, and 60 more seconds for the difference between the clocks of two servers |
@@ -536,9 +577,9 @@ A request has at most one manifest file. To find the cause, run
 - The registry serves modules that you upload. It does not read modules from
   git tags yet.
 - A backup holds the records of the releases, the keys and the files of the
-  releases. The server refuses a backup when one file is larger than 512 MiB
-  or when the files of one namespace are together larger than 2 GiB, because a
-  restore refuses the same sizes. The refusal has the code
+  releases. The files of a namespace together have no limit there. The server
+  refuses a backup when one file is larger than 512 MiB, because a restore
+  refuses the same size. The refusal has the code
   `backup.registry-files-too-large`.
 - The registry does not copy a provider from a public registry. To use a
   provider that you do not build, keep using the public registry.

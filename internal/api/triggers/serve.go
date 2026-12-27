@@ -2,6 +2,7 @@ package triggers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,19 +18,23 @@ import (
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/driftsvc"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/manualtarget"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
-// maxBody bounds the body of a request. A trigger has a kind, a frequency and
-// a source: far less.
-const maxBody = 16 << 10
+// maxBody bounds the body of a request. The longest body that
+// is valid has trigger.MaxPaths patterns of trigger.MaxPathPatternBytes bytes,
+// about 16.5 KiB.
+const maxBody = 32 << 10
 
 type unitResponse struct {
 	ID   string `json:"id"`
@@ -83,7 +88,10 @@ type saveBody struct {
 	Kind      trigger.Kind   `json:"kind"`
 	Frequency *frequencyBody `json:"frequency"`
 	Source    *sourceBody    `json:"source"`
-	Enabled   *bool          `json:"enabled"`
+	// Paths is the filter of a review-request-push trigger. A body with no
+	// paths, and an empty list, save a trigger with no filter of its own.
+	Paths   []string `json:"paths,omitempty"`
+	Enabled *bool    `json:"enabled"`
 }
 
 // triggerResponse is the answered document of a trigger.
@@ -95,13 +103,25 @@ type triggerResponse struct {
 	Kind      trigger.Kind     `json:"kind"`
 	Frequency *frequencyAnswer `json:"frequency,omitempty"`
 	Source    *unitResponse    `json:"source,omitempty"`
-	Enabled   bool             `json:"enabled"`
+	// Paths are the paths that a review-request-push trigger watches, also when
+	// the trigger sets none. PathsOrigin is the level that gave them. A trigger
+	// of another kind has neither.
+	Paths       []string            `json:"paths,omitempty"`
+	PathsOrigin unitsettings.Origin `json:"pathsOrigin,omitempty"`
+	Enabled     bool                `json:"enabled"`
 	// LastSaver is the subject of the person who saved the trigger last.
 	LastSaver string `json:"lastSaver"`
 	// NeedsNewSave is true when the last saver no longer holds the actions
 	// that a start needs. The trigger then starts nothing until a person with
 	// the actions saves it again.
 	NeedsNewSave bool `json:"needsNewSave"`
+}
+
+// triggerDetail adds the fields that only a read of one trigger can return.
+type triggerDetail struct {
+	triggerResponse
+
+	DeliveryHidden bool `json:"deliveryHidden,omitempty"`
 }
 
 type listResponse struct {
@@ -153,7 +173,7 @@ func (h *Handler) listTriggers(w http.ResponseWriter, r *http.Request, p identit
 			return
 		}
 
-		out.Triggers = append(out.Triggers, one)
+		out.Triggers = append(out.Triggers, one.triggerResponse)
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
@@ -224,6 +244,12 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
+	if err = h.readBeforeSave(ctx, &in, t); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	got, err := h.manager.Create(ctx, p, requestInfo(r), in)
 	if err != nil {
 		if missingSchedulePool(in.Kind, err) {
@@ -245,7 +271,7 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	w.Header().Set("Location", triggerLocation(t, got.ID))
-	h.writeJSON(ctx, w, http.StatusCreated, out)
+	h.writeJSON(ctx, w, http.StatusCreated, out.triggerResponse)
 }
 
 // replaceTrigger answers PUT .../triggers/{trigger_id} with the trigger that the
@@ -263,6 +289,12 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 
 	old := t.trigger
 	if !h.refuseOverLimit(w, r, p, t, limitSave{in: &in, old: &old}) {
+		return
+	}
+
+	if err = h.readBeforeSave(ctx, &in, t); err != nil {
+		h.writeError(ctx, w, err)
+
 		return
 	}
 
@@ -286,7 +318,7 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, out)
+	h.writeJSON(ctx, w, http.StatusOK, out.triggerResponse)
 }
 
 // deleteTrigger answers DELETE .../triggers/{trigger_id} with 204.
@@ -312,6 +344,23 @@ func (h *Handler) deleteTrigger(w http.ResponseWriter, r *http.Request, p identi
 func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
+	// Authorize the path unit before looking up a trigger on it.
+	if err := h.readTrigger(r, t, h.store.Get); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// Defense in depth: the store looks a trigger up by its ID, readTrigger
+	// checks the namespace and the unit, and the manager and the dispatcher check
+	// the row that they read. This check does not rely on them.
+	row := &t.trigger
+	if row.ID != trigger.ID(r.PathValue("trigger_id")) || row.Unit.Tool != t.unit.Tool {
+		h.writeError(ctx, w, errNotFound)
+
+		return
+	}
+
 	key, err := idempotencyKey(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -322,6 +371,12 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 	in, err := readFireInput(w, r)
 	if err != nil {
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err = h.guard.CheckRepository(r, p, t.obj, in.Location.Repository); err != nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: %w", trigger.ErrInvalid, err))
 
 		return
 	}
@@ -337,7 +392,8 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 	in.IdempotencyKey = key
 	in.Request = requestInfo(r)
 
-	id, err := h.manager.Fire(ctx, p, t.ns.Name, t.trigger.ID, in)
+	ctx = manualtarget.With(ctx, row.Unit, string(row.Kind))
+	id, err := h.manager.Fire(ctx, p, t.ns.Name, row.ID, in)
 	if err != nil {
 		h.recordFireRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
@@ -381,28 +437,10 @@ func idempotencyKey(r *http.Request) (string, error) {
 	}
 }
 
-// recordFireRefusal keeps the manager's denial first, as in the HTTP answer.
-// The planner and executor return start refusals without an audit entry.
+// recordFireRefusal writes the audit entry of a fire that the server refused.
+// The manager names the action that it refused, and refusal.Start gives the
+// entry of a refusal of the job service.
 func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
-	if errors.Is(err, identity.ErrDenied) {
-		h.recordFireDenial(r, p, obj, err)
-		return
-	}
-
-	answer, ok := classify(err)
-	if !ok || (answer.Code != errcode.RunnerPoolRequired && answer.Code != errcode.JobUnsupported) {
-		return
-	}
-
-	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: trigger.StartAction, Object: obj, Reason: answer.Code, ReasonWithin: nil, Window: 0,
-	})
-}
-
-// recordFireDenial writes the audit entry of a denied fire. The manager names
-// the action that it refused, and the job service names its own: for example
-// the action on the connection that the code location of the fire names.
-func (h *Handler) recordFireDenial(r *http.Request, p identity.Principal, obj identity.Object, err error) {
 	if _, ok := errors.AsType[*trigger.DeniedError](err); ok {
 		h.manageError(r, p, err)
 		return
@@ -413,15 +451,9 @@ func (h *Handler) recordFireDenial(r *http.Request, p identity.Principal, obj id
 		return
 	}
 
-	// The job service wrote the entry of a refusal with this mark.
-	if _, ok := errors.AsType[*job.DenialRecordedError](err); ok {
-		return
+	if denial, ok := refusal.Start(err, identity.ActionUnitRunPlan, obj, ""); ok {
+		h.guard.Record(r.Context(), r, p, denial)
 	}
-
-	action, object := refusal.StartTarget(err, obj)
-	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: action, Object: object, Reason: refusal.ReasonPolicy, ReasonWithin: nil, Window: 0,
-	})
 }
 
 // recordSaveRefusal records a binding, pool or limit refusal. Only a limit
@@ -513,6 +545,12 @@ func readRaw(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 // decodeBody decodes one JSON object into v. It refuses an unknown field and
 // data after the document.
 func decodeBody(raw []byte, v any) error {
+	// The decoder replaces a bad byte and a lone surrogate escape with U+FFFD,
+	// so a check of the decoded text cannot see them.
+	if textbody.Refused(raw) {
+		return fmt.Errorf("%w: send valid UTF-8 text", errBody)
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
@@ -571,7 +609,8 @@ func (h *Handler) saveInput(w http.ResponseWriter, r *http.Request, t *target) (
 	}
 
 	var body saveBody
-	if err := decodeBody(raw, &body); err != nil {
+	err = decodeBody(raw, &body)
+	if err != nil {
 		return trigger.SaveInput{}, err
 	}
 
@@ -584,7 +623,12 @@ func (h *Handler) saveInput(w http.ResponseWriter, r *http.Request, t *target) (
 	in := trigger.SaveInput{
 		RunAsID:   string(body.RunAsID),
 		Namespace: t.ns.Name, UnitID: t.unit.UnitID, Kind: kind, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		SourceID: "", Enabled: true,
+		SourceID: "", Paths: trigger.StoredPaths(""), Enabled: true,
+	}
+
+	in.Paths, err = trigger.NewPaths(body.Paths)
+	if err != nil {
+		return trigger.SaveInput{}, err
 	}
 
 	if body.Enabled != nil {
@@ -612,12 +656,19 @@ func (h *Handler) saveInput(w http.ResponseWriter, r *http.Request, t *target) (
 // expression. The caller answers it as a failure of the server.
 func (h *Handler) toResponse(
 	r *http.Request, p identity.Principal, got *trigger.Trigger, t *target,
-) (triggerResponse, error) {
+) (triggerDetail, error) {
 	out := triggerResponse{
-		RunAsID: "",
-		ID:      string(got.ID), Namespace: got.Unit.Namespace.String(),
-		Unit: unitResponse{ID: t.unit.UnitID, Tool: toolLabel(t.unit.Tool), Name: t.unit.Name},
-		Kind: got.Kind, Frequency: nil, Source: nil, Enabled: got.Enabled, LastSaver: got.LastSaver,
+		RunAsID:      "",
+		ID:           string(got.ID),
+		Namespace:    got.Unit.Namespace.String(),
+		Unit:         unitResponse{ID: t.unit.UnitID, Tool: toolLabel(t.unit.Tool), Name: t.unit.Name},
+		Kind:         got.Kind,
+		Frequency:    nil,
+		Source:       nil,
+		Paths:        nil,
+		PathsOrigin:  "",
+		Enabled:      got.Enabled,
+		LastSaver:    got.LastSaver,
 		NeedsNewSave: !h.manager.SaverOK(r.Context(), got),
 	}
 
@@ -627,37 +678,104 @@ func (h *Handler) toResponse(
 			faultlog.LogFault(r.Context(), h.logger, "stored frequency has no expression",
 				faultlog.Cause(err), "trigger.frequency")
 
-			return triggerResponse{}, errBrokenFrequency
+			return triggerDetail{}, errBrokenFrequency
 		}
 
 		out.Frequency = &frequencyAnswer{Preset: got.Frequency.Preset, Cron: got.Frequency.Cron, Expression: expr}
 	}
 
-	if got.Kind == trigger.KindFollows {
-		if got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
-			out.RunAsID = got.RunAsID
+	if got.Kind == trigger.KindReviewRequestPush {
+		var settings *unitsettings.Settings
+
+		// A trigger with its own paths does not use the settings, so a failed
+		// read of them cannot fail its answer.
+		if got.Paths.IsZero() {
+			var err error
+
+			settings, err = h.unitSettings(r.Context(), t)
+			if err != nil {
+				return triggerDetail{}, err
+			}
 		}
-		out.Source = h.sourceResponse(r, p, got.Source)
+
+		out.Paths, out.PathsOrigin = trigger.EffectivePaths(got, settings)
 	}
 
-	return out, nil
+	if (got.Kind == trigger.KindFollows || got.Kind == trigger.KindSchedule) &&
+		got.RunAsID != "" && h.manager.MayBind(r.Context(), p, got.RunAsID) {
+		out.RunAsID = got.RunAsID
+	}
+
+	detail := triggerDetail{triggerResponse: out, DeliveryHidden: false}
+	if got.Kind == trigger.KindFollows {
+		detail.Source, detail.DeliveryHidden = h.sourceResponse(r, p, got.Source)
+	}
+
+	return detail, nil
+}
+
+// unitSettings returns the settings record of the unit of t, or nil for a unit
+// with no record and for a server that keeps no unit settings. It reads the
+// record once for each request. The route wrapper allowed unit:read on the unit,
+// which is the action that a read of the record needs.
+func (h *Handler) unitSettings(ctx context.Context, t *target) (*unitsettings.Settings, error) {
+	if h.settings == nil || t.settingsRead {
+		return t.settings, nil
+	}
+
+	got, err := h.settings.Get(ctx, t.obj)
+
+	switch {
+	case errors.Is(err, unitsettings.ErrNotFound):
+		t.settings = nil
+	case err != nil:
+		return nil, fmt.Errorf("read the settings of the unit: %w", err)
+	default:
+		t.settings = &got
+	}
+
+	t.settingsRead = true
+
+	return t.settings, nil
+}
+
+// readBeforeSave reads the unit settings that the answer to a save of in
+// needs, so that a failed read refuses the save and does not fail the answer to
+// a trigger that the server saved.
+func (h *Handler) readBeforeSave(ctx context.Context, in *trigger.SaveInput, t *target) error {
+	if in.Kind != trigger.KindReviewRequestPush || !in.Paths.IsZero() {
+		return nil
+	}
+
+	_, err := h.unitSettings(ctx, t)
+
+	return err
 }
 
 // sourceResponse describes the source unit of a follows trigger. A source that
 // the inventory no longer knows, and a source that p cannot read, have their ID
-// and tool only.
-func (h *Handler) sourceResponse(r *http.Request, p identity.Principal, source graph.Unit) *unitResponse {
+// and tool only. The boolean is true when the server could not confirm that p can
+// read the source: p has no access, the source is gone, or the check failed. The
+// answer is the same for each cause. The log has the class of a failed check.
+func (h *Handler) sourceResponse(r *http.Request, p identity.Principal, source graph.Unit) (*unitResponse, bool) {
 	out := &unitResponse{ID: source.ID, Tool: toolLabel(source.Tool), Name: ""}
 
-	if !h.manager.CanRead(r.Context(), p, source) {
-		return out
+	ok, err := h.manager.CanRead(r.Context(), p, source)
+	if err != nil {
+		faultlog.LogFault(r.Context(), h.logger, "cannot check the read of the source of a trigger",
+			faultlog.Cause(err), "trigger.source-read")
 	}
 
-	if e, err := h.units.GetUnit(r.Context(), source.ID); err == nil && e.Namespace == source.Namespace {
-		out.Tool, out.Name = toolLabel(e.Tool), e.Name
+	if !ok {
+		return out, true
 	}
 
-	return out
+	e, err := h.units.GetUnit(r.Context(), source.ID)
+	if err == nil && e.Namespace == source.Namespace && e.UnitID == source.ID && e.Tool == source.Tool {
+		out.Name = e.Name
+	}
+
+	return out, false
 }
 
 // cycleUnits describes the units of a loop in order, for the answer of a

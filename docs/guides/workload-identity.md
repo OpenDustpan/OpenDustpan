@@ -86,6 +86,9 @@ for a token that names an unknown key.
    POST /api/server/namespaces/acme/grants        {"subject":"principal:<id>","role":"maintainer"}
    ```
 
+   The `subject` of the first request is the short name of the principal in its
+   namespace. The answer has the `id` for the grant.
+
    The grant needs a console session with a recent sign-in. An access token,
    also the bootstrap admin token, gets 403 with the error code
    `mfa.fresh-step-required`. Sign in to the console first, as a person who

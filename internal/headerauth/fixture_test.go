@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,17 +34,15 @@ import (
 
 // Values of the test proxy.
 const (
-	providerID   = "corp-proxy"
-	sharedSecret = "a-shared-secret-of-the-test-proxy-0123456789"
-	keyID        = "key-1"
-	albARN       = "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
-	albIssuer    = "https://idp.example.com"
-	albClient    = "app-client"
-	customIss    = "https://issuer.example.com"
-	audience     = "/projects/123/global/backendServices/456"
-	groupsClaim  = "groups"
-	groupsHeader = "X-Auth-Groups"
-	keyTimeout   = 10 * time.Second
+	providerID  = "corp-proxy"
+	keyID       = "key-1"
+	albARN      = "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
+	albIssuer   = "https://idp.example.com"
+	albClient   = "app-client"
+	customIss   = "https://issuer.example.com"
+	audience    = "/projects/123/global/backendServices/456"
+	groupsClaim = "groups"
+	keyTimeout  = 10 * time.Second
 	// hangTimeout is the key timeout of the method of the hang row. Only
 	// the method of the hang row uses it, so that no other row depends on
 	// a fast key read.
@@ -357,48 +354,20 @@ func facts(h map[string][]string) session.RequestFacts {
 	}
 }
 
-// plainConfig returns the configuration of the plain test provider with
-// the groups header groups, or with no groups when it is empty.
-func plainConfig(off *atomic.Bool, groups string) headerauth.Config {
+// offlineConfig returns the configuration of a custom issuer whose keys no
+// test reads.
+func offlineConfig() headerauth.Config {
 	return headerauth.Config{
-		HTTPClient: nil, Now: fixedNow, ProviderID: providerID, Mode: headerauth.ModePlain,
-		TrustedProxies: proxies(), UserHeader: "X-Auth-User", GroupsHeader: groups, SecretHeader: "x-proxy-secret",
-		Secret: session.NewPassword(sharedSecret), KeyTimeout: 0,
-		Enabled: func(context.Context) (bool, error) { return !off.Load(), nil },
+		HTTPClient: http.DefaultClient, Now: fixedNow, ProviderID: providerID, Mode: headerauth.ModeJWT,
+		TrustedProxies: proxies(), Enabled: nil, UserHeader: "X-Auth-Token", KeyTimeout: 0,
 		JWT: headerauth.JWTConfig{
-			Preset: headerauth.PresetCustom, Issuer: "", Audience: "", KeyURL: "", Region: "", SignerARN: "",
-			ClientID: "", GroupsClaim: "",
+			Preset: headerauth.PresetCustom, Issuer: customIss, Audience: audience,
+			KeyURL: "https://issuer.example.com/jwks", Region: "", SignerARN: "", ClientID: "", GroupsClaim: "",
 		},
 	}
 }
 
-// plainFixture returns the fixture of the plain mode with the groups header
-// groups, or with no groups when it is empty.
-func plainFixture(groups string) func(t *testing.T) sessiontest.RequestFixture {
-	return func(t *testing.T) sessiontest.RequestFixture {
-		t.Helper()
-
-		off := &atomic.Bool{}
-		m := newMethod(t, plainConfig(off, groups))
-
-		return sessiontest.RequestFixture{
-			Method: m,
-			Facts: func(_ *testing.T, p sessiontest.TestPerson) session.RequestFacts {
-				h := map[string][]string{"X-Auth-User": {p.Subject}, "X-Proxy-Secret": {sharedSecret}}
-				if groups != "" && p.GroupsPresent {
-					h[groups] = []string{strings.Join(p.Groups, ",")}
-				}
-
-				return facts(h)
-			},
-			Disable: func(*testing.T) { off.Store(true) }, Stop: nil, Hang: nil, Refused: nil, Now: fixedNow,
-			JWT: nil, ProviderID: providerID, UserHeader: "X-Auth-User", SecretHeader: "X-Proxy-Secret",
-			UntrustedPeer: untrustedPeer(), ClientProxyPeer: clientProxyPeer(), Groups: groups != "",
-		}
-	}
-}
-
-// jwtSetup describes one test issuer of the jwt mode.
+// jwtSetup describes one test issuer.
 type jwtSetup struct {
 	preset headerauth.Preset
 	claim  string
@@ -420,7 +389,7 @@ type issuerKeys struct {
 	good, other signer
 }
 
-// jwtFixture returns the fixture of a test issuer of the jwt mode over
+// jwtFixture returns the fixture of a test issuer over
 // the keys k.
 func jwtFixture(s jwtSetup, k issuerKeys) func(t *testing.T) sessiontest.RequestFixture {
 	return func(t *testing.T) sessiontest.RequestFixture {
@@ -488,7 +457,7 @@ func jwtFixture(s jwtSetup, k issuerKeys) func(t *testing.T) sessiontest.Request
 				KeyRequests: ks.requests, PublicKeys: [][]byte{enc.pem, enc.der, jwkJSON, jwks},
 				SignerMember: "", Audience: !alb, KeyIDInURL: alb, HeaderClaims: alb,
 			},
-			ProviderID: providerID, UserHeader: shape.user, SecretHeader: "",
+			ProviderID: providerID, UserHeader: shape.user,
 			UntrustedPeer: untrustedPeer(), ClientProxyPeer: clientProxyPeer(), Groups: s.claim != "",
 		}
 
@@ -504,8 +473,7 @@ func jwtFixture(s jwtSetup, k issuerKeys) func(t *testing.T) sessiontest.Request
 func jwtConfig(s jwtSetup, ks *keyServer, off *atomic.Bool) headerauth.Config {
 	cfg := headerauth.Config{
 		HTTPClient: nil, Now: fixedNow, ProviderID: providerID, Mode: headerauth.ModeJWT,
-		TrustedProxies: proxies(), UserHeader: "", GroupsHeader: "", SecretHeader: "",
-		Secret: session.NewPassword(""), KeyTimeout: keyTimeout,
+		TrustedProxies: proxies(), UserHeader: "", KeyTimeout: keyTimeout,
 		Enabled: func(context.Context) (bool, error) { return !off.Load(), nil },
 		JWT: headerauth.JWTConfig{
 			Preset: s.preset, Issuer: "", Audience: audience, KeyURL: ks.server.URL + "/jwks", Region: "",
@@ -594,8 +562,6 @@ func TestRequestMethodSuite(t *testing.T) {
 	ec, rs, ed := newIssuerKeys(t, es256), newIssuerKeys(t, rs256), newIssuerKeys(t, edDSA)
 
 	for name, factory := range map[string]func(t *testing.T) sessiontest.RequestFixture{
-		"Plain":             plainFixture(groupsHeader),
-		"PlainNoGroups":     plainFixture(""),
 		"GoogleIAP":         jwtFixture(jwtSetup{preset: headerauth.PresetGoogleIAP, alg: es256, claim: groupsClaim}, ec),
 		"AWSALB":            jwtFixture(jwtSetup{preset: headerauth.PresetAWSALB, alg: es256, claim: ""}, ec),
 		"AWSALBGroups":      jwtFixture(jwtSetup{preset: headerauth.PresetAWSALB, alg: es256, claim: groupsClaim}, ec),

@@ -112,8 +112,8 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 		t.Fatalf("load the stored state: %v", err)
 	}
 
-	// The chunk size is 1, so each byte of the cleanup mode note is a chunk.
-	note := run.CleanupModeLine("process-group")
+	// The chunk size is 1, so each byte of the two notes is a chunk.
+	note := run.CleanupModeLine("process-group") + run.NoCodeLine
 	chunks := len(note) + 3
 
 	if st.NextLogSeq != chunks || st.LogChunks != chunks || st.LogSHA256 != sum(note+"abc") {
@@ -229,7 +229,7 @@ func TestLauncherResumesTheStreamAtTheNextSeq(t *testing.T) {
 		t.Fatalf("load the stored state: %v", err)
 	}
 
-	note := run.CleanupModeLine("process-group")
+	note := run.CleanupModeLine("process-group") + run.NoCodeLine
 	want := len(note) + 3
 
 	if st.NextLogSeq != want || st.LogChunks != want || st.LogSHA256 != sum(note+"abc") {
@@ -489,9 +489,9 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 	}
 
 	end := f.ends["say"]
-	// The log of each step starts with the note of the cleanup mode.
+	// The log starts with the notes on the cleanup mode and on the missing code.
 	if end.ExitCode != 0 || end.LogChunks != len(f.logs["say"]) ||
-		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+"hello world\n") ||
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+run.NoCodeLine+"hello world\n") ||
 		end.FinishedAt.Before(end.StartedAt) {
 		t.Fatalf("end of say = %+v", end)
 	}
@@ -715,7 +715,7 @@ func TestMasksAcrossChunkBorders(t *testing.T) {
 
 	end := f.ends["leak"]
 	if end.LogChunks != len(f.logs["leak"]) || end.LogChunks < 2 ||
-		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+got) {
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+run.NoCodeLine+got) {
 		t.Fatalf("end = %+v with %d chunks, want the count and the hash of the stored log", end, len(f.logs["leak"]))
 	}
 }
@@ -729,7 +729,7 @@ func TestTheStepEnvironment(t *testing.T) {
 	wantExit(t, config(t, f), launcher.ExitOK)
 
 	want := "DUSTPAN_JOB_ID DUSTPAN_NAMESPACE DUSTPAN_PHASE DUSTPAN_SERVER_URL DUSTPAN_STEP DUSTPAN_UNIT HOME LANG " +
-		helperVar + " PATH TMPDIR\n"
+		helperVar + " PATH TF_FORCE_LOCAL_BACKEND TMPDIR\n"
 	// A test binary that was built with -cover prints this line to stderr when
 	// it starts as the step program and GOCOVERDIR is not set. The launcher
 	// contract hides GOCOVERDIR from the step, so the line is not a variable.
@@ -766,7 +766,15 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 			return nil
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false})
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
+		)
 	}
 
 	wantExit(t, config(t, f), launcher.ExitOK)
@@ -796,7 +804,13 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 		return refusal(409, protocol.ErrorClaimLost)
 	}
 
-	wantExit(t, config(t, f), launcher.ExitClaimLost)
+	// The clock stands still, so the lease never ends: only the answer of the
+	// server can end the step before its timeout.
+	f.assignment.Steps[0].Timeout = protocol.FromStd(20 * time.Second)
+	cfg := config(t, f)
+	cfg.Clock = func() (time.Duration, error) { return 0, nil }
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
 	wantGone(t, childOf(t, f.log("wait")))
 
 	if f.finishes != 0 || len(f.ends) != 0 {
@@ -1237,6 +1251,51 @@ func TestToolStepReportsHelperDenials(t *testing.T) {
 	want := []protocol.HelperDenial{{Reason: protocol.HelperDeniedRequest, Count: 1}}
 	if got := f.ends["tool"].HelperDenials; !slices.Equal(got, want) {
 		t.Fatalf("helper denials = %+v, want %+v", got, want)
+	}
+}
+
+// TestToolStepReportsGitRefusals proves that the step end carries the git
+// requests that the launcher refused: a step asks for the repository of the
+// job, for another repository and with no path. The first one gets the
+// credential, and the server gets one record for each of the others. The next
+// step reports none of them.
+//
+// Removal test: send no refusals in the step end, and the records are missing.
+func TestToolStepReportsGitRefusals(t *testing.T) {
+	t.Parallel()
+
+	tool := selfStep(t, "tool", "helper-git")
+	tool.Role = string(job.RoleTool)
+
+	f := newFake(tool, step("hook", "true"))
+	f.assignment.GitCredentials = "forge"
+	f.credentials = func(string) *session.Response {
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Git: &protocol.GitCredential{
+				Host: "git.example.test", Repository: "acme/infra", Username: "x-access-token",
+				Token: stubBearer() + "-git", ExpiresAt: time.Now().Add(time.Hour),
+			},
+		})
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	const wantLog = "credential=true refused=false\ncredential=false refused=true\ncredential=false refused=true\n"
+	if got := f.log("tool"); !strings.Contains(got, wantLog) {
+		t.Fatalf("log = %q, want %q", got, wantLog)
+	}
+
+	want := []protocol.GitRefusal{
+		{Reason: protocol.GitRefusedRepository, Repository: "acme/other", Count: 1},
+		{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1},
+	}
+	if got := f.ends["tool"].GitRefusals; !slices.Equal(got, want) {
+		t.Fatalf("git refusals = %+v, want %+v", got, want)
+	}
+
+	if got := f.ends["hook"].GitRefusals; len(got) != 0 {
+		t.Fatalf("git refusals of the next step = %+v, want none", got)
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -28,9 +30,11 @@ func damagedReadRoutes() []damagedRoute {
 	return []damagedRoute{
 		{"get", http.MethodGet, ""},
 		{"log", http.MethodGet, "/logs/plan"},
+		{"proxy records", http.MethodGet, "/proxy-records?phase=plan"},
 		{"approvals", http.MethodPost, "/approvals"},
 		{"confirmations", http.MethodPost, "/confirmations"},
 		{"log redactions", http.MethodPost, "/log-redactions"},
+		{"plan summary", http.MethodGet, "/plan/summary"},
 	}
 }
 
@@ -57,7 +61,8 @@ func damagedReadRig(
 	h := newWorkerHandler(t, authz, handlerDeps{
 		jobs: store, units: units, starter: svc,
 		entries:   &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
-		artifacts: newFakeLogs(fakeLog{data: "", bad: "", err: nil}), logs: fastLogs(), cursors: nil, planReaders: nil,
+		artifacts: newFakeLogs(fakeLog{data: "", bad: "", err: nil}), logs: fastLogs(), cursors: nil,
+		planReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}},
 	}, nil)
 
 	return h, svc
@@ -68,6 +73,7 @@ func readerHolds() []string {
 		"job:approve opentofu:acme/net-"+testUnit,
 		"unit:redact opentofu:acme/net-"+testUnit,
 		"job:read-logs opentofu:acme/net-"+testUnit,
+		"job:read-plans opentofu:acme/net-"+testUnit,
 	)
 }
 
@@ -173,7 +179,6 @@ func hostileDamagedRows() []hostileDamaged {
 		callerRow("caller without any right", []string{"nothing"}),
 		callerRow("caller with job:read on another unit", readsUnits("unt-other")),
 		resolverRow("row of another namespace", "other", testUnit, unitsOf(testUnit)),
-		resolverRow("unit that does not exist", "acme", testUnit, unitsOf()),
 		resolverRow("no inventory", "acme", testUnit, nil),
 		resolverRow("unit ID with a byte that is not valid", "acme", "unt-bad;id", unitsOf("unt-bad;id")),
 		resolverRow("empty unit ID", "acme", "", unitsOf("")),

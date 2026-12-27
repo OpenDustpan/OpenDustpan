@@ -80,11 +80,15 @@ func runJobSessionLogCap(t *testing.T, store e2e.Store) {
 		return launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 1, LogSHA256: sum,
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	})
 
-	finish := protocol.Finish{Succeeded: true, Message: "cap step done"}
+	run := launched{env: env, job: c.job, handoff: c.handoff, launcher: launcher}
+	run.endsTheOtherSteps(ctx, t)
+	run.storesThePlan(ctx, t)
+
+	finish := protocol.Finish{Succeeded: true, Message: "cap step done", ResourcesLeft: nil, LeaseLost: false}
 	if status, body := launcher.Post(ctx, t, protocol.PathSessionFinish, finish); status != http.StatusNoContent {
 		t.Fatalf("finish = %d %s, want 204", status, body)
 	}

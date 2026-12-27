@@ -66,6 +66,9 @@ A manual lock stops the jobs of the stacks and workspaces that it covers:
   lock, when the phase started before the lock. A job whose phase started after
   the lock, and a job of another unit, meet the lock. When the server cannot
   read the start of the phase, the request meets the lock.
+- The log of such a job has the time and the reason of the lock, and
+  `another-principal` in place of the holder. A person who reads the lock sees the
+  holder.
 - Break-glass does not pass a manual lock. `namespace:break-freeze` lets a job
   start in a change freeze. It gives no way past a manual lock. The way out is the
   force-unlock.
@@ -380,6 +383,12 @@ during the write, the audit log can thus hold that entry and the denied entry
 for one write. The denied entry says that the server did not keep the state.
 Repeated refusals of one person in one namespace within one minute give one
 denied entry, which names the first workspace.
+
+When a lock arrives after OpenTofu got its upload URL, the upload gets 409 with
+the code `state-version.upload-locked`. The answer does not name the holder or
+the reason, because the URL gives no permission to read the lock. A person with
+`unit:read` sees the lock in the field `manualLock` of the inventory list. The
+server log names the version and the holder.
 
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A

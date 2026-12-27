@@ -32,7 +32,7 @@ Data:     /home/alex/.local/share/opendustpan/dev
 Server:   http://127.0.0.1:8080
 Sign in:  http://localhost:8080/sign-in#code=<code>   (first start on a terminal only, works one time, for 10 minutes)
 Token:    in the file /home/alex/.local/share/opendustpan/dev/dev.token
-Rule:     in the namespace dev, a rule for each tool puts each new Pulumi stack and each new OpenTofu workspace in the collection everything. List it with: curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules; delete it with: curl -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules/<id>
+Rule:     in the namespace dev, a rule for each tool puts each new Pulumi stack and each new OpenTofu workspace in the collection everything. List it with: printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules; delete it with: printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- -X DELETE http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules/<id>
 Settings: . /home/alex/.local/share/opendustpan/dev/dev.env
 The key-encryption key is in the data directory. A backup of this directory holds the key.
 For production, run: opendustpan serve --help
@@ -63,7 +63,8 @@ The server refuses a request that another site can send, so that a page of anoth
 The request must have the media type `application/json`.
 When the browser sends an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`.
-A request that fails this check gets `403`, spends no unit of the failure budget and does not spend the code.
+A request from another site gets `403` with the code `sign-in.other-site`, and a request with another media type gets `415`.
+A request that fails this check spends no unit of the failure budget and does not spend the code.
 
 The link works only from a loopback address or with `--tls`.
 The session cookie is `Secure`, and a browser keeps it on plain HTTP only for a loopback name.
@@ -309,6 +310,9 @@ Use `--tls` for any address that other hosts can reach.
 It runs the server code of `serve` with its own defaults.
 To use any of these settings, run `serve`.
 
+`dev` makes no agent HMAC key.
+See [The agent HMAC key](agent-connection.md#the-agent-hmac-key).
+
 ## Installation kind
 
 Each installation has a kind: `dev` or `production`.
@@ -387,7 +391,7 @@ If the reset stops after it moved the data aside, the error names the copies it 
 
 To put back the data of the last reset, use the copies that the reset kept:
 
-1. Stop `dev`.
+1. Let each `tofu` and `pulumi` command that uses this server end, or stop it. Then stop `dev`.
 2. Move the current `dev.db` and the `blobs` directory to another directory. Keep them.
 3. Rename the copies back:
 

@@ -40,6 +40,13 @@ both manage actions.
 | `clientCertificate` | The export of a profile of the unit that the proxy uses as client certificate. Optional. |
 | `serverTrust` | The CA that the proxy trusts. The default is `system`. An answer shows the effective value. |
 
+The server cannot yet supply profile exports to a job proxy. If a rule
+names a `credential`, a `clientCertificate` or a CA other than `system`, the
+server refuses the proxy handoff with HTTP 422 (`rules-not-renderable`).
+It checks again when the proxy opens a session or asks for the upstream
+credential. Check these fields in both the namespace and the unit. The
+credential of the pool cannot supply a profile export.
+
 Mode `inspect` ends the TLS of the client, checks the method and the path of
 each request, and can add a credential. Mode `tunnel` checks the host only and
 passes the bytes. Mode `endpoint` serves the host on a loopback port of the

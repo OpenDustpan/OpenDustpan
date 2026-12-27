@@ -166,6 +166,9 @@ type Ring struct {
 	lastOnDemand time.Time
 	lastStaleOK  time.Time
 	lastStaleLog time.Time
+	// staleRead closes at the end of the read of a stale ring that runs now. It is
+	// nil when none runs.
+	staleRead chan struct{}
 }
 
 // NewRing builds the ring with BuildRing and loads it with Load.
@@ -203,7 +206,8 @@ func BuildRing(c RingConfig) (*Ring, error) {
 
 	r := &Ring{
 		store: c.Store, wrapper: c.Wrapper, clock: c.Clock, setting: c.Setting, logger: c.Logger,
-		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, mu: sync.Mutex{}, keys: nil,
+		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, staleRead: nil,
+		mu: sync.Mutex{}, keys: nil,
 		sealCounts: map[string]uint64{}, sealLimit: limit, lastReload: time.Time{},
 		lastOnDemand: time.Time{}, lastStaleOK: time.Time{}, lastStaleLog: time.Time{},
 	}
@@ -479,7 +483,9 @@ type RotateRequest struct {
 // session:key-retired, so each cookie and each purpose value of an earlier
 // version stops at once on this replica and within one reload interval on
 // each other replica. It returns ErrInvalid for a reason that
-// ValidRotationReason refuses.
+// ValidRotationReason refuses. It returns ErrKeyUnwrap, and stores nothing,
+// when the store holds a version that the key-encryption key does not open: a
+// new version would then leave no key-encryption key that opens all of them.
 func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (RingStatus, error) {
 	retireAll := req.RetireAll
 	var none RingStatus
@@ -492,11 +498,11 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 
 	now := r.clock()
 
-	stored, err := r.store.ListKeys(ctx)
+	stored, err := r.listOwn(ctx)
 	if err != nil {
 		r.reloadMu.Unlock()
 
-		return none, fmt.Errorf("list the session keys: %w", err)
+		return none, err
 	}
 
 	earlier := make([]string, 0, len(stored))
@@ -538,6 +544,20 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 	return r.Status(ctx)
 }
 
+// listOwn lists the store and returns an error when a version does not unwrap.
+func (r *Ring) listOwn(ctx context.Context) ([]session.WrappedKey, error) {
+	stored, err := r.store.ListKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if _, err := r.unwrapAll(ctx, stored); err != nil {
+		return nil, err
+	}
+
+	return stored, nil
+}
+
 // reloadWith is Reload with the cause of an add to an empty store.
 func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	r.reloadMu.Lock()
@@ -559,10 +579,15 @@ func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	return nil
 }
 
+// errRingEmptied reports a store that lost its versions during a load.
+var errRingEmptied = errors.New("the store lost its session keys during the load")
+
 // readStore lists the store, adds a version that seals at once when it lists
-// none, unwraps each version that r does not hold yet, and swaps the
-// versions of r. A version that does not unwrap fails the load, so the ring
-// keeps its earlier versions and goes stale.
+// none, and lists it again. Another instance can add its version first, so r
+// takes what the second list returns. readStore then unwraps each version that
+// r does not hold yet, and swaps the versions of r. A version that does not
+// unwrap fails the load, so the ring keeps its earlier versions and goes
+// stale.
 func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
 	stored, err := r.store.ListKeys(ctx)
 	if err != nil {
@@ -570,13 +595,18 @@ func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
 	}
 
 	if len(stored) == 0 {
-		now := createdAfter(r.clock(), time.Time{})
-		if _, addErr := r.addKey(ctx, now, 0, emptyCause, r.serverEntry(now)); addErr != nil {
+		if addErr := r.addFirstKey(ctx, emptyCause); addErr != nil {
 			return addErr
 		}
 
 		if stored, err = r.store.ListKeys(ctx); err != nil {
 			return fmt.Errorf("list the session keys: %w", err)
+		}
+
+		// A restore can empty the store again between the add and this list. A
+		// ring with no version is not a load that succeeded.
+		if len(stored) == 0 {
+			return errRingEmptied
 		}
 	}
 
@@ -680,6 +710,49 @@ func (r *Ring) unwrap(ctx context.Context, w *session.WrappedKey) (*ringKey, err
 func (r *Ring) addKey(
 	ctx context.Context, now time.Time, delay time.Duration, cause KeyCause, e audit.Entry,
 ) (string, error) {
+	w, e, err := r.newKey(ctx, now, delay, cause, e)
+	if err != nil {
+		return "", err
+	}
+
+	if err := r.store.AddKey(ctx, w, e); err != nil {
+		return "", fmt.Errorf("store the session key %s: %w", w.ID, err)
+	}
+
+	return w.ID, nil
+}
+
+// addFirstKey adds a version that seals at once, only while the store holds
+// none. When another instance added its version first, it changes nothing and
+// returns no error: the caller lists the store again.
+func (r *Ring) addFirstKey(ctx context.Context, cause KeyCause) error {
+	now := createdAfter(r.clock(), time.Time{})
+
+	w, e, err := r.newKey(ctx, now, 0, cause, r.serverEntry(now))
+	if err != nil {
+		return err
+	}
+
+	stored, err := r.store.AddFirstKey(ctx, w, e)
+	if err != nil {
+		return fmt.Errorf("store the session key %s: %w", w.ID, err)
+	}
+
+	if !stored {
+		r.logger.InfoContext(
+			ctx, "another instance stored the first session key: this instance uses that key",
+			slog.String("cause", string(cause)),
+		)
+	}
+
+	return nil
+}
+
+// newKey returns a new wrapped version and its audit entry. It stores
+// nothing.
+func (r *Ring) newKey(
+	ctx context.Context, now time.Time, delay time.Duration, cause KeyCause, e audit.Entry,
+) (session.WrappedKey, audit.Entry, error) {
 	id := ident.NewID(session.KeyIDPrefix)
 	sealsFrom := now.Add(delay)
 
@@ -688,7 +761,7 @@ func (r *Ring) addKey(
 
 	wrapped, err := r.wrapper.Wrap(ctx, key, wrapAAD(id))
 	if err != nil {
-		return "", fmt.Errorf("wrap the session key %s: %w", id, err)
+		return session.WrappedKey{}, audit.Entry{}, fmt.Errorf("wrap the session key %s: %w", id, err)
 	}
 
 	if e.Action == "" {
@@ -714,11 +787,7 @@ func (r *Ring) addKey(
 		WrapperID: r.wrapper.ID(), Ciphertext: wrapped,
 	}
 
-	if err := r.store.AddKey(ctx, w, e); err != nil {
-		return "", fmt.Errorf("store the session key %s: %w", id, err)
-	}
-
-	return id, nil
+	return w, e, nil
 }
 
 // serverEntry returns the template of an entry that the ring writes by
@@ -857,26 +926,83 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 	return session.ErrRingStale
 }
 
+// staleReadLimit bounds the read of a stale ring and the wait for it. It is
+// shorter than KeyOnDemandReloadEvery, so a slow store never has two of these
+// reads, and no request waits for a second one.
+const staleReadLimit = session.KeyOnDemandReloadEvery / 2
+
 // reloadIfStale reads the ring again when its last reload is older than
 // RingStaleAfter, at most once each KeyOnDemandReloadEvery on the clock of
 // the ring. Run reloads on the system clock; this read covers a ring whose
-// clock moved further than Run saw. A reload that fails changes nothing: the
-// stale check after it still refuses.
+// clock moved further than Run saw. A caller that finds the ring stale while
+// another caller reads it waits for the end of that read, and starts no read
+// of its own. Without the wait, the ring refuses a request that the read would
+// let pass. A reload that fails changes nothing: the stale check after it still
+// refuses.
 func (r *Ring) reloadIfStale(ctx context.Context) {
+	// A caller that is gone must not use the one read of the interval.
+	if ctx.Err() != nil {
+		return
+	}
+
+	read, mine := r.joinStaleRead()
+
+	switch {
+	case read == nil:
+		return
+	case mine:
+		r.readStale(ctx, read)
+	default:
+		t := time.NewTimer(staleReadLimit)
+		defer t.Stop()
+
+		select {
+		case <-read:
+		case <-ctx.Done():
+		case <-t.C:
+		}
+	}
+}
+
+// joinStaleRead returns the read of the stale ring that the caller waits for,
+// and true when the caller must do that read. It returns nil when the ring is
+// not stale, or when the last read is too recent.
+func (r *Ring) joinStaleRead() (chan struct{}, bool) {
 	now := r.clock()
 
 	r.mu.Lock()
-	stale := now.Sub(r.lastReload) > session.RingStaleAfter
-	due := stale && (now.Before(r.lastStaleOK) || now.Sub(r.lastStaleOK) >= session.KeyOnDemandReloadEvery)
+	defer r.mu.Unlock()
 
-	if due {
-		r.lastStaleOK = now
+	if now.Sub(r.lastReload) <= session.RingStaleAfter {
+		return nil, false
 	}
-	r.mu.Unlock()
 
-	if !due {
-		return
+	if r.staleRead != nil {
+		return r.staleRead, false
 	}
+
+	if !now.Before(r.lastStaleOK) && now.Sub(r.lastStaleOK) < session.KeyOnDemandReloadEvery {
+		return nil, false
+	}
+
+	r.lastStaleOK = now
+	r.staleRead = make(chan struct{})
+
+	return r.staleRead, true
+}
+
+// readStale reads the ring for each caller that waits for read. The end of the
+// request of ctx does not end the read, because the others need it.
+func (r *Ring) readStale(ctx context.Context, read chan struct{}) {
+	defer func() {
+		r.mu.Lock()
+		r.staleRead = nil
+		r.mu.Unlock()
+		close(read)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), staleReadLimit)
+	defer cancel()
 
 	if err := r.Reload(ctx); err != nil {
 		r.logger.ErrorContext(ctx, "reload a stale session key ring", slog.String("error", err.Error()))

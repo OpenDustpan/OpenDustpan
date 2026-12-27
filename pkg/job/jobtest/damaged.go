@@ -397,6 +397,7 @@ func reconcileLogged(t *testing.T, h Harness, ahead, queueTimeout time.Duration)
 	var out bytes.Buffer
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: nil,
 		Store:   h.Jobs, Principal: HousekeepingPrincipal(t, "job-reconcile"), Authorizer: AllowAll{},
 		Namespaces: h.Namespaces, QueueTimeout: queueTimeout, DispatchTimeout: 0, StateTimeout: 0,

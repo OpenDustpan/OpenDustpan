@@ -3,6 +3,7 @@ package postgres
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -219,11 +220,11 @@ func TestNotificationDeliveryRedeliverPredicates(t *testing.T) {
 		name         string
 		state        string
 		redeliveries int
-		want         int64
+		want         error
 	}{
-		{"a pending delivery", "pending", 0, 0},
-		{"a delivery at the limit", "done", notify.MaxAttempts, 0},
-		{"a delivery one below the limit", "done", notify.MaxAttempts - 1, 1},
+		{"a pending delivery", "pending", 0, notify.ErrConflict},
+		{"a delivery at the limit", "done", notify.MaxAttempts, notify.ErrConflict},
+		{"a delivery one below the limit", "done", notify.MaxAttempts - 1, nil},
 	}
 
 	for _, tc := range tests {
@@ -241,13 +242,9 @@ func TestNotificationDeliveryRedeliverPredicates(t *testing.T) {
 
 			// The helper of the adapter holds the limit argument, so a change of
 			// that argument to MaxAttempts+1 fails the "at the limit" case.
-			n, err := redeliverRow(t.Context(), s.queries, "dlv-1", notify.ServerScope())
-			if err != nil {
-				t.Fatalf("redeliver the delivery: %v", err)
-			}
-
-			if n != tc.want {
-				t.Fatalf("rows of the redeliver = %d, want %d", n, tc.want)
+			err = redeliverRow(t.Context(), s.queries, "dlv-1", notify.ServerScope())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("redeliver = %v, want %v", err, tc.want)
 			}
 		})
 	}
@@ -710,6 +707,55 @@ func TestNotificationFenceDenialEntryOfAStaleName(t *testing.T) {
 
 	if denials := serverFenceDenials(t, s, acme.Name); denials != 1 {
 		t.Fatalf("denial entries = %d, want 1", denials)
+	}
+}
+
+// TestNotificationFenceDenialsAtTheSameTime refuses many writes of one namespace
+// at the same time. Each refusal writes its denial entry. Remove the lock of the
+// namespace row in recordFenceDenial, and two entries take one sequence: a
+// refusal then has the error of its entry.
+func TestNotificationFenceDenialsAtTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	const writers = 8
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+
+	acme := pgDenialNamespace(namespace.NewID(), "acme")
+	if err := s.CreateNamespace(t.Context(), acme); err != nil {
+		t.Fatalf("create the namespace: %v", err)
+	}
+
+	n := notify.Notification{
+		ID: "ntf-1", Type: notify.JobFailed, Scope: notify.NewNamespaceScope(acme.ID, "renamed"), Object: "o",
+		ObjectID: "", Subject: "", Agent: "", Severity: notify.SeverityWarning, Summary: "x", Links: nil,
+		Attributes: nil, Recipients: nil, DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
+	}
+	fence := namespace.Fence{Namespace: acme.Name, FailoverVersion: 1}
+	start := make(chan struct{})
+	errs := make([]error, writers)
+
+	var wg sync.WaitGroup
+
+	for i := range writers {
+		wg.Go(func() {
+			<-start
+
+			errs[i] = s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	for _, err := range errs {
+		if !errors.Is(err, notify.ErrInvalid) || strings.Contains(err.Error(), "write denial entry") {
+			t.Fatalf("Append = %v, want ErrInvalid with its denial entry", err)
+		}
+	}
+
+	if denials := serverFenceDenials(t, s, acme.Name); denials != writers {
+		t.Fatalf("denial entries = %d, want %d", denials, writers)
 	}
 }
 

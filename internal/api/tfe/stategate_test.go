@@ -68,10 +68,12 @@ type writeCounter struct {
 
 	mu     sync.Mutex
 	writes int
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 }
 
 func newWriteCounter() *writeCounter {
-	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0}
+	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0, onForce: nil}
 }
 
 func (c *writeCounter) LockForJobInCollection(
@@ -88,6 +90,12 @@ func (c *writeCounter) ForceUnlockLock(
 	record func() error, e audit.Entry,
 ) (workspace.Workspace, bool, error) {
 	c.bump()
+
+	if c.onForce != nil {
+		if err := c.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
 
 	return c.stubWorkspaces.ForceUnlockLock(ctx, id, expect, by, allow, record, e)
 }
@@ -108,10 +116,12 @@ func (c *writeCounter) RestoreExpecting(
 	return c.stubWorkspaces.RestoreExpecting(ctx, id, from, by, want)
 }
 
-func (c *writeCounter) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
+func (c *writeCounter) ForceDelete(
+	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
+) error {
 	c.bump()
 
-	return c.stubWorkspaces.Delete(ctx, ref, e)
+	return c.stubWorkspaces.ForceDelete(ctx, ref, checked, e)
 }
 
 func (c *writeCounter) count() int {
@@ -238,12 +248,16 @@ func serveGuarded(t *testing.T, h *tfe.Handler, rt guardRoute) *httptest.Respons
 
 	req := httptest.NewRequestWithContext(t.Context(), rt.method, rt.target, strings.NewReader(rt.body))
 	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
 	return rec
 }
+
+// glassID is the break-glass pass that each guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
 
 func TestStateGuardSeesTheWrite(t *testing.T) {
 	t.Parallel()
@@ -269,6 +283,10 @@ func TestStateGuardSeesTheWrite(t *testing.T) {
 					rt.op,
 					rt.action,
 				)
+			}
+
+			if got.BreakGlass != glassID {
+				t.Errorf("guard saw the pass %q, want the pass of the header", got.BreakGlass)
 			}
 		})
 	}
@@ -898,4 +916,33 @@ func routeIsGated(method, pattern string, gated map[string]bool) bool {
 	}
 
 	return false
+}
+
+// TestRefusedPassHasItsOwnEntry proves that a plain refusal just before does
+// not hide a refused break-glass pass: the limiter of the audit log keeps one
+// key for each of the two.
+func TestRefusedPassHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	plain := &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "", Messages: []string{"A gate failed."}, Job: nil}
+	pass := &gate.RefusalError{
+		Err:    fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused),
+		Record: "", Messages: []string{"A gate failed."}, Job: nil,
+	}
+
+	guard, entries := newFakeGuard(plain), newTestAudit()
+	h := newAuditedHandler(t, newWriteCounter(), guard, entries)
+
+	serveGuarded(t, h, guardRoutes()[0])
+	guard.err = pass
+	serveGuarded(t, h, guardRoutes()[0])
+	serveGuarded(t, h, guardRoutes()[0])
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 2 || strings.Contains(entries.entries[0].Reason, "break-glass pass") ||
+		!strings.Contains(entries.entries[1].Reason, "the break-glass pass of the request was refused") {
+		t.Fatalf("audit entries = %+v, want a plain refusal and then a refused pass", entries.entries)
+	}
 }

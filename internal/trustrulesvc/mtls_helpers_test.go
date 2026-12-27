@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -295,10 +296,10 @@ func (e *mtlsEnv) principal(ns namespace.Name, kind principal.Kind) string {
 	e.t.Helper()
 
 	id := "prn-" + ns.String() + "-" + string(kind)
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: exchangeNow(), UpdatedAt: exchangeNow(), DisabledAt: time.Time{}, ID: id, Subject: id,
 		DisplayName: id, Kind: kind, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	n, err := e.store.GetNamespace(e.t.Context(), ns)
 	if err != nil {

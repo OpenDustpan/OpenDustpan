@@ -30,6 +30,30 @@ func TestPulumiStackRemoveWithHiddenFollower(t *testing.T) {
 	}
 }
 
+// TestPulumiStackRemoveWithReadableFollower checks that the CLI prints the name
+// of a follower that the person can read.
+func TestPulumiStackRemoveWithReadableFollower(t *testing.T) {
+	t.Parallel()
+	cli := installOneVersion(t, e2e.Pulumi())
+	for _, store := range databasesUnderTest(t) {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+			skipWithoutStore(t, store)
+			env, admin := newRemovalStack(t, cli, store)
+			original := removalStackID(t, env)
+			declareHiddenFollower(t, env, admin)
+			res := runRefusalCLI(t, env, cli, admin, "stack", "rm", "--yes", "--stack", removalStack)
+			const want = removalMessage + " Readable dependents: " + hiddenWorkspace + "."
+			if res.ExitCode == 0 || !strings.Contains(res.Stdout+res.Stderr, want) {
+				t.Errorf("stack rm exited with %d, want a refusal that prints %q", res.ExitCode, want)
+			}
+			if removalStackID(t, env) != original {
+				t.Fatal("stack ID changed after refusal")
+			}
+		})
+	}
+}
+
 func newRemovalStack(t *testing.T, cli e2e.Install, store e2e.Store) (*e2e.Env, *refusalPerson) {
 	t.Helper()
 	ctx := t.Context()

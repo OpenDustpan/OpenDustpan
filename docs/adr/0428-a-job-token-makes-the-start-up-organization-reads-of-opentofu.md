@@ -7,6 +7,10 @@ Changes:
 - Changes ADR 401 decision 3: a unit job token and a discovery job token may also make two read-only organization calls. The calls go to the organization of the job only.
 - Changes ADR 100 decision 20: the limit of a job token now holds the unit of the job. It also holds the two start-up reads of its own organization.
 
+Changed by:
+
+- ADR 445 extends decision 1: a job token may also make the two reads that the Pulumi CLI sends at its start.
+
 ## Context
 
 ADR 401 decision 3 limits a job token. A unit job token reaches the unit of

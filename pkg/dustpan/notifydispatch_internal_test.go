@@ -3,14 +3,18 @@ package dustpan
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 type stubReader struct{}
+
+func (stubReader) ScopeRefusal(context.Context, string, notify.Scope) (string, error) {
+	return "", nil
+}
 
 func (stubReader) CanRead(_ context.Context, _ string, _ notify.Notification) (bool, error) {
 	return true, nil
@@ -28,7 +32,7 @@ func TestNotifyDispatcherWiring(t *testing.T) {
 
 	// With a Reader and a sink store the server wires the dispatcher with
 	// the same senders as the test route.
-	path := filepath.Join(t.TempDir(), "dustpan.db")
+	path := sqlitetest.Path(t)
 	s, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

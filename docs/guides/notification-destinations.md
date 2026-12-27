@@ -74,7 +74,7 @@ The answer is 201. It holds the ID of the destination, its version, and the
 **Save the signing key now.** The server shows it once. No route answers it
 again, and a replay of the same `Idempotency-Key` does not answer it either:
 the replay answers 409 with the ID of the destination. If you lose the key,
-make a new destination.
+rotate it as "Rotate the signing key" shows.
 
 The server seals the key with the data key of the namespace. A list or a read
 of the destination shows no key.
@@ -106,7 +106,7 @@ Each request to a webhook has three headers:
 | --- | --- |
 | `Dustpan-Notification-Id` | The ID of the notification, `ntf-...` |
 | `Dustpan-Timestamp` | The time of the request in Unix seconds |
-| `Dustpan-Signature` | `v1=` and the hex HMAC-SHA256 of `<id>.<timestamp>.<body>` |
+| `Dustpan-Signature` | `v1=` and the hex HMAC-SHA256 of `<id>.<timestamp>.<body>`. Two such values with a comma between them while the destination has two signing keys |
 
 The key of the HMAC is the text of the signing key, as the server answered it.
 Your receiver must:
@@ -122,6 +122,72 @@ ID, up to 15 attempts in all.
 The body is JSON with the fields `schemaVersion`, `id`, `type`, `scope`,
 `object`, `objectId`, `subject`, `agent`, `severity`, `summary`, `links`,
 `attributes`, `dedupeKey`, `at` and `sequence`.
+
+## Rotate the signing key
+
+A webhook can have two signing keys while your receiver moves to the new one.
+Each subscription stays active during the rotation.
+
+1. Make your receiver ready for two signatures. While there are two keys,
+   `Dustpan-Signature` has two values with a comma between them,
+   `v1=<old>,v1=<new>`. The receiver must split the header at the comma and
+   accept the request when one value matches its key. A receiver that compares
+   the whole header refuses each message from step 3 on.
+
+2. Read the destination and note the `id` of the old key in `signingKeys`:
+
+   ```sh
+   printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -H @- \
+     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-...
+   ```
+
+3. Add the second key. Save the `signingKey` of the answer: the server shows it
+   once. If you lose the answer, read the destination, delete the last key in
+   `signingKeys`, and add a key again. Do not delete the first one: your receiver
+   uses it.
+
+   ```sh
+   printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
+     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys
+   ```
+
+4. Give your receiver the new key. Wait 30 seconds, and then delete the old key
+   from the receiver. A message that the server sends at the moment of step 3
+   can have only the signature of the old key, and such a request ends within
+   10 seconds. If the receiver refuses it, the server does not send it again.
+   Then send a test message. When the receiver accepts it, the receiver uses the new key. A
+   receiver that still has the old key accepts the test too, so check that you
+   deleted it.
+
+5. Delete the old key:
+
+   ```sh
+   printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X DELETE -H @- \
+     https://dustpan.example.com/api/dustpan/v1/namespaces/acme/sinks/snk-.../signing-keys/itm-...
+   ```
+
+A message that the server sends at the moment of the delete can still have a
+signature of the old key. Each later message has only the signature of the new
+key.
+
+A destination with `hostNeedsUpdate: true` needs a new URL first. The server
+answers 422 `sink.no-url` to a change of its keys.
+
+Each change of a key writes an audit entry and one notification
+`sink.signing-key-changed`, both with the ID of the key. The server sends the
+notification only through a subscription. To be told about each change, make a
+subscription to `sink.*` on a second destination, for example a chat.
+
+A restore of a backup brings back the signing keys of that backup. After a
+restore, compare `signingKeys` with the keys that you use. If a deleted key is
+back, rotate again.
+
+If your receiver refuses a message with 400, 401 or 403, the server does not
+send that message again. Fix the receiver, then
+[redeliver the message](#send-a-delivery-again).
+
+If someone else knows the old key, do all the steps at once: your receiver
+accepts requests that this person signs until it stops using the old key.
 
 ## Send a test message
 
@@ -172,6 +238,9 @@ printf 'Authorization: token %s\n' "$DUSTPAN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
 ```
 
+The receiver gets only the jobs of the workspaces and stacks on which you have
+`unit:read` and `job:read`.
+
 The receiver then gets one signed request when a job starts, when it waits for
 approval, and when it ends. To get only the notifications that ask a person to
 look, for example a wait for approval or a failed job, add
@@ -213,9 +282,8 @@ principal in `principal.subject`. To stop the warnings, rotate the token: see
 
 A subscription receives the warnings only while its creator has
 `namespace:manage-principal-tokens` on the namespace. If the creator loses this
-permission while a warning waits for delivery, the server suspends the whole
-subscription, and a person must resume it. To keep other notifications apart
-from this, use a separate subscription for the warnings. A warning about a personal
+permission while a warning waits for delivery, the server skips that delivery.
+The subscription stays active and sends its other notifications. A warning about a personal
 access token never goes to a destination of a namespace. A service principal of
 the installation belongs to no namespace, so its tokens give no warning.
 
@@ -262,7 +330,7 @@ the answer is 409 and nothing changes.
 A change of the `target` of a webhook is a new URL. Send the whole URL. The
 server seals it as a new secret, deletes the old URL, and keeps the signing
 key. The new receiver must use the key of the destination. To give the new
-receiver a new key, delete the destination and make it again.
+receiver a new key, rotate the signing key.
 
 `DELETE /api/dustpan/v1/namespaces/<namespace>/sinks/<id>` deletes the
 destination and its secrets. The answer is 204.
@@ -314,7 +382,14 @@ class `refused`.
 makes a stopped delivery pending again. Only a delivery in `delivered`,
 `abandoned` or `skipped` can be sent again, and only while its subscription is
 active, sends to the destination of the delivery, and has the principal of the
-delivery as `createdBy`.
+delivery as `createdBy`. The audit entry of an accepted call names the
+ID of the destination in the change `sink`.
+
+Read `sinkHost` in the history first. It is the current host of the
+destination, so it can be newer than the delivery. The answer of an accepted
+call is 200 with the delivery, now `pending`, and the same `sinkHost`. When the
+URL changes after that, the server skips the delivery. A delivery to an `email`
+destination shows no `sinkHost`.
 
 A delivery allows at most 15 manual redeliveries. The wait after each
 redelivery follows the retry schedule of the server: 30 seconds after the
@@ -332,7 +407,8 @@ with a count.
 ## Audit entries
 
 Each create, change and delete writes one audit entry of the kind `change` in
-the namespace. The actions are `sink:create`, `sink:update` and `sink:delete`.
+the namespace. The actions are `sink:create`, `sink:update`, `sink:delete`,
+`sink:add-signing-key` and `sink:delete-signing-key`.
 A test that sends a message writes two entries with the action `sink:test`:
 one with the reason `started` before the server sends, and one with the class
 of the result in its reason, for example `class: temporary`, after it. Each

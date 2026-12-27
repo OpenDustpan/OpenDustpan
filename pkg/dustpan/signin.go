@@ -148,6 +148,7 @@ func newSignIn(
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
+		CASAllowedRanges:  rangeTexts(cfg.casAllowed),
 		Admin:             nil,
 		Providers:         providers,
 		PasswordProviders: nil, Origins: append(
@@ -174,13 +175,13 @@ func newSignIn(
 	}
 
 	if stored {
-		admin, adminErr := newProviderAdmin(cfg, stores)
+		admin, adminErr := newProviderAdmin(cfg, stores, base)
 		if adminErr != nil {
 			return nil, adminErr
 		}
 
 		in.Admin = admin
-		in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
+		in.Stored = storedProvidersOf(cfg, admin, base)
 	}
 
 	return in, nil
@@ -283,7 +284,7 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 		return nil, nil //nolint:nilnil // No sign-in is a valid setup: the APIs take access tokens only.
 	}
 
-	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer)}
+	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer), sessionauth.WithStepMethods(in.StepMethod)}
 	if cfg.installationKind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(devRefusalAudit(cfg)))
 	}
@@ -315,14 +316,16 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	providers := make([]session.Provider, 0, len(cfg.oidcProviders))
 	for _, p := range cfg.oidcProviders {
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: "",
+			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+			HeaderIssuer: "", HeaderKeySource: "",
 		})
 	}
 
 	for i := range cfg.ldapProviders {
 		p := &cfg.ldapProviders[i]
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: p.URL,
+			ID: p.ID, Issuer: "", UserinfoURL: "", DirectoryURL: p.URL, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderIssuer: "", HeaderKeySource: "",
 		})
 	}
 
@@ -398,8 +401,11 @@ func (s *Server) pruneSignInRequests(ctx context.Context) {
 	}
 }
 
-// pruneSignInRequestsOnce deletes the expired sign-in requests once.
+// pruneSignInRequestsOnce deletes the expired sign-in requests and the
+// expired records of used CAS tickets once.
 func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
+	s.pruneUsedTicketsOnce(ctx)
+
 	n, err := s.signInRequests.PruneRequests(ctx)
 
 	switch {
@@ -409,6 +415,51 @@ func (s *Server) pruneSignInRequestsOnce(ctx context.Context) {
 		s.logger.InfoContext(ctx, "pruned the expired sign-in requests", slog.Int64("requests", n))
 	default:
 	}
+}
+
+// pruneUsedTicketsOnce deletes the expired records of used CAS tickets once. A
+// record that expired refuses nothing: its ticket is not valid at the CAS
+// server for a long time already.
+func (s *Server) pruneUsedTicketsOnce(ctx context.Context) {
+	if s.usedTickets == nil {
+		return
+	}
+
+	n, err := s.usedTickets.PruneTickets(ctx, s.now())
+
+	switch {
+	case err != nil && !errors.Is(ctx.Err(), context.Canceled):
+		s.logger.WarnContext(ctx, "prune of the expired records of used CAS tickets failed")
+	case n > 0:
+		s.logger.InfoContext(ctx, "pruned the expired records of used CAS tickets", slog.Int64("tickets", n))
+	default:
+	}
+}
+
+// storedProvidersOf returns the lookup of the stored providers of admin, with
+// the settings of cfg and the public URL base.
+func storedProvidersOf(cfg *settings, admin *session.ProviderAdmin, base string) *storedProviders {
+	return newStoredProviders(&storedProvidersConfig{
+		Admin: admin, Base: base, HTTPClient: cfg.signInHTTPClient, TLS: cfg.tlsPolicy, Now: cfg.now,
+		Tickets: ticketStoreOf(cfg), RootCAs: cfg.signInRoots, Loopback: cfg.signInLoopback,
+		CASAllowed: cfg.casAllowed,
+	})
+}
+
+// usedTicketStore is a store that keeps used CAS tickets.
+type usedTicketStore struct {
+	session.TicketStore
+}
+
+// ticketStoreOf returns the store of cfg when it keeps used CAS tickets, else
+// nil. A server with no such store makes no CAS method.
+func ticketStoreOf(cfg *settings) *usedTicketStore {
+	store, ok := cfg.namespaceStore.(session.TicketStore)
+	if !ok {
+		return nil
+	}
+
+	return &usedTicketStore{TicketStore: store}
 }
 
 // signInOrigin returns the origin of the public URL base, which the
@@ -487,7 +538,7 @@ func signInProvider(
 	}
 
 	return serverapi.SignInProvider{
-		Method: method, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
+		Method: method, Header: nil, ID: p.ID, DisplayName: displayName, Issuer: p.Issuer, ClientID: p.ClientID,
 		Scopes: slices.Clone(p.Scopes), AutoCreate: p.AutoCreate, Stored: false,
 	}, nil
 }
