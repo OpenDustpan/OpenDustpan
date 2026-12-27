@@ -1370,8 +1370,6 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 	return err
 }
 
-// change makes the fields of c on next, and checks the rules of its event.
-// It keeps nothing on an error.
 // countWait adds 1 to Phase.Waits when the end of c has a delay, as the store
 // does.
 func countWait(next *job.Job, c *job.Change) {
@@ -1380,10 +1378,12 @@ func countWait(next *job.Job, c *job.Change) {
 	}
 }
 
-// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// change makes the fields of c on next, and checks the rules of its event.
+// It keeps nothing on an error.
+// countRefusal adds the refusal to Phase.Refusals when the end of c asks for it, as the
 // SQL adapters do. Only a release or a failed phase takes it.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -1391,7 +1391,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
@@ -1410,7 +1411,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	countWait(next, c)
 
-	if err := countRefusal(next, c); err != nil {
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
@@ -1424,6 +1425,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
 		next.Phases[next.Current].StateVersion = ""
+		next.Phases[next.Current].Plan = nil
 	}
 
 	if f, ok := changes[c.Event]; ok {
@@ -1614,7 +1616,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 
@@ -1782,13 +1784,7 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	case job.EndFail:
 		err = m.durable.Fail(ctx, c.End.Claim, c.End.Failure)
 	case job.EndRelease:
-		if c.End.Delay > 0 {
-			// The port has no release with a delay. A failed attempt that can run
-			// again has the same wait.
-			err = m.durable.Fail(ctx, c.End.Claim, durable.Failure{Message: "", Final: false, RetryAfter: c.End.Delay})
-		} else {
-			err = m.durable.Release(ctx, c.End.Claim)
-		}
+		err = m.releaseOperation(ctx, c.End)
 	default:
 		err = fmt.Errorf("%w: unknown end %q", job.ErrInvalid, c.End.Kind)
 	}
@@ -1802,6 +1798,20 @@ func (m *memDB) endOperation(ctx context.Context, cur *job.Job, c *job.Change) e
 	}
 
 	return nil
+}
+
+// releaseOperation gives the operation of end back, with its delay or its owners to avoid.
+func (m *memDB) releaseOperation(ctx context.Context, end *job.OperationEnd) error {
+	switch {
+	case end.Avoid != nil:
+		return m.durable.ReleaseAvoiding(ctx, end.Claim, *end.Avoid)
+	case end.Delay > 0:
+		// The port has no release with a delay. A failed attempt that can run
+		// again has the same wait.
+		return m.durable.Fail(ctx, end.Claim, durable.Failure{Message: "", Final: false, RetryAfter: end.Delay})
+	default:
+		return m.durable.Release(ctx, end.Claim)
+	}
 }
 
 // applyIn makes the change c of cur on next, with the rules of its event, then
