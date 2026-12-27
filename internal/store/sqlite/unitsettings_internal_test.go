@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -259,6 +260,31 @@ func TestParallelWritersWithOneVersionGiveOneWinner(t *testing.T) {
 	}
 }
 
+// seedCollection stores the defaults of a new collection.
+func (r settingsRig) seedCollection(t *testing.T) {
+	t.Helper()
+
+	const id = "col-settings"
+
+	c := collection.Collection{
+		CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), ID: id,
+		Ref: collection.Ref{Namespace: "acme", Name: "settings"},
+	}
+	e := membershipEntry(time.UnixMilli(1_700_000_100_000).UTC(), r.ns.Name, "collection:create")
+
+	if err := r.s.CreateCollection(t.Context(), c, r.ns.Fence(), e); err != nil {
+		t.Fatalf("create collection: %v", err)
+	}
+
+	d := unitsettings.CollectionDefaults{
+		Collection:  identity.CollectionObject("acme", "settings").WithCollectionID(id),
+		ApplyTiming: unitsettings.ApplyPostMerge, ForbidTimingOverride: true, Version: 0, UpdatedAt: time.Time{},
+	}
+	if _, err := r.store.SetCollectionDefaults(t.Context(), &d, 0, r.ns.Fence(), e); err != nil {
+		t.Fatalf("SetCollectionDefaults: %v", err)
+	}
+}
+
 // TestCheckStagedUnitSettings proves the restore check: it accepts the rows
 // that the store wrote, and it refuses a row that a new write would not pass.
 func TestCheckStagedUnitSettings(t *testing.T) {
@@ -270,6 +296,7 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 		r := newSettingsRig(t)
 		r.seedSettings(t)
 		r.seedDefaults(t)
+		r.seedCollection(t)
 
 		if err := checkStagedUnitSettings(t.Context(), r.s.conn); err != nil {
 			t.Fatalf("check = %v, want nil", err)
@@ -283,6 +310,8 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 		"defaults with a bad pool":        `UPDATE unit_defaults SET pool = 'x y'`,
 		"defaults with a bad timing":      `UPDATE unit_defaults SET apply_timing = 'later'`,
 		"a forbid with no timing":         `UPDATE unit_defaults SET forbid_timing_override = 1`,
+		"collection with a bad timing":    `UPDATE collection_defaults SET apply_timing = 'later'`,
+		"collection forbids no timing":    `UPDATE collection_defaults SET apply_timing = '', forbid_timing_override = 1`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -290,6 +319,7 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 			r := newSettingsRig(t)
 			r.seedSettings(t)
 			r.seedDefaults(t)
+			r.seedCollection(t)
 
 			if _, err := r.s.conn.ExecContext(t.Context(), update); err != nil {
 				t.Fatalf("change the row: %v", err)

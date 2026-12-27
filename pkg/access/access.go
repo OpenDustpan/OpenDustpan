@@ -245,6 +245,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionCollectionSetContext:              FamilyData,
+	identity.ActionCollectionSetUnitDefaults:         FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
 	identity.ActionBlueprintRead:                     FamilyData,
 	identity.ActionBlueprintPublish:                  FamilyData,

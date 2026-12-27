@@ -338,6 +338,7 @@ func refusedActionsWanted() []identity.Action {
 		"collection:read",
 		"collection:read-access",
 		"collection:set-context",
+		"collection:set-unit-defaults",
 		"collection:update",
 		"installation:manage-gates",
 		"installation:read-gates",

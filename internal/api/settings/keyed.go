@@ -43,6 +43,11 @@ func defaultsAnswer(d *unitsettings.NamespaceDefaults) (idempotency.Answer, erro
 	return jsonAnswer(defaultsOf(d), d.Version)
 }
 
+// collectionAnswer makes the answer of a write of the unit defaults of a collection.
+func collectionAnswer(l *unitsettings.Levels) (idempotency.Answer, error) {
+	return jsonAnswer(collectionOf(l), l.Collection.Version)
+}
+
 // deletedAnswer is the answer of a reset: 204 with no body.
 func deletedAnswer() idempotency.Answer {
 	return idempotency.Answer{Status: http.StatusNoContent, Headers: nil, Body: nil}

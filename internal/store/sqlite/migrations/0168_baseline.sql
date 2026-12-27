@@ -1921,6 +1921,14 @@ CREATE TABLE unit_defaults (
     updated_at_ms          INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE collection_defaults (
+    collection_id          TEXT    NOT NULL PRIMARY KEY REFERENCES collections (id),
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE placement_rules (
     id             TEXT    NOT NULL PRIMARY KEY,
     namespace      TEXT    NOT NULL REFERENCES namespaces (name),

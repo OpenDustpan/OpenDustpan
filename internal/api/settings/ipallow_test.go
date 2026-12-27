@@ -102,6 +102,7 @@ func newRefusalHandler(
 		AddressGate: nil,
 		Idempotency: idem, Records: replay,
 		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: suggester{err: nil},
+		Collections:   newCollections(t, nil),
 		Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit: records, OnAuditFailure: nil,
 		DenialLimiter: limiter, Sessions: nil, Logger: slog.New(slog.DiscardHandler),

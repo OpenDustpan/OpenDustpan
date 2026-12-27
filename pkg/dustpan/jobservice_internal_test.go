@@ -1482,12 +1482,16 @@ func (f fakeSettings) Get(context.Context, identity.Object) (unitsettings.Settin
 	return *f.record, nil
 }
 
-func (f fakeSettings) Defaults(context.Context, namespace.Name) (unitsettings.NamespaceDefaults, error) {
+func (f fakeSettings) Levels(context.Context, identity.Object) (unitsettings.Levels, error) {
+	var levels unitsettings.Levels
+
 	if f.defaultsErr != nil {
-		return unitsettings.NamespaceDefaults{}, f.defaultsErr
+		return levels, f.defaultsErr
 	}
 
-	return f.defaults, nil
+	levels.Namespace = f.defaults
+
+	return levels, nil
 }
 
 // fakeForge keeps the connection records of the planner tests.

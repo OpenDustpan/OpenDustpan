@@ -875,12 +875,12 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 		current = &rec
 	}
 
-	defaults, err := p.settings.Defaults(ctx, unit.Namespace())
+	levels, err := p.settings.Levels(ctx, unit)
 	if err != nil {
-		return none, fmt.Errorf("unit defaults of %s: %w", unit.Namespace(), err)
+		return none, fmt.Errorf("defaults above %s: %w", unit, err)
 	}
 
-	return unitsettings.Resolve(current, defaults, unitsettings.Context{
+	return unitsettings.Resolve(current, &levels, unitsettings.Context{
 		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: unitsettingssvc.DefaultFiles(unit),
 	}), nil
 }

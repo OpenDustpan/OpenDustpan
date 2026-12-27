@@ -7954,6 +7954,48 @@ SET pool = sqlc.arg(pool), apply_timing = sqlc.arg(apply_timing),
 WHERE version = sqlc.arg(expected)::bigint
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
+-- name: GetCollectionOfUnit :one
+-- The stable ID and the name of the collection that holds the unit now. The
+-- namespace is in the filter too, so a membership of another namespace is never read.
+SELECT c.id, c.name
+FROM collection_members AS m
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE m.unit_id = sqlc.arg(unit_id) AND m.namespace = sqlc.arg(namespace);
+
+-- name: GetCollectionDefaults :one
+SELECT d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
+FROM collection_defaults AS d
+JOIN collections AS c ON c.id = d.collection_id
+WHERE c.namespace = sqlc.arg(namespace) AND c.id = sqlc.arg(collection_id);
+
+-- name: InsertCollectionDefaults :execrows
+-- The caller checks the fence in the same transaction. A row that exists is
+-- not written: the count is 0.
+INSERT INTO collection_defaults (collection_id, apply_timing, forbid_timing_override, version, updated_at_ms)
+VALUES (
+    (SELECT c.id FROM collections AS c WHERE c.namespace = sqlc.arg(namespace) AND c.id = sqlc.arg(collection_id)),
+    sqlc.arg(apply_timing), sqlc.arg(forbid_timing_override), 1, sqlc.arg(updated_at_ms)
+)
+ON CONFLICT (collection_id) DO NOTHING;
+
+-- name: UpdateCollectionDefaults :execrows
+-- Replaces the row that the caller read: the version must be the one that the
+-- caller read. It sets the version one above.
+UPDATE collection_defaults
+SET apply_timing = sqlc.arg(apply_timing), forbid_timing_override = sqlc.arg(forbid_timing_override),
+    version = sqlc.arg(expected)::bigint + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+WHERE version = sqlc.arg(expected)::bigint
+  AND collection_id = (
+    SELECT c.id FROM collections AS c WHERE c.namespace = sqlc.arg(namespace) AND c.id = sqlc.arg(collection_id)
+  );
+
+-- name: DeleteCollectionDefaults :many
+-- Removes the defaults of a collection. The delete of the collection calls it in
+-- the same transaction, and writes the removed values into its audit entry.
+DELETE FROM collection_defaults
+WHERE collection_id = sqlc.arg(collection_id)
+RETURNING apply_timing, forbid_timing_override;
+
 -- name: CheckUploadWorkspace :one
 SELECT w.id FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace

@@ -305,6 +305,14 @@ type Collection struct {
 	CreatedAtMs int64
 }
 
+type CollectionDefault struct {
+	CollectionID         string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Version              int64
+	UpdatedAtMs          int64
+}
+
 type CollectionMember struct {
 	UnitID        string
 	Namespace     string

@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/outputsharestore"
+	"opendustpan.org/opendustpan/internal/store/settingsstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -473,8 +474,9 @@ func checkLeaveLockedCollection(ctx context.Context, q *db.Queries, m collection
 // deleteCollectionOwnRows removes the manual lock of the collection id, and the
 // sharing rules that name it by its stable ID: as producer in its own
 // namespace and as consumer by its namespace and ID. A collection made again with
-// the same name has a new ID, so it never matches a stale rule. The audit
-// entry e lists the removed rules.
+// the same name has a new ID, so it never matches a stale rule. It also removes
+// the unit defaults of the collection. The audit entry e lists the removed rules
+// and defaults.
 func deleteCollectionOwnRows(
 	ctx context.Context, q *db.Queries, e *audit.Entry, ns namespace.Name, id string,
 ) error {
@@ -499,6 +501,18 @@ func deleteCollectionOwnRows(
 
 	if c, ok := outputsharestore.RemovedChange(removed); ok {
 		e.Changes = append(e.Changes, c)
+	}
+
+	defaults, err := q.DeleteCollectionDefaults(ctx, id)
+	if err != nil {
+		return fmt.Errorf("delete unit defaults of the collection: %w", err)
+	}
+
+	for _, row := range defaults {
+		e.Changes = append(
+			e.Changes,
+			settingsstore.RemovedCollection(row.ApplyTiming, row.ForbidTimingOverride != 0)...,
+		)
 	}
 
 	return nil
