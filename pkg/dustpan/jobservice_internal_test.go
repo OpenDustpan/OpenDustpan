@@ -1137,7 +1137,7 @@ func TestUnitLimits(t *testing.T) {
 
 	grants := &recordAuthorizer{calls: nil, err: nil}
 	limited := &recordAuthorizer{calls: nil, err: identity.ErrDenied}
-	a := unitLimits{grants: grants, limited: limited}
+	a := unitLimits{grants: grants, limited: limited, known: knowsAll}
 
 	unit := jobTestUnit(t, "acme", "web")
 

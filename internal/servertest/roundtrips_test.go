@@ -1448,18 +1448,19 @@ func requestFlows() []requestFlow {
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
 		{"trigger detail", 60 + settingReadTrips + authorizedRequestTrips, (*rtHarness).readTriggerDetail},
-		// On warm PostgreSQL both POSTs took 114 trips through GetJobByKey.
+		// On warm PostgreSQL both POSTs took 118 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
 		// The last three reads of each are the groups of the saver and the setting
 		// of installation grants, which the saver check reads again.
-		{"trigger fire", 114 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 114 + 1 + 3, (*rtHarness).measureTriggerReplay},
+		{"trigger fire", 118 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 118 + 1 + 3, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
-		// The budget is 21 plus two reads of the reach setting. The cancel reads
+		// The budget is 23 plus two reads of the reach setting. Two of the 23 are the
+		// reads of the principal in the two checks of the job service. The cancel reads
 		// the job and its pool, ends the durable operation of the job, writes the
 		// job row and its audit entry in one transaction, and reads the pool
 		// again for the answer. The write of a job row that moves the job to a
@@ -1472,7 +1473,7 @@ func requestFlows() []requestFlow {
 		// step reads the reach setting again without the access request cache.
 		// The end of the job also appends its notification in the same
 		// transaction, noticeTrips round trips.
-		{"job cancel", 21 + noticeTrips + 2*authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"job cancel", 23 + noticeTrips + 2*authorizedRequestTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
