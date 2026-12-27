@@ -21,6 +21,10 @@ type fakeWriter struct {
 	checks int
 }
 
+func (w *fakeWriter) LeaveMaintenance(ctx context.Context) error {
+	return w.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 func (w *fakeWriter) SetStateIf(ctx context.Context, expected, next maintenance.State) error {
 	if w.lost {
 		return errClaimGone

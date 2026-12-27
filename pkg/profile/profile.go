@@ -35,6 +35,9 @@ var (
 	ErrSchemaVersion = errors.New("profile document schema version is too high")
 	// ErrLimit reports a write above a limit. The message names the limit.
 	ErrLimit = errors.New("profile limit reached")
+	// ErrUnknownObject reports a stack or a workspace that does not exist, or
+	// that the caller cannot see.
+	ErrUnknownObject = errors.New("the stack or the workspace does not exist, or you cannot see it")
 	// ErrProvider reports a profile that holds a provider block: the open
 	// cannot run it yet. The message names the block.
 	ErrProvider = errors.New("profile needs a provider")
