@@ -39,8 +39,10 @@ no `sub` claim.
   with no group cannot sign in. No route writes a group
   mapping yet, so add the members of a group through the API. See
   [Mappings](ldap-sign-in.md#mappings).
-- **Fresh step.** Some changes, for example a grant of a role, need a recent
-  proof of the person.
+- **Fresh step.** Adding a break-glass account always needs a recent
+  sign-in. When `freshAuthEnabled` is on, other changes such as adding a
+  provider through the API also need one. For each change that needs a fresh
+  step, these rules apply.
   - A person of a plain OAuth 2.0 or trusted-header provider cannot make these
     changes yet. A passkey does not help, because only a local user or a
     break-glass account can sign in with one. Keep a local user with a passkey
@@ -98,10 +100,12 @@ So do these steps first:
 3. Give each of these persons the role `site-administrator`. On a new
    installation, [make the first administrator](first-administrator.md) first.
    That person then signs in with the passkey and gives the role to the others.
-4. As one of these administrators, in a session that signed in with the passkey
-   less than 15 minutes ago, add a
-   [break-glass account](break-glass-accounts.md#add-an-account) and give it its
-   role. It is for the time when the identity provider does not answer. Such an
-   account signs in with a passkey and a reason, and does not use a provider.
-5. Add the provider. Through the API, this needs a passkey sign-in less than
-   15 minutes old too.
+4. As one of these administrators, [add a break-glass account](break-glass-accounts.md#add-an-account)
+   and give it its role. Sign in with the passkey before you start. Check the
+   age of the sign-in before each request, including the grant. If the
+   session policy window has passed, sign in again. The default window is
+   15 minutes. A break-glass account signs in with a passkey and a reason
+   when the identity provider does not answer.
+5. Add the provider. When `freshAuthEnabled` is on, the API checks the
+   sign-in again. See [the session policy](console-sign-in.md#tokens-from-a-console-session)
+   for the window and the effect of a window of zero.
