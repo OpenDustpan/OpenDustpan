@@ -441,26 +441,6 @@ as an open stream while it runs, so it has the two limits of open log streams. I
 has the time limit of a log stream, 10 minutes. At this limit, or when the server
 stops, the answer is 503 with the code `job.records-read-stopped` and no record.
 
-## Read the proxy records of a job
-
-`GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` reads the requests that
-the steps of one phase sent through the job proxy. See
-[Read the requests of a job through the job proxy](../guides/job-proxy-records.md)
-for an example and the fields of the answer.
-
-| Query value | Content |
-| --- | --- |
-| `phase` | `plan`, `apply` or `deliver`. Required. |
-| `after` | The `seq` of the last record that the client has. The default is `0`. |
-| `limit` | The largest number of records on the page, from 1 to 1000. The default is 100. |
-
-A value that is not valid gets 400 with the code `request.invalid-query`. A phase
-that the job does not have gets 404 with the code `job.log-not-available`. Records
-whose retention period ended get 410 with the code `job.log-gone`. A read counts
-as an open stream while it runs, so it has the two limits of open log streams. It also
-has the time limit of a log stream, 10 minutes. At this limit, or when the server
-stops, the answer is 503 with the code `job.records-read-stopped` and no record.
-
 ## Read a job log
 
 `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` streams the log of one
