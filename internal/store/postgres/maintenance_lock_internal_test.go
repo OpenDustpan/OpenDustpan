@@ -35,6 +35,27 @@ func commit(t *testing.T, tx pgx.Tx) {
 	}
 }
 
+// beginReleased begins a transaction that also ends when the test fails, so that
+// a call that waits for its locks ends and the store can close.
+func beginReleased(t *testing.T, s *Store) pgx.Tx {
+	t.Helper()
+
+	ctx := context.WithoutCancel(t.Context())
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back: %v", err)
+		}
+	})
+
+	return tx
+}
+
 // TestEnterWaitsForWriteInFlight proves that an enter waits while a write
 // transaction holds the shared write lock, and goes on when that transaction
 // ends.
@@ -104,6 +125,78 @@ func newLockNamespace() namespace.Namespace {
 		CreatedAt: time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC), ID: namespace.NewID(),
 		Name: "locked", PrimaryInstallation: "eu-west", FailoverVersion: 1,
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+}
+
+// TestLeaveWaitsForTheWaitOfAChange leaves maintenance mode while another
+// transaction marks a waiting change and did not commit. The leave must wait for
+// that transaction and then keep the mode.
+func TestLeaveWaitsForTheWaitOfAChange(t *testing.T) {
+	t.Parallel()
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+	ctx := t.Context()
+
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+
+	tx := beginReleased(t, s)
+
+	if _, err := tx.Exec(ctx, "UPDATE audit_chain_state SET pending = true"); err != nil {
+		t.Fatalf("mark the change: %v", err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- s.LeaveMaintenance(ctx) }()
+
+	assertBlocked(t, done, "leave")
+	commit(t, tx)
+
+	if err := <-done; !errors.Is(err, maintenance.ErrHeld) {
+		t.Errorf("leave after the change started to wait: %v, want ErrHeld", err)
+	}
+
+	if got, getErr := s.GetState(ctx); getErr != nil || got != maintenance.StateMaintenance {
+		t.Errorf("installation state = %q, %v, want maintenance", got, getErr)
+	}
+}
+
+// TestLeaveLocksTheStateBeforeTheChain proves the lock order of a leave. The swap
+// of a restore locks the installation state and then drops the old record of the
+// chain. A leave that holds the record while it waits for the state deadlocks
+// with it.
+func TestLeaveLocksTheStateBeforeTheChain(t *testing.T) {
+	t.Parallel()
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+	ctx := t.Context()
+
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+
+	tx := beginReleased(t, s)
+
+	if _, err := s.queries.WithTx(tx).LockInstallationState(ctx); err != nil {
+		t.Fatalf("lock the installation state: %v", err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- s.LeaveMaintenance(ctx) }()
+
+	assertBlocked(t, done, "leave")
+
+	if _, err := tx.Exec(ctx, "LOCK TABLE audit_chain_state IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
+		t.Fatalf("the leave holds the record of the chain while it waits for the state: %v", err)
+	}
+
+	commit(t, tx)
+
+	if err := <-done; err != nil {
+		t.Errorf("leave after the other transaction ended: %v", err)
 	}
 }
 

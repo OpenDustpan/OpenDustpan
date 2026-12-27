@@ -55,7 +55,7 @@ func checkRequest(a Actor, req *StartRequest, f *followsAdmission) (SourceKind, 
 	// would let any step widen what it runs, and loop. Defense in depth: the
 	// grants of a job token hold no start action. This check stays so that a
 	// role with too many actions never lets a job token start a job.
-	if a.Principal.Credential == identity.CredentialJobToken {
+	if a.Principal.ClaimsJob() {
 		// The refusal is not a missing permission, so it is a policy refusal
 		// of the job and not a denial.
 		return "", fmt.Errorf("%w: a job token cannot start a job", ErrPolicyDenied)
@@ -295,7 +295,7 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	unit, err := s.units.Unit(ctx, ref)
 
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case unitMissing(err):
 		return identity.Object{}, fmt.Errorf("%w: %s", identity.ErrDenied, errNoUnit)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit: %w", err)
@@ -312,6 +312,12 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	}
 
 	return unit, nil
+}
+
+// unitMissing says that the unit does not exist. A failed check does not prove
+// it, also when its error wraps ErrNotFound.
+func unitMissing(err error) bool {
+	return errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCheckUnavailable)
 }
 
 // preAuthorize returns nil when the principal of a holds the start action of

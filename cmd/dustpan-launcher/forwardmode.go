@@ -24,8 +24,10 @@ const forwardModeName = "forward"
 
 const (
 	// forwardMaxConns is the most connections that the forwarder carries at
-	// one time. The next connection waits in the queue of the listener.
-	forwardMaxConns = 256
+	// one time. It is above the 512 connections of one job proxy, so at the limit
+	// there are connections that the job proxy ended, and the forwarder closes one of
+	// those. It is below 1023, the limit of a Firecracker sandbox for its vsock device.
+	forwardMaxConns = 1000
 	// forwardDialTimeout is the longest wait for the job proxy to accept one
 	// connection.
 	forwardDialTimeout = 5 * time.Second
@@ -38,6 +40,13 @@ const (
 	// its answer. A tool can keep such a connection open, and it would hold its
 	// slot. The job proxy has the same idle limit.
 	forwardIdle = 2 * time.Minute
+	// forwardStall is the time that new connections wait at the limit before the forwarder
+	// closes one that still writes to its step. It is far below the limit of a call of the
+	// launcher.
+	forwardStall = time.Second
+	// forwardCalm is the time without a wait at the limit after which forwardStall counts
+	// again.
+	forwardCalm = 10 * time.Second
 	// forwardAcceptWait is the wait after the first temporary accept error. Each
 	// further one in a series doubles it, up to forwardAcceptMax.
 	forwardAcceptWait = 5 * time.Millisecond
@@ -68,7 +77,9 @@ type forwarder struct {
 	drain time.Duration
 	// idle is the longest silence of a step after the job proxy ended its side.
 	idle time.Duration
-	log  *slog.Logger
+	// stall is the time that new connections wait before a write to a step ends early.
+	stall time.Duration
+	log   *slog.Logger
 }
 
 // newForwarder checks the address and the path of a forwarder. The address is
@@ -123,7 +134,7 @@ func forwarderTo(
 ) *forwarder {
 	return &forwarder{
 		listen: ap, target: target, connect: connect, maxConns: forwardMaxConns, drain: forwardDrain,
-		idle: forwardIdle, log: log,
+		idle: forwardIdle, stall: forwardStall, log: log,
 	}
 }
 
@@ -247,15 +258,10 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
+	stalled := newStalledConns(f.stall)
 	wait := forwardAcceptWait
 
 	for {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			return nil
-		}
-
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -273,8 +279,6 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 				slog.Any("error", err),
 			)
 
-			<-slots
-
 			if !sleep(ctx, wait) {
 				return nil
 			}
@@ -286,11 +290,80 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 
 		wait = forwardAcceptWait
 
-		wg.Go(func() {
-			defer func() { <-slots }()
+		// The connection comes before its slot, so an open one closes only for a new one.
+		if !f.slot(ctx, slots, stalled) {
+			f.closeQuiet(ctx, c)
 
-			f.carry(ctx, c)
+			return nil
+		}
+
+		wg.Go(func() {
+			cc := newCarried(c, func() { <-slots })
+			defer cc.free()
+
+			f.carry(ctx, cc, stalled)
 		})
+	}
+}
+
+// slot takes a slot for a new connection. When none is free, it closes one that the job
+// proxy ended: a step that keeps such connections open must not stop the calls of the
+// launcher. When there is none, it waits for a short time and then closes the connection
+// whose write to its step goes on for the longest time. It returns false when ctx ends first.
+func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, stalled *stalledConns) bool {
+	for {
+		select {
+		case slots <- struct{}{}:
+			return true
+		default:
+		}
+
+		// The slot is free at once, so one new connection closes one other at most.
+		if c := stalled.oldestEnded(); c != nil {
+			f.evict(ctx, c)
+
+			continue
+		}
+
+		wait := stalled.patience()
+		if wait <= 0 {
+			if c := stalled.oldestWrite(); c != nil {
+				f.log.WarnContext(ctx, "close a connection of a step that did not take its whole answer")
+				resetOnClose(c.step)
+				f.evict(ctx, c)
+
+				continue
+			}
+
+			wait = stalled.stall
+		}
+
+		select {
+		case slots <- struct{}{}:
+			return true
+		case <-stalled.added:
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// evict closes both sides of c and frees its slot.
+func (f *forwarder) evict(ctx context.Context, c *carried) {
+	f.closeQuiet(ctx, c.step)
+	f.closeQuiet(ctx, c.up)
+	c.free()
+}
+
+// resetOnClose makes the close of a TCP connection a reset. The step then sees an error, and
+// does not take a part of an answer for the whole one. A connection that is not TCP, or that
+// closed already, needs no reset.
+func resetOnClose(c net.Conn) {
+	if tc, ok := c.(interface{ SetLinger(sec int) error }); ok {
+		if err := tc.SetLinger(0); err != nil {
+			return
+		}
 	}
 }
 
@@ -324,9 +397,12 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // carry copies one connection to the job proxy and back. When the job proxy
 // does not answer, the connection of the step closes: there is no other way
-// out. The end of ctx closes both sides.
-func (f *forwarder) carry(ctx context.Context, step net.Conn) {
+// out. The end of ctx closes both sides. stalled holds the connection while it does not move.
+func (f *forwarder) carry(ctx context.Context, c *carried, stalled *stalledConns) {
+	step := c.step
+
 	defer f.closeQuiet(ctx, step)
+	defer stalled.end(c)
 
 	up, err := f.dial(ctx)
 	if err != nil {
@@ -337,6 +413,8 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn) {
 
 	defer f.closeQuiet(ctx, up)
 
+	c.up = up
+
 	closeBoth := func() {
 		f.closeQuiet(ctx, step)
 		f.closeQuiet(ctx, up)
@@ -345,7 +423,7 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn) {
 	unhook := context.AfterFunc(ctx, closeBoth)
 	defer unhook()
 
-	client := newStepConn(step, f.idle)
+	client := newStepConn(queuedConn{Conn: step, c: c, q: stalled}, f.idle)
 
 	// A failed copy bounds the other one. A deadline that cannot be set closes
 	// both sides, so no connection stays open with no bound.
@@ -407,7 +485,12 @@ func (s *stepConn) Write(p []byte) (int, error) {
 
 // CloseWrite ends the write side of the step.
 func (s *stepConn) CloseWrite() error {
-	hc, ok := s.Conn.(halfCloser)
+	return closeWrite(s.Conn)
+}
+
+// closeWrite ends the write side of c.
+func closeWrite(c net.Conn) error {
+	hc, ok := c.(halfCloser)
 	if !ok {
 		return errors.ErrUnsupported
 	}
