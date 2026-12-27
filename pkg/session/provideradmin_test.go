@@ -974,3 +974,38 @@ func TestNewProviderAdminNeedsALogger(t *testing.T) {
 		t.Fatalf("provider admin with no logger = %v, want ErrMissingDependency", err)
 	}
 }
+
+// TestProviderAdminRepairsAnUnreadableList proves that a change of another
+// setting leaves a damaged provider refused, and that a new value of the damaged
+// list repairs it.
+func TestProviderAdminRepairsAnUnreadableList(t *testing.T) {
+	t.Parallel()
+
+	f := newAdminFixture(t)
+
+	if _, err := f.admin.Create(t.Context(), sessionCallerEntry(), corpInput()); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	p := f.store.providers["corp"]
+	p.Scopes, p.Unreadable = []string{}, []string{session.SettingScopes}
+	f.store.providers["corp"] = p
+
+	name, scopes := "Corp SSO", []string{"email"}
+
+	var c session.ProviderChange
+
+	c.Version, c.DisplayName = 1, &name
+
+	_, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c)
+	if !errors.Is(err, session.ErrInvalidProvider) || !strings.Contains(err.Error(), "scopes") {
+		t.Fatalf("change of the name only = %v, want ErrInvalidProvider that names the scopes", err)
+	}
+
+	c.Scopes = &scopes
+
+	got, err := f.admin.Update(t.Context(), sessionCallerEntry(), "corp", c)
+	if err != nil || !got.CanSignIn() {
+		t.Fatalf("change with new scopes = %+v, %v; want a provider that can sign in", got, err)
+	}
+}

@@ -492,6 +492,7 @@ const (
 	ErrorCodeSignInFailed                          ErrorCode = "sign-in.failed"
 	ErrorCodeSignInFreshUnsupported                ErrorCode = "sign-in.fresh-unsupported"
 	ErrorCodeSignInOtherSite                       ErrorCode = "sign-in.other-site"
+	ErrorCodeSignInProvidersUnavailable            ErrorCode = "sign-in.providers-unavailable"
 	ErrorCodeSignInRefused                         ErrorCode = "sign-in.refused"
 	ErrorCodeSignInSubjectMissing                  ErrorCode = "sign-in.subject-missing"
 	ErrorCodeSignInUnavailable                     ErrorCode = "sign-in.unavailable"

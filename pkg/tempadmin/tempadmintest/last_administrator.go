@@ -149,7 +149,7 @@ func mustProvider(t *testing.T, s Store) {
 		},
 		CASServerURL: "", CASSubjectAttribute: "",
 		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "",
-		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 

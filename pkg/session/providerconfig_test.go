@@ -43,10 +43,10 @@ func validProviderConfig() session.ProviderConfig {
 		HeaderKeyURL:         "",
 		HeaderSignerARN:      "",
 		HeaderClientID:       "",
-		HeaderTrustedProxies: nil,
-		Version:              1,
-		AutoCreate:           true,
-		Enabled:              true,
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 

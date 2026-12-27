@@ -196,7 +196,7 @@ func (s *Store) GetProviderConfig(ctx context.Context, id string) (session.Provi
 		return session.ProviderConfig{}, fmt.Errorf("select sign-in provider: %w", err)
 	}
 
-	return providerOf(&row)
+	return providerOf(&row), nil
 }
 
 // ListProviderConfigs implements session.ProviderConfigStore.
@@ -209,12 +209,7 @@ func (s *Store) ListProviderConfigs(ctx context.Context) ([]session.ProviderConf
 	out := make([]session.ProviderConfig, 0, len(rows))
 
 	for i := range rows {
-		p, err := providerOf(&rows[i])
-		if err != nil {
-			return nil, err
-		}
-
-		out = append(out, p)
+		out = append(out, providerOf(&rows[i]))
 	}
 
 	return out, nil
@@ -431,8 +426,8 @@ func providerRowOf(p session.ProviderConfig) (codec.ProviderConfigRow, error) {
 }
 
 // providerOf maps a stored provider row to the provider.
-func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
-	p, err := codec.FromProviderConfigRow(codec.ProviderConfigRow{
+func providerOf(row *db.SignInProvider) session.ProviderConfig {
+	return codec.FromProviderConfigRow(codec.ProviderConfigRow{
 		ProviderID:   row.ProviderID,
 		Issuer:       row.Issuer,
 		DisplayName:  row.DisplayName,
@@ -461,9 +456,4 @@ func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
 		HeaderClientID:       row.HeaderClientID,
 		HeaderTrustedProxies: row.HeaderTrustedProxies,
 	})
-	if err != nil {
-		return session.ProviderConfig{}, fmt.Errorf("decode sign-in provider: %w", err)
-	}
-
-	return p, nil
 }

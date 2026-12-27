@@ -121,19 +121,21 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 	}, nil
 }
 
-// FromProviderConfigRow converts a row into the provider.
-func FromProviderConfigRow(row ProviderConfigRow) (session.ProviderConfig, error) {
+// FromProviderConfigRow converts a row into the provider. A list that does not
+// decode is empty, and its name is in Unreadable, which refuses each sign-in.
+func FromProviderConfigRow(row ProviderConfigRow) session.ProviderConfig {
+	var unreadable []string
+
 	scopes := []string{}
-	if err := json.Unmarshal([]byte(row.Scopes), &scopes); err != nil {
-		return session.ProviderConfig{}, fmt.Errorf("decode the scopes of sign-in provider %s: %w", row.ProviderID, err)
+	if err := json.Unmarshal([]byte(row.Scopes), &scopes); err != nil || scopes == nil {
+		scopes, unreadable = []string{}, append(unreadable, session.SettingScopes)
 	}
 
-	// An entry that is not a CIDR range fails the read, so a changed row never
-	// gives a shorter or a wider list.
+	// One entry that is not a CIDR range drops the whole list, so a changed row
+	// never gives a shorter or a wider list.
 	var proxies []netip.Prefix
-	if err := json.Unmarshal([]byte(row.HeaderTrustedProxies), &proxies); err != nil {
-		return session.ProviderConfig{}, fmt.Errorf("decode the trusted proxies of sign-in provider %s: %w",
-			row.ProviderID, err)
+	if err := json.Unmarshal([]byte(row.HeaderTrustedProxies), &proxies); err != nil || proxies == nil {
+		proxies, unreadable = nil, append(unreadable, session.SettingTrustedProxies)
 	}
 
 	return session.ProviderConfig{
@@ -144,9 +146,10 @@ func FromProviderConfigRow(row ProviderConfigRow) (session.ProviderConfig, error
 		HeaderPreset:        row.HeaderPreset, HeaderName: row.HeaderName, HeaderIssuer: row.HeaderIssuer,
 		HeaderAudience: row.HeaderAudience, HeaderKeyURL: row.HeaderKeyURL, HeaderSignerARN: row.HeaderSignerARN,
 		HeaderClientID: row.HeaderClientID, HeaderTrustedProxies: proxies,
+		Unreadable: unreadable,
 		Version:    row.Version,
 		AutoCreate: row.AutoCreate, Enabled: row.Enabled,
-	}, nil
+	}
 }
 
 // FromSessionAccountsRow converts the account columns of the access token

@@ -287,6 +287,7 @@ func (a *ProviderAdmin) Create(ctx context.Context, e audit.Entry, in ProviderIn
 		HeaderSignerARN:      in.HeaderSignerARN,
 		HeaderClientID:       in.HeaderClientID,
 		HeaderTrustedProxies: slices.Clone(in.HeaderTrustedProxies),
+		Unreadable:           nil,
 		Version:              1,
 		AutoCreate:           in.AutoCreate,
 		Enabled:              in.Enabled,
@@ -635,6 +636,7 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 
 	if c.Scopes != nil {
 		p.Scopes = cleanScopes(*c.Scopes)
+		p.Unreadable = without(p.Unreadable, SettingScopes)
 	}
 
 	if c.AutoCreate != nil {
@@ -656,6 +658,19 @@ func applyChange(old ProviderConfig, c ProviderChange) ProviderConfig {
 	}
 
 	return c.applyHeader(p)
+}
+
+// without returns a copy of names with no name, or nil when none is left.
+func without(names []string, name string) []string {
+	var out []string
+
+	for _, n := range names {
+		if n != name {
+			out = append(out, n)
+		}
+	}
+
+	return out
 }
 
 // applyHeader returns p with the header settings of c that are set.
@@ -680,6 +695,7 @@ func (c ProviderChange) applyHeader(p ProviderConfig) ProviderConfig {
 	p.HeaderTrustedProxies = slices.Clone(p.HeaderTrustedProxies)
 	if c.HeaderTrustedProxies != nil {
 		p.HeaderTrustedProxies = slices.Clone(*c.HeaderTrustedProxies)
+		p.Unreadable = without(p.Unreadable, SettingTrustedProxies)
 	}
 
 	return p
