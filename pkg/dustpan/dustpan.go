@@ -1456,7 +1456,7 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	purger, err := newProfilePurger(svc, cfg)
+	purger, err := newProfilePurger(svc, cfg, observed.IncAuditAppendFailure)
 	if err != nil {
 		return assembleWorkersOut{}, err
 	}

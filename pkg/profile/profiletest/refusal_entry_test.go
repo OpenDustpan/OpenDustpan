@@ -446,6 +446,21 @@ func TestClosedRequestKeepsTheRefusalEntry(t *testing.T) {
 
 			return err
 		},
+		"save of a flagged block": func(ctx context.Context, fx openFixture) error {
+			_, _, err := fx.svc.Save(ctx, openActor("admin"), profile.Target{Namespace: fx.ns, Ref: root},
+				profile.Change{
+					Base:     1,
+					Document: []byte(strings.Replace(guardDoc, "${ values.role }", "${ $env.region }", 1)), Reason: "",
+				})
+
+			return err
+		},
+		"save of a source": func(ctx context.Context, fx openFixture) error {
+			_, _, err := fx.svc.Save(ctx, openActor("admin"), profile.Target{Namespace: fx.ns, Ref: root},
+				profile.Change{Base: 1, Document: []byte(unitReadOf(goodUnit, "[a]")), Reason: ""})
+
+			return err
+		},
 		"delete": func(ctx context.Context, fx openFixture) error {
 			return fx.svc.Delete(ctx, openActor("admin"), profile.Target{Namespace: fx.ns, Ref: root},
 				profile.Removal{IfLatest: 0, Reason: ""})
@@ -473,7 +488,7 @@ func TestClosedRequestKeepsTheRefusalEntry(t *testing.T) {
 			createOpenProfile(t, fx, "a", importDoc("root"))
 			fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
 				c.Audit = liveAudit{m: fx.m}
-			})
+			}, profile.WithUnits(memUnits{m: fx.m, err: nil}))
 
 			before := refusedEntries(fx)
 

@@ -30,6 +30,93 @@ func (noEntriesStore) Append(context.Context, namespace.Fence, audit.Entry) (aud
 func TestProfileServiceCountsALostRefusal(t *testing.T) {
 	t.Parallel()
 
+	store, namespaces := lostEntryStore(t)
+	observed := metrics.NewServerMetrics("test", time.Unix(1_700_000_000, 0))
+
+	profiles, err := newProfileService(lostEntryInputs(store, namespaces, noEntriesStore{Store: store}, observed))
+	if err != nil {
+		t.Fatalf("profile service: %v", err)
+	}
+
+	caller := lostEntryCaller()
+
+	_, _, err = profiles.Create(t.Context(), &caller, "acme", profile.NewProfile{
+		Name: "app", Document: []byte("schemaVersion: 1\nimports: [{ profile: a, merge: false }]\n"), Reason: "",
+	})
+	if !errors.Is(err, profile.ErrInvalid) || errors.Is(err, errAuditDown) {
+		t.Errorf("create = %v, want only the refusal", err)
+	}
+
+	wantOneLostEntry(t, observed)
+}
+
+// TestProfilePurgerCountsALostDenial proves the same for the wiring of the purge: a
+// denied purge whose audit entry is lost adds one to the counter.
+func TestProfilePurgerCountsALostDenial(t *testing.T) {
+	t.Parallel()
+
+	store, namespaces := lostEntryStore(t)
+	observed := metrics.NewServerMetrics("test", time.Unix(1_700_000_000, 0))
+
+	profiles, err := newProfileService(lostEntryInputs(store, namespaces, store, observed))
+	if err != nil {
+		t.Fatalf("profile service: %v", err)
+	}
+
+	caller := lostEntryCaller()
+
+	p, _, err := profiles.Create(t.Context(), &caller, "acme", profile.NewProfile{
+		Name: "app", Document: []byte("schemaVersion: 1\n"), Reason: "",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	err = profiles.Delete(t.Context(), &caller, profile.Target{Namespace: "acme", Ref: profile.RefByID(p.ID)},
+		profile.Removal{IfLatest: 0, Reason: ""})
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	var (
+		svc services
+		cfg settings
+	)
+
+	svc.namespaces = namespaces
+	cfg.profiles.store, cfg.profiles.sessions = store.Profiles(), store.ProfileSessions()
+	cfg.namespaceStore, cfg.authorizer = noEntriesStore{Store: store}, denyAllAuthorizer{}
+	cfg.logger, cfg.softDeleteRetention = slog.New(slog.DiscardHandler), time.Hour
+	cfg.now = func() time.Time { return lostEntryTime().Add(48 * time.Hour) }
+
+	purger, err := newProfilePurger(svc, &cfg, observed.IncAuditAppendFailure)
+	if err != nil {
+		t.Fatalf("purger: %v", err)
+	}
+
+	if _, err = purger.run(t.Context()); !errors.Is(err, errAuditDown) {
+		t.Errorf("run = %v, want the fault of the entry", err)
+	}
+
+	wantOneLostEntry(t, observed)
+}
+
+// lostEntryTime is the clock of the profile service of these tests.
+func lostEntryTime() time.Time { return time.Unix(1_700_000_000, 0).UTC() }
+
+// lostEntryCaller is the administrator of these tests.
+func lostEntryCaller() profile.Actor {
+	var principal identity.Principal
+
+	principal.Subject = "admin"
+
+	return profile.Actor{Principal: principal, By: profilePurgeEntry()}
+}
+
+// lostEntryStore returns a store with the namespace acme.
+func lostEntryStore(t *testing.T) (*sqlite.Store, *namespace.Service) {
+	t.Helper()
+
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -50,34 +137,29 @@ func TestProfileServiceCountsALostRefusal(t *testing.T) {
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	observed := metrics.NewServerMetrics("test", time.Unix(1_700_000_000, 0))
+	return store, namespaces
+}
 
-	profiles, err := newProfileService(profileInputs{
-		store: store.Profiles(), openSessions: store.ProfileSessions(), entries: noEntriesStore{Store: store},
+// lostEntryInputs are the inputs of a profile service that writes its audit
+// entries to entries.
+func lostEntryInputs(
+	store *sqlite.Store, namespaces *namespace.Service, entries namespace.Store, observed *metrics.ServerMetrics,
+) profileInputs {
+	return profileInputs{
+		store: store.Profiles(), openSessions: store.ProfileSessions(), entries: entries,
 		namespaces: namespaces, sealer: struct{ profile.Sealer }{Sealer: nil}, authenticator: nil,
 		authorizer: allowAllAuthorizer{}, addressGate: nil, sessions: nil, policies: nil, idempotency: nil,
 		denialLimiter: nil, onFailure: observed.IncAuditAppendFailure, logger: slog.New(slog.DiscardHandler),
-		now: nil, retention: 0, fresh: nil, notifier: nil, units: nil, deletedUnits: nil,
-	})
-	if err != nil {
-		t.Fatalf("profile service: %v", err)
+		now: lostEntryTime, retention: time.Hour, fresh: nil, notifier: nil, units: nil, deletedUnits: nil,
 	}
+}
 
-	var principal identity.Principal
-
-	principal.Subject = "admin"
-
-	caller := profile.Actor{Principal: principal, By: profilePurgeEntry()}
-
-	_, _, err = profiles.Create(t.Context(), &caller, "acme", profile.NewProfile{
-		Name: "app", Document: []byte("schemaVersion: 1\nimports: [{ profile: a, merge: false }]\n"), Reason: "",
-	})
-	if !errors.Is(err, profile.ErrInvalid) || errors.Is(err, errAuditDown) {
-		t.Errorf("create = %v, want only the refusal", err)
-	}
+// wantOneLostEntry checks that the counter of the server is 1.
+func wantOneLostEntry(t *testing.T, observed *metrics.ServerMetrics) {
+	t.Helper()
 
 	var text strings.Builder
-	if err = observed.Registry().Write(&text); err != nil {
+	if err := observed.Registry().Write(&text); err != nil {
 		t.Fatalf("write the metrics: %v", err)
 	}
 
