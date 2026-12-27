@@ -179,14 +179,9 @@ func TestHeldStepReportsNameTheJob(t *testing.T) {
 			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil), http.StatusNoContent, "")
 			l.expect(t, "end of another step", rep.end(l, "plan"), http.StatusNoContent, "")
 
-			var held []audit.Entry
-
-			for _, e := range log.entriesOf(rep.action) {
-				if e.Namespace == audit.ServerScope {
-					held = append(held, e)
-				}
-			}
-
+			held := slices.DeleteFunc(log.entriesOf(rep.action), func(e audit.Entry) bool {
+				return e.Namespace != audit.ServerScope
+			})
 			if len(held) != 1 || !strings.HasPrefix(held[0].Reason, "2 further refusals") ||
 				!strings.HasSuffix(held[0].Object, ":init") {
 				t.Fatalf("entries for the held ends = %+v, want one for 2 ends of the step init", held)
