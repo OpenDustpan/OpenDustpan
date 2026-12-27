@@ -126,15 +126,24 @@ func TestImportKeepsTheFeatures(t *testing.T) {
 	checkFeatures(t, f, featuresExportPath, 4, "taint", "x-unknown")
 }
 
-// TestSavesRefuseFeaturesOverALimit checks that a list that is too long, or a
-// name that is too long, is refused and changes nothing.
-func TestSavesRefuseFeaturesOverALimit(t *testing.T) {
+// TestSavesRefuseABadListOfFeatures checks that a list that breaks a rule is
+// refused by each form of a save, and changes nothing.
+func TestSavesRefuseABadListOfFeatures(t *testing.T) {
 	t.Parallel()
 
 	many := `["a"` + strings.Repeat(`,"a"`, 64) + `]`
 	long := `["` + strings.Repeat("a", 129) + `"]`
 
-	for name, features := range map[string]string{"too many": many, "too long": long} {
+	for name, features := range map[string]string{
+		"too many":                        many,
+		"too long":                        long,
+		"an empty name":                   `[""]`,
+		"a null entry":                    `[null]`,
+		"a null after a name":             `["a",null]`,
+		"a second list with a null entry": `["a"],"Features":[null]`,
+		"a number":                        `[1]`,
+		"a string":                        `"taint"`,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 

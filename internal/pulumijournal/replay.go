@@ -86,13 +86,15 @@ type OpenBase = func(context.Context) (io.ReadCloser, error)
 type Replayer struct {
 	now        func() time.Time
 	cliVersion string
+	// baseByteString reports that the base has the byteString feature.
+	baseByteString bool
 }
 
 // NewReplayer returns a replayer. now gives the time of the manifest of each
 // deployment it writes. cliVersion is the CLI version of the update, which the
 // manifest records and whose SHA-256 is the manifest magic (as upstream writes it).
 func NewReplayer(now func() time.Time, cliVersion string) *Replayer {
-	return &Replayer{now: now, cliVersion: cliVersion}
+	return &Replayer{now: now, cliVersion: cliVersion, baseByteString: false}
 }
 
 // ErrCLIVersion reports a replayer whose CLI version is neither empty nor a
@@ -134,6 +136,19 @@ func validManifestCLIVersion(version string) bool {
 func (r *Replayer) WithCLIVersion(version string) *Replayer {
 	copied := *r
 	copied.cliVersion = version
+
+	return &copied
+}
+
+// WithBaseFeatures returns a copy of the replayer for a base with these
+// features. The replay computes each feature from the resources, except
+// byteString: a byte string inside a secret is encrypted, so only the list of
+// the base names it. The output keeps byteString while a resource or a pending
+// operation of the base stays that no entry replaced. The replayer of the CLI
+// does not do this. WithBaseFeatures does not change the receiver.
+func (r *Replayer) WithBaseFeatures(features []string) *Replayer {
+	copied := *r
+	copied.baseByteString = slices.Contains(features, byteStringFeature)
 
 	return &copied
 }
@@ -884,6 +899,8 @@ func (s *replayState) scanBaseResource(scan *baseScan, i int, raw jsontext.Value
 	}
 	if repl, ok := s.toReplaceInSnapshot[idx]; ok {
 		rec = repl
+	} else if s.replayer.baseByteString {
+		markByteString(scan.features)
 	}
 	s.addFeatures(scan.features, rec.view)
 	scan.final[rec.links.URN] = true
@@ -933,6 +950,9 @@ func (s *replayState) addBasePending(scan *baseScan, raw jsontext.Value) error {
 			continue
 		}
 		scan.pending = append(scan.pending, op)
+		if s.replayer.baseByteString {
+			markByteString(scan.features)
+		}
 		s.addFeatures(scan.features, view.Resource)
 	}
 	return nil

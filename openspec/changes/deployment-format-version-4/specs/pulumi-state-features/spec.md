@@ -28,13 +28,17 @@ The server SHALL store the features that a client sends with a state, also a nam
 - **WHEN** an import has version 4 and the features `taint` and `x-unknown`
 - **THEN** the export has both names in this order
 
+#### Scenario: A journaled update that leaves a resource alone
+- **WHEN** a state has the feature `byteString`, and a journaled update changes only another resource
+- **THEN** the export still has the feature `byteString`
+
 #### Scenario: A state from before this capability
 - **WHEN** a state has version 3 and no list, but its program uses `replaceWith`, and `pulumi up` changes nothing
 - **THEN** the export has version 4 and the features `replaceWith`
 
 ### Requirement: The server refuses a list that it cannot keep
 
-The server SHALL answer 400 to a save or an import when `features` is not a list of strings, has more than 64 names, or has a name with more than 128 bytes or a NUL character. The state SHALL stay as it was.
+The server SHALL answer 400 to a save or an import when `features` is not a list of strings, has more than 64 names, or has a name that is empty, has more than 128 bytes or holds a NUL character. The state SHALL stay as it was.
 
 #### Scenario: A list that is too long
 - **WHEN** a full save, a sequenced save or an import has 65 names

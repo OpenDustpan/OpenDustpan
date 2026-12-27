@@ -45,7 +45,7 @@ Out of scope:
 
 ## ADR check
 
-**ADR 43: Pulumi journaling support.** Decision 11.4: "Both runs must give the same normalized `stack export`, as ADR 37 asks for delta uploads." Effect: this change makes the version and the features equal too. No conflict.
+**ADR 43: Pulumi journaling support.** Decision 11.4: "Both runs must give the same normalized `stack export`, as ADR 37 asks for delta uploads." Effect: this change makes the version and the features equal too. The replay cannot compute one feature, `byteString`, from the resources, because a byte string inside a secret is encrypted. It takes this feature from the base state. No conflict.
 
 **ADR 37: Checkpoints in blobs and delta uploads.** Decision 4 keeps the exact bytes of a full save and of a delta save. Effect: no conflict. The bytes stay as they are, and the server only reads the list. Decision 8 is "The server does not read state". Effect: no conflict. The server reads the envelope around the state, and its shape check already reads that envelope.
 
@@ -60,5 +60,5 @@ Open questions: none.
 Considered and answered:
 
 - Does a stack that uses no such feature change? No. The CLI writes version 4 only when the state has a feature.
-- What happens to a state from before the change? It keeps version 3 with no list. The next update writes the list.
+- What happens to a state from before the change? A checkpoint save stored version 3 with no list, and the next update writes the list. A journaled update already stored version 4 with the list, so the export shows it directly after the update of the server.
 - Can the server drop a name that it does not know? No. It keeps the name, and the CLI decides.

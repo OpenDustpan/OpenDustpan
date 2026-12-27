@@ -113,14 +113,15 @@ be new enough to know them: v3.254.0 or later knows all of them.
 }
 ```
 
-A CLI that does not know a feature in the list stops and names it. It does not
-change the state. `pulumi up` prints this error:
+When a CLI does not know a feature in the list, `pulumi up` and
+`pulumi destroy` stop, name the feature and do not change the state.
+`pulumi up` prints this error:
 
 ```text
 the stack 'dev' uses features that are not supported by this version of the Pulumi CLI: replaceWith.
 ```
 
-Another command, for example `pulumi destroy`, can print this text:
+`pulumi destroy` can print this text:
 
 ```text
 this stack's deployment needs support for the following features: replaceWith

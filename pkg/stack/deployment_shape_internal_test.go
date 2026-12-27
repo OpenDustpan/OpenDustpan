@@ -257,6 +257,16 @@ func TestDeploymentShapeReturnsTheFeaturesOfAnEnvelope(t *testing.T) {
 		{name: "no features", features: `null`, seq: 1, want: nil, ok: true},
 		{name: "a second list", features: `["a"],"Features":["b"]`, seq: 1, want: []string{"b"}, ok: true},
 		{name: "an unsequenced save", features: `["taint"]`, seq: 0, want: nil, ok: true},
+		{
+			name: "a name at the limit", features: `["` + strings.Repeat("a", maxFeatureBytes) + `"]`, seq: 1,
+			want: []string{strings.Repeat("a", maxFeatureBytes)}, ok: true,
+		},
+		{
+			name: "the most names", features: "[" + list(maxFeatures) + "]", seq: 1,
+			want: slices.Repeat([]string{"a"}, maxFeatures), ok: true,
+		},
+		{name: "an empty name", features: `[""]`, seq: 1, want: nil, ok: false},
+		{name: "a null entry", features: `["a",null]`, seq: 1, want: nil, ok: false},
 		{name: "a string", features: `"taint"`, seq: 1, want: nil, ok: false},
 		{name: "a number in the list", features: `["taint",1]`, seq: 1, want: nil, ok: false},
 		{name: "a NUL character", features: `["a\u0000"]`, seq: 1, want: nil, ok: false},

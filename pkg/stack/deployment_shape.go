@@ -167,7 +167,7 @@ func readFeatures(dec *jsontext.Decoder) ([]string, error) {
 }
 
 // checkFeatures refuses a list of features that is too long, and a name that is
-// too long or holds a NUL character, which a database can refuse. It does not
+// empty, too long or holds a NUL character, which a database can refuse. It does not
 // refuse a name that it does not know: the CLI decides which features it reads.
 func checkFeatures(features []string) error {
 	if len(features) > maxFeatures {
@@ -175,6 +175,10 @@ func checkFeatures(features []string) error {
 	}
 
 	for i, name := range features {
+		if name == "" {
+			return deploymentShapeError(fmt.Sprintf("the feature %d has no name", i))
+		}
+
 		if len(name) > maxFeatureBytes {
 			return deploymentShapeError(fmt.Sprintf("the feature %d has more than %d bytes", i, maxFeatureBytes))
 		}

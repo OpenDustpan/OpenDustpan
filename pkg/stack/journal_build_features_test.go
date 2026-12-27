@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -76,4 +77,49 @@ func TestJournalBuildRefusesABadDocument(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestJournalBuildKeepsByteStringOfTheBase checks that a journaled update that
+// changes another resource keeps the feature byteString of the state, while it
+// runs and after its end. The entries of the update do not name the feature.
+func TestJournalBuildKeepsByteStringOfTheBase(t *testing.T) {
+	t.Parallel()
+
+	clk := newClock()
+	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
+	want := []string{"byteString"}
+
+	_, err := f.svc.Import(t.Context(), f.ref, "", stack.CheckpointInput{
+		Features: want, Deployment: baseDeploymentBytes(), SchemaVersion: 4, Sequence: 0, Invalid: false,
+	})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	check := func(when string) {
+		t.Helper()
+
+		cp, err := f.svc.Export(t.Context(), f.ref)
+		if err != nil {
+			t.Fatalf("export %s: %v", when, err)
+		}
+
+		if cp.SchemaVersion != 4 || !slices.Equal(cp.Features, want) {
+			t.Errorf("export %s has version %d with %q, want 4 with %q", when, cp.SchemaVersion, cp.Features, want)
+		}
+
+		if !strings.Contains(string(cp.Deployment), "::b") {
+			t.Errorf("export %s does not hold the new resource: %s", when, cp.Deployment)
+		}
+	}
+
+	s := f.startJournaled(t)
+
+	check("during the update")
+
+	if _, err := f.svc.Complete(t.Context(), f.ref, s.Update.ID, s.Token, stack.StatusSucceeded); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	check("after the update")
 }

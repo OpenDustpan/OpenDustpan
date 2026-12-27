@@ -97,8 +97,38 @@ type completeUpdateRequest struct {
 type checkpointRequest struct {
 	IsInvalid  bool            `json:"isInvalid"`
 	Version    int             `json:"version"`
-	Features   []string        `json:"features,omitempty"`
+	Features   featureList     `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
+}
+
+// errFeatureNull reports a list of features with a null entry.
+var errFeatureNull = errors.New("an entry of features is null")
+
+// featureList is the list of features of a full save or an import. A []string
+// takes a null entry as the empty name, or keeps the entry of an earlier list
+// with the same member name, so the server would store a name that the client
+// did not send. This type refuses a null entry.
+type featureList []string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *featureList) UnmarshalJSON(data []byte) error {
+	var names []*string
+
+	if err := json.Unmarshal(data, &names); err != nil {
+		return fmt.Errorf("read the features: %w", err)
+	}
+
+	*l = nil
+
+	for _, name := range names {
+		if name == nil {
+			return errFeatureNull
+		}
+
+		*l = append(*l, *name)
+	}
+
+	return nil
 }
 
 // verbatimCheckpointRequest is the first save of an update with the delta
@@ -215,7 +245,7 @@ func (h *Handler) storeCheckpointDelta(
 type importStackRequest struct {
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
-	Features   []string        `json:"features,omitempty"`
+	Features   featureList     `json:"features,omitempty"`
 }
 
 // importStackResponse answers an import with the ID of the import update.

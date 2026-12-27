@@ -5,8 +5,11 @@
   read the state, for example `replaceWith`, the CLI saves format version 4
   with the list of these features. `pulumi stack export` shows the list.
 - An older CLI that does not know a feature in the list refuses the stack.
-  Earlier builds stored version 3 with no list, so the older CLI did not see
-  the feature.
+  Before, it did not see the feature.
+- A stack whose last update used journaling can already have a list. Its export
+  shows the list directly after you update the server, so an older CLI can
+  refuse this stack before its next update. Each other stack gets the list with
+  its next update.
 - A stack that uses no such feature stays at version 3.
 - A save or an import with more than 64 features, or with a feature name of
   more than 128 bytes, gets the answer 400.

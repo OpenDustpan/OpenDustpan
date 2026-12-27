@@ -73,7 +73,7 @@ func (s *Updates) buildJournalCheckpoint(
 	buildCtx, cancel := context.WithTimeout(ctx, MaxJournalBuildDuration)
 	defer cancel()
 
-	base, err := s.journalBase(buildCtx, bl, ref, u)
+	base, baseFeatures, err := s.journalBase(buildCtx, bl, ref, u)
 	if err != nil {
 		if errors.Is(buildCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return zero, fmt.Errorf("build checkpoint of update %s: %w", u.ID, ErrJournalBuildTimeout)
@@ -94,6 +94,12 @@ func (s *Updates) buildJournalCheckpoint(
 	replayer := s.replayer
 	if versioned, ok := s.replayer.(cliVersionedReplayer); ok {
 		replayer = versioned.WithCLIVersion(manifestCLIVersion(u.CLIVersion)).JournalReplayer
+	}
+
+	// The replay cannot compute each feature from the resources, so it gets the
+	// ones of the base when it takes them.
+	if featured, ok := replayer.(baseFeaturesReplayer); ok {
+		replayer = featured.WithBaseFeatures(baseFeatures).JournalReplayer
 	}
 
 	if err := replayer.Replay(buildCtx, open, batches, &out); err != nil {
@@ -164,25 +170,32 @@ func TooLargeMessage(err error) (string, bool) {
 }
 
 // journalBase returns the deployment the replay starts from: the checkpoint
-// the server served at the start of the update, unwrapped like an export.
+// the server served at the start of the update, unwrapped like an export, with
+// its features.
 // A version without a checkpoint falls back to the latest one, and a stack
 // without state falls back to an empty base.
-func (s *Updates) journalBase(ctx context.Context, bl *scopedBlobs, ref Ref, u Update) ([]byte, error) {
+func (s *Updates) journalBase(
+	ctx context.Context, bl *scopedBlobs, ref Ref, u Update,
+) ([]byte, []string, error) {
 	if u.Version > 1 {
 		if cp, err := s.checkpoints.CheckpointByVersion(ctx, ref, u.Version-1); err == nil {
-			return s.baseDeployment(ctx, bl, cp)
+			base, berr := s.baseDeployment(ctx, bl, cp)
+
+			return base, cp.Features, berr
 		} else if !errors.Is(err, ErrNoState) {
-			return nil, fmt.Errorf("read base of update %s: %w", u.ID, err)
+			return nil, nil, fmt.Errorf("read base of update %s: %w", u.ID, err)
 		}
 	}
 
 	if cp, err := s.checkpoints.LatestCheckpoint(ctx, ref); err == nil {
-		return s.baseDeployment(ctx, bl, cp)
+		base, berr := s.baseDeployment(ctx, bl, cp)
+
+		return base, cp.Features, berr
 	} else if !errors.Is(err, ErrNoState) {
-		return nil, fmt.Errorf("read base of update %s: %w", u.ID, err)
+		return nil, nil, fmt.Errorf("read base of update %s: %w", u.ID, err)
 	}
 
-	return []byte(emptyBaseDeployment), nil
+	return []byte(emptyBaseDeployment), nil, nil
 }
 
 // baseDeployment resolves the deployment of cp and returns its inner bytes,
