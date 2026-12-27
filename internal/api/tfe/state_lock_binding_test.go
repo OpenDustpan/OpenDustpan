@@ -988,6 +988,7 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 	}{
 		{"another job", "tester", "job-b", "token-job-a", nil, http.StatusForbidden},
 		{"a job of another person", "bob", "job-b", "token-job-a", nil, http.StatusForbidden},
+		{"restore without a job", workspace.RestoreLockHolder, "", "token-job-a", nil, http.StatusForbidden},
 		{"restore with a matching job", workspace.RestoreLockHolder, "job-a", "token-job-a", nil, http.StatusForbidden},
 		{"the person of the job", "tester", "", "token-job-a", nil, http.StatusForbidden},
 		{"another person", "bob", "", "token-job-a", nil, http.StatusForbidden},
