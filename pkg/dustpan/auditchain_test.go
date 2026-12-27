@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -315,7 +317,7 @@ func (c chainServer) do(t *testing.T, method, path string) (int, string) {
 func openChainStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -414,7 +416,7 @@ func listScope(t *testing.T, st *sqlite.Store, scope namespace.Name) []audit.Ent
 func saveRecord(t *testing.T, st *sqlite.Store, rec audit.ChainRecord) {
 	t.Helper()
 
-	if err := st.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), st, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }

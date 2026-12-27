@@ -31,7 +31,7 @@ func startByJob(t *testing.T, f updateFixture, creator string, version int64) jo
 	t.Helper()
 
 	u, err := f.updates.Create(
-		t.Context(), f.ref,
+		stack.WithJob(t.Context(), "job-1"), f.ref,
 		stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: creator, RestoredFrom: 0, GitHead: ""},
 	)
 	if err != nil {
