@@ -60,6 +60,7 @@ func portableSelfServiceRequestTables() []PortableTable {
 				{Name: "unit_name", Kind: KindText},
 				{Name: portColUnitTool, Kind: KindText},
 				{Name: portColUnitID, Kind: KindText},
+				{Name: "unit_revision", Kind: KindInteger},
 				{Name: "quota_scopes_json", Kind: KindText},
 				{Name: "last_revision", Kind: KindInteger},
 				{Name: "applied_revision", Kind: KindInteger},

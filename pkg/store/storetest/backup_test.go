@@ -530,7 +530,7 @@ func (s *fakeBackupStore) RenameStack(
 
 // CreateUpdate implements stack.UpdateStore.
 func (s *fakeBackupStore) CreateUpdate(
-	_ context.Context, u stack.Update, _ stack.UpdateKey, fence namespace.Fence,
+	_ context.Context, u stack.Update, _ secret.PreparedItemKey, fence namespace.Fence,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1635,7 +1635,7 @@ func (s *fakeBackupStore) GetKeys(_ context.Context, scopes []secret.Scope) ([]s
 	return out, nil
 }
 
-func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+func (s *fakeBackupStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1643,11 +1643,13 @@ func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.I
 		return nil, errFakeClosed
 	}
 
-	out := make([]workspace.Workspace, 0, len(ids))
+	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range ids {
 		if w, ok := s.data.workspaces[id.String()]; ok {
-			out = append(out, w)
+			out = append(out, workspace.StateOwner{
+				ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: false,
+			})
 		}
 	}
 
@@ -1767,7 +1769,7 @@ func (s *fakeBackupStore) SaveWorkspace(
 // DeleteWorkspace implements workspace.Store: it removes the workspace with
 // its state versions, its wrapped data key and its inventory entry.
 func (s *fakeBackupStore) DeleteWorkspace(
-	_ context.Context, ref workspace.Ref, fence namespace.Fence, _ inventory.Deletion,
+	_ context.Context, ref workspace.Ref, _ workspace.DeleteGuard, fence namespace.Fence, _ inventory.Deletion,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

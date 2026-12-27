@@ -285,7 +285,7 @@ func write(tb testing.TB, p *packer, commit string, l checkout.Limits) (map[stri
 	pack := p.pack()
 	to := newTarget(tb)
 
-	err := checkout.Write(
+	_, err := checkout.Write(
 		tb.Context(),
 		input(tb, sourceOf(commit, gitpack.SHA256, pack), bytes.NewReader(pack)),
 		to.root,

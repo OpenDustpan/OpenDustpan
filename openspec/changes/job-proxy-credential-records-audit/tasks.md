@@ -28,3 +28,13 @@
 
 - [ ] 4.1 Agent pre-run: a fresh agent completes the user path from the docs page alone. Record the result in the pull request body.
 - [ ] 4.2 Run `make check`. Confirmed by: CI.
+
+## 5. Restore proxy credentials (#4094)
+
+- [x] 5.1 SECURITY. Check export declarations with synthetic profiles and reject unresolved references at all three proxy gates. Check the error, response, absence of release and single denied audit with `go test ./internal/proxysessionsvc ./internal/api/runnerapi -run ProxyExport`.
+- [ ] 5.2 Integrate the attachment and job session work of open-profiles-in-runner-jobs. Pin authorized profile versions for manual, scheduled, background and retry starts. Test changed attachments, imports, revoked gates and restored rows on both stores.
+- [ ] 5.3 SECURITY. Derive job-proxy from the authenticated session. Check current claim, owner, namespace, pool, phase, job, unit and attachment authority before reads and after each slow open. Test expiry, replacement, cancellation, missing rows and read errors without revealing existence.
+- [ ] 5.4 Resolve only referenced fields under those pins. Test sealed secrets, providers, rotators and imports, taint, duplicate names, invalid certificates and control characters. Deny outputs/opendustpan before lookup even transitively (ADR 451, RFC 150 #5929). Test no dual delivery or launcher access in either direction.
+- [ ] 5.5 Add proxy-only delivery with audited release, revalidation, expiry and cleanup. Keep values out of assignments, errors, traces and storage. Wire the proxy consumer and tool placeholders. Test all five types, isolation, operation filters, strip, redirect refusal, scan and no dial on failure. Check route policy, protocol and generated clients.
+- [ ] 5.6 Run a real runner job with the real proxy and Pulumi CLI against a controlled service with synthetic credentials. Verify injection at the target, no contact on refusal, blocked job line, no canary in either consumer's other surfaces, phase records and exactly one phase audit with counts and digest. Cover retries and loss of claim. The record sender test in 3.3 does not cover this.
+- [ ] 5.7 Document setup, diagnosis and verification of delivery. Repeat the end-to-end guide check and full checks before closing #4094.

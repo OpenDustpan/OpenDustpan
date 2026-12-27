@@ -36,6 +36,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"oidc-client-id":                  "oidcProviders",
 	"oidc-scopes":                     "oidcProviders",
 	"oidc-no-auto-create":             "oidcProviders",
+	"cas-allowed-ranges":              "casAllowed",
 	"ldap-url":                        "ldapProviders",
 	"ldap-provider":                   "ldapProviders",
 	"ldap-display-name":               "ldapProviders",
@@ -120,9 +121,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make, to the
-	// calls of the write-back jobs and to the fetch of the code of a job. The worker
-	// component runs the last two.
+	// calls of the write-back jobs, to the fetch of the code of a job and to the
+	// operation that acts on the end of a review request. The worker component runs the
+	// last three.
 	"gitHost": {
+		"newReviewEnded":    "all",
 		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
 		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
@@ -142,6 +145,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// provider of the configuration.
 		"setSignInFacts": "api",
 	},
+	"casAllowed": {"newProviderAdmin": "api", "newSignIn": "api", "storedProvidersOf": "api"},
 	"ldapProviders": {
 		"bindingOf":         "api",
 		"signInCondition":   "api",
@@ -167,8 +171,10 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxSecretBatchBytes":     {"newServices": "api"},
 	// The settings resource of the api component shows the bound of one state
 	// version as the bound of the read of the state facts.
-	"maxStateBytes":               {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
-	"passwordHashBudgetKiB":       {"newLocalUserService": "api"},
+	"maxStateBytes": {"newTFEHandler": "api", "newWorkspaceService": "api", "settingDeclarations": "api"},
+	// Each start hashes its bootstrap admin tokens to compare them with the record
+	// of the installation, also a start with only the worker component.
+	"passwordHashBudgetKiB":       {"newAgreementStart": "all", "newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
 	"maxPluginSpools":             {"newRegistryService": "api", "checkPluginSpools": "api"},
 	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api", "checkPluginSpools": "api"},

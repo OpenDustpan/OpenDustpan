@@ -60,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -1421,6 +1422,9 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 // authorization of a request. ok is false for any other error.
 func classifyAuth(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return coded(http.StatusServiceUnavailable, problem.RequestUnrecordedMessage,
+			errcode.BreakGlassRequestUnrecorded), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return coded(http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later",
 			errcode.AuthRateLimited), true
@@ -1755,10 +1759,13 @@ func classifyUpdateState(err error) (failure, bool) {
 }
 
 // classifyAttempt maps the refusal of a write attempt that ran past its
-// deadline. The CLI sends the request again, and the new attempt has a new
-// start time. ok is false for any other error.
+// deadline. The CLI sends a checkpoint or a journal batch again, and the new
+// attempt has a new start time. It does not send the create of an update again. An
+// item key that passed its deadline can follow a commit of the create: then that
+// update never starts, and a new command makes another one. ok is false for any
+// other error.
 func classifyAttempt(err error) (failure, bool) {
-	if errors.Is(err, blob.ErrAttemptExpired) {
+	if errors.Is(err, blob.ErrAttemptExpired) || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		return coded(http.StatusServiceUnavailable, blob.ErrAttemptExpired.Error()+": try again",
 			errcode.UpdateAttemptExpired), true
 	}

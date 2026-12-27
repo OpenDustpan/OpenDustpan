@@ -350,13 +350,6 @@ func redirectMethod(
 	return m, nil
 }
 
-// configuredProviderOn is the switch of a provider of the configuration of
-// the server. No API turns such a provider off: a change of the
-// configuration and a restart remove it.
-func configuredProviderOn(context.Context) (bool, error) {
-	return true, nil
-}
-
 // signInServiceInputs holds the values that newSignInService reads.
 type signInServiceInputs struct {
 	principals *principal.Service

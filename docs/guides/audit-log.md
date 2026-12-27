@@ -133,7 +133,14 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here. A `startup` entry of a changed schedule holds the interval (see
-  "Schedule interval entries").
+  "Schedule interval entries"). When the `object` of a
+  successful change names a service principal of a namespace, a token of it, or a
+  grant that it holds, the entry has its name in `principalName` and its
+  namespace in `principalNamespace`. The `object` holds only the ID, and the name
+  stays in the entry after a delete. The entry of a refused request has no such
+  name, and the log of a namespace never shows the name of a principal of another
+  namespace there. When a trust rule gives a token, the principal is the
+  `subject` of the entry, so its name is in `subjectName`.
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
@@ -142,6 +149,13 @@ An entry holds these fields:
 - `principalKind`: the kind of the principal record that acted: `person`,
   `service` or `workload`. It is omitted when the server cannot name the
   kind, for example for the bootstrap admin token.
+- `subjectName` and `subjectNamespace`: the short name and the namespace of a
+  service principal of a namespace, at the time of the action. The `subject` of
+  such a principal holds its ID, for example
+  `namespace-principal:prn-4sc2fzaafdx7rwmffhyg`. The server reads them from the
+  principal when it writes the entry, and a later delete does not change them.
+  They are omitted for every other subject. Two principals can have the same
+  name at different times, so use `subject` to tell them apart.
 - `jobID`: the job whose token acted, else omitted.
 - `agent`: the agent block of an entry with agent data, else omitted. It
   holds `agentRun` (the run ID of a call of the built-in agent),
@@ -171,11 +185,12 @@ An entry holds these fields:
   The encoding writes each field as its length in bytes (decimal), a
   colon and the bytes of the field, with nothing between the fields. For
   example, the subject `admin` is `5:admin` and an empty field is `0:`.
-  After `prevHash`, the encoding always writes seven more fields, in this
+  After `prevHash`, the encoding always writes nine more fields, in this
   fixed order: the decimal value count, the stable ID of the unit, the
   canonical JSON of the changes (sorted by key) as the store holds it, the
   decimal failover version of the namespace (0 in `@server`), the principal
-   kind, the job ID and the reason. The reason stays last. No release shipped
+   kind, the subject name, the subject namespace, the job ID and the reason.
+   The reason stays last. No release shipped
    an audit entry, so the order can change, and an entry from an earlier build
    does not keep its hash. No field is optional. An entry with no value count
    writes one `-` in place of the count, so an entry with no count (`-`) and an entry with the count 0
@@ -387,7 +402,16 @@ Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatib
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
 
-A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log. A download with a signed file URL names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log.
+
+There are two kinds of signed download URL:
+
+- The file URL of a provider or a module (OpenTofu) names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
+- The download URL of a plugin (Pulumi) names the principal that asked for it. A bad signature, an expired URL or a wrong file name writes its entry in the installation log and names no principal. A refusal after these checks names the principal:
+  - When the principal has no read access, the rule above applies. The entry is in the log of the namespace only when the principal holds a grant that applies there. Else it is in the installation log.
+  - When the version is not available, for example a revoked version, the entry is in the log of the namespace.
+  - When an administrator deleted or disabled the principal, the entry is in the installation log. The same applies when the namespace of the URL is gone, also when a new one has its name.
+
 A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
@@ -413,6 +437,7 @@ These refusals write an entry:
 - A grant, a role or a membership add that gives more than the principal who makes it holds. The `action` is the action of the route. A refusal that names the missing actions writes `outside the reach of the caller: ` and then each missing action with its object, for example `outside the reach of the caller: server:backup on the installation`. A refusal with no missing action keeps `grant gives more than the granter holds`.
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
 - A `pulumi stack rm --force` of a stack that still holds resources, by a caller without `unit:delete-forced`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
+- A `tofu workspace delete` by a caller without `unit:delete-forced`, when the workspace still holds resources or the server cannot read its state. This applies with and without `-force`. The `action` is `unit:delete-forced`. See [Deleted units](deleted-units.md).
 - A revoke by grant ID (`DELETE /api/server/grants/{id}`) that finds no grant. The ID is not a grant ID, names no grant, or names a grant whose object has no grant actions. The client gets 404. The `reason` names the grant as `grant:<id>`, or `grant:invalid` for text that is not a grant ID, and the cause, for example `revoke of grant:grt-1 refused: no grant has this ID`. Each cause has its own key in the limit on repeated denials below.
 - A state write or a force-unlock that the workspace refuses because the forced-write or unlocked-write switch is off or not granted. A write without the lock to a workspace that no one has locked is such a refusal in two cases. The switch is off, or the principal lacks `unit:write-unlocked`. The client still gets its lock conflict. A write that is refused only because another principal holds the lock writes no entry here. The `action` is `unit:write-forced` or `unit:write-unlocked`, the `kind` is `override` and the `reason` is `override refused`. When the database does not answer the check of the action, the client gets 503 and the `reason` is `the store did not answer`.
 
@@ -486,6 +511,7 @@ An entry never holds the value, its digest or a part of it.
 | `principal deleted` | The principal of the token was deleted. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
+| `break-glass account` | The token belongs to a break-glass account, which acts only through its console session. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
 | `account inactive` | The account of the person was not used for longer than the inactivity period. |
 | `unknown kind` | The token has a kind that this version does not know. |
@@ -515,9 +541,14 @@ When the server stops with a signal, it writes the counts that it still holds, f
 To find the refusals of one token, read the entries of `@server` and look for the `tokenID`. This needs the action `server:read-audit` on the installation. The newest entries come first, in pages: see [Read the entries](#read-the-entries).
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
+
+### Requests of a break-glass session
+
+Each request of a break-glass session writes an entry with the action `session:break-glass-request` in the installation log (`@server`).
+See [The audit of each request](break-glass-accounts.md#the-audit-of-each-request).
 
 ### Refused dev sign-ins
 
@@ -618,7 +649,7 @@ The list pages with a token:
   to the next.
 
 ```sh
-curl -g -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -g -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&pageSize=50"
 ```
 
@@ -628,7 +659,7 @@ empty. This loop writes one entry for each line:
 ```sh
 token=""
 while :; do
-  page=$(curl -sS --fail-with-body -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" --get \
+  page=$(printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -sS --fail-with-body -H @- --get \
     --data-urlencode "organization=acme" --data-urlencode "pageSize=200" \
     --data-urlencode "pageToken=$token" \
     "https://dustpan.example/api/audit/entries") || { echo "$page" >&2; break; }
@@ -644,7 +675,7 @@ stack, a workspace or a change order. A rename does not change it. An entry
 with no `objectID` never matches.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
 ```
 
@@ -688,7 +719,7 @@ list. It needs the same action. A sequence that the namespace does not hold
 answers 404.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries/7?organization=acme"
 ```
 
@@ -702,7 +733,7 @@ A broken chain answers `{"valid":false,"badSequence":S,"entriesChecked":N,"entri
 where `S` is the first entry that does not match.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/check?organization=acme"
 ```
 
@@ -717,7 +748,7 @@ can compute each hash again. See
 fields and the steps of the offline check.
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/export?organization=acme&fromSequence=100" \
   > acme-audit.jsonl
 ```
@@ -732,7 +763,7 @@ installation instead, and the same paging. The read of one entry and the
 check work the same way:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "https://dustpan.example/api/audit/entries?organization=@server"
 ```
 
@@ -991,11 +1022,32 @@ No sweep of the server deletes a key under `audit-checkpoints/`: each copy is ev
 ### Change the signing key
 
 A checkpoint or an epoch object that a key signed passes the check only while the server knows that key.
-Before you change the signing key, put the old public key in a file and name the file with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
+The database holds a record of each public key that signed.
+A start that does not know a recorded key stops, and the error ends with the public key to add.
+A single server refuses in the same way.
+
+With one server, do these steps:
+
+1. Make a new key file with the command above.
+2. Put the public key of the old key in the file that `--audit-verify-keys-file` names.
+   The start log line `audit checkpoints are on` holds it, and so does `GET /api/dustpan/v1/audit-signing-keys`.
+3. Name the new key file in `--audit-signing-key-file`, and restart the server.
+
+With several server processes, each process must know the new public key before the first process signs with it.
+[Run several instances](several-instances.md#the-audit-signing-key) gives the order.
+This command writes the public key of a new key file, with OpenSSL 3:
+
+```sh
+{ printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040'; base64 -d < audit-signing.key; } |
+  openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+```
+
+Name the file of the old public keys with `--audit-verify-keys-file` (`DUSTPAN_AUDIT_VERIFY_KEYS_FILE`).
 The file holds one public key in base64 on each line.
 The server ignores empty lines and lines that start with `#`.
 The server uses these keys only to check checkpoints and never signs with them.
 The server does not start when the file holds a line that is not a 32-byte Ed25519 public key in base64.
+Keep each old public key in the file, because the old checkpoints need it.
 
 ### Clear the alarm
 
@@ -1005,7 +1057,7 @@ When you know the cause, start a new epoch.
 The server then checks only the checkpoints that it signs after this time.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/server/audit/checkpoint-epochs
 ```
 

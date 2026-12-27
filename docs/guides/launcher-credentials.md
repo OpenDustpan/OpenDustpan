@@ -31,6 +31,7 @@ belongs to the step user:
 | --- | --- |
 | `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
 | `<step directory>/tofu.tfrc` | The OpenTofu CLI configuration, mode 0600, for an OpenTofu job only. `TF_CLI_CONFIG_FILE` names it. It holds no token. |
+| `<step directory>/run.tfvars` | The run variables of the job, mode 0600, for a step that runs `tofu plan` only. The argument `-var-file` names it. |
 | `<step directory>/pulumi-home` | The Pulumi home directory, mode 0700, for a Pulumi job only. `PULUMI_HOME` names it. Its file `credentials.json`, mode 0600, holds the job token. |
 | `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
 

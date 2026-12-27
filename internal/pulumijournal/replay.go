@@ -1103,14 +1103,6 @@ func (s *replayState) write(ctx context.Context, openBase OpenBase, out io.Write
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("pulumijournal: replay canceled: %w", err)
 	}
-	if s.hasRefresh {
-		rebuildIndex(scan.index, scan.final)
-	}
-	norm, err := normalizeIndex(scan.index)
-	if err != nil {
-		return err
-	}
-	scan.norm = norm
 	snap, err := s.integritySnapshot(scan, r)
 	if err != nil {
 		return err
@@ -1173,9 +1165,22 @@ func (s *replayState) writeDeployment(
 }
 
 // integritySnapshot builds the deployment that the integrity check reads from the
-// link index of the first pass, which already has the rebuild and the URN
-// normalization applied. The manifest is the manifest of the output.
+// link index of the first pass. The manifest is the manifest of the output.
+//
+// It first finishes the index as upstream GenerateDeployment does: after a refresh
+// it drops the links to the resources that the refresh removed, and then it
+// normalizes the URN references. Each integrity check gets its input here, so no
+// check can read links that the output does not have. Call it one time for each
+// scan.
 func (s *replayState) integritySnapshot(scan *baseScan, r *Replayer) (*IntegrityDeployment, error) {
+	if s.hasRefresh {
+		rebuildIndex(scan.index, scan.final)
+	}
+	norm, err := normalizeIndex(scan.index)
+	if err != nil {
+		return nil, err
+	}
+	scan.norm = norm
 	if len(scan.index) != len(scan.extras) {
 		return nil, errLinkIndex
 	}
