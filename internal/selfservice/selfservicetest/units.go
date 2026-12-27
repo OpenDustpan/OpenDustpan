@@ -192,7 +192,7 @@ func wantPlaced(t *testing.T, h UnitTxHarness, p *selfservice.Provision, u ident
 
 	found := slices.ContainsFunc(unitEntries(t, h), func(e audit.Entry) bool {
 		return e.Action == p.Entry.Action && e.Object == p.Entry.Object && e.Version == p.Entry.Version &&
-			e.ObjectID == u.UnitID() && e.At.Year() > 2000
+			e.ObjectID == u.UnitID() && e.At.After(time.UnixMilli(1_750_000_000_000))
 	})
 	if !found {
 		t.Errorf("AuditEntries() has no entry of the unit %s of %s", u.UnitID(), p.Tool)
@@ -386,8 +386,19 @@ func testChangeDeletedUnit(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("Unit() = %v, %v, want no second unit", ok, err)
 	}
 
+	kept := get(t, h).Unit.UnitID()
+
 	end := change(&first, selfservice.StateFailed)
 	end.Reason = "the unit was deleted"
+	mustChange(t, h, f, end)
+
+	// A person can restore the deleted unit, so only a create drops it.
+	req, rev := submit(t, h, submission(f, get(t, h), selfservice.OperationUpdate, "small"), f)
+	if req.Unit.UnitID() != kept {
+		t.Fatalf("unit ID after an update = %q, want %q", req.Unit.UnitID(), kept)
+	}
+
+	end.Version, end.Number = req.Version, rev.Number
 	mustChange(t, h, f, end)
 
 	next, rev := submit(t, h, submission(f, get(t, h), selfservice.OperationCreate, "small"), f)
