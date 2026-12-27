@@ -62,7 +62,14 @@ func (m StateMaintenance) EnterWith(
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
 func (StateMaintenance) RecheckWith(ctx context.Context, _ maintenance.EnterOptions) (maintenance.EnterResult, error) {
 	if err := ctx.Err(); err != nil {
-		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("list the active work: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"list the active work: %w",
+			err,
+		)
 	}
 
 	return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, nil

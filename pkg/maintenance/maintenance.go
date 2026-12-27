@@ -533,7 +533,14 @@ func (storeWriter) Actor() string { return "" }
 func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (bool, EnterResult, error) {
 	state, err := s.store.GetState(ctx)
 	if err != nil {
-		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("get installation state: %w", err)
+		return false, EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"get installation state: %w",
+			err,
+		)
 	}
 
 	if state == StateMaintenance {
@@ -593,7 +600,14 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 func (s *Service) enterRaced(ctx context.Context, canceled []string) (bool, EnterResult, error) {
 	state, err := s.store.GetState(ctx)
 	if err != nil {
-		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("get installation state: %w", err)
+		return false, EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"get installation state: %w",
+			err,
+		)
 	}
 
 	if state == StateMaintenance {

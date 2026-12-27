@@ -203,7 +203,14 @@ func (m racingMaintenance) EnterWith(
 	unit := "stack acme/web update enter-" + strconv.Itoa(int(n))
 
 	if err := opts.Writer.Check(ctx, unit); err != nil {
-		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
 	if _, err := m.inner.EnterWith(ctx, opts); err != nil {
@@ -221,7 +228,14 @@ func (m racingMaintenance) RecheckWith(
 	unit := "stack acme/web update recheck-" + strconv.Itoa(int(n))
 
 	if err := opts.Writer.Check(ctx, unit); err != nil {
-		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
 	return maintenance.EnterResult{Entered: false, Canceled: []string{unit}, Left: nil}, nil

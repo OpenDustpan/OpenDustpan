@@ -1545,7 +1545,14 @@ func (f forcedMaintenance) EnterWith(
 	// The domain service checks the claim of the writer just before each
 	// cancel, and the writer of the restore stores the cancel then.
 	if err := opts.Writer.Check(ctx, canceledUnit); err != nil {
-		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("check before the cancel: %w", err)
+		return maintenance.EnterResult{
+			Entered:  false,
+			Canceled: nil,
+			Left:     nil,
+		}, fmt.Errorf(
+			"check before the cancel: %w",
+			err,
+		)
 	}
 
 	return maintenance.EnterResult{Entered: false, Canceled: []string{canceledUnit}, Left: []string{leftJob}}, nil
