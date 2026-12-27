@@ -72,6 +72,7 @@ import (
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
+	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
@@ -326,6 +327,9 @@ type settings struct {
 	// ldapProviders are the LDAP providers of the sign-in. See
 	// WithLDAPProvider.
 	ldapProviders []LDAPProvider
+	// providerBinds is the switch of oidcProviders and ldapProviders. The
+	// start turns each provider on after it bound its issuer.
+	providerBinds *providerBinds
 	// ldapLoopback lets the LDAP sign-in reach a loopback address. See
 	// WithLDAPLoopbackForTests.
 	ldapLoopback bool
@@ -803,6 +807,12 @@ type Server struct {
 	// host: the operation job.abandon. It is nil without the ports that it
 	// needs.
 	writeBackCleaner *writebacksvc.Cleaner
+	// writeBackReviews records the merge and the close of the review requests of
+	// write-back jobs. It is nil when writeBackCleaner is nil.
+	writeBackReviews *writebacksvc.Reviews
+	// reviewEnded acts on the events that say that a review request ended. It is nil
+	// when writeBackReviews is nil.
+	reviewEnded *githostevent.ReviewEnded
 	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
 	// a server that lacks one of its parts.
 	writeBackExecutor *writebacksvc.Service
@@ -982,6 +992,7 @@ func defaultSettings() *settings {
 		publicURL:                   "",
 		oidcProviders:               nil,
 		ldapProviders:               nil,
+		providerBinds:               newProviderBinds(),
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		casAllowed:                  nil,
@@ -1407,7 +1418,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
-		writeBackExecutor: workers.executor,
+		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
@@ -1428,12 +1439,14 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 // flusher, the job reconciler with its artifact sweeper, the cleanup of
 // write-back jobs, the token warning service and the notification dispatcher.
 type assembleWorkersOut struct {
-	flush      func(context.Context)
-	reconciler *job.Reconciler
-	sweeper    *job.ArtifactSweeper
-	cleaner    *writebacksvc.Cleaner
-	executor   *writebacksvc.Service
-	notifier   notifyRunner
+	flush       func(context.Context)
+	reconciler  *job.Reconciler
+	sweeper     *job.ArtifactSweeper
+	cleaner     *writebacksvc.Cleaner
+	reviews     *writebacksvc.Reviews
+	reviewEnded *githostevent.ReviewEnded
+	executor    *writebacksvc.Service
+	notifier    notifyRunner
 	// fetches gets the code of the runner jobs.
 	fetches sourceFetchRunners
 	// purger purges the deleted profiles whose recovery window ended.
@@ -1467,28 +1480,24 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	cleaner, _, err := newWriteBackCleaner(svc, cfg)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
-	executor, _, err := newWriteBackExecutor(svc, cfg)
-	if err != nil {
-		return assembleWorkersOut{}, err
-	}
-
 	out := assembleWorkersOut{
-		cleaner:       cleaner,
+		cleaner:       nil,
+		reviews:       nil,
+		reviewEnded:   nil,
+		executor:      nil,
 		purger:        purger,
 		warnings:      nil,
 		adminWarnings: nil,
-		executor:      executor,
 		flush:         flushDenials,
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
 		notifier:      nil,
 		fetches:       fetches,
 	}
+	if writeBackErr := out.configureWriteBack(svc, cfg); writeBackErr != nil {
+		return assembleWorkersOut{}, writeBackErr
+	}
+
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
@@ -1509,6 +1518,28 @@ func assembleWorkers(
 	}
 
 	return out, nil
+}
+
+// configureWriteBack sets the workers of write-back jobs. A worker stays nil on a
+// server that lacks one of its parts.
+func (out *assembleWorkersOut) configureWriteBack(svc services, cfg *settings) error {
+	var err error
+
+	if out.cleaner, _, err = newWriteBackCleaner(svc, cfg); err != nil {
+		return err
+	}
+
+	if out.reviews, _, err = newWriteBackReviews(svc, cfg); err != nil {
+		return err
+	}
+
+	if out.reviewEnded, _, err = newReviewEnded(svc, cfg, out.reviews); err != nil {
+		return err
+	}
+
+	out.executor, _, err = newWriteBackExecutor(svc, cfg)
+
+	return err
 }
 
 // prepareBackground binds the recorder of the refused dev sign-ins and builds
@@ -1581,15 +1612,17 @@ type adapters struct {
 	// handlers.
 	neutralHandlers
 
-	pulumi      http.Handler
-	tfe         http.Handler
-	tofuHTTP    http.Handler
-	server      http.Handler
-	ready       *readiness
-	maintenance *maintenance.Watcher
-	restores    *backup.RestoreService
-	storeChecks *storecheck.Service
-	chain       *auditChain
+	pulumi   http.Handler
+	tfe      http.Handler
+	tofuHTTP http.Handler
+	server   http.Handler
+	// removeForged removes the forged trusted headers in front of a handler.
+	removeForged func(http.Handler) http.Handler
+	ready        *readiness
+	maintenance  *maintenance.Watcher
+	restores     *backup.RestoreService
+	storeChecks  *storecheck.Service
+	chain        *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil for a store with no
@@ -1668,7 +1701,7 @@ func newAdapters(
 	mounted := adapters{
 		neutralHandlers: neutral,
 		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
-		server:      parts.handler,
+		server: parts.handler, removeForged: parts.handler.RemoveUntrustedHeaders,
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
 		restores:    parts.restores,
@@ -1896,7 +1929,8 @@ func newProfileAPIs(
 	}
 
 	profiles, err := newProfileHandler(profileInputs{
-		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
+		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
+		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets,
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		addressGate: routeAddressGate(cfg),
@@ -2920,6 +2954,10 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 		})
 	}
 
+	if s.components.Has(ComponentAPI) {
+		sweeps.Go(func() { s.bindWaitingProviders(ctx) })
+	}
+
 	if s.watch != nil {
 		s.watch.begin(ctx)
 	}
@@ -3773,7 +3811,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 // installationParts holds what newInstallationAPI builds: the installation API
 // and the services that the server runs in its worker.
 type installationParts struct {
-	handler     http.Handler
+	handler     *serverapi.Handler
 	restores    *backup.RestoreService
 	storeChecks *storecheck.Service
 	// webhook takes the deliveries of the Git host webhook, or is nil when no
@@ -4976,7 +5014,9 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 		return routeHandlers{}, err
 	}
 
-	gated := withReadableQuery(withAuditChainGate(mux, a.chain, cfg.logger))
+	// The removal of the forged trusted headers is in front of each route and of
+	// the check of the query, so nothing after it reads one.
+	gated := a.removeForged(withReadableQuery(withAuditChainGate(mux, a.chain, cfg.logger)))
 	labels, err := a.adapterLabels(mux.labels)
 	if err != nil {
 		return routeHandlers{}, err

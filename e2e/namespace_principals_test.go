@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // TestNamespacePrincipals drives the routes of the service principals of a
@@ -108,8 +109,8 @@ func runNamespacePrincipalsOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 		t.Fatalf("decode principal: %v", err)
 	}
 
-	if bot.Kind != "service" {
-		t.Fatalf("namespace principal = %+v, want a service principal", bot)
+	if bot.Kind != "service" || bot.Name != "ci-teamns" || bot.Subject != "namespace-principal:"+bot.ID {
+		t.Fatalf("namespace principal = %+v, want a service principal with a name and the subject of its ID", bot)
 	}
 
 	one := principals + "/" + bot.ID
@@ -118,6 +119,8 @@ func runNamespacePrincipalsOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 		{http.MethodGet, principals, "", http.StatusOK},
 		{http.MethodGet, one, "", http.StatusOK},
 		{http.MethodPatch, one, `{"displayName":"Team bot"}`, http.StatusOK},
+		{http.MethodPost, principals, `{"subject":"ci-teamns"}`, http.StatusConflict},
+		{http.MethodPost, principals, `{"subject":"namespace-principal:ci"}`, http.StatusBadRequest},
 		// A grant needs a console session with a recent sign-in: the stored
 		// token of the admin is refused.
 		{
@@ -234,16 +237,7 @@ func checkNamespacePrincipalTokens(ctx context.Context, t *testing.T, env *e2e.E
 
 	otherBotID := other.ID
 
-	var otherNsBot e2ePrincipal
-	status, body, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/server/namespaces/otherns/principals",
-		`{"subject":"ci-otherns"}`)
-	if err != nil || status != http.StatusCreated {
-		t.Fatalf("create a principal of otherns = %d, %v (%s); want 201", status, err, body)
-	}
-
-	if unmarshalErr := json.Unmarshal([]byte(body), &otherNsBot); unmarshalErr != nil {
-		t.Fatalf("decode principal: %v", unmarshalErr)
-	}
+	otherNsBot := createSameNameBot(ctx, t, env, fx.bot)
 
 	botTokens := "/api/server/principals/" + fx.bot.ID + "/tokens"
 
@@ -288,12 +282,66 @@ func checkNamespacePrincipalTokens(ctx context.Context, t *testing.T, env *e2e.E
 		`{"subject":"principal:` + fx.bot.ID + `","role":"admin"}`, http.StatusCreated,
 	}, nil)
 
-	status, body, err = env.ServerAPIStatusAs(ctx, rot.Token.Secret, http.MethodGet,
+	status, body, err := env.ServerAPIStatusAs(ctx, rot.Token.Secret, http.MethodGet,
 		"/api/server/namespaces/teamns/principals", "")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("GET principals with the bot token = %d, %v (%s); want 200", status, err, body)
 	}
 
+	tokenCall(ctx, t, env, rot.Token.Secret, principalStep{
+		http.MethodPatch, "/api/server/namespaces/teamns/principals/" + fx.bot.ID, `{"displayName":"Bot"}`,
+		http.StatusOK,
+	})
+	checkNamespacePrincipalAudit(ctx, t, env, fx.bot)
+
 	tokenCall(ctx, t, env, fx.lead.Secret,
 		principalStep{http.MethodDelete, botTokens + "/" + rot.Token.ID, "", http.StatusNoContent})
+}
+
+// checkNamespacePrincipalAudit proves that the entries of the bot in the audit
+// log hold its name and its namespace, and that the hash covers them: the
+// exported lines verify offline, and a line with another name does not.
+func checkNamespacePrincipalAudit(ctx context.Context, t *testing.T, env *e2e.Env, bot e2ePrincipal) {
+	t.Helper()
+
+	lines := readAuditExport(ctx, t, env, "/api/audit/export?organization=teamns")
+	verifyExportRange(t, lines)
+
+	for i := range lines {
+		line := lines[i]
+		if line.Subject != bot.Subject || line.Hash == "" {
+			continue
+		}
+
+		if line.SubjectName != bot.Name || line.SubjectHome != "teamns" {
+			t.Fatalf("entry of the bot = %+v, want its name and its namespace", line)
+		}
+
+		line.SubjectName = "ci-other"
+		if audit.ComputeHash(line.entry(), line.PrevHash) == line.Hash {
+			t.Fatal("the hash does not cover the name of the subject")
+		}
+
+		return
+	}
+
+	t.Fatalf("the audit log of teamns holds no entry of %q", bot.Subject)
+}
+
+// createSameNameBot proves that the name of bot is free in another namespace.
+// It makes a principal with that name in otherns.
+func createSameNameBot(ctx context.Context, t *testing.T, env *e2e.Env, bot e2ePrincipal) e2ePrincipal {
+	t.Helper()
+
+	var other e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/otherns/principals",
+		`{"subject":"` + bot.Name + `"}`, http.StatusCreated,
+	}, &other)
+
+	if other.Name != bot.Name || other.Subject == bot.Subject {
+		t.Fatalf("principals = %+v and %+v, want one name and two subjects", other, bot)
+	}
+
+	return other
 }

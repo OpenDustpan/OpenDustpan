@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -312,11 +313,11 @@ func setupAutomaticReadWith(
 		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID, Paths: trigger.StoredPaths(""),
 	}
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: e.now, UpdatedAt: e.now, DisabledAt: time.Time{}, ID: followsServiceID, Subject: followsService,
 		DisplayName: "Plan service", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme",
 		GroupCount: 0, BreakGlass: false,
-	}
+	})
 	fence := e.fence(t)
 	entry := storetest.ServerChange(e.now, principal.Ref(p.ID))
 	entry.Namespace, entry.FenceVersion = "acme", fence.FailoverVersion

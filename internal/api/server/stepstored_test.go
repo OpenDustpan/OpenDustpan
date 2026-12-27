@@ -55,14 +55,18 @@ type stepSecrets struct{ session.SecretSealer }
 // errStepProvidersDown is the error of a provider store that cannot answer.
 var errStepProvidersDown = errors.New("provider store is down")
 
-// storedProvider returns an enabled stored provider id in mode.
+// storedProvider returns a stored provider id in mode. It is sound in the mode
+// ModeOIDC. The other modes are for a read by ID, which looks at the mode only.
 func storedProvider(id string, mode session.ProviderMode, enabled bool) session.ProviderConfig {
 	return session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Mode: mode, Issuer: "", DisplayName: id,
-		ClientID: "", SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
+		CreatedAt: time.Unix(1, 0), UpdatedAt: time.Unix(1, 0), ID: id, Mode: mode,
+		Issuer: "https://" + id + ".idp.example", DisplayName: id,
+		ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: false, Enabled: enabled,
 	}
@@ -143,6 +147,8 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 	t.Parallel()
 
 	oidc := storedProvider("beta", session.ModeOIDC, true)
+	damaged := storedProvider("beta", session.ModeOIDC, true)
+	damaged.Unreadable = []string{session.SettingScopes}
 	none := stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: nil}
 
 	cases := []struct {
@@ -166,6 +172,13 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 			noFactorText,
 		},
 		{
+			"a password while the only stored provider is damaged",
+			stepConfigs{
+				ProviderConfigStore: nil, byID: nil, list: []session.ProviderConfig{damaged}, getErr: nil, listErr: nil,
+			},
+			localuser.ProviderID, session.FreshPassword, noFactorText,
+		},
+		{
 			"a password when the stored providers cannot be read",
 			stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: errStepProvidersDown},
 			localuser.ProviderID, session.FreshPassword, errStepProvidersDown.Error(),
@@ -187,6 +200,21 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 				listErr: nil,
 			},
 			"hub",
+			session.FreshSSO,
+			noFactorText,
+		},
+		{
+			"an SSO fact of a stored provider of a trusted header",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID: map[string]session.ProviderConfig{
+					"iap": storedProvider("iap", session.ModeHeader, true),
+				},
+				list:    nil,
+				getErr:  nil,
+				listErr: nil,
+			},
+			"iap",
 			session.FreshSSO,
 			noFactorText,
 		},

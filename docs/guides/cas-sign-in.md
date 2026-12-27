@@ -191,8 +191,8 @@ The answer for a CAS provider shows the effective ranges in
 cannot set this field:
 
 ```sh
-curl https://dustpan.example/api/server/sign-in-providers/campus \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl https://dustpan.example/api/server/sign-in-providers/campus \
+  -H @-
 ```
 
 A range outside the private-network addresses opens nothing, although the list

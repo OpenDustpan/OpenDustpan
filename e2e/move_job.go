@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // sqliteFileScheme is the URL scheme of a SQLite database file.
@@ -187,13 +190,62 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 	return string(out)
 }
 
+// AddApplyPhaseToJob makes the stored plan job id an apply job: it adds an apply
+// phase after the plan phase, with direct SQL in the database of the server. The
+// job stays in its plan phase, so it keeps its stored plan and writes no state.
+// Only a job with an apply phase registers a claim, and the claim names the plan
+// of the plan phase.
+//
+// The server starts only plan jobs on a runner. A test of a claim of a job that
+// plans and then applies calls this helper before the claim.
+func (e *Env) AddApplyPhaseToJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	const phase = `{"kind":"apply"}`
+
+	var (
+		changed int64
+		err     error
+	)
+
+	switch e.store {
+	case StoreSQLite:
+		var res sql.Result
+
+		res, err = e.openSQLite(tb).ExecContext(ctx,
+			`UPDATE jobs SET body = json_set(body, '$.phases[#]', json(?), '$.spec.operation', ?)
+WHERE id = ? AND json_array_length(body, '$.phases') = 1 AND json_extract(body, '$.phases[0].kind') = 'plan'`,
+			phase, string(job.OperationApply), id)
+		if err == nil {
+			changed, err = res.RowsAffected()
+		}
+	case StorePostgres:
+		var tag pgconn.CommandTag
+
+		tag, err = e.openPostgres(ctx, tb).Exec(ctx,
+			`UPDATE jobs SET body = jsonb_set(
+	jsonb_set(body::jsonb, '{phases}', (body::jsonb -> 'phases') || jsonb_build_array($1::text::jsonb)),
+	'{spec,operation}', to_jsonb($2::text))::text
+WHERE id = $3 AND jsonb_array_length(body::jsonb -> 'phases') = 1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`,
+			phase, string(job.OperationApply), id)
+		changed = tag.RowsAffected()
+	default:
+		tb.Fatalf("unknown store: %s", e.store)
+	}
+
+	if err != nil || changed != 1 {
+		tb.Fatalf("add an apply phase to job %s: %d rows, %v", id, changed, err)
+	}
+}
+
 // PassApplyOfJob makes the stored job id a refresh job in its apply phase, with
 // direct SQL in the database of the in-process server. It changes the operation
 // of the spec, the kind of the first phase and the phase of each plan step in the
-// body, and marks the steps as steps that can change resources. It changes nothing
-// else. A success of an apply phase needs such a step. The
-// column current_changes keeps the value of the plan, so two jobs of one unit
-// can be in this state at the same time.
+// body, and marks the steps as steps that can change resources: a success of an
+// apply phase needs such a step. The job then has this one phase, so the phase of
+// AddApplyPhaseToJob goes away. It changes nothing else. The column
+// current_changes keeps the value of the plan, so two jobs of one unit can be in
+// this state at the same time.
 //
 // The server starts plan jobs only on a runner, and a job token writes state
 // only after its job passed the apply decision. A test of a state write with a
@@ -201,7 +253,7 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
-	e.passChangeOfJob(ctx, tb, id, "refresh")
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationRefresh, from: job.PhasePlan, to: job.PhaseApply})
 }
 
 // PassDestroyOfJob is PassApplyOfJob for a destroy job. The server starts no destroy
@@ -209,11 +261,43 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 func (e *Env) PassDestroyOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
-	e.passChangeOfJob(ctx, tb, id, "destroy")
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationDestroy, from: job.PhasePlan, to: job.PhaseApply})
 }
 
-// passChangeOfJob makes the stored job id a job of operation in its apply phase.
-func (e *Env) passChangeOfJob(ctx context.Context, tb testing.TB, id, operation string) {
+// ReturnToPlanOfJob undoes PassApplyOfJob. The claim of the job names the plan of
+// its plan phase, and the server refuses the end of an apply phase whose claim
+// names another plan. A job that PassApplyOfJob changed has no plan phase, so a
+// test calls this helper before it ends the phase.
+func (e *Env) ReturnToPlanOfJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationPlan, from: job.PhaseApply, to: job.PhasePlan})
+}
+
+// phaseMove is the operation and the kind of the first phase that a stored job
+// gets, and the kind that the phase has before. The steps move with the phase.
+type phaseMove struct {
+	operation job.Operation
+	from      job.PhaseKind
+	to        job.PhaseKind
+}
+
+// stepPhase is the phase of a step in the body of a job whose first phase has the
+// kind kind. The text colon stands between a key and its value: a body that
+// PostgreSQL normalized has a space after the colon.
+func stepPhase(colon string, kind job.PhaseKind) string {
+	return fmt.Sprintf(`"phase"%s%q`, colon, string(kind))
+}
+
+// stepChanges is the mark of the steps of a phase of the kind kind: only the steps
+// of an apply phase can change resources.
+func stepChanges(colon string, kind job.PhaseKind) string {
+	return fmt.Sprintf(`"changesResources"%s%t`, colon, kind == job.PhaseApply)
+}
+
+// moveJobPhase makes the change m in the stored job id, and removes the phase that
+// AddApplyPhaseToJob added.
+func (e *Env) moveJobPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) {
 	tb.Helper()
 
 	var (
@@ -223,20 +307,20 @@ func (e *Env) passChangeOfJob(ctx context.Context, tb testing.TB, id, operation 
 
 	switch e.store {
 	case StoreSQLite:
-		changed, err = e.passSQLiteApply(ctx, tb, id, operation)
+		changed, err = e.moveSQLitePhase(ctx, tb, id, m)
 	case StorePostgres:
-		changed, err = e.passPostgresApply(ctx, tb, id, operation)
+		changed, err = e.movePostgresPhase(ctx, tb, id, m)
 	default:
 		tb.Fatalf("unknown store: %s", e.store)
 	}
 
 	if err != nil || changed != 1 {
-		tb.Fatalf("put job %s in its apply phase: %d rows, %v", id, changed, err)
+		tb.Fatalf("change the phase of job %s from %s to %s: %d rows, %v", id, m.from, m.to, changed, err)
 	}
 }
 
-// passSQLiteApply is PassApplyOfJob on SQLite.
-func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id, operation string) (int64, error) {
+// moveSQLitePhase is moveJobPhase on SQLite.
+func (e *Env) moveSQLitePhase(ctx context.Context, tb testing.TB, id string, m phaseMove) (int64, error) {
 	tb.Helper()
 
 	query := url.Values{}
@@ -256,10 +340,11 @@ func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id, operation 
 	}()
 
 	res, err := conn.ExecContext(ctx,
-		`UPDATE jobs SET body = json_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
-	'"changesResources":false', '"changesResources":true'),
-	'$.spec.operation', ?, '$.phases[0].kind', 'apply')
-WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, operation, id)
+		`UPDATE jobs SET body = json_set(json_remove(replace(replace(body, ?, ?), ?, ?), '$.phases[1]'),
+	'$.spec.operation', ?, '$.phases[0].kind', ?)
+WHERE id = ? AND json_extract(body, '$.phases[0].kind') = ?`,
+		stepPhase(":", m.from), stepPhase(":", m.to), stepChanges(":", m.from), stepChanges(":", m.to),
+		string(m.operation), string(m.to), id, string(m.from))
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
@@ -272,8 +357,8 @@ WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, operation, id
 	return changed, nil
 }
 
-// passPostgresApply is PassApplyOfJob on PostgreSQL.
-func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id, operation string) (int64, error) {
+// movePostgresPhase is moveJobPhase on PostgreSQL.
+func (e *Env) movePostgresPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) (int64, error) {
 	tb.Helper()
 
 	conn, err := pgx.Connect(ctx, e.dbURL)
@@ -289,9 +374,11 @@ func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id, operatio
 
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
-	jsonb_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
-		'"changesResources":false', '"changesResources":true')::jsonb, '{spec,operation}', to_jsonb($2::text)), '{phases,0,kind}', '"apply"')::text
-WHERE id = $1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`, id, operation)
+	jsonb_set(replace(replace(body::jsonb::text, $1::text, $2::text), $3::text, $4::text)::jsonb #- '{phases,1}',
+		'{spec,operation}', to_jsonb($5::text)), '{phases,0,kind}', to_jsonb($6::text))::text
+WHERE id = $7 AND body::jsonb #>> '{phases,0,kind}' = $8`,
+		stepPhase(": ", m.from), stepPhase(": ", m.to), stepChanges(": ", m.from), stepChanges(": ", m.to),
+		string(m.operation), string(m.to), id, string(m.from))
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}

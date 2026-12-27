@@ -232,17 +232,8 @@ type fakeUpdates struct {
 	updates map[stack.UpdateID]stack.Update
 }
 
-func (*fakeUpdates) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
-) error {
-	item, err := key.RefFor(u.Ref.Namespace, "stk-maintenance", u.ID)
-	if err != nil {
-		return err
-	}
-
-	_, err = key.NewKey(ctx, nil, item, fence)
-
-	return err
+func (*fakeUpdates) CreateUpdate(context.Context, stack.Update, secret.PreparedItemKey, namespace.Fence) error {
+	return nil
 }
 
 func (f *fakeUpdates) GetUpdate(_ context.Context, _ stack.Ref, id stack.UpdateID) (stack.Update, error) {

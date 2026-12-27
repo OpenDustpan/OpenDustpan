@@ -21,6 +21,8 @@ type readsJob struct {
 	// before holds the reads of the revision that the save replaces. A
 	// create has none.
 	before []ID
+	// rev is the stored revision that the audit entry of a refusal names, or 0.
+	rev int
 }
 
 // readTarget is a profile that a document reads, resolved at the save.
@@ -424,7 +426,8 @@ func (s *Service) refuseReads(
 	}
 
 	e := s.entry(a, record{
-		ns: job.ns, action: action, id: job.id, name: job.name, rev: 0, kind: audit.KindChange, reason: "",
+		ns: job.ns, action: action, id: job.id, name: job.name, rev: job.rev, kind: audit.KindChange,
+		reason: refusalReason(err),
 	})
 	e.Outcome = outcome
 
