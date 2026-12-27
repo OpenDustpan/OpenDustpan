@@ -171,16 +171,22 @@ func TestRequestsSubmitHidesTheCollection(t *testing.T) {
 			checkHiddenCollection(t, err)
 			checkCollectionWork(t, p)
 
-			if len(p.collectAsked) != tc.reads || len(p.submitted) != 0 || len(p.entries) != 1 {
-				t.Fatalf("%d reads, %d writes and %d entries, want %d, none and 1",
-					len(p.collectAsked), len(p.submitted), len(p.entries), tc.reads)
+			if len(p.collectAsked) != tc.reads || len(p.submitted) != 0 {
+				t.Fatalf("%d reads and %d writes, want %d and none", len(p.collectAsked), len(p.submitted), tc.reads)
 			}
 
-			if e := &p.entries[0]; e.Outcome != audit.OutcomeDenied ||
-				e.Reason != "the namespace does not have the collection of the blueprint" {
-				t.Errorf("entry = %s, %q", e.Outcome, e.Reason)
-			}
+			checkGoneEntry(t, p)
 		})
+	}
+}
+
+// checkGoneEntry checks that the one audit entry says that the collection is gone.
+func checkGoneEntry(t *testing.T, p *requestPorts) {
+	t.Helper()
+
+	if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied ||
+		p.entries[0].Reason != "the namespace does not have the collection of the blueprint" {
+		t.Errorf("entries = %+v, want one denial about the collection", p.entries)
 	}
 }
 
@@ -228,10 +234,11 @@ func TestRequestsSubmitTellsAReaderThatTheCollectionIsGone(t *testing.T) {
 			t.Errorf("last check = %+v, want collection:read on the namespace", last)
 		}
 
-		if len(p.submitted) != 0 || len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied ||
-			p.entries[0].Reason != "the namespace does not have the collection of the blueprint" {
-			t.Errorf("%d writes and the entries %+v, want none and one denial", len(p.submitted), p.entries)
+		if len(p.submitted) != 0 {
+			t.Errorf("%d writes, want none", len(p.submitted))
 		}
+
+		checkGoneEntry(t, p)
 	}
 }
 
