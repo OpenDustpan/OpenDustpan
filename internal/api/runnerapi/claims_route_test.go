@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -40,6 +42,18 @@ func (allowAllAuthorizer) ListObjects(
 	_ context.Context, _ identity.Principal, _ identity.Action,
 ) (identity.Scope, error) {
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
+}
+
+// AuthorizeStartupRead implements jobcancel.JobAuthorizer.
+func (allowAllAuthorizer) AuthorizeStartupRead(
+	context.Context, identity.Principal, namespace.Name,
+) (string, error) {
+	return "", nil
+}
+
+// JobOrganization implements jobcancel.JobAuthorizer.
+func (allowAllAuthorizer) JobOrganization(context.Context, identity.Principal) (namespace.Name, string, error) {
+	return "acme", "", nil
 }
 
 // denyJobReadAuthorizer allows every action but job:read, for the refusal
@@ -221,6 +235,9 @@ type claimErrorDoc struct {
 // claimWorld is the fixture of the claims route tests: one workspace,
 // one base version and the tokens of two jobs on it.
 type claimWorld struct {
+	// applies is the reader of jobs of the registry.
+	applies *worldApplyJobs
+
 	env     *env
 	wsID    string
 	base    string
@@ -254,13 +271,14 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 	return jobtoken.Match{
 		Token: tok,
 		Claim: jobtoken.Claim{
-			OperationState: durable.StateRunning,
-			LeaseEndsAt:    now.Add(time.Hour),
-			JobID:          job.ID(jobID),
-			JobState:       job.StateRunning,
-			JobOperation:   "op-1",
-			JobUnitID:      unit.UnitID(),
-			JobStarterID:   "prn-ada",
+			OperationState:    durable.StateRunning,
+			LeaseEndsAt:       now.Add(time.Hour),
+			JobID:             job.ID(jobID),
+			JobState:          job.StateRunning,
+			JobStateChangedAt: now,
+			JobOperation:      "op-1",
+			JobUnitID:         unit.UnitID(),
+			JobStarterID:      "prn-ada",
 			Starter: identity.Principal{
 				Subject:                "ada",
 				DisplayName:            "ada",
@@ -278,6 +296,20 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 			StarterEnabled:      true,
 		},
 	}
+}
+
+// chainAuthenticator signs in the administrator, and then each live job token, as
+// the chain of the server does.
+type chainAuthenticator struct {
+	jobs *jobtoken.Service
+}
+
+func (c chainAuthenticator) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
+	if raw == adminToken {
+		return adminAuthenticator{}.AuthenticateToken(ctx, raw)
+	}
+
+	return c.jobs.AuthenticateToken(ctx, raw)
 }
 
 // newClaimWorld opens an environment with a claim registry over fakes for
@@ -360,14 +392,17 @@ func newClaimWorldWith(
 
 	store := workspace.NewMemoryClaimStore(spaces)
 
+	applies := new(worldApplyJobs)
+
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: spaces,
-		Versions:   versions,
-		Deleted:    deleted,
-		Manual:     nil,
-		Store:      store,
-		Now:        func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
-		Lease:      0,
+		Workspaces:    spaces,
+		Versions:      versions,
+		Deleted:       deleted,
+		Manual:        nil,
+		CheckApplyJob: applies.CheckApplyJob,
+		Store:         store,
+		Now:           func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -380,6 +415,7 @@ func newClaimWorldWith(
 		opts.mutate = func(cfg *runnerapi.Config) {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
+			cfg.Authenticator = chainAuthenticator{jobs: tokenService}
 			cfg.Jobs = s.jobs
 			cfg.JobBlocker = wrap(job.NewClaimer(s.jobs, s.operations, s.namespaces, nil))
 
@@ -399,12 +435,13 @@ func newClaimWorldWith(
 	}
 
 	for _, id := range []string{"job-1", "job-2", "job-3"} {
-		dispatchJob(t, e, job.ID(id), "ci", unit)
+		dispatchOperation(t, e, job.ID(id), dispatchSpec{pool: "ci", unit: unit, operation: job.OperationApply})
 	}
 
 	return &claimWorld{
 		env: e, wsID: string(wsID), base: string(base), unit: unit, secret: secrets, tokens: tokens,
 		deleted: deleted, spaces: spaces, clock: clock, registry: registry, store: store,
+		applies: applies,
 	}
 }
 
@@ -549,8 +586,10 @@ func checkAccepted(t *testing.T, w *claimWorld, name string, doc claimDoc) {
 		t.Errorf("%s claim base = %q, want %s", name, doc.Base, w.base)
 	}
 
-	if doc.Principal != "ada" {
-		t.Errorf("%s claim principal = %q, want ada", name, doc.Principal)
+	// The world reads with job tokens, so each answer names the job of the claim
+	// and not the person ada, who started it.
+	if doc.JobID == "" || doc.Principal != doc.JobID {
+		t.Errorf("%s claim principal = %q, want the job %q", name, doc.Principal, doc.JobID)
 	}
 
 	if doc.StartedAt == "" {
@@ -707,6 +746,48 @@ func TestClaimLocalWrapperAccepted(t *testing.T) {
 
 	if doc.Principal != "ada" {
 		t.Errorf("wrapper claim principal = %q, want ada", doc.Principal)
+	}
+}
+
+// TestClaimListNamesNoPersonToAJob lists the claim of a person and the claim of a
+// job that the same person started. A job token gets a neutral word and the job. An
+// access token gets the person for both.
+func TestClaimListNamesNoPersonToAJob(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.registerClaim(t, "job-1", "aws_instance.a")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), "token "+adminToken,
+		map[string]any{"base": w.base, "addresses": []string{"aws_instance.b"}})
+	if status != http.StatusCreated {
+		t.Fatalf("register as the person = %d %s, want 201", status, raw)
+	}
+
+	for _, tc := range []struct {
+		name, auth string
+		want       []string
+	}{
+		{"job token", w.bearer("job-2"), []string{holdername.Other, "job-1"}},
+		{"access token", "token " + adminToken, []string{"ada", "ada"}},
+	} {
+		status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), tc.auth, nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s: list = %d %s, want 200", tc.name, status, raw)
+		}
+
+		listed := decodeClaimList(t, raw).Claims
+
+		got := make([]string, 0, len(listed))
+		for _, claim := range listed {
+			got = append(got, claim.Principal)
+		}
+
+		slices.Sort(got)
+
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: principals = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -1046,4 +1127,129 @@ func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 			t.Fatalf("register without credential = %d, want 401", status)
 		}
 	})
+}
+
+var errJobsDown = errors.New("the job store does not answer")
+
+// worldApplyJobs is the reader of jobs of the registry of a claimWorld. It lets each
+// job register a claim, so that a test of the handler shows the check of the handler
+// alone. With refuse set it refuses each job.
+type worldApplyJobs struct{ refuse atomic.Bool }
+
+func (a *worldApplyJobs) CheckApplyJob(context.Context, string, workspace.ID) error {
+	if a.refuse.Load() {
+		return workspace.ErrClaimNoApply
+	}
+
+	return nil
+}
+
+// TestClaimRefusalOfTheRegistryIsAudited makes only the registry refuse the job. The
+// answer is 403, and the refusal writes the same denied entry.
+func TestClaimRefusalOfTheRegistryIsAudited(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	w := newClaimWorldAudited(t, allowAllAuthorizer{}, log)
+	w.applies.refuse.Store(true)
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.a"))
+	if status != http.StatusForbidden || !strings.Contains(string(raw), "the job has no apply phase") {
+		t.Fatalf("register = %d %s, want 403 that says why", status, raw)
+	}
+
+	checkClaimDenial(t, w, log, "the job has no apply phase")
+}
+
+// planOnlyJobs answers each job as a job that only plans.
+type planOnlyJobs struct{ runnerapi.JobReader }
+
+func (p planOnlyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := p.JobReader.Get(ctx, id)
+	if err == nil {
+		j.Phases = j.Phases[:1]
+	}
+
+	return j, err
+}
+
+// brokenJobs reads no job.
+type brokenJobs struct{ err error }
+
+func (b brokenJobs) Get(context.Context, job.ID) (job.Job, error) {
+	var none job.Job
+
+	return none, b.err
+}
+
+// TestClaimNeedsAnApplyPhase registers a claim with a job token whose job cannot
+// apply. The registry of the world lets each job pass, so the refusal comes from the
+// handler. The server stores no claim, and it writes a denied entry for a denial.
+func TestClaimNeedsAnApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		jobs   func(runnerapi.JobReader) runnerapi.JobReader
+		status int
+		reason string
+	}{
+		{
+			"a plan job", func(r runnerapi.JobReader) runnerapi.JobReader { return planOnlyJobs{JobReader: r} },
+			http.StatusForbidden, "the job has no apply phase",
+		},
+		{
+			"a missing job", func(runnerapi.JobReader) runnerapi.JobReader { return brokenJobs{err: job.ErrNotFound} },
+			http.StatusForbidden, "the job of the token cannot register the claim",
+		},
+		{
+			"a job that the store cannot read",
+			func(runnerapi.JobReader) runnerapi.JobReader { return brokenJobs{err: errJobsDown} },
+			http.StatusInternalServerError, "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := newTestAudit()
+			w := newClaimWorldWith(t, allowAllAuthorizer{},
+				func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+				func(cfg *runnerapi.Config) { cfg.Audit, cfg.Jobs = log, tc.jobs(cfg.Jobs) })
+
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+				registerBody(w, "job-2", "aws_instance.a"))
+			if status != tc.status {
+				t.Fatalf("register = %d %s, want %d", status, raw, tc.status)
+			}
+
+			claims, err := w.registry.List(t.Context(), workspace.ID(w.wsID))
+			if err != nil || len(claims) != 0 {
+				t.Errorf("claims = %+v, %v, want none", claims, err)
+			}
+
+			checkClaimDenial(t, w, log, tc.reason)
+		})
+	}
+}
+
+// checkClaimDenial checks the one denied entry of a claim on the workspace of w, or
+// that there is none for an empty reason.
+func checkClaimDenial(t *testing.T, w *claimWorld, log *testAudit, reason string) {
+	t.Helper()
+
+	entries := deniedEntries(t, log, string(identity.ActionUnitClaimRegister))
+
+	if reason == "" {
+		if len(entries) != 0 {
+			t.Errorf("denied entries = %+v, want none", entries)
+		}
+
+		return
+	}
+
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Reason, reason) ||
+		entries[0].Object != w.unit.String() || entries[0].JobID != "job-2" {
+		t.Errorf("denied entries = %+v, want one of job-2 on the workspace with %q", entries, reason)
+	}
 }

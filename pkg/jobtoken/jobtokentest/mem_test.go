@@ -161,6 +161,7 @@ func (m *memWorld) GetByDigest(_ context.Context, d jobtoken.Digest) (jobtoken.M
 	mch.Claim.LeaseEndsAt = claim.leaseEnd
 	mch.Claim.JobID = j.ID
 	mch.Claim.JobState = j.State
+	mch.Claim.JobStateChangedAt = j.StateChangedAt
 	mch.Claim.JobOperation = currentOperation(j)
 	mch.Claim.JobUnitID = j.Spec.Unit.UnitID()
 
@@ -319,7 +320,7 @@ func checkClaimAndJob(j *job.Job, claim *memClaim, tok jobtoken.Token, at time.T
 		return jobtoken.ErrNotLive
 	}
 
-	if !jobtoken.JobStateLive(j.State) || currentOperation(j) != tok.ClaimOperation ||
+	if !jobtoken.JobStateIssues(j.State) || currentOperation(j) != tok.ClaimOperation ||
 		j.Spec.Unit.UnitID() != tok.Unit.UnitID() {
 		return jobtoken.ErrNotLive
 	}
@@ -615,7 +616,7 @@ func (m *memWorld) rename(t *testing.T, unit identity.Object, newName string) id
 }
 
 // setJobState sets the state of the job with the ID id.
-func (m *memWorld) setJobState(t *testing.T, id job.ID, state job.State) {
+func (m *memWorld) setJobState(t *testing.T, id job.ID, state job.State, at time.Time) {
 	t.Helper()
 
 	m.mu.Lock()
@@ -627,6 +628,7 @@ func (m *memWorld) setJobState(t *testing.T, id job.ID, state job.State) {
 	}
 
 	stored.State = state
+	stored.StateChangedAt = at
 }
 
 func (m *memWorld) endClaim(t *testing.T, j job.ID) {

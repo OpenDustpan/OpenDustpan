@@ -108,8 +108,9 @@ func (e gateEnv) createdUpdate(t *testing.T, token, kind string) string {
 }
 
 // TestJobTokenPlanPhaseStartsOnlyAPreview starts updates that exist. A plan
-// phase starts a preview. It does not start an update that a person made, also
-// with the path of a preview: the stored kind decides.
+// phase starts a preview. It does not start an update that writes state, also with
+// the path of a preview: the stored kind decides. The job made each of them, so the
+// phase is the only reason of the refusal.
 func TestJobTokenPlanPhaseStartsOnlyAPreview(t *testing.T) {
 	t.Parallel()
 
@@ -121,7 +122,7 @@ func TestJobTokenPlanPhaseStartsOnlyAPreview(t *testing.T) {
 		t.Fatalf("start of a preview = %d %s, want 200", status, body)
 	}
 
-	update := e.createdUpdate(t, adminToken, "update")
+	update := "/update/" + e.createByJob(t, "update", "{}")
 
 	status, body := e.send(t, e.token, stackReq(http.MethodPost, update, "{}"))
 	checkGateAnswer(t, status, body, http.StatusForbidden)
