@@ -57,7 +57,7 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 
 	var refusal error = &RoutingError{Changes: routing.changes, MissingIDs: routing.missingIDs}
 	if missing[0] == identity.ActionProfileManage {
-		refusal = flagError(flags)
+		refusal = &FlagError{Changes: flags}
 	}
 
 	return nil, s.refuse(ctx, a, c.p, missing, refusal)
