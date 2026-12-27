@@ -38,6 +38,9 @@ Evidence for the claims above:
 - NEW end of each revision in flight in a restore, and a narrow view that lets the state write of a job apply its revision
 - NEW adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in the internal wiring
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
+- NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
+- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, `unit-name` for a unit name that is not valid or in use, and `tool` for a version of another tool than the one of the unit
+- The quota counter counts two rules with one key one time each
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
 - NEW route POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a submit with Idempotency-Key
 - NEW route GET /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a list
@@ -56,6 +59,11 @@ Out of scope:
 - Job proxy rules and credential handling
 - Console catalog and create form
 - Gates for blueprint rules, owned by turn-blueprint-rules-catalog-into
+
+Depends on work that is not on main. Until both parts are, no runner applies a request, so the routes stay closed to users (tasks 2.5, 2.6 and 4.2):
+
+- The start of an apply on a runner. Today `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan job only. The change `approval-defaults-take-effect-live` lifts this for OpenTofu. The Pulumi CLI needs its own part, because `checkRunnerTool` accepts OpenTofu only: issue #5570, step 2, after the plan job of the change `run-pulumi-plan-jobs` and after #5634. It has no OpenSpec change yet.
+- A rendered file set as the source of a job. Today `job.Location` cannot name one, and no code stores one. This change builds it (task 2.7), after the store of uploaded file sets and its job reference are on main.
 
 Depends on (both are on main):
 
@@ -119,7 +127,8 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 6): "The Catalog calls them in a durable operation of the kind `catalog.quota` with the start key `<request ID>/<revision>/quota`"
 - Quote: "The settled count follows the inventory."
 - Effect: The submit reserves in the store transaction through `quota.Tx`. The store refuses a create whose request does not have the keys of its reservation, and a reservation of another operation. The operation `self-service.quota` settles or releases at the end of the revision. A create that failed and whose unit has state settles, also after a restore.
-- Conflict: one, with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
+- Quote (decision 5): "`Reserve` is idempotent by the reservation ID, which is the revision: `<request ID>/<revision>`."
+- Conflict: two. The first is with the reservation ID of decision 5. The service makes the reservation before the store gives a new request its ID, so the ID is random, and the revision keeps it. A retry makes no second reservation, because of the Idempotency-Key and the rule of one revision in flight. The second is with the start key of decision 6. The lead decision of 2026-12-23 on the restore needs a start key that no earlier operation can have, because a restore keeps the operations of the time after the backup. So the change adds a random part to `<request ID>/<revision>/quota`. The change keeps each other rule of decision 6.
 
 **ADR 116: Request states, jobs, approvals and freezes** (not owner-tagged by the rule of `openspec/project.md`. Its context records a decision of the owner).
 
@@ -160,13 +169,15 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 
 **ADR 117: Catalog actions, audit entries, routes and limits** (not owner-tagged).
 
-- Decisions that apply: 5 (current, paths changed by ADR 210).
+- Decisions that apply: 4 (current), 5 (current, paths changed by ADR 210), 6 (current).
+- Quote (decision 4): "A list shows what the caller can read."
+- Quote (decision 6): "They hold no answer value"
 - Changed by: ADR 210 changes. ADR 213 changes decision 2. ADR 213 extends. ADR 222 changes decisions 2, 5, 6 and 7. ADR 230 changes decisions 2, 5, 6 and 7. ADR 286 changes.
 - Current rule: this ADR, with ADR 210, 213, 222, 230, 286.
 - Quote: "the header `Idempotency-Key` makes a retry safe."
 - Quote: "`409` for `catalog.ErrInFlight`, `422` with every failure of the checks"
 - Quote: "A failure of the checks is a list of `{input, code, message}`, so a form can show each failure next to its input."
-- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409.
+- Effect: A failure of the checks, also a quota failure, answers 422 with the list of failures. A revision in flight answers 409. A list checks the action for each request and says when it can lack requests, which includes each time that it removed one. The entry of an accepted submit names the agent, the request, the revision and the changed inputs, with no answer. A refused submit has no revision, so its entry names none (design.md, decision 15).
 - Conflict: none.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged by the rule of `openspec/project.md`).
@@ -194,6 +205,15 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Current rule: this ADR, with ADR 248, 286.
 - Quote: "A blueprint never serves another namespace (owner). A request of the catalog (ADR 110) in namespace A can use only the blueprints of A."
 - Effect: A request uses only blueprints of its own namespace. Another namespace answers as a missing name.
+- Conflict: none.
+
+**ADR 228: Expr computes values** (owner-tagged, decision 1).
+
+- Decisions that apply: 1 (current).
+- Changed by: ADR 286 changes.
+- Current rule: this ADR, with ADR 286.
+- Quote: "Expr never decides whether a change may go on. Each rule that decided in Expr is a gate (ADR 224 decision 5)."
+- Effect: The request service runs no rule in Expr. It refuses a submit to a blueprint version with such a rule. Expr computes `unitName` only.
 - Conflict: none.
 
 **ADR 272: The public SDK surface** (decisions 1 to 3 are owner decisions).
@@ -225,6 +245,7 @@ Questions considered and answered:
 - Who applied a request, when a workstation can close a write-back job? Lead decision, 2026-12-23: the request and its audit entry show the state version, the writer and the origin. The server cannot tell a CI from a workstation, so the origin is `job`, `workload` or `unknown` (design.md, "How a request was applied"). The bootstrap administrator has a kind of its own.
 - What happens to a state write when the server cannot record how it applied the revision? Lead decision, 2026-12-23: the revision is applied and the state write passes. The record says `not-recorded` with a cause from a fixed list. A failure of the database or of the audit append still fails the state write, because the write, the mark and the entry are one transaction (design.md, "State write").
 - Which rule applies to a revision from Git that has no job? Lead decision, 2026-12-23: no state write marks it. An RFC settles it before a change builds Render, and the documentation promises no revision from Git before that.
+- What does the server do with a blueprint rule in Expr? ADR 228 decision 1 (owner): Expr never decides. The submit fails closed with `rule-unsupported` until the rules are gates (design.md, decision 8).
 - Does one request make one or many units? ADR 110 decision 2: one unit. Decisions 6 and 7: the unit first, then one job.
 - Where does the code live? On main, in `internal/selfservice`, `internal/selfservicesvc` and `internal/quota`. ADR 272 decision 4 moves a package that the port closure does not reach to `internal/`.
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.

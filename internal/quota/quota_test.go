@@ -124,7 +124,19 @@ func TestEvaluate(t *testing.T) {
 		adding int
 		want   []quota.Exceeded
 	}{
-		{"no usage passes", nil, 1, nil},
+		{
+			"a check that nobody counted fails", nil, 1,
+			[]quota.Exceeded{{Key: a, Used: 0, Max: 10}, {Key: b, Used: 0, Max: 2}},
+		},
+		{
+			"a usage of another key at the place of a check fails",
+			[]quota.Usage{
+				{Key: a, Settled: 1, Reserved: 0, Requests: 0},
+				{Key: a, Settled: 1, Reserved: 0, Requests: 0},
+			},
+			1,
+			[]quota.Exceeded{{Key: b, Used: 0, Max: 2}},
+		},
 		{
 			"settled plus reserved below the limits passes",
 			[]quota.Usage{
@@ -152,7 +164,10 @@ func TestEvaluate(t *testing.T) {
 		},
 		{
 			"a lower limit than the usage fails",
-			[]quota.Usage{{Key: a, Settled: 12, Reserved: 0, Requests: 0}},
+			[]quota.Usage{
+				{Key: a, Settled: 12, Reserved: 0, Requests: 0},
+				{Key: b, Settled: 0, Reserved: 0, Requests: 0},
+			},
 			0,
 			[]quota.Exceeded{{Key: a, Used: 12, Max: 10}},
 		},
