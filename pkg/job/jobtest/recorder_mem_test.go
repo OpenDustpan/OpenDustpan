@@ -90,10 +90,7 @@ type memKeyIndex struct {
 	keys map[secret.ItemRef]secret.ItemKey
 }
 
-var (
-	_ secret.ItemKeyStore = (*memKeyIndex)(nil)
-	_ secret.ItemKeyTx    = (*memKeyTx)(nil)
-)
+var _ secret.ItemKeyIndex = (*memKeyIndex)(nil)
 
 // newMemKeyIndex returns an empty item key index that checks the fences of db.
 func newMemKeyIndex(db *memDB) *memKeyIndex {
@@ -109,7 +106,7 @@ type memKeyTx struct {
 	staged map[secret.ItemRef]secret.ItemKey
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
+// CreateItemKey stages the record of p unless a record for its item exists.
 func (t *memKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
 	k := p.Record()
 
@@ -134,7 +131,7 @@ func (t *memKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey reads a staged record, or a record of the index.
 func (t *memKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	if k, ok := t.staged[ref]; ok {
 		return k, nil
@@ -151,51 +148,25 @@ func (t *memKeyTx) commit() {
 	maps.Copy(t.idx.keys, t.staged)
 }
 
-// InItemKeyTx implements secret.ItemKeyStore.
-func (m *memKeyIndex) InItemKeyTx(_ context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
+// SeedItemKey stores the record of p in one transaction under fence.
+func (m *memKeyIndex) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
 	if err := m.db.checkFence(fence); err != nil {
-		return err
-	}
-
-	tx := m.begin(fence)
-	if err := fn(tx); err != nil {
-		return err
-	}
-
-	tx.commit()
-
-	return nil
-}
-
-// CreateItemKey implements secret.ItemKeyIndex.
-func (m *memKeyIndex) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	if k.Ref.Scope.Namespace != f.Namespace {
-		return secret.ItemKey{}, namespace.ErrFenced
-	}
-
-	m.db.mu.Lock()
-	err := m.db.checkFence(f)
-	m.db.mu.Unlock()
-
-	if err != nil {
 		return secret.ItemKey{}, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	tx := m.begin(fence)
 
-	if have, ok := m.keys[k.Ref]; ok {
-		if have.Shredded() {
-			return have, secret.ErrShredded
-		}
-
-		return have, nil
+	k, err := tx.CreateItemKey(ctx, p)
+	if err != nil {
+		return k, err
 	}
 
-	m.keys[k.Ref] = k
+	tx.commit()
 
 	return k, nil
 }

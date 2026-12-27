@@ -32,6 +32,8 @@ func keyTxCases() []recorderCase {
 		{"keys: a plan whose key record is stored keeps the stored record", testStoredPlanKey},
 		{"keys: the record of a log key commits with the log version", testKeyCommitsWithLog},
 		{"keys: a late key of chunk 0 leaves no key record and no log version", testLateLogKey},
+		{"keys: a shredded stored key of a log answers ErrShredded and leaves no log version", testShreddedLogKey},
+		{"keys: a log version whose key record is stored keeps the stored record", testStoredLogKey},
 		{"keys: a plan with no key or the key of another item is ErrInvalid", testKeyRefusals},
 		{"keys: a log version with no key or the key of another item is ErrInvalid", testLogKeyRefusals},
 		{"keys: a slow blob store does not hold the namespace of a new plan", testSlowBlobsPlan},
@@ -148,17 +150,25 @@ func testLatePlanKey(t *testing.T, h RecorderHarness) {
 	wantNoPlanRow(t, h, a, np)
 }
 
+// seedKey stores a record for ref before its item exists.
+func seedKey(t *testing.T, h RecorderHarness, ref secret.ItemRef, fence namespace.Fence) secret.ItemKey {
+	t.Helper()
+
+	k, err := h.ItemKeys.SeedItemKey(t.Context(), secrettest.PreparedKey(t, ref), fence)
+	if err != nil {
+		t.Fatalf("SeedItemKey = %v", err)
+	}
+
+	return k
+}
+
 func testShreddedPlanKey(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
 	np := newPlanFor(t, h, a)
-	first := secrettest.PreparedKey(t, np.Key.Ref()).Record()
-
-	if _, err := h.ItemKeys.CreateItemKey(t.Context(), first, f.fence); err != nil {
-		t.Fatalf("CreateItemKey = %v", err)
-	}
+	first := seedKey(t, h, np.Key.Ref(), f.fence)
 
 	if _, err := h.ItemKeys.ShredItemKey(t.Context(), first.Ref, time.Now(), f.fence); err != nil {
 		t.Fatalf("ShredItemKey = %v", err)
@@ -177,11 +187,7 @@ func testStoredPlanKey(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
 	np := newPlanFor(t, h, a)
-	first := secrettest.PreparedKey(t, np.Key.Ref()).Record()
-
-	if _, err := h.ItemKeys.CreateItemKey(t.Context(), first, f.fence); err != nil {
-		t.Fatalf("CreateItemKey = %v", err)
-	}
+	first := seedKey(t, h, np.Key.Ref(), f.fence)
 
 	p, err := h.Records.ReservePlan(t.Context(), a.Claim, np)
 	if err != nil || p.ItemKey != first.ID {
@@ -241,6 +247,66 @@ func testLateLogKey(t *testing.T, h RecorderHarness) {
 
 	// The step has no log version, so the recorder still creates one.
 	mustAppend(t, h, a, 0, "after the failure\n")
+}
+
+// reserveLog sends nl straight to the store as chunk 0 of the step of a.
+func reserveLog(t *testing.T, h RecorderHarness, a *job.Assignment, nl *job.NewLog) error {
+	t.Helper()
+
+	_, err := h.Records.ReserveLogChunk(t.Context(), a.Claim, stepPrepare,
+		job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}, nl)
+
+	return err
+}
+
+func testShreddedLogKey(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openApply(t, h, f, "unit-0")
+	mustBegin(t, h, a, stepPrepare)
+
+	nl := newLogFor(t, h, a)
+	first := seedKey(t, h, nl.Key.Ref(), f.fence)
+
+	if _, err := h.ItemKeys.ShredItemKey(t.Context(), first.Ref, time.Now(), f.fence); err != nil {
+		t.Fatalf("ShredItemKey = %v", err)
+	}
+
+	if err := reserveLog(t, h, a, nl); !errors.Is(err, secret.ErrShredded) {
+		t.Fatalf("ReserveLogChunk with a shredded stored key = %v, want ErrShredded", err)
+	}
+
+	if _, err := h.Records.Log(t.Context(), f.fence.Namespace, nl.Log.ID); !errors.Is(err, job.ErrNotFound) {
+		t.Errorf("Log after the failed reserve = %v, want ErrNotFound", err)
+	}
+
+	// The step has no log version, so the recorder still creates one.
+	mustAppend(t, h, a, 0, "after the failure\n")
+}
+
+func testStoredLogKey(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openApply(t, h, f, "unit-0")
+	mustBegin(t, h, a, stepPrepare)
+
+	nl := newLogFor(t, h, a)
+	first := seedKey(t, h, nl.Key.Ref(), f.fence)
+
+	if err := reserveLog(t, h, a, nl); err != nil {
+		t.Fatalf("ReserveLogChunk = %v", err)
+	}
+
+	rec, err := h.Records.Log(t.Context(), f.fence.Namespace, nl.Log.ID)
+	if err != nil || rec.Log.ItemKey != first.ID {
+		t.Fatalf("Log = %+v, %v; want the stored record %s", rec.Log, err, first.ID)
+	}
+
+	if k, err := h.ItemKeys.GetItemKey(t.Context(), nl.Key.Ref()); err != nil || k.ID != first.ID {
+		t.Errorf("record after the reserve = %+v, %v; want the first record %s", k, err, first.ID)
+	}
 }
 
 // testKeyRefusals checks the layer of the store: whatever the caller of the
@@ -360,10 +426,10 @@ func recorderOver(t *testing.T, h RecorderHarness, records job.RecordStore, blob
 func otherWrite(t *testing.T, h RecorderHarness, j *job.Job, fence namespace.Fence) func(context.Context) error {
 	t.Helper()
 
-	k := secrettest.PreparedKey(t, itemKeyOf(t, j, secret.ItemKindPlan, job.PlanIDPrefix+"other-write")).Record()
+	k := secrettest.PreparedKey(t, itemKeyOf(t, j, secret.ItemKindPlan, job.PlanIDPrefix+"other-write"))
 
 	return func(ctx context.Context) error {
-		_, err := h.ItemKeys.CreateItemKey(ctx, k, fence)
+		_, err := h.ItemKeys.SeedItemKey(ctx, k, fence)
 
 		return err
 	}

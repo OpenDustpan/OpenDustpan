@@ -212,17 +212,13 @@ func (k ItemKey) Shredded() bool {
 
 // ItemKeyIndex is the persistence port for item key records. Each
 // history item has one record. A record never comes back after a shred: a
-// new item gets a new key. The SQL adapter that implements it also
+// new item gets a new key. No method creates a record: only a store method that
+// creates an item writes the record, in the transaction of the item row. The
+// SQL adapter that implements it also
 // implements the tool tables and the Redactor of the history package, so a
 // key record and its item row, and a shred and the redaction, commit in one
 // transaction.
 type ItemKeyIndex interface {
-	// CreateItemKey stores the record k unless a record for k.Ref exists,
-	// and returns the stored record either way, so that two writers of the
-	// first save of one item agree on one key. It returns ErrShredded with
-	// the stored record when the record for k.Ref is shredded, and
-	// namespace.ErrFenced when the fence is stale.
-	CreateItemKey(ctx context.Context, k ItemKey, fence namespace.Fence) (ItemKey, error)
 	// GetItemKey returns the record of ref. It returns ErrKeyNotFound
 	// when no record exists, and ErrShredded with the record when the key
 	// is shredded.
@@ -241,50 +237,6 @@ type ItemKeyIndex interface {
 	// are not shredded, ordered, for the start-up check. It returns an empty
 	// list when no such record exists.
 	ListItemKeyWrapperIDs(ctx context.Context) ([]string, error)
-}
-
-// ItemKeyTx is the item key part of one open transaction of the store that
-// holds the item rows. Its writes commit or roll back with every other write
-// of that transaction, so a record never exists without its item, and an item
-// never exists without its record. The caller prepares the key with
-// ItemSealer.PrepareItemKey before the transaction, and the store writes the
-// record and the item row in it. An ItemKeyTx is valid only inside the function
-// that the store gives it to. It reaches the database only.
-//
-// The transaction holds the fence that the caller gave when it opened the
-// transaction. CreateItemKey checks the namespace of its record against it.
-// The reads do not check the fence.
-type ItemKeyTx interface {
-	// CreateItemKey stores the record of p unless a record for p.Ref exists,
-	// and returns the stored record either way. The caller compares the ID of
-	// the returned record with the ID of p to learn which one is stored. It
-	// returns ErrShredded with the stored record when the record for p.Ref is
-	// shredded, namespace.ErrFenced when the namespace of p is not the namespace
-	// of the fence of the transaction, and ErrItemKeyAttemptExpired when the
-	// deadline of p passed. From this call on, the deadline of p bounds the
-	// transaction: a commit after it fails with ErrItemKeyAttemptExpired. For a
-	// p that is Stored, it writes nothing, and returns ErrKeyNotFound when the
-	// record is gone.
-	CreateItemKey(ctx context.Context, p PreparedItemKey) (ItemKey, error)
-	// GetItemKey returns the record of ref, with the errors of
-	// ItemKeyIndex.GetItemKey.
-	GetItemKey(ctx context.Context, ref ItemRef) (ItemKey, error)
-}
-
-// ItemKeyStore is an ItemKeyIndex that also runs a function in one fenced
-// transaction. The SQL store adapters implement it.
-type ItemKeyStore interface {
-	ItemKeyIndex
-	// InItemKeyTx runs fn in one write transaction that checks fence first.
-	// It commits when fn returns nil and rolls back otherwise. It returns
-	// namespace.ErrFenced when the fence is stale. fn must not start another
-	// transaction of the store.
-	//
-	// The transaction has the deadline that AttemptDeadline gives for the
-	// start of the call. When the deadline passes before the commit, the
-	// transaction rolls back and InItemKeyTx returns
-	// ErrItemKeyAttemptExpired.
-	InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(ItemKeyTx) error) error
 }
 
 // ItemSealer seals and opens the content of history items, each item

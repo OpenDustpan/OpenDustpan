@@ -854,7 +854,6 @@ pkg/secret: ItemKeyBlobs is not reachable
 pkg/secret: ItemKeyFamily names internal/scopeaudit.Family
 pkg/secret: ItemKeyIndex is not reachable
 pkg/secret: ItemKeySealer is not reachable
-pkg/secret: ItemKeyStore is not reachable
 pkg/secret: ItemSealer is not reachable
 pkg/secret: ItemSealerConfig is not reachable
 pkg/secret: NamespaceReader is not reachable

@@ -26,9 +26,18 @@ func PreparedKey(tb testing.TB, ref secret.ItemRef) secret.PreparedItemKey {
 func PreparedKeyFor(tb testing.TB, ref secret.ItemRef, left time.Duration) secret.PreparedItemKey {
 	tb.Helper()
 
+	return preparedKeyOf(tb, ref, "builtin-1", left)
+}
+
+// preparedKeyOf is PreparedKeyFor with the wrapper ID wrapperID.
+func preparedKeyOf(
+	tb testing.TB, ref secret.ItemRef, wrapperID string, left time.Duration,
+) secret.PreparedItemKey {
+	tb.Helper()
+
 	now := time.Now().UTC()
 
-	p, err := secret.NewPreparedItemKey(newItemKeyAt(ref, "builtin-1", now.Truncate(time.Millisecond)),
+	p, err := secret.NewPreparedItemKey(newItemKeyAt(ref, wrapperID, now.Truncate(time.Millisecond)),
 		now.Truncate(time.Millisecond).Add(left))
 	if err != nil {
 		tb.Fatalf("prepare item key of %s: %v", ref, err)
@@ -37,10 +46,10 @@ func PreparedKeyFor(tb testing.TB, ref secret.ItemRef, left time.Duration) secre
 	return p
 }
 
-// StoreNewKey prepares the item key of ref with sealer, stores its record in one
-// fenced transaction of store, and returns the stored record.
+// StoreNewKey prepares the item key of ref with sealer, seeds its record in store,
+// and returns the stored record.
 func StoreNewKey(
-	tb testing.TB, store secret.ItemKeyStore, sealer secret.ItemSealer, ref secret.ItemRef, ns namespace.Namespace,
+	tb testing.TB, store ItemKeyStore, sealer secret.ItemSealer, ref secret.ItemRef, ns namespace.Namespace,
 ) secret.ItemKey {
 	tb.Helper()
 
@@ -49,15 +58,7 @@ func StoreNewKey(
 		tb.Fatalf("prepare item key of %s: %v", ref, err)
 	}
 
-	var stored secret.ItemKey
-
-	err = store.InItemKeyTx(tb.Context(), ns.Fence(), func(tx secret.ItemKeyTx) error {
-		var createErr error
-
-		stored, createErr = tx.CreateItemKey(tb.Context(), p)
-
-		return createErr
-	})
+	stored, err := store.SeedItemKey(tb.Context(), p, ns.Fence())
 	if err != nil {
 		tb.Fatalf("store item key of %s: %v", ref, err)
 	}

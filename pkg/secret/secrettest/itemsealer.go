@@ -31,7 +31,7 @@ type SealerRig struct {
 	// Unkeyed has the same index and blobs as Sealer and no key-encryption
 	// key.
 	Unkeyed secret.ItemSealer
-	Index   secret.ItemKeyStore
+	Index   ItemKeyStore
 	// withIndex builds a sealer with the key-encryption key of Sealer, the
 	// blobs of the rig and the given index.
 	withIndex func(secret.ItemKeyIndex) secret.ItemSealer
@@ -348,14 +348,7 @@ func newKeyVia(
 		return secret.ItemKey{}, err
 	}
 
-	var k secret.ItemKey
-
-	err = r.Index.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		got, createErr := tx.CreateItemKey(ctx, p)
-		k = got
-
-		return createErr
-	})
+	k, err := r.Index.SeedItemKey(ctx, p, fence)
 	if err == nil && k.ID != p.Record().ID {
 		s.DiscardItemKey(ctx, p)
 	}
@@ -665,7 +658,7 @@ func testSealerRollback(t *testing.T, r *SealerRig) {
 
 	ref := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-rollback")
 
-	first := rollBackNewKey(t, r, ref)
+	first := refuseNewKey(t, r, ref)
 
 	if _, err := r.Index.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
 		t.Fatalf("a rolled-back transaction left a record: err = %v", err)
@@ -1063,7 +1056,7 @@ func testSealerReplacedBlob(t *testing.T, r *SealerRig) {
 	// A first write of the item rolls back and leaves its blob. Its wrapped
 	// key has the associated data of the same item, so the unwrap alone
 	// would accept it in the place of the committed blob.
-	rollBackNewKey(t, r, ref)
+	refuseNewKey(t, r, ref)
 
 	orphans := keyBlobs(t, r, r.Acme.ID)
 	if len(orphans) != 1 {
@@ -1115,26 +1108,33 @@ func testSealerReplacedBlob(t *testing.T, r *SealerRig) {
 	}
 }
 
-// rollBackNewKey makes the item key of ref, writes its record in a transaction
-// that rolls back, and returns the record. The wrapped key blob stays in the
-// store as an orphan.
-func rollBackNewKey(t *testing.T, r *SealerRig, ref secret.ItemRef) secret.ItemKey {
+// refuseNewKey makes the item key of ref, sends its record in a transaction that
+// the store refuses, and returns the record. The wrapped key blob stays in the
+// blob store as an orphan.
+func refuseNewKey(t *testing.T, r *SealerRig, ref secret.ItemRef) secret.ItemKey {
 	t.Helper()
 
 	p := mustPrepare(t, r, ref)
-
-	err := r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		if _, err := tx.CreateItemKey(t.Context(), p); err != nil {
-			return err
-		}
-
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("rolled-back write of %s err = %v", ref, err)
-	}
+	refuseKey(t, r, p)
 
 	return p.Record()
+}
+
+// refuseKey sends the record of p in a transaction that the store refuses, because
+// its fence is stale.
+func refuseKey(t *testing.T, r *SealerRig, p secret.PreparedItemKey) {
+	t.Helper()
+
+	stale := r.fence()
+	stale.FailoverVersion--
+
+	if _, err := r.Index.SeedItemKey(t.Context(), p, stale); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("write of %s with a stale fence err = %v, want ErrFenced", p.Ref(), err)
+	}
+
+	if _, err := r.Index.GetItemKey(t.Context(), p.Ref()); !errors.Is(err, secret.ErrKeyNotFound) {
+		t.Fatalf("the refused write of %s left a record: err = %v", p.Ref(), err)
+	}
 }
 
 // flipLast returns a copy of data with its last byte changed.
@@ -1393,7 +1393,7 @@ func testSealerAttemptKeys(t *testing.T, r *SealerRig) {
 
 		// A rolled-back write first: its blob stays as an orphan, and the next
 		// write of the same item must not reuse its key.
-		rollBackNewKey(t, r, ref)
+		refuseNewKey(t, r, ref)
 
 		k := mustNewKey(t, r, ref)
 
@@ -1448,7 +1448,7 @@ func namerOfScope(r *SealerRig, scope secret.Scope) secret.ItemKeyBlobNamer {
 // testSealerGarbageWaitsForTheCommit shows the reaper rule over a real store
 // and a real transaction. While the write has not committed, its blob is in
 // the grace period and is no candidate. After a commit the record names it.
-// After a rollback, it is garbage once the grace period ends.
+// After a refused write, it is garbage once the grace period ends.
 func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 	t.Helper()
 
@@ -1467,16 +1467,7 @@ func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 		t.Errorf("garbage before the transaction = %v, %v, want none", pending, err)
 	}
 
-	err = r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		if _, createErr := tx.CreateItemKey(t.Context(), p); createErr != nil {
-			return createErr
-		}
-
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("rolled-back write err = %v", err)
-	}
+	refuseKey(t, r, p)
 
 	committedKey := keyBlobOf(t, r, mustNewKey(t, r, committed))
 
@@ -1566,12 +1557,7 @@ func testSealerFailedPut(t *testing.T, r *SealerRig) {
 
 	// A caller that ignores the error has the zero value, which no store
 	// accepts.
-	err = r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(t.Context(), p)
-
-		return createErr
-	})
-	if err == nil {
+	if _, err = r.Index.SeedItemKey(t.Context(), p, r.fence()); err == nil {
 		t.Error("a store accepted the key of a failed prepare")
 	}
 
@@ -1600,12 +1586,7 @@ func testSealerDiscard(t *testing.T, r *SealerRig) {
 	used := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-used")
 	p := mustPrepare(t, r, used)
 
-	err := r.Index.InItemKeyTx(t.Context(), r.fence(), func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(t.Context(), p)
-
-		return createErr
-	})
-	if err != nil {
+	if _, err := r.Index.SeedItemKey(t.Context(), p, r.fence()); err != nil {
 		t.Fatalf("write the record: %v", err)
 	}
 
@@ -1646,11 +1627,7 @@ func testSealerStoredOtherFence(t *testing.T, r *SealerRig) {
 		t.Fatal("the prepared key of an item with a record is not stored")
 	}
 
-	err := r.Index.InItemKeyTx(t.Context(), r.Other.Fence(), func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(t.Context(), p)
-
-		return createErr
-	})
+	_, err := r.Index.SeedItemKey(t.Context(), p, r.Other.Fence())
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("a stored key under the fence of another namespace = %v, want ErrFenced", err)
 	}

@@ -118,7 +118,7 @@ type redactKeyTx struct {
 	now func() time.Time
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
+// CreateItemKey stores the record of p unless a record for its item exists.
 func (tx redactKeyTx) CreateItemKey(_ context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
 	k := p.Record()
 
@@ -139,7 +139,7 @@ func (tx redactKeyTx) CreateItemKey(_ context.Context, p secret.PreparedItemKey)
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey reads the record of ref.
 func (tx redactKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	k, ok := tx.m.keys[ref]
 

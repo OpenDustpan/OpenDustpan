@@ -46,7 +46,7 @@ var errHostileAudit = errors.New("audit chain is down")
 // rows that a redaction reads and writes.
 type hostileTx struct {
 	*fakeTx
-	keyProvider[secret.ItemKeyTx]
+	keyProvider[jobstore.ItemKeyTx]
 
 	logs       map[string]jobstore.LogRow
 	plans      map[string]jobstore.PlanRow
@@ -167,7 +167,7 @@ type hostileKeys struct {
 	h *hostileTx
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
+// CreateItemKey implements jobstore.ItemKeyTx.
 func (v hostileKeys) CreateItemKey(_ context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
 	k := p.Record()
 	v.h.keys[k.Ref] = k
@@ -175,7 +175,7 @@ func (v hostileKeys) CreateItemKey(_ context.Context, p secret.PreparedItemKey) 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey implements jobstore.ItemKeyTx.
 func (v hostileKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	k, ok := v.h.keys[ref]
 
@@ -240,7 +240,7 @@ func newHostileStore(t *testing.T) *hostileStore {
 
 	clock := time.UnixMilli(testClockMs).UTC()
 	tx := &hostileTx{
-		fakeTx: newFakeTx(clock), keyProvider: keyProvider[secret.ItemKeyTx]{keys: nil},
+		fakeTx: newFakeTx(clock), keyProvider: keyProvider[jobstore.ItemKeyTx]{keys: nil},
 		logs: map[string]jobstore.LogRow{}, plans: map[string]jobstore.PlanRow{},
 		keys:       map[secret.ItemRef]secret.ItemKey{},
 		redactions: map[history.ItemRef]history.Redaction{}, entries: nil, entryErr: nil,

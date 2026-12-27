@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // lateReason is the reason of the audit entry of a late write to a proxy log.
@@ -24,6 +25,7 @@ func lateCases() []recorderCase {
 		{"late proxy log: the first batch can be late", testLateFirst},
 		{"late proxy log: a request that started after the end is ErrLateRequest", testLateStarted},
 		{"late proxy log: a refused first batch writes no item key blob", testLateFirstNoKeyBlob},
+		{"late proxy log: a first batch of a stale claim writes no item key blob", testLateStaleNoKeyBlob},
 		{"late proxy log: another session and another owner are refused", testLateOther},
 		{"late proxy log: a replaced claim appends nothing after the end", testLateReplaced},
 		{"late proxy log: a claim replaced by one with no log appends nothing", testLateReplacedNoLog},
@@ -187,6 +189,53 @@ func testLateFirstNoKeyBlob(t *testing.T, h RecorderHarness) {
 	})
 	if n := counted.puts.Load(); !errors.Is(err, job.ErrLateRequest) || n != 0 {
 		t.Errorf("late first batch = %v with %d key blobs; want ErrLateRequest and none", err, n)
+	}
+}
+
+// testLateStaleNoKeyBlob sends a first batch after the end of the phase with a claim
+// of another owner, a claim of another operation and a stale fence. The recorder
+// refuses each before it writes an item key blob. That check is no guard, so the
+// case also sends each claim directly to the store, which refuses it too.
+func testLateStaleNoKeyBlob(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openedProxy(t, h, f)
+	endPhase(t, h, a)
+
+	b := proxyBatch(t, proxyrecord.PartStart)
+	counted := &countingPuts{Store: h.Blobs, puts: atomic.Int64{}}
+	rec := recorderOver(t, h, h.Records, counted)
+
+	refused := func(name string, c job.PhaseClaim, want error) {
+		err := rec.AppendProxyRecords(t.Context(), c, job.ProxyAppend{
+			Session: sessionOne, Seq: 0, Batch: b, MaxChunks: proxyChunks, MaxBytes: proxyBytes,
+		})
+		if n := counted.puts.Load(); !errors.Is(err, want) || n != 0 {
+			t.Errorf("late first batch with %s = %v with %d key blobs; want %v and none", name, err, n, want)
+		}
+
+		reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}
+		if _, err = h.Records.ReserveLogChunk(t.Context(), c, job.ProxyLogStep, reserve, nil); !errors.Is(err, want) {
+			t.Errorf("late reserve of the store with %s = %v; want %v", name, err, want)
+		}
+	}
+
+	owner, operation := a.Claim, a.Claim
+	owner.Claim.Owner = runnerTwo
+	operation.Claim.Operation = "op-other"
+
+	refused("another owner", owner, job.ErrClaimLost)
+	refused("another operation", operation, job.ErrClaimLost)
+
+	if _, err := h.Domain.BumpFence(t.Context(), a.Claim.Fence); err != nil {
+		t.Fatalf("BumpFence = %v", err)
+	}
+
+	refused("a stale fence", a.Claim, namespace.ErrFenced)
+
+	if got := proxyLogsOf(t, h, a)[0]; got.Log != nil {
+		t.Errorf("proxy log after the refused batches = %+v; want no log version", got)
 	}
 }
 

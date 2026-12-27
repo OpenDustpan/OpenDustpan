@@ -25,6 +25,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
+// seededItemKeys is an item key index with the seed of secrettest.ItemKeyStore, for
+// the cases that need a record before its item.
+type seededItemKeys interface {
+	secret.ItemKeyIndex
+	SeedItemKey(ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence) (secret.ItemKey, error)
+}
+
 // RecorderHarness is one fresh database, blob store and set of item keys for
 // one case of RunRecorder. The recorder and the reader share them with the
 // job store of the embedded harness, as the adapters of one installation do.
@@ -45,7 +52,7 @@ type RecorderHarness struct {
 	Blobs blob.Store
 	// ItemKeys is the index of the item keys that the recorder made. The cases
 	// shred a key through it, as a redaction does.
-	ItemKeys secret.ItemKeyIndex
+	ItemKeys seededItemKeys
 	// Retention is the retention that the recorder applies to new plans and
 	// log versions.
 	Retention history.RetentionSettings
@@ -63,7 +70,7 @@ type RecorderParts struct {
 	// Records is the job.RecordStore of the database.
 	Records job.RecordStore
 	// ItemKeys is the index of the item keys of the database.
-	ItemKeys secret.ItemKeyIndex
+	ItemKeys seededItemKeys
 	// Blobs is an empty blob store.
 	Blobs blob.Store
 	// Wrapper is the key-encryption key of the item keys. A nil Wrapper makes

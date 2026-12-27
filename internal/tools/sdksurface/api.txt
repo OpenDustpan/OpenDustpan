@@ -5755,7 +5755,7 @@ func pkg/secret/secrettest.RunInstallation(t *testing.T, newStore pkg/secret/sec
 func pkg/secret/secrettest.RunItemKeys(t *testing.T, newStore pkg/secret/secrettest.ItemKeyFactory)
 func pkg/secret/secrettest.RunItemSealer(t *testing.T, newRig pkg/secret/secrettest.SealerFactory)
 func pkg/secret/secrettest.RunWrapper(t *testing.T, newWrapper pkg/secret/secrettest.WrapperFactory)
-func pkg/secret/secrettest.StoreNewKey(tb testing.TB, store pkg/secret.ItemKeyStore, sealer pkg/secret.ItemSealer, ref pkg/secret.ItemRef, ns pkg/namespace.Namespace) pkg/secret.ItemKey
+func pkg/secret/secrettest.StoreNewKey(tb testing.TB, store pkg/secret/secrettest.ItemKeyStore, sealer pkg/secret.ItemSealer, ref pkg/secret.ItemRef, ns pkg/namespace.Namespace) pkg/secret.ItemKey
 func pkg/session.BindProviders(ctx context.Context, store pkg/session.ProviderStore, providers []pkg/session.Provider, at time.Time) error
 func pkg/session.CSRFValue(s pkg/session.Secret) string
 func pkg/session.CheckAssertion(a pkg/session.Assertion, now time.Time) error
@@ -7140,8 +7140,8 @@ type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Stor
 type pkg/job/jobtest.LogTimes struct{CreatedAt time.Time; ExpiresAt time.Time}
 type pkg/job/jobtest.NoGates struct{}
 type pkg/job/jobtest.RecorderFactory func(t *testing.T) pkg/job/jobtest.RecorderHarness
-type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Proxy pkg/job.ProxyRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/secret.ItemKeyIndex; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
-type pkg/job/jobtest.RecorderParts struct{Harness pkg/job/jobtest.Harness; Records pkg/job.RecordStore; ItemKeys pkg/secret.ItemKeyIndex; Blobs pkg/blob.Store; Wrapper pkg/secret.Wrapper}
+type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pkg/job.CheckedRecorder; Proxy pkg/job.ProxyRecorder; Reader pkg/job.ArtifactReader; Records pkg/job.RecordStore; Blobs pkg/blob.Store; ItemKeys pkg/job/jobtest.seededItemKeys; Retention pkg/history.RetentionSettings; Sealer pkg/secret.ItemSealer}
+type pkg/job/jobtest.RecorderParts struct{Harness pkg/job/jobtest.Harness; Records pkg/job.RecordStore; ItemKeys pkg/job/jobtest.seededItemKeys; Blobs pkg/blob.Store; Wrapper pkg/secret.Wrapper}
 type pkg/job/jobtest.RedactionStoreFactory func(t *testing.T) pkg/job/jobtest.RedactionStoreFixture
 type pkg/job/jobtest.RedactionStoreFixture interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); Job(t *testing.T, id pkg/job.ID) pkg/job.Job; PlanRecord(t *testing.T, ns pkg/namespace.Name, id string) pkg/job.PlanRef; pkg/job.RedactionStore; pkg/namespace.Store; pkg/secret.ItemKeyIndex; pkg/job/jobtest.redactionStoreSeeder}
 type pkg/job/jobtest.StateWriter func(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, final bool) (string, error)
@@ -7952,10 +7952,8 @@ type pkg/secret.ItemKeyBlobInfo struct{Attempt string; MD5 [16]byte; Size int64;
 type pkg/secret.ItemKeyBlobNamer func(ctx context.Context, b pkg/secret.ItemKeyBlob) (bool, error)
 type pkg/secret.ItemKeyBlobs struct{}
 type pkg/secret.ItemKeyID string
-type pkg/secret.ItemKeyIndex interface{CreateItemKey(ctx context.Context, k pkg/secret.ItemKey, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error); GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); ListItemKeyWrapperIDs(ctx context.Context) ([]string, error); ListItemKeys(ctx context.Context, scope pkg/secret.Scope, after pkg/secret.ItemKeyID, limit int) ([]pkg/secret.ItemKey, error); ShredItemKey(ctx context.Context, ref pkg/secret.ItemRef, at time.Time, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)}
+type pkg/secret.ItemKeyIndex interface{GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error); ListItemKeyWrapperIDs(ctx context.Context) ([]string, error); ListItemKeys(ctx context.Context, scope pkg/secret.Scope, after pkg/secret.ItemKeyID, limit int) ([]pkg/secret.ItemKey, error); ShredItemKey(ctx context.Context, ref pkg/secret.ItemRef, at time.Time, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)}
 type pkg/secret.ItemKeySealer struct{}
-type pkg/secret.ItemKeyStore interface{InItemKeyTx(ctx context.Context, fence pkg/namespace.Fence, fn func(pkg/secret.ItemKeyTx) error) error; pkg/secret.ItemKeyIndex}
-type pkg/secret.ItemKeyTx interface{CreateItemKey(ctx context.Context, p pkg/secret.PreparedItemKey) (pkg/secret.ItemKey, error); GetItemKey(ctx context.Context, ref pkg/secret.ItemRef) (pkg/secret.ItemKey, error)}
 type pkg/secret.ItemKind string
 type pkg/secret.ItemRef struct{Scope pkg/secret.Scope; Kind pkg/secret.ItemKind; Item string}
 type pkg/secret.ItemSealer interface{DiscardItemKey(ctx context.Context, p pkg/secret.PreparedItemKey); OpenContent(ctx context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.ReadCloser, error); OpenContents(ctx context.Context, ref pkg/secret.ItemRef, parts []pkg/secret.ContentPart) ([][]byte, error); PrepareItemKey(ctx context.Context, ref pkg/secret.ItemRef, ns pkg/namespace.Namespace) (pkg/secret.PreparedItemKey, error); SealContent(ctx context.Context, ref pkg/secret.ItemRef, binding []byte, r io.Reader) (io.Reader, error); SealContents(ctx context.Context, ref pkg/secret.ItemRef, parts []pkg/secret.ContentPart) ([][]byte, error)}
@@ -7972,11 +7970,11 @@ type pkg/secret/secrettest.Factory func(t *testing.T) pkg/secret/secrettest.Stor
 type pkg/secret/secrettest.InstallationFactory func(t *testing.T) pkg/secret/secrettest.InstallationStore
 type pkg/secret/secrettest.InstallationStore interface{pkg/secret/secrettest.Store; pkg/secret.InstallationKeyStore}
 type pkg/secret/secrettest.ItemKeyFactory func(t *testing.T) pkg/secret/secrettest.ItemKeyStore
-type pkg/secret/secrettest.ItemKeyStore interface{pkg/namespace.Store; pkg/secret.ItemKeyStore}
+type pkg/secret/secrettest.ItemKeyStore interface{SeedItemKey(ctx context.Context, p pkg/secret.PreparedItemKey, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error); pkg/namespace.Store; pkg/secret.ItemKeyIndex}
 type pkg/secret/secrettest.MemorySealer struct{}
 type pkg/secret/secrettest.MismatchCounts struct{}
 type pkg/secret/secrettest.SealerFactory func(t *testing.T) *pkg/secret/secrettest.SealerRig
-type pkg/secret/secrettest.SealerRig struct{Sealer pkg/secret.ItemSealer; Foreign pkg/secret.ItemSealer; Unkeyed pkg/secret.ItemSealer; Index pkg/secret.ItemKeyStore; Blobs pkg/blob.Store; ItemBlobs *pkg/secret.ItemKeyBlobs; Counts *pkg/secret/secrettest.BlobCounts; Mismatches *pkg/secret/secrettest.MismatchCounts; Acme pkg/namespace.Namespace; Other pkg/namespace.Namespace}
+type pkg/secret/secrettest.SealerRig struct{Sealer pkg/secret.ItemSealer; Foreign pkg/secret.ItemSealer; Unkeyed pkg/secret.ItemSealer; Index pkg/secret/secrettest.ItemKeyStore; Blobs pkg/blob.Store; ItemBlobs *pkg/secret.ItemKeyBlobs; Counts *pkg/secret/secrettest.BlobCounts; Mismatches *pkg/secret/secrettest.MismatchCounts; Acme pkg/namespace.Namespace; Other pkg/namespace.Namespace}
 type pkg/secret/secrettest.Store interface{pkg/namespace.Store; pkg/stack.Store; pkg/workspace.Store; pkg/secret.KeyStore}
 type pkg/secret/secrettest.WrapperFactory func(t *testing.T) pkg/secret.Wrapper
 type pkg/session.AccessClaims struct{pkg/session.Claims; IssuedAt time.Time; ExpiresAt time.Time; KeyID string}
@@ -8258,7 +8256,7 @@ type pkg/store/storetest.DriftBackend struct{Drift pkg/drift.Store; Jobs pkg/job
 type pkg/store/storetest.DriftSeeder interface{SeedDriftResult(t *testing.T, ns pkg/namespace.Namespace)}
 type pkg/store/storetest.EventRows interface{EventPayloads(ctx context.Context) ([][]byte, error); SwapEventPayloads(ctx context.Context, au pkg/stack.UpdateID, a int64, bu pkg/stack.UpdateID, b int64) error}
 type pkg/store/storetest.EventSealFactory func(t *testing.T) pkg/store/storetest.EventSealStore
-type pkg/store/storetest.EventSealStore interface{pkg/store/storetest.UpdatesStore; pkg/secret.ItemKeyIndex; pkg/store/storetest.EventRows}
+type pkg/store/storetest.EventSealStore interface{pkg/store/storetest.UpdatesStore; pkg/secret/secrettest.ItemKeyStore; pkg/store/storetest.EventRows}
 type pkg/store/storetest.Factory func(t *testing.T) pkg/store/storetest.Store
 type pkg/store/storetest.FaultFactory func(t *testing.T, name string) (pkg/store/storetest.Store, pkg/store/storetest.StateFault)
 type pkg/store/storetest.GateFactory func(t *testing.T) pkg/store/storetest.GateStore
@@ -8278,7 +8276,7 @@ type pkg/store/storetest.IssuerPorts struct{Store pkg/profile.IssuerStore}
 type pkg/store/storetest.IssuerSeeder interface{IssuerPorts() pkg/store/storetest.IssuerPorts}
 type pkg/store/storetest.ItemKeyBackupFactory func(t *testing.T, in pkg/store/storetest.ItemKeyBackupInput) *pkg/store/storetest.ItemKeyBackupRig
 type pkg/store/storetest.ItemKeyBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
-type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/namespace.Store; pkg/secret.KeyStore; pkg/secret.ItemKeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
+type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/secret.KeyStore; pkg/secret/secrettest.ItemKeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
 type pkg/store/storetest.JobBackup struct{Store pkg/store/storetest.JobInventoryStore; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader}
 type pkg/store/storetest.JobClaimEndFactory func(t *testing.T) pkg/store/storetest.JobClaimEndWorld
 type pkg/store/storetest.JobClaimEndWorld struct{Claims pkg/workspace.ClaimStore; Jobs pkg/job.Store; Durable pkg/durable.Store; Fence pkg/namespace.Fence; Unit pkg/identity.Object}

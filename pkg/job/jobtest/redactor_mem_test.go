@@ -197,7 +197,7 @@ func (m *memArtifacts) Seed(
 		t.Fatalf("key ref: %v", err)
 	}
 
-	_, err = m.CreateItemKey(t.Context(), secret.ItemKey{
+	_, err = m.storeKey(secret.ItemKey{
 		CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: keyID, WrapperID: "builtin-1",
 		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
 	}, f)
@@ -274,28 +274,6 @@ func (m *memArtifacts) ListNamespaces(context.Context) ([]namespace.Namespace, e
 
 // Ping implements namespace.Store.
 func (m *memArtifacts) Ping(context.Context) error { return nil }
-
-// CreateItemKey implements secret.ItemKeyIndex.
-func (m *memArtifacts) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.fenced(f); err != nil {
-		return secret.ItemKey{}, err
-	}
-
-	if stored, ok := m.keys[k.Ref]; ok {
-		if stored.Shredded() {
-			return stored, secret.ErrShredded
-		}
-
-		return stored, nil
-	}
-
-	m.keys[k.Ref] = k
-
-	return k, nil
-}
 
 // GetItemKey implements secret.ItemKeyIndex.
 func (m *memArtifacts) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
@@ -564,6 +542,28 @@ func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namesp
 	}
 
 	return nil
+}
+
+// storeKey stores the record k under the fence f.
+func (m *memArtifacts) storeKey(k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.fenced(f); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if stored, ok := m.keys[k.Ref]; ok {
+		if stored.Shredded() {
+			return stored, secret.ErrShredded
+		}
+
+		return stored, nil
+	}
+
+	m.keys[k.Ref] = k
+
+	return k, nil
 }
 
 // seedPlanLocked creates a plan of unit in the situation s: of a job that

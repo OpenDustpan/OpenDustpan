@@ -29,10 +29,10 @@ type EventRows interface {
 }
 
 // EventSealStore is a store for the sealing cases of the update events: the
-// update ports, the item key index, and direct SQL on the event rows.
+// update ports, the item key index with its seed, and direct SQL on the event rows.
 type EventSealStore interface {
 	UpdatesStore
-	secret.ItemKeyIndex
+	secrettest.ItemKeyStore
 	EventRows
 }
 
@@ -63,6 +63,8 @@ func RunEventSealing(t *testing.T, newStore EventSealFactory) {
 		{name: "a failed key write stores no update", test: testUpdateKeyRollsBack},
 		{name: "no key or the key of another item stores no update", test: testUpdateKeyRefused},
 		{name: "a shredded stored key stores no update", test: testUpdateKeyShredded},
+		{name: "a stale fence creates no update and no key record", test: testUpdateStaleFence},
+		{name: "a second create of one update keeps the first key record", test: testUpdateKeyStored},
 		{name: "a failed key blob write starts no create", test: testUpdateFailedKeyBlob},
 		{name: "a slow blob store does not hold the namespace", test: testUpdateSlowBlobs},
 		{name: "a payload moved to another sequence does not open", test: testEventSwapSequence},
@@ -385,8 +387,8 @@ func testUpdateKeyShredded(t *testing.T, r *sealRig) {
 	u := newUpdate(r.ref, "shredded", mutating(), "", 0)
 	ref := r.itemOf(t, u.ID)
 
-	if _, err := r.store.CreateItemKey(t.Context(), secrettest.PreparedKey(t, ref).Record(), r.fence); err != nil {
-		t.Fatalf("create item key: %v", err)
+	if _, err := r.store.SeedItemKey(t.Context(), secrettest.PreparedKey(t, ref), r.fence); err != nil {
+		t.Fatalf("seed item key: %v", err)
 	}
 
 	if _, err := r.store.ShredItemKey(t.Context(), ref, now(), r.fence); err != nil {
@@ -401,6 +403,55 @@ func testUpdateKeyShredded(t *testing.T, r *sealRig) {
 	if _, err := r.store.GetUpdate(t.Context(), r.ref, u.ID); !errors.Is(err, stack.ErrUpdateNotFound) {
 		t.Errorf("update after a failed create: err = %v, want ErrUpdateNotFound", err)
 	}
+}
+
+// testUpdateStaleFence sends a valid key with a stale fence straight to the store.
+func testUpdateStaleFence(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	u := newUpdate(r.ref, "stale", mutating(), "", 0)
+	ref := r.itemOf(t, u.ID)
+	stale := r.fence
+	stale.FailoverVersion--
+
+	err := r.store.CreateUpdate(t.Context(), u, secrettest.PreparedKey(t, ref), stale)
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("create update with a stale fence: err = %v, want ErrFenced", err)
+	}
+
+	wantNoUpdate(t, r, u.ID, ref)
+}
+
+// testUpdateKeyStored creates an update whose key record is stored, and then the
+// same update again, each time with a new key. The first record stays each time.
+func testUpdateKeyStored(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	u := newUpdate(r.ref, "stored", mutating(), "", 0)
+	ref := r.itemOf(t, u.ID)
+
+	first, err := r.store.SeedItemKey(t.Context(), secrettest.PreparedKey(t, ref), r.fence)
+	if err != nil {
+		t.Fatalf("seed item key: %v", err)
+	}
+
+	wantFirst := func(after string) {
+		if k, getErr := r.store.GetItemKey(t.Context(), ref); getErr != nil || k.ID != first.ID {
+			t.Errorf("record after %s = %s, %v, want the first record %s", after, k.ID, getErr, first.ID)
+		}
+	}
+
+	if err = r.store.CreateUpdate(t.Context(), u, secrettest.PreparedKey(t, ref), r.fence); err != nil {
+		t.Fatalf("create update with a stored key: %v", err)
+	}
+
+	wantFirst("the create")
+
+	if err = r.store.CreateUpdate(t.Context(), u, secrettest.PreparedKey(t, ref), r.fence); err == nil {
+		t.Error("a second create of one update succeeded")
+	}
+
+	wantFirst("the second create")
 }
 
 // errUpdateKeyBlob is the failure of a blob store that writes no key blob.

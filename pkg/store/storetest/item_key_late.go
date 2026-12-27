@@ -80,6 +80,9 @@ func RunLateItemKeyCommits(t *testing.T, run LateKeyCase, newRig LateKeyFactory)
 		{name: "a job write that writes an item key record after the deadline fails", test: lateJobWrite},
 		{name: "a job write whose commit comes after the deadline fails", test: lateJobCommit},
 		{name: "a job write whose commit comes after the deadline of its item key fails", test: lateJobKeyCommit},
+		{name: "a record write after the deadline is refused before the commit", test: lateRecordWrite},
+		{name: "a job write ends at the deadline of the context of its caller", test: lateJobContext},
+		{name: "a job write that fails after its item key record leaves no record", test: jobKeyRollback},
 		{name: "a job read transaction writes no item key record", test: lateJobRead},
 	}
 
@@ -318,6 +321,106 @@ func lateJobKeyCommit(t *testing.T, r LateKeyRig) {
 
 	ref, err := lateJob(t, r, lateDeadline, 0, lateWait)
 	wantNoLateRecord(t, r, err, ref)
+}
+
+// lateRecordWrite looks at the answer of the record write itself: the check before
+// the commit gives the same error, so the error of the job write alone does not
+// show that the late write was refused.
+func lateRecordWrite(t *testing.T, r LateKeyRig) {
+	t.Helper()
+
+	f := newLateFixture(t, r)
+	ref := lateRef(t, f.fence, "pln-record")
+	late := secrettest.PreparedKeyFor(t, ref, -time.Second)
+
+	var writeErr error
+
+	err := r.Jobs.Write(t.Context(), f.fence, func(tx jobstore.Tx) error {
+		_, writeErr = tx.ItemKeys(f.fence).CreateItemKey(t.Context(), late)
+
+		return writeErr
+	})
+	if !errors.Is(writeErr, secret.ErrItemKeyAttemptExpired) {
+		t.Errorf("record write after the deadline = %v, want ErrItemKeyAttemptExpired", writeErr)
+	}
+
+	wantNoLateRecord(t, r, err, ref)
+}
+
+// lateJobContext gives the transaction no deadline but the one of the context of
+// the call. The record write is in time and the commit is late.
+func lateJobContext(t *testing.T, r LateKeyRig) {
+	t.Helper()
+
+	f := newLateFixture(t, r)
+	ref := lateRef(t, f.fence, "pln-context")
+
+	ctx, cancel := context.WithTimeout(t.Context(), lateDeadline)
+	defer cancel()
+
+	var writeErr error
+
+	err := r.Jobs.Write(ctx, f.fence, func(tx jobstore.Tx) error {
+		_, writeErr = tx.ItemKeys(f.fence).CreateItemKey(ctx, secrettest.PreparedKey(t, ref))
+		if writeErr != nil {
+			return writeErr
+		}
+
+		sleepFor(lateWait)
+
+		return nil
+	})
+	if writeErr != nil {
+		t.Fatalf("write in time: %v", writeErr)
+	}
+
+	wantNoLateRecord(t, r, err, ref)
+}
+
+// errJobRollback is the error of a job write that asks for a rollback.
+var errJobRollback = errors.New("roll back the job write")
+
+// jobKeyRollback writes a record in a job write that fails after it. The write
+// reads its own record, and the record goes with the transaction. The same write
+// with no failure keeps the record.
+func jobKeyRollback(t *testing.T, r LateKeyRig) {
+	t.Helper()
+
+	f := newLateFixture(t, r)
+	ref := lateRef(t, f.fence, "pln-rollback")
+
+	write := func(result error) error {
+		return r.Jobs.Write(t.Context(), f.fence, func(tx jobstore.Tx) error {
+			keys := tx.ItemKeys(f.fence)
+
+			created, err := keys.CreateItemKey(t.Context(), secrettest.PreparedKey(t, ref))
+			if err != nil {
+				return err
+			}
+
+			if got, getErr := keys.GetItemKey(t.Context(), ref); getErr != nil || got.ID != created.ID {
+				t.Errorf("record inside the transaction = %s, %v, want %s", got.ID, getErr, created.ID)
+			}
+
+			return result
+		})
+	}
+
+	if err := write(errJobRollback); !errors.Is(err, errJobRollback) {
+		t.Fatalf("failed job write = %v, want its own error", err)
+	}
+
+	if _, err := r.Store.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+		t.Errorf("a failed job write left a record: err = %v", err)
+	}
+
+	if err := write(nil); err != nil {
+		t.Fatalf("job write: %v", err)
+	}
+
+	if _, err := r.Store.GetItemKey(t.Context(), ref); err != nil {
+		t.Errorf("a committed job write lost its record: %v", err)
+	}
 }
 
 func lateJobRead(t *testing.T, r LateKeyRig) {

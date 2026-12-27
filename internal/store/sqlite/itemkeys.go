@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-var _ secret.ItemKeyStore = (*Store)(nil)
+var _ secret.ItemKeyIndex = (*Store)(nil)
 
 // itemKeyTx is the item key part of one open fenced transaction of the store.
 // Its fence is the fence that opened the transaction. attempt is the attempt
@@ -25,14 +26,14 @@ type itemKeyTx struct {
 	attempt *itemKeyAttempt
 }
 
-var _ secret.ItemKeyTx = itemKeyTx{q: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, attempt: nil}
+var _ jobstore.ItemKeyTx = itemKeyTx{q: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, attempt: nil}
 
 // itemKeyAttempt is the attempt deadline of one transaction that can write an
 // item key record. The caller puts the wrapped key blob before the transaction,
 // so the reaper rule holds only when the transaction commits before the deadline
 // of the prepared key. CreateItemKey moves deadline forward to that deadline.
-// wrote reports that the transaction wrote a record. SQLite runs on the host of the server, so the clock of the
-// server is the clock of the database.
+// wrote reports that the transaction wrote a record. SQLite runs on the host of
+// the server, so the clock of the server is the clock of the database.
 type itemKeyAttempt struct {
 	deadline time.Time
 	wrote    bool
@@ -84,38 +85,7 @@ func (a *itemKeyAttempt) attemptError(parent context.Context, err error) error {
 	return err
 }
 
-// InItemKeyTx implements secret.ItemKeyStore. The transaction checks fence
-// first, and fn writes the item row and the record in it. The transaction ends
-// at its attempt deadline.
-func (s *Store) InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
-	return s.runItemKeyTx(ctx, fence, func(tx itemKeyTx) error { return fn(tx) })
-}
-
-// runItemKeyTx is InItemKeyTx with the item key part of this store.
-func (s *Store) runItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(itemKeyTx) error) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// The deadline of txCtx ends the transaction, and database/sql rolls it
-	// back.
-	attempt, txCtx, cancel := s.newAttempt(ctx)
-	defer cancel()
-
-	err := s.inFencedTx(txCtx, fence, func(q *db.Queries) error {
-		if err := fn(itemKeyTx{q: q, fence: fence, attempt: attempt}); err != nil {
-			return err
-		}
-
-		// Defense in depth: the deadline of txCtx ends the transaction too.
-		// This check stays so that a late commit fails with its own error, and
-		// does not rely on the driver to see the deadline.
-		return secret.CheckAttemptDeadline(attempt.deadline, s.now())
-	})
-
-	return attempt.attemptError(ctx, err)
-}
-
-// CreateItemKey implements secret.ItemKeyTx. From here on, the deadline of p
+// CreateItemKey implements jobstore.ItemKeyTx. From here on, the deadline of p
 // bounds the transaction, so the time from the blob write, which came before the
 // transaction, to the commit stays bounded.
 func (t itemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
@@ -130,7 +100,7 @@ func (t itemKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) 
 	return t.createRecord(ctx, p.Record())
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey implements jobstore.ItemKeyTx.
 func (t itemKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	return shreddedAsError(itemKeyOf(ctx, t.q, ref))
 }
@@ -202,29 +172,6 @@ func shreddedAsError(got secret.ItemKey, err error) (secret.ItemKey, error) {
 	}
 
 	return got, nil
-}
-
-// CreateItemKey implements secret.ItemKeyIndex in a transaction of its own.
-// A caller that creates the item too uses InItemKeyTx and writes both in one
-// transaction.
-func (s *Store) CreateItemKey(ctx context.Context, k secret.ItemKey, fence namespace.Fence) (secret.ItemKey, error) {
-	var stored secret.ItemKey
-
-	err := s.runItemKeyTx(ctx, fence, func(tx itemKeyTx) error {
-		got, err := tx.createRecord(ctx, k)
-		stored = got
-
-		return err
-	})
-	if err != nil {
-		if errors.Is(err, secret.ErrShredded) {
-			return stored, err
-		}
-
-		return secret.ItemKey{}, err
-	}
-
-	return stored, nil
 }
 
 // GetItemKey implements secret.ItemKeyIndex.

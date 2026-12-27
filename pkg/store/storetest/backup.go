@@ -32,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/savedview"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -548,9 +549,13 @@ func checkBreakGlassRowCounts(t *testing.T, s BackupStore, sum backup.Summary) {
 func seedBackupItemKeys(t *testing.T, s BackupStore, acme namespace.Namespace) {
 	t.Helper()
 
-	keys, ok := s.(secret.ItemKeyIndex)
-	if !ok {
+	if _, ok := s.(secret.ItemKeyIndex); !ok {
 		return
+	}
+
+	keys, ok := s.(secrettest.ItemKeyStore)
+	if !ok {
+		t.Fatal("the store keeps item keys, and its fixture has no SeedItemKey")
 	}
 
 	scope, err := secret.NewScope(acme.Name, "unit-seed")
@@ -564,21 +569,8 @@ func seedBackupItemKeys(t *testing.T, s BackupStore, acme namespace.Namespace) {
 			t.Fatalf("item ref: %v", refErr)
 		}
 
-		k := secret.ItemKey{
-			CreatedAt:  now(),
-			ShreddedAt: time.Time{},
-			Ref:        ref,
-			ID:         secret.NewItemKeyID(),
-			WrapperID:  "kek-1",
-			Blob: secret.ItemKeyBlobInfo{
-				Version: 1,
-				Size:    60,
-				MD5:     [16]byte{1, 2, 3},
-				Attempt: "abcdefghij0123456789",
-			},
-		}
-		if _, err = keys.CreateItemKey(t.Context(), k, acme.Fence()); err != nil {
-			t.Fatalf("create item key %d: %v", i, err)
+		if _, err = keys.SeedItemKey(t.Context(), secrettest.PreparedKey(t, ref), acme.Fence()); err != nil {
+			t.Fatalf("seed item key %d: %v", i, err)
 		}
 
 		if i == 1 {

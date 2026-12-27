@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,11 +11,20 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// ItemKeyStore is every persistence port that RunItemKeys exercises:
-// namespaces for the fence, and secret.ItemKeyStore under test.
+// ItemKeyStore is the fixture of the item key suites: namespaces for the fence,
+// the secret.ItemKeyIndex under test, and a seed of its records.
 type ItemKeyStore interface {
 	namespace.Store
-	secret.ItemKeyStore
+	secret.ItemKeyIndex
+	// SeedItemKey stores the record of p with no item. It belongs to the fixture
+	// and not to the port: in a server, only a store method that creates an item
+	// writes a record. A fixture runs it in the transaction that the store uses
+	// for a new item, with the same checks: the fence, the namespace of the
+	// record, and the deadline of p before the write and before the commit. So
+	// a fixture holds no record that the server refuses. It returns the stored
+	// record, which is the first one for a second seed of an item, and
+	// secret.ErrShredded with the stored record when that one is shredded.
+	SeedItemKey(ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence) (secret.ItemKey, error)
 }
 
 // ItemKeyFactory returns a fresh, empty store for one subtest.
@@ -37,21 +45,17 @@ func RunItemKeys(t *testing.T, newStore ItemKeyFactory) {
 		name string
 	}{
 		{name: "create then get returns the same record", test: testItemKeyCreateGet},
-		{name: "a second create returns the first record", test: testItemKeyCreateTwice},
+		{name: "a second seed returns the first record", test: testItemKeyCreateTwice},
 		{name: "get of a missing record is ErrKeyNotFound", test: testItemKeyMissing},
 		{name: "kinds and items of one scope have their own keys", test: testItemKeyDistinctRefs},
 		{name: "shred marks the record and get answers ErrShredded", test: testItemKeyShred},
 		{name: "a second shred keeps the first shred time", test: testItemKeyShredTwice},
-		{name: "a create after a shred is ErrShredded", test: testItemKeyCreateAfterShred},
+		{name: "a seed after a shred is ErrShredded", test: testItemKeyCreateAfterShred},
 		{name: "shred of a missing record is ErrKeyNotFound", test: testItemKeyShredMissing},
 		{name: "a stale fence refuses create and shred", test: testItemKeyFenced},
 		{name: "a valid fence of another namespace refuses create and shred", test: testItemKeyOtherNamespaceFence},
-		{name: "a record with a bad blob description is refused", test: testItemKeyBadBlobInfo},
-		{name: "a transaction keeps its record on commit and drops it on rollback", test: testItemKeyTx},
-		{name: "a transaction past its attempt deadline does not commit", test: testItemKeyTxDeadline},
-		{name: "a prepared key whose deadline passed writes no record", test: testItemKeyTxLatePrepared},
-		{name: "a commit after the deadline of the prepared key fails", test: testItemKeyTxPreparedDeadline},
-		{name: "the zero value of a prepared key is refused", test: testItemKeyTxZeroPrepared},
+		{name: "a prepared key whose deadline passed writes no record", test: testItemKeyLatePrepared},
+		{name: "the zero value of a prepared key is refused", test: testItemKeyZeroPrepared},
 		{name: "list pages the records of one scope by ID", test: testItemKeyList},
 		{name: "wrapper IDs leave out shredded records", test: testItemKeyWrapperIDs},
 	}
@@ -63,9 +67,6 @@ func RunItemKeys(t *testing.T, newStore ItemKeyFactory) {
 		})
 	}
 }
-
-// errRollback is the error of a function that asks for a rollback.
-var errRollback = errors.New("roll back the transaction")
 
 // itemKeyTime() returns the fixed creation time of the records of the suite.
 func itemKeyTime() time.Time {
@@ -113,15 +114,8 @@ func itemRef(t *testing.T, scopeID string, kind secret.ItemKind, item string) se
 	return ref
 }
 
-// validAttempt is a valid attempt part of a blob key of the suite.
-const validAttempt = "abcdefghij0123456789"
-
-// newItemKey returns a record of ref that is not stored yet.
-func newItemKey(ref secret.ItemRef, wrapperID string) secret.ItemKey {
-	return newItemKeyAt(ref, wrapperID, itemKeyTime())
-}
-
-// newItemKeyAt is newItemKey with the creation time at.
+// newItemKeyAt returns a record of ref that is not stored yet, with the creation
+// time at.
 func newItemKeyAt(ref secret.ItemRef, wrapperID string, at time.Time) secret.ItemKey {
 	return secret.ItemKey{
 		CreatedAt:  at,
@@ -144,7 +138,7 @@ func mustCreateItemKey(
 ) secret.ItemKey {
 	t.Helper()
 
-	got, err := s.CreateItemKey(t.Context(), newItemKey(ref, wrapperID), fence)
+	got, err := s.SeedItemKey(t.Context(), preparedKeyOf(t, ref, wrapperID, secret.ItemKeyAttemptDeadline), fence)
 	if err != nil {
 		t.Fatalf("create item key %s: %v", ref, err)
 	}
@@ -186,7 +180,7 @@ func testItemKeyCreateTwice(t *testing.T, s ItemKeyStore) {
 
 	first := mustCreateItemKey(t, s, fence, ref, "builtin-1")
 
-	second, err := s.CreateItemKey(t.Context(), newItemKey(ref, "builtin-1"), fence)
+	second, err := s.SeedItemKey(t.Context(), PreparedKey(t, ref), fence)
 	if err != nil {
 		t.Fatalf("second create: %v", err)
 	}
@@ -287,7 +281,7 @@ func testItemKeyCreateAfterShred(t *testing.T, s ItemKeyStore) {
 		t.Fatalf("shred: %v", err)
 	}
 
-	got, err := s.CreateItemKey(t.Context(), newItemKey(ref, "builtin-1"), fence)
+	got, err := s.SeedItemKey(t.Context(), PreparedKey(t, ref), fence)
 	if !errors.Is(err, secret.ErrShredded) {
 		t.Fatalf("create after shred err = %v, want ErrShredded", err)
 	}
@@ -318,11 +312,7 @@ func testItemKeyFenced(t *testing.T, s ItemKeyStore) {
 	stale := namespace.Fence{Namespace: fence.Namespace, FailoverVersion: fence.FailoverVersion - 1}
 	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-1")
 
-	_, err := s.CreateItemKey(
-		t.Context(),
-		newItemKey(ref, "builtin-1"),
-		stale,
-	)
+	_, err := s.SeedItemKey(t.Context(), PreparedKey(t, ref), stale)
 	if !errors.Is(
 		err,
 		namespace.ErrFenced,
@@ -455,18 +445,9 @@ func testItemKeyOtherNamespaceFence(t *testing.T, s ItemKeyStore) {
 	other := otherItemKeyFence(t, s)
 	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-1")
 
-	_, err := s.CreateItemKey(t.Context(), newItemKey(ref, "builtin-1"), other)
+	_, err := s.SeedItemKey(t.Context(), PreparedKey(t, ref), other)
 	if !errors.Is(err, namespace.ErrFenced) {
-		t.Errorf("create under the fence of another namespace err = %v, want ErrFenced", err)
-	}
-
-	err = s.InItemKeyTx(t.Context(), other, func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(t.Context(), PreparedKey(t, ref))
-
-		return createErr
-	})
-	if !errors.Is(err, namespace.ErrFenced) {
-		t.Errorf("transaction create under the fence of another namespace err = %v, want ErrFenced", err)
+		t.Errorf("seed under the fence of another namespace err = %v, want ErrFenced", err)
 	}
 
 	if _, err = s.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
@@ -484,92 +465,16 @@ func testItemKeyOtherNamespaceFence(t *testing.T, s ItemKeyStore) {
 	}
 }
 
-func testItemKeyBadBlobInfo(t *testing.T, s ItemKeyStore) {
-	t.Helper()
-	fence := itemKeyNamespace(t, s)
-
-	for name, info := range map[string]secret.ItemKeyBlobInfo{
-		"no version":   {Version: 0, Size: 60, MD5: [16]byte{1}, Attempt: validAttempt},
-		"huge version": {Version: secret.MaxItemKeyVersion + 1, Size: 60, MD5: [16]byte{1}, Attempt: validAttempt},
-		"no size":      {Version: 1, Size: 0, MD5: [16]byte{1}, Attempt: validAttempt},
-		"huge size":    {Version: 1, Size: secret.MaxWrappedItemKeyBytes + 1, MD5: [16]byte{1}, Attempt: validAttempt},
-		// A new record always names a key with an attempt part.
-		"no attempt part":            {Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: ""},
-		"a short attempt part":       {Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abc"},
-		"an attempt in upper case":   {Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "ABCDEFGHIJ0123456789"},
-		"an attempt with a slash":    {Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij/123456789"},
-		"an attempt with a line end": {Version: 1, Size: 60, MD5: [16]byte{1}, Attempt: "abcdefghij\n123456789"},
-	} {
-		ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-"+strings.ReplaceAll(name, " ", "-"))
-		k := newItemKey(ref, "builtin-1")
-		k.Blob = info
-
-		if _, err := s.CreateItemKey(t.Context(), k, fence); !errors.Is(err, secret.ErrInvalidItemRef) {
-			t.Errorf("create with %s err = %v, want ErrInvalidItemRef", name, err)
-		}
-	}
-}
-
-func testItemKeyTx(t *testing.T, s ItemKeyStore) {
-	t.Helper()
-	fence := itemKeyNamespace(t, s)
-	kept := itemRef(t, "stk-one", secret.ItemKindState, "upd-kept")
-	dropped := itemRef(t, "stk-one", secret.ItemKindState, "upd-dropped")
-
-	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		created, createErr := tx.CreateItemKey(t.Context(), PreparedKey(t, kept))
-		if createErr != nil {
-			return createErr
-		}
-
-		got, getErr := tx.GetItemKey(t.Context(), kept)
-		if getErr != nil || got.ID != created.ID {
-			t.Errorf("get inside the transaction = %v, %v, want the created record", got.ID, getErr)
-		}
-
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("committed transaction: %v", err)
-	}
-
-	if _, err = s.GetItemKey(t.Context(), kept); err != nil {
-		t.Errorf("a committed transaction lost its record: %v", err)
-	}
-
-	err = s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		if _, createErr := tx.CreateItemKey(t.Context(), PreparedKey(t, dropped)); createErr != nil {
-			return createErr
-		}
-
-		return errRollback
-	})
-	if !errors.Is(err, errRollback) {
-		t.Fatalf("rolled-back transaction err = %v, want the error of the function", err)
-	}
-
-	if _, err = s.GetItemKey(t.Context(), dropped); !errors.Is(err, secret.ErrKeyNotFound) {
-		t.Errorf("a rolled-back transaction left a record: err = %v", err)
-	}
-}
-
-// testItemKeyTxLatePrepared sends a prepared key whose deadline passed before
-// the write. The deadline of the transaction itself is far away, so only the
-// check of the deadline of the key refuses the write.
-func testItemKeyTxLatePrepared(t *testing.T, s ItemKeyStore) {
+// testItemKeyLatePrepared sends a prepared key whose deadline passed before the
+// write.
+func testItemKeyLatePrepared(t *testing.T, s ItemKeyStore) {
 	t.Helper()
 	fence := itemKeyNamespace(t, s)
 	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-late-key")
 
-	var writeErr error
-
-	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		_, writeErr = tx.CreateItemKey(t.Context(), PreparedKeyFor(t, ref, -time.Second))
-
-		return writeErr
-	})
-	if !errors.Is(writeErr, secret.ErrItemKeyAttemptExpired) || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
-		t.Errorf("write of a late key = %v, transaction = %v, want ErrItemKeyAttemptExpired for both", writeErr, err)
+	_, err := s.SeedItemKey(t.Context(), PreparedKeyFor(t, ref, -time.Second), fence)
+	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
+		t.Errorf("write of a late key = %v, want ErrItemKeyAttemptExpired", err)
 	}
 
 	if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
@@ -577,123 +482,18 @@ func testItemKeyTxLatePrepared(t *testing.T, s ItemKeyStore) {
 	}
 }
 
-// testItemKeyTxPreparedDeadline writes the record in time and holds the
-// transaction open past the deadline of the prepared key. The blob write came
-// before the transaction, so the deadline of the key counts, not the later
-// deadline of the transaction: the commit fails and no record stays.
-// Real time: a store can end the transaction on the clock of its database.
-func testItemKeyTxPreparedDeadline(t *testing.T, s ItemKeyStore) {
+// testItemKeyZeroPrepared sends the zero value of a prepared key straight to the
+// store. No record stays.
+func testItemKeyZeroPrepared(t *testing.T, s ItemKeyStore) {
 	t.Helper()
-	fence := itemKeyNamespace(t, s)
-	ref := itemRef(t, "stk-one", secret.ItemKindState, "upd-late-commit")
 
-	var writeErr error
+	var zero secret.PreparedItemKey
 
-	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		_, writeErr = tx.CreateItemKey(t.Context(), PreparedKeyFor(t, ref, 2*time.Second))
-		if writeErr != nil {
-			return writeErr
-		}
-
-		waitFor(t.Context(), 2500*time.Millisecond)
-
-		return nil
-	})
-	if writeErr != nil {
-		t.Fatalf("write in time: %v", writeErr)
+	if _, err := s.SeedItemKey(t.Context(), zero, itemKeyNamespace(t, s)); !errors.Is(err, secret.ErrInvalidScope) {
+		t.Errorf("write of the zero key = %v, want ErrInvalidScope", err)
 	}
 
-	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
-		t.Errorf("commit after the deadline of the key = %v, want ErrItemKeyAttemptExpired", err)
-	}
-
-	if _, getErr := s.GetItemKey(t.Context(), ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
-		t.Errorf("a late commit left a record: err = %v", getErr)
-	}
-}
-
-// testItemKeyTxZeroPrepared sends the zero value of a prepared key straight to
-// the store. No record stays.
-func testItemKeyTxZeroPrepared(t *testing.T, s ItemKeyStore) {
-	t.Helper()
-	fence := itemKeyNamespace(t, s)
-
-	err := s.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		var zero secret.PreparedItemKey
-
-		_, createErr := tx.CreateItemKey(t.Context(), zero)
-
-		return createErr
-	})
-	if err == nil {
-		t.Error("a store accepted the zero key")
-	}
-}
-
-// attemptDeadlineForTest is the deadline that the deadline case gives the
-// transaction through its context.
-const attemptDeadlineForTest = 300 * time.Millisecond
-
-// testItemKeyTxDeadline holds a transaction open past its attempt deadline,
-// as a slow caller or a lock wait does. The commit fails with
-// ErrItemKeyAttemptExpired, and no record stays, so no record can name a blob
-// that the reaper deleted after the grace period. A transaction inside the
-// deadline commits.
-// Real time: it proves that a real context deadline ends a late commit.
-func testItemKeyTxDeadline(t *testing.T, s ItemKeyStore) {
-	t.Helper()
-	fence := itemKeyNamespace(t, s)
-	late := itemRef(t, "stk-one", secret.ItemKindState, "upd-late")
-	inTime := itemRef(t, "stk-one", secret.ItemKindState, "upd-in-time")
-
-	ctx, cancel := context.WithTimeout(t.Context(), attemptDeadlineForTest)
-	defer cancel()
-
-	err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
-		if _, createErr := tx.CreateItemKey(ctx, PreparedKey(t, late)); createErr != nil {
-			return createErr
-		}
-
-		<-ctx.Done()
-		// The context of the call has ended, so the wait runs on a copy of it
-		// that does not end with it.
-		waitFor(context.WithoutCancel(ctx), attemptDeadlineForTest/3)
-
-		return nil
-	})
-	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
-		t.Errorf("late commit err = %v, want ErrItemKeyAttemptExpired", err)
-	}
-
-	if _, getErr := s.GetItemKey(t.Context(), late); !errors.Is(getErr, secret.ErrKeyNotFound) {
-		t.Errorf("a late transaction left a record: err = %v", getErr)
-	}
-
-	// The same deadline, with a commit just inside it.
-	inTimeCtx, cancelInTime := context.WithTimeout(t.Context(), attemptDeadlineForTest)
-	defer cancelInTime()
-
-	err = s.InItemKeyTx(inTimeCtx, fence, func(tx secret.ItemKeyTx) error {
-		_, createErr := tx.CreateItemKey(inTimeCtx, PreparedKey(t, inTime))
-
-		return createErr
-	})
-	if err != nil {
-		t.Fatalf("transaction inside the deadline: %v", err)
-	}
-
-	if _, getErr := s.GetItemKey(t.Context(), inTime); getErr != nil {
-		t.Errorf("a transaction inside the deadline left no record: err = %v", getErr)
-	}
-}
-
-// waitFor waits for d, or until ctx ends.
-func waitFor(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
+	if ids, err := s.ListItemKeyWrapperIDs(t.Context()); err != nil || len(ids) != 0 {
+		t.Errorf("wrapper IDs after the zero key = %v, %v, want none", ids, err)
 	}
 }

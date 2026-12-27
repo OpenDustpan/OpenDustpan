@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // redactionStoreFixture is one SQLite store seen as the fixture of the
@@ -104,6 +105,22 @@ type planRowParts struct {
 	Secret     bool   `json:"secret"`
 }
 
+// preparedWithID returns a prepared key of ref whose record has the ID id.
+func preparedWithID(t *testing.T, ref secret.ItemRef, id secret.ItemKeyID) secret.PreparedItemKey {
+	t.Helper()
+
+	p := secrettest.PreparedKey(t, ref)
+	k := p.Record()
+	k.ID = id
+
+	out, err := secret.NewPreparedItemKey(k, p.Deadline())
+	if err != nil {
+		t.Fatalf("prepare item key %s: %v", id, err)
+	}
+
+	return out
+}
+
 // SeedPlan implements jobtest.RedactionStoreFixture. It stores the job id with
 // one plan phase that holds plan, the plan row, and the item key record of the
 // plan.
@@ -127,11 +144,7 @@ func (f *redactionStoreFixture) SeedPlan(
 		t.Fatalf("key ref of %s: %v", plan.ID, err)
 	}
 
-	k := secret.ItemKey{
-		CreatedAt: plan.CreatedAt, ShreddedAt: time.Time{}, Ref: ref, ID: plan.ItemKey, WrapperID: "builtin-1",
-		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
-	}
-	if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
+	if _, keyErr := f.SeedItemKey(ctx, preparedWithID(t, ref, plan.ItemKey), fence); keyErr != nil {
 		t.Fatalf("create item key of %s: %v", plan.ID, keyErr)
 	}
 
@@ -297,7 +310,6 @@ func (f *redactionStoreFixture) seedVersions(t *testing.T, ns namespace.Name, j 
 
 	fence := stored.Fence()
 	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
-	at := time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC)
 
 	for i := range versions {
 		ref, refErr := job.LogItem(unit, versions[i].ID).KeyRef()
@@ -305,11 +317,7 @@ func (f *redactionStoreFixture) seedVersions(t *testing.T, ns namespace.Name, j 
 			t.Fatalf("key ref of %s: %v", versions[i].ID, refErr)
 		}
 
-		k := secret.ItemKey{
-			CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: versions[i].ItemKey, WrapperID: "builtin-1",
-			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
-		}
-		if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
+		if _, keyErr := f.SeedItemKey(ctx, preparedWithID(t, ref, versions[i].ItemKey), fence); keyErr != nil {
 			t.Fatalf("create item key of %s: %v", versions[i].ID, keyErr)
 		}
 	}

@@ -27,9 +27,8 @@ import (
 // as the server wires them.
 type ItemKeyBackupRig struct {
 	Store interface {
-		namespace.Store
 		secret.KeyStore
-		secret.ItemKeyStore
+		secrettest.ItemKeyStore
 	}
 	Backups  *backup.Service
 	Restores *backup.RestoreService
@@ -285,7 +284,7 @@ func mustItemRef(t *testing.T, scope secret.Scope, item string) secret.ItemRef {
 	return ref
 }
 
-// newItemKeyIn makes the item key of ref in one fenced transaction.
+// newItemKeyIn makes the item key of ref and seeds its record.
 func newItemKeyIn(
 	t *testing.T, rig *ItemKeyBackupRig, sealer secret.ItemSealer, ns namespace.Namespace, ref secret.ItemRef,
 ) secret.ItemKey {

@@ -38,7 +38,8 @@ func requireOK(t *testing.T, err error) {
 
 func fixture(t *testing.T) (*secrettest.SealerRig, *sqlite.Store) {
 	t.Helper()
-	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "stage.db"))
+	path := filepath.Join(t.TempDir(), "stage.db")
+	db, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func fixture(t *testing.T) (*secrettest.SealerRig, *sqlite.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { requireOK(t, files.Close()) })
-	return secrettest.NewSealerRig(t, db, files), db
+	return secrettest.NewSealerRig(t, newSeedStore(t, db, path), files), db
 }
 
 func attempt(t *testing.T, r *secrettest.SealerRig, store blob.Store) uploadstage.Attempt {

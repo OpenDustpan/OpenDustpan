@@ -257,7 +257,33 @@ type Tx interface {
 	// ItemKeys returns the item key part of this transaction, under fence, so
 	// that the record of the item key of a new plan or log version commits
 	// with its row.
-	ItemKeys(fence namespace.Fence) secret.ItemKeyTx
+	ItemKeys(fence namespace.Fence) ItemKeyTx
+}
+
+// ItemKeyTx is the item key part of one open transaction. Its writes commit or
+// roll back with every other write of that transaction, so a record never exists
+// without its item, and an item never exists without its record. The caller
+// prepares the key with secret.ItemSealer.PrepareItemKey before the transaction.
+// An ItemKeyTx is valid only inside the function that gets the transaction. It
+// reaches the database only.
+//
+// CreateItemKey checks the namespace of its record against the fence that the
+// caller gave to Tx.ItemKeys. The reads do not check the fence.
+type ItemKeyTx interface {
+	// CreateItemKey stores the record of p unless a record for p.Ref exists,
+	// and returns the stored record either way. The caller compares the ID of
+	// the returned record with the ID of p to learn which one is stored. It
+	// returns secret.ErrShredded with the stored record when the record for
+	// p.Ref is shredded, namespace.ErrFenced when the namespace of p is not the
+	// namespace of the fence, and secret.ErrItemKeyAttemptExpired when the
+	// deadline of p passed. From this call on, the deadline of p bounds the
+	// transaction: a commit after it fails with
+	// secret.ErrItemKeyAttemptExpired. For a p that is Stored, it writes
+	// nothing, and returns secret.ErrKeyNotFound when the record is gone.
+	CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error)
+	// GetItemKey returns the record of ref, with the errors of
+	// secret.ItemKeyIndex.GetItemKey.
+	GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error)
 }
 
 // CloseTx reads and writes the rows of one transaction, for the close of the

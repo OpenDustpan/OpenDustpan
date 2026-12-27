@@ -326,7 +326,7 @@ func sealArtifactRouteLog(t *testing.T, env artifactEnv) (job.LogRef, job.LogChu
 		t.Fatalf("key ref: %v", err)
 	}
 
-	key := secrettest.StoreNewKey(t, env.store, parts.sealer, ref, env.ns)
+	key := secrettest.StoreNewKey(t, newSeedStore(t, env.store, env.path), parts.sealer, ref, env.ns)
 
 	chunkKey, err := job.LogChunkAttemptKey(artifactRouteJob, artifactRouteLog, 0, job.LogAttemptIDPrefix+"seed")
 	if err != nil {

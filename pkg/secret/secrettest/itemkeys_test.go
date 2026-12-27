@@ -20,7 +20,7 @@ import (
 // cases state their rules before a SQL adapter implements the port.
 func TestItemKeySuite(t *testing.T) {
 	t.Parallel()
-	// Real time: the case of a late commit proves that a real context deadline ends it.
+	// Real time: a prepared key takes its deadline from the real clock.
 	secrettest.RunItemKeys(t, func(*testing.T) secrettest.ItemKeyStore { return newMemItemKeys(time.Now) })
 }
 
@@ -31,8 +31,7 @@ func fixedNow() time.Time { return time.UnixMilli(1_700_000_000_000).UTC() }
 type memItemKeys struct {
 	namespaces map[namespace.Name]namespace.Namespace
 	keys       map[secret.ItemRef]secret.ItemKey
-	// now is the clock of the attempt deadline. Real time only for the item key
-	// suite: its late commit case proves that a real context deadline ends it.
+	// now is the clock of the attempt deadline.
 	now func() time.Time
 	mu  sync.Mutex
 }
@@ -79,8 +78,8 @@ func (m *memItemKeys) Ping(context.Context) error {
 	return nil
 }
 
-// memItemKeyTx is the transaction of the in-memory store. The caller of
-// InItemKeyTx holds the lock.
+// memItemKeyTx is the transaction of the in-memory store. runItemKeyTx holds the
+// lock.
 type memItemKeyTx struct {
 	m     *memItemKeys
 	fence namespace.Fence
@@ -149,20 +148,14 @@ func (t memItemKeyTx) createRecord(k secret.ItemKey) (secret.ItemKey, error) {
 	return k, nil
 }
 
-// InItemKeyTx runs fn on a copy of the records and keeps the copy only when fn
-// returns nil before the attempt deadline, so a failed or late function leaves
-// no record.
-func (m *memItemKeys) InItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
-	return m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error { return fn(tx) })
-}
-
-func (m *memItemKeys) CreateItemKey(
-	ctx context.Context, k secret.ItemKey, fence namespace.Fence,
+// SeedItemKey implements secrettest.ItemKeyStore.
+func (m *memItemKeys) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
 ) (secret.ItemKey, error) {
 	var stored secret.ItemKey
 
 	err := m.runItemKeyTx(ctx, fence, func(tx memItemKeyTx) error {
-		got, err := tx.createRecord(k)
+		got, err := tx.CreateItemKey(ctx, p)
 		stored = got
 
 		return err
@@ -255,7 +248,9 @@ func (m *memItemKeys) ListItemKeyWrapperIDs(context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// runItemKeyTx is InItemKeyTx with the transaction of this store.
+// runItemKeyTx runs fn on a copy of the records and keeps the copy only when fn
+// returns nil before the attempt deadline, so a failed or late function leaves
+// no record.
 func (m *memItemKeys) runItemKeyTx(ctx context.Context, fence namespace.Fence, fn func(memItemKeyTx) error) error {
 	deadline := secret.AttemptDeadline(ctx, m.now())
 
