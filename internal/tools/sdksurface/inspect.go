@@ -22,12 +22,14 @@ func (c closure) follow(_ string, obj *types.TypeName) {
 
 func roots(packages []*types.Package) closure {
 	// The entry point exports the store bundle. The runner and launcher
-	// also consume the protocol directly across module boundaries.
+	// also consume the protocol directly across module boundaries, and the
+	// runner consumes the packages for the runner only.
 	c := closure{map[*types.TypeName]bool{}, map[string]bool{entry: true, protocol: true}}
 	for _, p := range packages {
-		if qualify(p) != entry && qualify(p) != protocol {
+		if !isRoot(qualify(p)) {
 			continue
 		}
+		c.packages[qualify(p)] = true
 		for _, name := range p.Scope().Names() {
 			if obj := p.Scope().Lookup(name); obj.Exported() {
 				visit(c.follow).walk(name, obj.Type())
@@ -35,6 +37,11 @@ func roots(packages []*types.Package) closure {
 		}
 	}
 	return c
+}
+
+// isRoot reports whether another module imports the package pkg directly.
+func isRoot(pkg string) bool {
+	return pkg == entry || pkg == protocol || strings.HasPrefix(pkg, runnerOnly)
 }
 
 type surface struct{ api, findings []byte }

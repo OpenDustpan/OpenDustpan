@@ -49,6 +49,8 @@ func emptyAnswers() []string {
 		"deleteAccessLimit",
 		"deleteApprovalDefault",
 		"deleteApprovalRule",
+		"deleteAuditSigningKey",
+		"deleteBootstrapToken",
 		"deleteCollectionAccessLimit",
 		"deleteCollectionApprovalDefault",
 		"deleteCollectionApprovalRule",
