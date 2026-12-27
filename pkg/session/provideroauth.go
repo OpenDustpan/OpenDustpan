@@ -106,25 +106,26 @@ func (s OAuthSettings) isZero() bool {
 }
 
 // validate returns ErrInvalidProvider when an endpoint or a claim name of s
-// is not valid.
+// is not valid. The order of the checks is fixed, so the same settings always
+// give the same text: the server reports a damaged provider again when its text
+// changes.
 func (s OAuthSettings) validate() error {
-	for name, raw := range map[string]string{
-		"authorization URL": s.AuthorizationURL, "token URL": s.TokenURL, "user-info URL": s.UserinfoURL,
+	for _, f := range [][2]string{
+		{"authorization URL", s.AuthorizationURL}, {"token URL", s.TokenURL}, {"user-info URL", s.UserinfoURL},
 	} {
-		if !validEndpoint(raw) {
+		if !validEndpoint(f[1]) {
 			return fmt.Errorf("%w: the %s must be an absolute https URL, or http on a loopback host, "+
-				"with no user and no fragment, of at most %d bytes", ErrInvalidProvider, name, maxEndpoint)
+				"with no user and no fragment, of at most %d bytes", ErrInvalidProvider, f[0], maxEndpoint)
 		}
 	}
 
-	for name, claim := range map[string]string{
-		"name": s.NameClaim, "username": s.UsernameClaim, "email": s.EmailClaim,
-	} {
+	for _, f := range [][2]string{{"name", s.NameClaim}, {"username", s.UsernameClaim}, {"email", s.EmailClaim}} {
+		claim := f[1]
 		if claim == "" || len(claim) > maxClaim || strings.ContainsAny(claim, " ") || hasControl(claim) {
 			return fmt.Errorf(
 				"%w: the %s claim must have 1 to %d bytes and no space",
 				ErrInvalidProvider,
-				name,
+				f[0],
 				maxClaim,
 			)
 		}

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Presets of a header provider, in ProviderConfig.HeaderPreset.
@@ -27,6 +28,31 @@ const (
 	awsALBHeader    = "X-Amzn-Oidc-Data"
 )
 
+// ForgeableHeaders returns the headers to remove from each request while the
+// stored provider p is damaged: the header of each preset, because the name in p
+// can be damaged, and the header of p. It leaves out a name that no provider can
+// have: without its reserved headers, for example Authorization, no request could
+// sign in, and nobody could repair p.
+func (p ProviderConfig) ForgeableHeaders() []string {
+	out := []string{googleIAPHeader, awsALBHeader}
+	if validHeaderName(p.HeaderName) {
+		out = append(out, p.HeaderName)
+	}
+
+	return out
+}
+
+// validHeaderName reports whether a provider can read the header name. The write
+// of a provider and each read of a stored provider use it.
+//
+// Defense in depth: the allowlist lets no standard header through, and the
+// reserved names stop the headers with X- that the server, a proxy or a tool
+// reads. The reserved names hold the standard headers too, and do not rely on the
+// allowlist.
+func validHeaderName(name string) bool {
+	return headerNamePattern.MatchString(name) && !reservedHeader(name)
+}
+
 // Limits of the settings of a header provider.
 const (
 	maxHeaderText    = 512
@@ -37,9 +63,13 @@ const (
 // never the binding of another kind of provider.
 const headerBindingPrefix = "header:"
 
-// headerNamePattern is the allowlist of the name of the header: a letter, then
-// up to 63 letters, digits and hyphens.
-var headerNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
+// headerNamePattern is the allowlist of the name of the header, in any case: a
+// name with X- that has up to 64 characters, or the header of Cloudflare Access,
+// which has no X-. No header with a credential of the server, for example
+// Authorization or Cookie, has such a name. The classes name both cases of each
+// letter: the flag (?i) also accepts letters outside ASCII that fold to s or k.
+var headerNamePattern = regexp.MustCompile(`^([Xx]-[A-Za-z0-9][A-Za-z0-9-]{0,61}|` +
+	`[Cc][Ff]-[Aa][Cc][Cc][Ee][Ss][Ss]-[Jj][Ww][Tt]-[Aa][Ss][Ss][Ee][Rr][Tt][Ii][Oo][Nn])$`)
 
 // albARNPattern is the form of the ARN of an AWS Application Load Balancer. The
 // groups are the partition and the region.
@@ -57,21 +87,48 @@ func reservedHeaders() []string {
 		"age", "allow", "authorization", "baggage", "connection", "cookie", "date", "dpop", "etag", "expect",
 		"forwarded", "from", "host", "idempotency-key", "keep-alive", "origin", "pragma", "prefer", "range",
 		"referer", "te", "traceparent", "tracestate", "trailer", "transfer-encoding", "upgrade", "user-agent",
-		"via", "x-http-method-override", "x-real-ip", "x-request-id", "x-requested-with",
+		"via", "x-client-ip", "x-csrf-token", "x-http-method-override", "x-real-ip", "x-request-id", "x-requested-with",
 	}
 }
 
 // reservedHeaderPrefixes are the starts of reserved names, in lowercase.
 func reservedHeaderPrefixes() []string {
 	return []string{
-		"accept", "access-control-", "cache-", "content-", "dustpan-", "if-", "proxy-", "sec-", "x-dustpan-",
-		"x-forwarded-for", "x-forwarded-host", "x-forwarded-port", "x-forwarded-proto", "x-github-", "x-gitlab-",
-		"x-hub-", "x-pulumi-", "x-terraform-",
+		"accept",
+		"access-control-",
+		"cache-",
+		"content-",
+		"dustpan-",
+		"if-",
+		"proxy-",
+		"sec-",
+		"x-b3-",
+		"x-dustpan-",
+		"x-forwarded-for",
+		"x-forwarded-host",
+		"x-forwarded-port",
+		"x-forwarded-proto",
+		"x-original-",
+		"x-rewrite-",
+		"x-github-",
+		"x-gitlab-",
+		"x-hub-",
+		"x-pulumi-",
+		"x-terraform-",
 	}
 }
 
-// reservedHeader reports whether name is reserved, in any case.
+// reservedHeader reports whether name is reserved, in any case. A name with a
+// character outside ASCII is reserved too, because such a character can fold to
+// a letter of a reserved name.
+//
+// Defense in depth: headerNamePattern refuses such a character too. This check
+// does not rely on it.
 func reservedHeader(name string) bool {
+	if strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return true
+	}
+
 	name = strings.ToLower(name)
 
 	return slices.Contains(reservedHeaders(), name) ||
@@ -138,9 +195,10 @@ func (p ProviderConfig) validateHeaderMode() error {
 	}
 
 	switch {
-	case !headerNamePattern.MatchString(p.HeaderName) || reservedHeader(p.HeaderName):
-		return headerError("the header name must match " + headerNamePattern.String() +
-			" and must not be a header that the server or a proxy reads for another purpose")
+	case !validHeaderName(p.HeaderName):
+		return headerError(fmt.Sprintf("the header name %.64q must start with X-, or be Cf-Access-Jwt-Assertion, "+
+			"with at most 64 letters, digits and hyphens, and must not be a header that the server or a proxy reads for another "+
+			"purpose", p.HeaderName))
 	case !validHeaderIssuer(p.HeaderIssuer):
 		return headerError("the header issuer must have 1 to 512 printable ASCII characters, with no space and " +
 			"no user information")

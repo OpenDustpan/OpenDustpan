@@ -80,6 +80,16 @@ type providerResponse struct {
 	// off: "issuer-not-recorded" or "issuer-changed". It is absent for a
 	// provider that is on, and for a provider of the API.
 	OffReason string `json:"offReason,omitempty"`
+	// Unreadable names the settings of a stored provider whose stored value the
+	// server cannot read: "scopes" or "header.trustedProxies". It is empty for a
+	// provider with no such setting. A provider with one cannot sign a person in.
+	// PATCH it with a new value of each named setting, or delete it.
+	Unreadable []string `json:"unreadable"`
+	// Damage says why the server cannot use the stored provider. It is empty for
+	// a sound provider. A damaged provider signs nobody in and is no sign-in path,
+	// also when enabled is true. PATCH the setting that it names, disable the
+	// provider or delete it.
+	Damage string `json:"damage"`
 	// Mode is "oidc", "oauth", "cas", "header" or "ldap". The four fields
 	// below are set for "oauth" only, CAS for "cas" only, Header for "header"
 	// only, and LDAP for "ldap" only.
@@ -552,6 +562,8 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 		) > 0,
 		IssuerRefused:    false,
 		OffReason:        "",
+		Unreadable:       append([]string{}, p.Unreadable...),
+		Damage:           "",
 		Mode:             string(p.Mode),
 		AuthorizationURL: "",
 		TokenURL:         "",
@@ -560,6 +572,10 @@ func (h *Handler) storedProviderOf(p *session.ProviderConfig) providerResponse {
 		CAS:              nil,
 		Header:           headerOf(p),
 		LDAP:             nil,
+	}
+
+	if err := p.Validate(); err != nil {
+		out.Damage = err.Error()
 	}
 
 	out.IssuerRefused = p.Mode == session.ModeOIDC && session.CheckIssuer(p.Issuer) != nil
@@ -696,6 +712,8 @@ func staticProviderOf(p SignInProvider, off ProviderOffReason) providerResponse 
 		ClientSecretSet:  true,
 		IssuerRefused:    false,
 		OffReason:        string(off),
+		Unreadable:       []string{},
+		Damage:           "",
 		Mode:             string(session.ModeOIDC),
 		AuthorizationURL: "",
 		TokenURL:         "",

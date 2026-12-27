@@ -33,7 +33,7 @@ var errStoreDown = errors.New("store down")
 func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 	t.Parallel()
 
-	m := newMethod(t, offlineConfig())
+	rules := []headerauth.Rule{{ProviderID: providerID, Header: "X-Auth-Token", TrustedProxies: proxies()}}
 
 	tests := []struct {
 		header     http.Header
@@ -87,8 +87,9 @@ func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 			r.RemoteAddr = tc.remoteAddr
 			r.Header = tc.header.Clone()
 
-			if got := m.Strip(r, headerauth.PeerOf(r)); got != tc.refused {
-				t.Fatalf("Strip() = %v, want %v", got, tc.refused)
+			got := headerauth.Strip(r, headerauth.PeerOf(r), rules)
+			if (len(got) == 1 && got[0] == providerID) != tc.refused || len(got) > 1 {
+				t.Fatalf("Strip() = %v, want a removal: %v", got, tc.refused)
 			}
 
 			if tc.refused {
@@ -97,6 +98,41 @@ func TestStripRemovesForgedHeadersOfAnUntrustedPeer(t *testing.T) {
 				t.Fatalf("Strip removed headers of a trusted peer: %v", r.Header)
 			}
 		})
+	}
+}
+
+// TestStripSharesAHeaderBetweenProviders proves that Strip keeps a header from
+// the proxy of one provider when another provider reads the same header, and
+// names each provider when it removes the header.
+func TestStripSharesAHeaderBetweenProviders(t *testing.T) {
+	t.Parallel()
+
+	rules := []headerauth.Rule{
+		{
+			ProviderID:     "one",
+			Header:         "X-Auth-Token",
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")},
+		},
+		{ProviderID: "other", Header: "X-Other", TrustedProxies: proxies()},
+		{
+			ProviderID:     "two",
+			Header:         "x-auth-token",
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.9.0.0/16")},
+		},
+	}
+
+	for peer, want := range map[string][]string{
+		"10.0.0.5": nil, "10.9.0.1": nil, "192.0.2.7": {"one", "two"},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+		r.Header.Set("X-Auth-Token", "a.b.c")
+		r.Header.Set("Accept", "*/*")
+
+		got := headerauth.Strip(r, netip.MustParseAddr(peer), rules)
+		if !slices.Equal(got, want) || (r.Header.Get("X-Auth-Token") == "") != (want != nil) ||
+			r.Header.Get("Accept") == "" {
+			t.Errorf("%s: Strip = %v with the headers %v left, want %v", peer, got, r.Header, want)
+		}
 	}
 }
 
@@ -130,6 +166,34 @@ func requestFacts(r *http.Request, m *headerauth.Method) session.RequestFacts {
 	}
 }
 
+// TestStripIgnoresANameOutsideASCII proves that a rule whose name folds to the
+// name of another header neither removes that header nor makes a peer trusted.
+func TestStripIgnoresANameOutsideASCII(t *testing.T) {
+	t.Parallel()
+
+	peer := netip.MustParseAddr("203.0.113.9")
+	everyone := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+
+	for _, name := range []string{"\u017fecret-Key", "Secret-\u212aey"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+		r.Header.Set("Secret-Key", "s")
+
+		folded := headerauth.Rule{Header: name, ProviderID: "folded", TrustedProxies: nil}
+		none := headerauth.Strip(r, peer, []headerauth.Rule{folded})
+		if none != nil || r.Header.Get("Secret-Key") != "s" {
+			t.Errorf("%q: removed for %v, headers = %v, want no change", name, none, r.Header)
+		}
+
+		folded.TrustedProxies = everyone
+		sound := headerauth.Rule{Header: "Secret-Key", ProviderID: "sound", TrustedProxies: nil}
+
+		got := headerauth.Strip(r, peer, []headerauth.Rule{sound, folded})
+		if !slices.Equal(got, []string{"sound"}) || r.Header.Get("Secret-Key") != "" {
+			t.Errorf("%q: removed for %v, headers = %v, want the header of sound removed", name, got, r.Header)
+		}
+	}
+}
+
 // Layer 5, fail closed: an empty proxy list turns the provider off and
 // strips the headers of every peer.
 func TestAnEmptyProxyListTurnsTheProviderOff(t *testing.T) {
@@ -149,7 +213,8 @@ func TestAnEmptyProxyListTurnsTheProviderOff(t *testing.T) {
 	r.RemoteAddr = "10.0.0.5:4000"
 	r.Header.Set("X-Auth-Token", "a.b.c")
 
-	if !m.Strip(r, headerauth.PeerOf(r)) || r.Header.Get("X-Auth-Token") != "" {
+	rules := []headerauth.Rule{{ProviderID: providerID, Header: "X-Auth-Token", TrustedProxies: nil}}
+	if len(headerauth.Strip(r, headerauth.PeerOf(r), rules)) != 1 || r.Header.Get("X-Auth-Token") != "" {
 		t.Fatal("Strip kept the user header with an empty proxy list")
 	}
 }

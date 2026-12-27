@@ -2,6 +2,7 @@ sign-in.refused
 sign-in.failed
 sign-in.other-site
 sign-in.unavailable
+sign-in.providers-unavailable
 sign-in.subject-missing
 sign-in.untrusted-proxy
 sign-in.fresh-unsupported

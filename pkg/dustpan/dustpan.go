@@ -1612,15 +1612,17 @@ type adapters struct {
 	// handlers.
 	neutralHandlers
 
-	pulumi      http.Handler
-	tfe         http.Handler
-	tofuHTTP    http.Handler
-	server      http.Handler
-	ready       *readiness
-	maintenance *maintenance.Watcher
-	restores    *backup.RestoreService
-	storeChecks *storecheck.Service
-	chain       *auditChain
+	pulumi   http.Handler
+	tfe      http.Handler
+	tofuHTTP http.Handler
+	server   http.Handler
+	// removeForged removes the forged trusted headers in front of a handler.
+	removeForged func(http.Handler) http.Handler
+	ready        *readiness
+	maintenance  *maintenance.Watcher
+	restores     *backup.RestoreService
+	storeChecks  *storecheck.Service
+	chain        *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil for a store with no
@@ -1699,7 +1701,7 @@ func newAdapters(
 	mounted := adapters{
 		neutralHandlers: neutral,
 		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
-		server:      parts.handler,
+		server: parts.handler, removeForged: parts.handler.RemoveUntrustedHeaders,
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
 		restores:    parts.restores,
@@ -3809,7 +3811,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 // installationParts holds what newInstallationAPI builds: the installation API
 // and the services that the server runs in its worker.
 type installationParts struct {
-	handler     http.Handler
+	handler     *serverapi.Handler
 	restores    *backup.RestoreService
 	storeChecks *storecheck.Service
 	// webhook takes the deliveries of the Git host webhook, or is nil when no
@@ -5012,7 +5014,9 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 		return routeHandlers{}, err
 	}
 
-	gated := withReadableQuery(withAuditChainGate(mux, a.chain, cfg.logger))
+	// The removal of the forged trusted headers is in front of each route and of
+	// the check of the query, so nothing after it reads one.
+	gated := a.removeForged(withReadableQuery(withAuditChainGate(mux, a.chain, cfg.logger)))
 	labels, err := a.adapterLabels(mux.labels)
 	if err != nil {
 		return routeHandlers{}, err

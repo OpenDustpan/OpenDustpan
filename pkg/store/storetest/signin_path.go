@@ -95,10 +95,10 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 		HeaderKeyURL:         "",
 		HeaderSignerARN:      "",
 		HeaderClientID:       "",
-		HeaderTrustedProxies: nil,
-		Version:              1,
-		AutoCreate:           false,
-		Enabled:              enabled,
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    enabled,
 	}
 
 	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
@@ -133,10 +133,10 @@ func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 		HeaderKeyURL:         "",
 		HeaderSignerARN:      "",
 		HeaderClientID:       "",
-		HeaderTrustedProxies: nil,
-		Version:              version + 1,
-		AutoCreate:           false,
-		Enabled:              false,
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    version + 1,
+		AutoCreate: false,
+		Enabled:    false,
 	}
 }
 

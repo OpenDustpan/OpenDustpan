@@ -4080,6 +4080,7 @@
           "sign-in.failed",
           "sign-in.fresh-unsupported",
           "sign-in.other-site",
+          "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
           "sign-in.unavailable",
@@ -14632,6 +14633,9 @@
           },
           "parent": {
             "type": "string"
+          },
+          "strictCase": {
+            "type": "string"
           }
         },
         "required": [
@@ -14640,7 +14644,8 @@
           "finalizedAtMs",
           "id",
           "job",
-          "parent"
+          "parent",
+          "strictCase"
         ],
         "type": "object"
       },

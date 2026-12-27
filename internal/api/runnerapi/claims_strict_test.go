@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -204,6 +205,52 @@ func TestRegisterCannotNameACase(t *testing.T) {
 				t.Fatalf("claims = %+v, want one with the case %q of the plan", claims, tc.want)
 			}
 		})
+	}
+}
+
+// swapAuthorizer is an authorizer that a test replaces between two requests.
+type swapAuthorizer struct{ identity.Authorizer }
+
+// TestReaderSeesTheHolderOfAStrictClaim proves that a person with only unit:read
+// sees who holds the workspace. The answer to a refused upload names no claim, so
+// this list is where the person finds the claim, its job and its case. A person
+// with no action on the workspace sees none of them.
+func TestReaderSeesTheHolderOfAStrictClaim(t *testing.T) {
+	t.Parallel()
+
+	const holder = "job-1"
+
+	authz := &swapAuthorizer{Authorizer: allowAllAuthorizer{}}
+	w := newClaimWorld(t, authz)
+	w.plans.data[holder] = true
+
+	claim := w.registerClaim(t, holder, "aws_instance.a")
+	names := []string{claim.ID, holder, string(workspace.StrictDataSource)}
+
+	authz.Authorizer = onlyAuthorizer{allowed: identity.ActionUnitRead}
+
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), "token "+adminToken, nil)
+	if status != http.StatusOK {
+		t.Fatalf("list with unit:read = %d %s, want 200", status, raw)
+	}
+
+	for _, want := range names {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("list %s holds no %q", raw, want)
+		}
+	}
+
+	authz.Authorizer = denyAllAuthorizer{}
+
+	status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), "token "+adminToken, nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list with no action = %d %s, want 404", status, raw)
+	}
+
+	for _, hidden := range names {
+		if strings.Contains(string(raw), hidden) {
+			t.Errorf("answer %s holds %q", raw, hidden)
+		}
 	}
 }
 

@@ -143,7 +143,8 @@ func (h *Handler) hasFactor(r *http.Request, caller *sessionCaller) (bool, error
 
 // ssoProviderExists reports whether the installation has a sign-in provider
 // of an identity provider: one of the configuration, or an enabled stored
-// provider.
+// provider. A damaged provider counts, so that damage never makes a password
+// alone a fresh step.
 func (h *Handler) ssoProviderExists(ctx context.Context) (bool, error) {
 	if len(h.signIn.providers) > 0 {
 		return true, nil
