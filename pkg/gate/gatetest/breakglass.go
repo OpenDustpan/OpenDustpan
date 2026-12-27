@@ -573,26 +573,26 @@ func bgBadIssueEntry(t *testing.T, e *bgEnv) {
 	}
 }
 
-// issuedText names the pass and the unit of an issue.
+// issuedText names the pass of an issue.
 func issuedText(result any) (string, bool) {
 	pass, ok := result.(gate.BreakGlassPass)
 
-	return pass.ID() + " for " + pass.UnitName(), ok
+	return pass.ID(), ok
 }
 
 // bgIssueCompletion checks that the issue stores the answer of a keyed request in
-// its transaction, with the pass and the name of the unit.
+// its transaction, from the pass.
 func bgIssueCompletion(t *testing.T, e *bgEnv) {
 	t.Helper()
 
-	p, entry := e.pass(), bgEntry("acme")
+	p := e.pass()
 	k := begin(t, e.h, "issue", issuedText)
 
-	if err := e.passes.IssueBreakGlassPass(k.ctx(t), p, e.acme, entry); err != nil {
+	if err := e.passes.IssueBreakGlassPass(k.ctx(t), p, e.acme, bgEntry("acme")); err != nil {
 		t.Fatalf("IssueBreakGlassPass = %v", err)
 	}
 
-	k.wantReplay(t, e.h, p.ID()+" for "+entry.Object)
+	k.wantReplay(t, e.h, p.ID())
 }
 
 // bgIssueLostKey checks that no pass stays when a retry took the key of the

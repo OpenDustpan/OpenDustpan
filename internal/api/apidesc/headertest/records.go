@@ -109,7 +109,6 @@ func fullAnswers() []string {
 		"createProfileRevision",
 		"fireTrigger",
 		"installGatePack",
-		"issueBreakGlassPass",
 		"makeGitHostConnectionDefault",
 		"publishModuleRelease",
 		"publishPluginRelease",
@@ -166,6 +165,7 @@ func objectIDAnswers() []string {
 		"createNotificationSink",
 		"createOwnToken",
 		"createView",
+		"issueBreakGlassPass",
 		"openProfile",
 		"rotateOwnToken",
 	}
