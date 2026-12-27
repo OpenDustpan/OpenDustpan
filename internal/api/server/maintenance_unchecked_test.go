@@ -290,10 +290,8 @@ func leaveCases() []leaveCase {
 		{"an empty body", keeper, "", false, conflict, unchecked, keeper, 1, 0, false},
 		{"an empty object", keeper, "{}", false, conflict, unchecked, keeper, 1, 0, false},
 		{"another restore", keeper, naming(other), false, conflict, unchecked, keeper, 1, 0, false},
-		{
-			"the restore while it checks its data", keeper, naming(keeper), false, conflict, unchecked, keeper, 1, 0, true,
-		},
-		{"an empty body while a restore checks its data", keeper, "", false, conflict, unchecked, keeper, 1, 0, true},
+		{"the running restore", keeper, naming(keeper), false, conflict, unchecked, keeper, 1, 0, true},
+		{"an empty body and a running restore", keeper, "", false, conflict, unchecked, keeper, 1, 0, true},
 		{"an empty body and no restore", "", "", false, http.StatusOK, "", "", 0, 0, false},
 		{"an empty object and no restore", "", "{}", false, http.StatusOK, "", "", 0, 0, false},
 		{"a restore that does not keep the mode", "", naming(other), false, conflict, none, "", 1, 0, false},
@@ -312,7 +310,8 @@ func leaveCases() []leaveCase {
 		},
 		{"null", keeper, "null", false, bad, invalid, "", 0, 0, false},
 		{
-			"a body over the limit", keeper, naming(keeper) + strings.Repeat(" ", 5<<10), false, bad, invalid, "", 0, 0, false,
+			"a body over the limit", keeper, naming(keeper) + strings.Repeat(" ", 5<<10),
+			false, bad, invalid, "", 0, 0, false,
 		},
 	}
 }
