@@ -47,6 +47,8 @@ After a kill, another worker can take the claim when its 30-second lease ends.
 The new worker can reuse blob copies that match the manifest.
 It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text. Give each database its own backup target, also a copy of a database. When the target already holds a `live.json` of the same backup, the server deletes nothing there. The backup then ends as `failed` with the text `the target already holds a live pointer of this backup`. This can also happen after you put an older state of the database back.
 
+A backup holds the state of a deleted stack or workspace until somebody purges it or its retention period ends. After a restore you can bring it back, as [Deleted units](deleted-units.md) shows. An error at the state of a deleted workspace names it with its name before the delete.
+
 Keep `DUSTPAN_KEY_ENCRYPTION_KEY` apart from the backup target. A backup never holds the key. A lost key still means lost secrets and lost OpenTofu state. Without the key the server cannot open secret values or OpenTofu state after a restore.
 
 The target can also be S3-compatible storage. Set the credentials in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`. Set `--s3-endpoint` for a server other than AWS.
@@ -269,7 +271,9 @@ The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
 exists stays valid until a restore swaps in the backup, but its last-use time
 does not change. A new sign-in is not possible until the server leaves
-maintenance mode.
+maintenance mode. A server that starts in maintenance mode after a restore has
+no session key until the mode ends: see
+[Session keys](session-keys.md#after-a-restore).
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
@@ -421,7 +425,7 @@ server leaves maintenance mode:
   the action `server:maintenance`, for example a bootstrap admin token:
 
   ```sh
-  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
     https://dustpan.example/api/dustpan/v1/maintenance/leave
   ```
 
@@ -532,7 +536,7 @@ command cancels a restore. Send the request to the installation API with a
 token that has the action `server:restore`:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/dustpan/v1/restores/rst-aaa/cancel
 ```
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,9 @@ type guardedRoute struct {
 	action  identity.Action
 	run     func(t *testing.T, guard stategate.Guard) routeRun
 }
+
+// glassID is the break-glass pass that each guarded request presents.
+const glassID = "bgp-a1b2c3d4e5f6g7h8i9j0"
 
 // stackPattern is the path of one stack in the route table.
 const stackPattern = "/api/stacks/{namespace}/{project}/{stack}"
@@ -237,6 +241,7 @@ func runStackRoute(t *testing.T, guard stategate.Guard, sr stackRequest) routeRu
 
 	req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
 	req.Header.Set("Authorization", "token test-token")
+	req.Header.Set(stategate.BreakGlassHeader, glassID)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -309,6 +314,10 @@ func checkGuardSaw(t *testing.T, rt guardedRoute, seen []gate.StateWrite) {
 		c.Unit.String() != "pulumi:acme/web/prod" || c.Principal.Subject != "tester" {
 		t.Errorf("check = %+v, want operation %q, action %q, source cli, unit pulumi:acme/web/prod",
 			c, rt.op, rt.action)
+	}
+
+	if c.BreakGlass != glassID {
+		t.Errorf("check pass = %q, want the pass of the header", c.BreakGlass)
 	}
 
 	// The server does not read a Pulumi state for the gates: the state facts
@@ -560,6 +569,41 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 			t.Errorf("%s: meets state.write %v, listed with no state.write %v: want exactly one",
 				key, guarded[key], listed)
 		}
+	}
+}
+
+// TestRefusedPassHasItsOwnEntry proves that a plain refusal just before does
+// not hide a refused break-glass pass: the limiter of the audit log keeps one
+// key for each of the two.
+func TestRefusedPassHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+
+	plain := &gate.RefusalError{Err: gate.ErrRuleFailed, Record: "", Messages: []string{"A gate failed."}, Job: nil}
+	pass := &gate.RefusalError{
+		Err:    fmt.Errorf("%w: %w", gate.ErrRuleFailed, gate.ErrPassRefused),
+		Record: "", Messages: []string{"A gate failed."}, Job: nil,
+	}
+
+	guard := newStateGuard(gate.ResultError, plain)
+	f := guardedFixture(t, guard)
+	entries := f.audit
+
+	write := func() {
+		f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/import",
+			`{"version":3,"deployment":{"resources":[]}}`))
+	}
+
+	write()
+	guard.err = pass
+	write()
+	write()
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	if len(entries.entries) != 2 || strings.Contains(entries.entries[0].Reason, "break-glass pass") ||
+		!strings.Contains(entries.entries[1].Reason, "the break-glass pass of the request was refused") {
+		t.Fatalf("audit entries = %+v, want a plain refusal and then a refused pass", entries.entries)
 	}
 }
 

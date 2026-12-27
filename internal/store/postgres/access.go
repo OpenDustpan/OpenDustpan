@@ -44,6 +44,46 @@ func (s *Store) CreateGrant(
 	})
 }
 
+// CreateGrantWithTrust implements access.GrantStore.
+func (s *Store) CreateGrantWithTrust(
+	ctx context.Context, g access.Grant, d access.TrustDecision, e audit.Entry, check access.GrantCheck,
+) error {
+	// Defense in depth: the service always gives a check, and it gives a trust
+	// only for a group and an object of the installation. This guard stays so
+	// that a new caller cannot write a trust that no check approved.
+	if check == nil || g.Subject.Kind != access.SubjectGroup || g.Object.Namespace() != "" {
+		return fmt.Errorf("%w: a grant with a trust needs a check, a group and the installation", access.ErrInvalid)
+	}
+
+	first := e
+
+	return s.inAuditedTxOf(ctx, &first, func(tx serverAuditTx) error {
+		q := tx.q
+
+		if err := runCheck(ctx, q, check); err != nil {
+			return err
+		}
+
+		if err := insertGrant(ctx, q, g); err != nil {
+			return err
+		}
+
+		changed, err := decideGroupTrust(ctx, q, g.Subject.ID, d.Trust, d.Entry.At)
+		if err != nil {
+			return err
+		}
+
+		second := d.Entry
+		second.Changes = append(slices.Clone(d.Entry.Changes), changed)
+
+		if _, err := appendServerEntry(ctx, tx, second); err != nil {
+			return fmt.Errorf("append the entry of the trust: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // runCheck runs check, when it is not nil, with reads in the transaction of
 // q. The caller holds the grant lock and, inside a namespace, the fence.
 func runCheck(ctx context.Context, q *db.Queries, check access.GrantCheck) error {
@@ -107,7 +147,7 @@ func (r grantReads) GetPrincipal(ctx context.Context, id string) (principal.Prin
 
 // GetPrincipalBySubject implements access.ReachReads.
 func (r grantReads) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
-	row, err := r.q.GetPrincipalBySubject(ctx, subject)
+	row, err := principalRowBySubject(ctx, r.q, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return principal.Principal{}, principal.ErrNotFound
 	}
@@ -128,18 +168,17 @@ func (r grantReads) ListNamespacePrincipals(
 		return nil, 0, fmt.Errorf("%w: no namespace", principal.ErrInvalid)
 	}
 
-	filter := principalFilter{kind: "", source: "", ns: ns}
-	rows, err := listPrincipalRows(ctx, r.q, pq, filter)
+	rows, err := listNamespacePrincipalRows(ctx, r.q, ns, pq)
 	if err != nil {
 		return nil, 0, fmt.Errorf("select page: %w", err)
 	}
 
-	total, err := countPrincipalRows(ctx, r.q, pq, filter)
+	total, err := countNamespacePrincipalRows(ctx, r.q, ns, pq)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count rows: %w", err)
 	}
 
-	return mapRows(rows, principalFromList), total, nil
+	return mapRows(rows, principalFromNamespaceList), total, nil
 }
 
 // UnitObjects implements access.ReachReads.
@@ -914,7 +953,7 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 		return nil, fmt.Errorf("select subjects of caller: %w", err)
 	}
 
-	return callerSubjects(rows), nil
+	return callerSubjects(rows)
 }
 
 // GrantTargetSubjects reads active memberships even for a disabled grant
@@ -925,7 +964,7 @@ func (r grantReads) GrantTargetSubjects(ctx context.Context, subject string) ([]
 		return nil, fmt.Errorf("select grant target subjects: %w", err)
 	}
 
-	return callerSubjects(rows), nil
+	return callerSubjects(rows)
 }
 
 // SubjectsOf implements access.GrantReads. A disabled principal has no
@@ -938,26 +977,34 @@ func (r grantReads) SubjectsOf(ctx context.Context, subject string) ([]access.Su
 
 	return callerSubjects(mapRows(rows, func(r db.SubjectsOfEnabledCallerRow) db.SubjectsOfCallerRow {
 		return db.SubjectsOfCallerRow(r)
-	})), nil
+	}))
 }
 
 // callerSubjects maps the rows of SubjectsOfCaller to subjects: the
-// principal once, then each group.
-func callerSubjects(rows []db.SubjectsOfCallerRow) []access.Subject {
+// principal once, then each group. It returns principal.ErrAmbiguousSubject
+// for the rows of two principals.
+func callerSubjects(rows []db.SubjectsOfCallerRow) ([]access.Subject, error) {
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	out := make([]access.Subject, 0, len(rows)+1)
 	out = append(out, access.Subject{Kind: access.SubjectPrincipal, ID: rows[0].PrincipalID})
 
 	for i := range rows {
+		// Defense in depth: the unique index on the subject refuses the second
+		// principal. This check stays so that a caller never gets the grants
+		// of one of two principals by the order of the rows.
+		if rows[i].PrincipalID != rows[0].PrincipalID {
+			return nil, principal.ErrAmbiguousSubject
+		}
+
 		if rows[i].GroupID != "" {
 			out = append(out, access.Subject{Kind: access.SubjectGroup, ID: rows[i].GroupID})
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // CreateRole implements access.RoleStore.
@@ -1099,18 +1146,90 @@ func (s *Store) DeleteRole(ctx context.Context, id string, e audit.Entry) error 
 	})
 }
 
-// revokeGrantsOf ends every current grant of subject with q, at the time of
-// e and by its author, in the transaction that ends the subject. For a
-// delete in the scope @server it also writes one audit entry in each
-// namespace that holds an ended grant, so a namespace auditor sees that the
-// access ended. A delete in a namespace scope writes no such entry: its own
-// entry is already in that namespace.
-func revokeGrantsOf(ctx context.Context, q *db.Queries, subject access.Subject, e audit.Entry) error {
+// subjectGrantLocks proves that a transaction that ends subject holds the audit
+// lock of each namespace that holds a grant of it.
+type subjectGrantLocks struct {
+	byNamespace map[namespace.Name]auditlock.Tx
+	subject     access.Subject
+}
+
+// lockGrantNamespaces locks each namespace that holds a current grant of subject,
+// in the order of the names. A transaction that ends subject calls it before it
+// locks any other row.
+//
+// A writer that locks these rows takes the scope @server first, then the namespaces,
+// then the principals, the groups and the grants. The end of expired grants and a
+// token exchange lock a namespace and then such a row. A delete that locks its rows
+// first can deadlock with them. The connect of an agent inserts its principal before
+// it locks the namespaces. No other transaction sees that row yet, so none waits for
+// it. The bump of all failover versions after a restore takes no lock of @server and
+// has no order.
+//
+// The caller holds the advisory lock of @server, as each write of a new grant does.
+// So no grant in another namespace appears after this read. A delete in a namespace
+// scope writes no entry in another namespace. It holds the lock of its own namespace
+// already, so this function locks nothing.
+func lockGrantNamespaces(
+	ctx context.Context, q *db.Queries, subject access.Subject, e audit.Entry,
+) (subjectGrantLocks, error) {
+	locks := subjectGrantLocks{byNamespace: map[namespace.Name]auditlock.Tx{}, subject: subject}
+	if e.Namespace != audit.ServerScope {
+		return locks, nil
+	}
+
+	rows, err := grantsOfSubject(ctx, q, subject)
+	if err != nil {
+		return locks, err
+	}
+
+	grants, err := subjectNamespaceGrants(rows)
+	if err != nil {
+		return locks, err
+	}
+
+	for i := range grants {
+		ns := grants[i].Object.Namespace()
+		if _, held := locks.byNamespace[ns]; held {
+			continue
+		}
+
+		locked, err := auditlock.Existing(ctx, q, ns)
+		if err != nil {
+			return locks, fmt.Errorf("lock the namespace of grant %s: %w", grants[i].ID, err)
+		}
+
+		locks.byNamespace[ns] = locked
+	}
+
+	return locks, nil
+}
+
+// grantsOfSubject returns the current grants of subject.
+func grantsOfSubject(ctx context.Context, q *db.Queries, subject access.Subject) ([]db.GrantsOfSubjectRow, error) {
 	rows, err := q.GrantsOfSubject(ctx, db.GrantsOfSubjectParams{
 		SubjectKind: string(subject.Kind), SubjectID: subject.ID,
 	})
 	if err != nil {
-		return fmt.Errorf("select grants of %s: %w", subject.String(), err)
+		return nil, fmt.Errorf("select grants of %s: %w", subject.String(), err)
+	}
+
+	return rows, nil
+}
+
+// revokeGrantsOf ends every current grant of the subject of locks with q, at the
+// time of e and by its author, in the transaction that ends the subject. For a
+// delete in the scope @server it also writes one audit entry in each
+// namespace that holds an ended grant, so a namespace auditor sees that the
+// access ended. A delete in a namespace scope writes no such entry: its own
+// entry is already in that namespace.
+func revokeGrantsOf(ctx context.Context, q *db.Queries, locks subjectGrantLocks, e audit.Entry) error {
+	subject := locks.subject
+
+	// This read comes after the locks. A grant that the end of expired grants
+	// ended before them is not in it, so it gets no second entry.
+	rows, err := grantsOfSubject(ctx, q, subject)
+	if err != nil {
+		return err
 	}
 
 	err = q.RevokeGrantsOfSubject(ctx, db.RevokeGrantsOfSubjectParams{
@@ -1124,7 +1243,7 @@ func revokeGrantsOf(ctx context.Context, q *db.Queries, subject access.Subject, 
 	}
 
 	if subject.Kind != access.SubjectPrincipal {
-		return auditSubjectRevokes(ctx, q, rows, subject, e)
+		return auditSubjectRevokes(ctx, locks, rows, e)
 	}
 
 	// A grant on the principal, such as the right to make its tokens, ends
@@ -1138,7 +1257,7 @@ func revokeGrantsOf(ctx context.Context, q *db.Queries, subject access.Subject, 
 		return fmt.Errorf("revoke grants on %s: %w", subject.String(), err)
 	}
 
-	return auditSubjectRevokes(ctx, q, rows, subject, e)
+	return auditSubjectRevokes(ctx, locks, rows, e)
 }
 
 // Change keys of the audit entry that the delete of a subject writes for
@@ -1201,14 +1320,12 @@ func subjectNamespaceGrants(rows []db.GrantsOfSubjectRow) ([]access.Grant, error
 }
 
 // auditSubjectRevokes writes one audit entry in each namespace that holds a
-// grant of rows, the grants that the delete of subject ended. Each entry
-// reuses the action and the record of a manual grant revoke, and names the
-// delete that ended the grant. Grants on the installation take no entry. The
-// caller holds the advisory lock of @server; each namespace row is taken for
-// update after that lock in namespace order, as a grant write takes it, so
-// the lock order cannot deadlock.
+// grant of rows, the grants that the delete of the subject of locks ended. Each
+// entry reuses the action and the record of a manual grant revoke, and names the
+// delete that ended the grant. Grants on the installation take no entry. A grant in
+// a namespace with no lock in locks fails the delete.
 func auditSubjectRevokes(
-	ctx context.Context, q *db.Queries, rows []db.GrantsOfSubjectRow, subject access.Subject, e audit.Entry,
+	ctx context.Context, locks subjectGrantLocks, rows []db.GrantsOfSubjectRow, e audit.Entry,
 ) error {
 	if e.Namespace != audit.ServerScope {
 		return nil
@@ -1219,23 +1336,10 @@ func auditSubjectRevokes(
 		return err
 	}
 
-	endedBy := string(subject.Kind) + " delete " + subject.ID
-
-	var (
-		checked namespace.Name
-		locked  auditlock.Tx
-	)
+	endedBy := string(locks.subject.Kind) + " delete " + locks.subject.ID
 
 	for i := range grants {
-		if grants[i].Object.Namespace() != checked {
-			checked = grants[i].Object.Namespace()
-
-			locked, err = auditlock.Existing(ctx, q, checked)
-			if err != nil {
-				return fmt.Errorf("lock the namespace of grant %s: %w", grants[i].ID, err)
-			}
-		}
-
+		locked := locks.byNamespace[grants[i].Object.Namespace()]
 		if _, err := appendAuditEntry(ctx, locked, subjectRevokeEntry(e, grants[i], endedBy)); err != nil {
 			return fmt.Errorf("audit revoke of grant %s: %w", grants[i].ID, err)
 		}

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -797,6 +798,12 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionProfilePurge,
 	}
 
+	// No built-in role holds these actions: an administrator gives them with a
+	// custom role on purpose.
+	customOnly := []identity.Action{
+		identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
+	}
+
 	// unit:redact is not in the list: the data family holds it, so the site
 	// administrator holds it too, and the loop below fails when it does not.
 	site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
@@ -813,8 +820,29 @@ func checkSiteAdministratorActions(t *testing.T) {
 				continue
 			}
 
-			if !site.Has(a) {
-				t.Errorf("site administrator lacks %s", a)
+			if site.Has(a) == slices.Contains(customOnly, a) {
+				t.Errorf("site administrator holds %s = %v, want the opposite", a, site.Has(a))
+			}
+		}
+	}
+}
+
+// TestNoBuiltInRoleBreaksGatesInError proves that a person gets the break-glass
+// of a gate in error only from a custom role.
+func TestNoBuiltInRoleBreaksGatesInError(t *testing.T) {
+	t.Parallel()
+
+	roles := access.BuiltInRoles()
+	if len(roles) == 0 {
+		t.Fatal("no built-in roles")
+	}
+
+	for _, r := range roles {
+		for _, a := range []identity.Action{
+			identity.ActionNamespaceBreakGateError, identity.ActionInstallationBreakGateError,
+		} {
+			if r.Has(a) {
+				t.Errorf("the built-in role %q holds %s", r.Name, a)
 			}
 		}
 	}
@@ -1025,27 +1053,28 @@ func redactJobOn(unit identity.Object) job.Job {
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			ProxyLogs: nil, Refusals: nil,
+			ProxyLogs: nil, Refusals: nil, Waits: 0,
 		}},
-		Current:        0,
-		StartedBy:      "someone",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        1,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Current:          0,
+		StartedBy:        "someone",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          1,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
 	}
 }
 
@@ -1060,6 +1089,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 	executors := []job.Executor{redactExecutor{Executor: nil}}
 
 	svc, err := job.NewService(job.ServiceConfig{
+		Reviews:       nil,
 		Store:         &redactJobStore{Store: nil, j: j},
 		Units:         ports,
 		Planner:       ports,
@@ -1974,20 +2004,25 @@ func TestRequestCache(t *testing.T) {
 	}
 }
 
-// namespaceBot stores a service principal of ns with the ID id.
-func (f *fixture) namespaceBot(tb testing.TB, id, subject string, ns namespace.Name) {
+// ciAcmeSubject is the subject of the principal prn-ci-acme that namespaceBot
+// stores.
+const ciAcmeSubject = principal.NamespaceSubjectPrefix + "prn-ci-acme"
+
+// namespaceBot stores a service principal of ns with the ID id and the name
+// name.
+func (f *fixture) namespaceBot(tb testing.TB, id, name string, ns namespace.Name) {
 	tb.Helper()
 
 	at := time.Unix(0, 0)
-	p := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: subject,
-		DisplayName: subject, Kind: principal.KindService, Source: principal.SourceLocal,
+	p := principaltest.AsNamespaceService(principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: name,
+		DisplayName: name, Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: ns, GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	fence, e := storetest.GrantWrite(tb, f.store, identity.NamespaceObject(ns), at, principal.Ref(id))
 	if err := f.store.CreateNamespacePrincipal(tb.Context(), p, fence, e); err != nil {
-		tb.Fatalf("create principal %q in %q: %v", subject, ns, err)
+		tb.Fatalf("create principal %q in %q: %v", name, ns, err)
 	}
 }
 

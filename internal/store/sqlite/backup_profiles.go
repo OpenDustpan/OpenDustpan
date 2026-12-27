@@ -60,6 +60,7 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				"retracted_by", "retracted_at_ms",
 			},
 		},
+		sqliteProfileAttachmentTable(),
 		{
 			table: "issuer_keys",
 			columns: []string{
@@ -80,6 +81,17 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				backupColNamespaceID, "issuer_url", "subject_template", "allow_block_subjects", "include_actor_name",
 				backupColVersion, backupColUpdatedAtMs, backupColUpdatedBy, "copy_check",
 			},
+		},
+	}
+}
+
+// sqliteProfileAttachmentTable holds the backup columns of the profile attachments.
+func sqliteProfileAttachmentTable() sqliteBackupTable {
+	return sqliteBackupTable{
+		table: "profile_attachments",
+		columns: []string{
+			backupColNamespaceID, "id", backupColProfileID, "object_kind", backupColObjectID, "tag", backupColPosition,
+			"authority_id", backupColCreatedBy, backupColCreatedAtMs, backupColVersion,
 		},
 	}
 }

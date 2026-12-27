@@ -254,6 +254,8 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 			GitCredentials: "none",
 			GitHelper:      "",
 			Profile:        "",
+			FileSet:        nil,
+			Variables:      false,
 		},
 	}
 }

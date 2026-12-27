@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -24,6 +25,7 @@ func TestCheckRenewableRefusesWhatCannotRenew(t *testing.T) {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: []string{"a"}, Principal: "ada", JobID: "",
 		Trigger: "", State: workspace.ClaimAccepted, StartedAt: now, EndedAt: time.Time{},
 		LeaseEndsAt: now.Add(time.Minute), RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: "",
 	}
 	renewal := workspace.ClaimRenewal{
 		Workspace: "ws-1", ClaimID: "clm-1", Principal: "ada", Now: now, Lease: workspace.ClaimLease,
@@ -74,6 +76,7 @@ func foreignRenewals(now time.Time) map[string]workspace.Claim {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: []string{"a"}, Principal: "ada", JobID: "",
 		Trigger: "", State: workspace.ClaimAccepted, StartedAt: now, EndedAt: time.Time{},
 		LeaseEndsAt: now.Add(time.Minute), RenewedAt: now, BlockerID: "", OverlapAddress: "",
+		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: "",
 	}
 
 	other, job, elsewhere, another := own, own, own, own
@@ -167,6 +170,7 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 			Versions:      noVersions{},
 			Deleted:       nil,
 			Manual:        nil,
+			Plans:         claimplantest.Managed,
 			CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 			Now:           func() time.Time { return now },
 			Store:         foreignRenewStore{ClaimStore: nil, claim: claim},
@@ -210,6 +214,7 @@ func TestRegistryRenewRefusesAJobToken(t *testing.T) {
 		Versions:      noVersions{},
 		Deleted:       nil,
 		Manual:        nil,
+		Plans:         claimplantest.Managed,
 		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
 		Now:           func() time.Time { return now },
 		Store:         foreignRenewStore{ClaimStore: nil, claim: foreignRenewals(now)["claim of the principal"]},

@@ -739,3 +739,36 @@ func TestRotateReason(t *testing.T) {
 		t.Fatalf("stored versions = %d after refused rotations, want 1", got)
 	}
 }
+
+// TestTwoReloadsOfAnEmptiedStoreShareOneVersion proves that two instances
+// that reload at the same time after a restore both go on, with one new
+// version, and that a rotation still adds a version to a store with one.
+func TestTwoReloadsOfAnEmptiedStoreShareOneVersion(t *testing.T) {
+	t.Parallel()
+
+	h := sessionkeytest.NewRingHarness(t)
+	other := h.NewReplica(t, h.Clock, 0)
+
+	h.Store.Empty()
+
+	errs := make(chan error, 2)
+
+	for _, r := range []*sessionkeysvc.Ring{h.Ring, other} {
+		go func() { errs <- r.Reload(t.Context()) }()
+	}
+
+	ok(t, errors.Join(<-errs, <-errs))
+
+	keys, err := h.Store.ListKeys(t.Context())
+	ok(t, err)
+
+	if len(keys) != 1 || keyIDOf(seal(t, h.Ring, h.Clock)) != keyIDOf(seal(t, other, h.Clock)) {
+		t.Fatalf("%d session keys after two reloads, want one that both rings seal with", len(keys))
+	}
+
+	h.Advance(t, time.Duration(session.DefaultKeyRotationDays+1)*24*time.Hour)
+
+	if keys, err = h.Store.ListKeys(t.Context()); err != nil || len(keys) != 2 {
+		t.Fatalf("%d session keys after the period, %v, want two", len(keys), err)
+	}
+}

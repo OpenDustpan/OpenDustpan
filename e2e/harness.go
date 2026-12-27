@@ -609,15 +609,40 @@ func startInprocessServer(
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
 	if in.servesTLS() {
-		if clientAuth != tls.NoClientCert {
-			ts.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: clientAuth}
-		}
+		ts.TLS = inprocessTLS(tb, in, clientAuth)
 		ts.StartTLS()
 	} else {
 		ts.Start()
 	}
 
 	return &inprocessServer{URL: ts.URL, Client: ts.Client(), ts: ts, close: ts.Close}, build, signIn
+}
+
+// inprocessTLS returns the TLS configuration of an in-process server. The
+// public URL of an env with passkeys has the host name localhost, and the
+// server puts it in the links of the state, so the certificate of that env
+// names localhost and the loopback address. The default certificate of httptest
+// does not name localhost.
+func inprocessTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tls.Config {
+	tb.Helper()
+
+	config := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: clientAuth}
+	if clientAuth != tls.NoClientCert {
+		config.MinVersion = tls.VersionTLS13
+	}
+
+	if in.passkeys {
+		files := writeBackendCert(tb, in.dir)
+
+		pair, err := tls.LoadX509KeyPair(files.cert, files.key)
+		if err != nil {
+			tb.Fatalf("load the certificate of the server: %v", err)
+		}
+
+		config.Certificates = []tls.Certificate{pair}
+	}
+
+	return config
 }
 
 // runPublicURL returns the public URL of the server that runs its own
@@ -915,10 +940,16 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 
 // featureStoreOptions returns the options that give the in-process server the
 // stores of the features that the store of the test keeps.
-func featureStoreOptions(tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Option {
+func featureStoreOptions(
+	ctx context.Context, tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs,
+) []dustpan.Option {
 	tb.Helper()
 
 	opts := append(storeOptions(builtin, args), gitHostOptions(tb)...)
+
+	if loops := loopsListener(ctx, tb); loops != nil {
+		return append(opts, dustpan.WithListener(loops), dustpan.WithComponents(dustpan.AllComponents()))
+	}
 
 	return append(opts, dustpan.WithComponents(apiOnly(tb)))
 }
@@ -989,7 +1020,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 		st,
 		args,
 		append(
-			featureStoreOptions(tb, builtin, args),
+			featureStoreOptions(ctx, tb, builtin, args),
 			[]dustpan.Option{
 				dustpan.WithInstallation(installationName),
 				dustpan.WithNamespaceStore(st),
@@ -1040,6 +1071,12 @@ func startServing(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
 
 	if err := srv.Start(ctx); err != nil {
 		tb.Fatalf("start the server: %v", err)
+	}
+
+	if runsLoops(tb) {
+		runServer(ctx, tb, srv)
+
+		return
 	}
 
 	startBackupWorker(ctx, tb, srv)
@@ -2732,7 +2769,7 @@ func (e *Env) runCLI(ctx context.Context, call cliCall) (Result, error) {
 	// The CLI configuration of OpenTofu takes its providers from the mirror
 	// only, so the mirror must hold them before init.
 	if call.cli.Tool == ToolTofu && len(call.args) > 0 && call.args[0] == "init" {
-		if err := fillProviderMirror(ctx); err != nil {
+		if err := fillProviderMirror(ctx, call.cli.fetcher); err != nil {
 			return Result{}, err
 		}
 	}

@@ -109,6 +109,32 @@ func TestLateFinishAfterASandboxFailure(t *testing.T) {
 	}
 }
 
+// TestLateFinishAfterFailedVariables checks that a phase that got no run variables stays a
+// failure after a lost claim, although the step of an earlier launcher succeeded.
+//
+// Removal test: do not keep the message of the failure.
+func TestLateFinishAfterFailedVariables(t *testing.T) {
+	t.Parallel()
+
+	done := newStartingState("one", guardClock())
+	done.State, done.ExitCode = stepDone, 0
+
+	r, _ := lateRun(t)
+	r.sess.Assignment.Variables = true
+
+	if err := r.store.Store("one", done); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+
+	first := r.runWithVariables(t.Context())
+	late := r.lateFinish()
+
+	if first.Succeeded || late.Succeeded || !strings.HasPrefix(first.Message, "run variables: ") ||
+		late.Message != first.Message {
+		t.Errorf("finish = %+v, late finish = %+v, want the same failure of the variables", first, late)
+	}
+}
+
 // TestLateResultWhenTheFirstRenewalIsRefused checks that a new launcher whose claim
 // is lost before its first step reports the change of an earlier launcher.
 func TestLateResultWhenTheFirstRenewalIsRefused(t *testing.T) {
@@ -186,6 +212,7 @@ func TestLateWait(t *testing.T) {
 			Status:     503,
 			Code:       "",
 			RetryAfter: tc.after,
+			Supported:  "",
 		}
 		if got := lateWait(err, 2*time.Second); got != tc.want {
 			t.Errorf("lateWait(%v) = %v, want %v", tc.after, got, tc.want)
@@ -360,13 +387,15 @@ func (t *guardTransport) lastFinish() protocol.Finish {
 }
 
 // lateRun returns a run with one step that changes resources, and its server.
+// The phase is a plan phase, because a phase that changes resources needs code and this
+// server has none. The rules of the late result read only the steps.
 func lateRun(t *testing.T) (*phaseRun, *guardTransport) {
 	t.Helper()
 
 	s := stepOf()
 	s.Name, s.ChangesResources = "one", true
 
-	a := assignmentOf("job-1", "apply")
+	a := assignmentOf("job-1", "plan")
 	a.Steps = []protocol.Step{s}
 
 	tr := newGuardTransport()

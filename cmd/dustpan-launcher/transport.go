@@ -48,7 +48,10 @@ type httpTransport struct {
 	once *callerror.Client
 	// stream is client with streamTimeout.
 	stream *callerror.Client
-	// tr is the transport of client and stream, and onceTr is the one of once.
+	// download is client with no limit of its own: the context of the call ends it.
+	download *callerror.Client
+	// tr is the transport of client, stream and download, and onceTr is the one of
+	// once.
 	tr     *http.Transport
 	onceTr *http.Transport
 }
@@ -76,7 +79,8 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	// one server.
 	return &httpTransport{
 		base: u, client: callerror.NewClient(tr, callTimeout), once: callerror.NewClient(once, callTimeout),
-		stream: callerror.NewClient(tr, streamTimeout), tr: tr, onceTr: once,
+		stream:   callerror.NewClient(tr, streamTimeout),
+		download: callerror.NewClient(tr, 0), tr: tr, onceTr: once,
 	}, nil
 }
 
@@ -170,6 +174,20 @@ func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) 
 	return resp, nil
 }
 
+// Download implements session.Downloader. The text of each error is safe for a log,
+// also the text of an error of the writer.
+func (t *httpTransport) Download(
+	ctx context.Context, req *session.Request, w io.Writer, limit int64,
+) (*session.Download, error) {
+	got, err := t.fetch(ctx, req, w, limit)
+	if err != nil {
+		// Defense in depth: see Do.
+		return nil, callerror.Safe(err)
+	}
+
+	return got, nil
+}
+
 // call is Do with the errors of each step.
 func (t *httpTransport) call(ctx context.Context, req *session.Request) (*session.Response, error) {
 	client := t.client
@@ -186,6 +204,38 @@ func (t *httpTransport) call(ctx context.Context, req *session.Request) (*sessio
 	}
 
 	return readAnswer(resp)
+}
+
+// fetch is Download with the errors of each step. The limit of a call is too short for a
+// large body, so only ctx ends this one.
+func (t *httpTransport) fetch(
+	ctx context.Context, req *session.Request, w io.Writer, limit int64,
+) (*session.Download, error) {
+	resp, err := t.send(req, func(target string, header http.Header) (*http.Response, error) {
+		return t.download.Do(ctx, req.Method, target, header, bytes.NewReader(req.Body))
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		answer, readErr := readAnswer(resp)
+		if readErr != nil {
+			return nil, readErr
+		}
+
+		return &session.Download{Response: *answer, Header: resp.Header.Get, Written: 0}, nil
+	}
+
+	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
+		return nil, fmt.Errorf("read the body: %w", err)
+	}
+
+	return &session.Download{
+		Response: session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: 0},
+		Header:   resp.Header.Get, Written: n,
+	}, nil
 }
 
 // transfer is Stream with the errors of each step.

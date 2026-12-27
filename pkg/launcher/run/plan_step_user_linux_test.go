@@ -4,6 +4,9 @@ package run_test
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -60,7 +63,7 @@ func TestStepUserPlanPhaseWithoutAFile(t *testing.T) {
 func TestStepUserApplyPhaseGetsTheStoredPlan(t *testing.T) {
 	t.Parallel()
 
-	f := applyFake(step("apply-init", "true"), step("apply", "sh", "-c", "stat -c '%a %u %g' tfplan; cat tfplan"))
+	f := applyFake(t, step("apply-init", "true"), step("apply", "sh", "-c", "stat -c '%a %u %g' tfplan; cat tfplan"))
 	cfg := config(t, f)
 	asStepUser(t, cfg)
 	wantExit(t, cfg, launcher.ExitOK)
@@ -75,7 +78,7 @@ func TestStepUserApplyPhaseGetsTheStoredPlan(t *testing.T) {
 func TestStepUserApplyPhaseRefusesAChangedPlan(t *testing.T) {
 	t.Parallel()
 
-	f := applyFake(step("apply-init", "sh", "-c", "echo other > tfplan"), step("apply", "cat", planPath))
+	f := applyFake(t, step("apply-init", "sh", "-c", "echo other > tfplan"), step("apply", "cat", planPath))
 	cfg := config(t, f)
 	asStepUser(t, cfg)
 	wantExit(t, cfg, launcher.ExitOK)
@@ -83,5 +86,35 @@ func TestStepUserApplyPhaseRefusesAChangedPlan(t *testing.T) {
 
 	if len(cfg.audit.calls) != 1 {
 		t.Fatalf("audit = %+v, want one refusal", cfg.audit.calls)
+	}
+}
+
+// TestStepUserVariableFile checks that the step user owns the file of the run
+// variables, with mode 0600.
+func TestStepUserVariableFile(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(tofuPlanStep())
+	giveVariables(f, map[string]string{"password": `"` + secretVariable + `"`, "n": "5"})
+
+	cfg := variableRun(t, f, variableScript)
+	asStepUser(t, cfg)
+	openToStepUser(t, cfg)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if f.finish == nil || !f.finish.Succeeded || !strings.Contains(f.log("plan"), "file-found") {
+		t.Fatalf("finish = %+v, log = %q", f.finish, f.log("plan"))
+	}
+}
+
+// openToStepUser lets the step user run the program tofu of cfg.
+func openToStepUser(t *testing.T, cfg runConfig) {
+	t.Helper()
+
+	dir, _, _ := strings.Cut(cfg.Path, string(os.PathListSeparator))
+	for _, path := range []string{filepath.Dir(dir), dir, filepath.Join(dir, "tofu")} {
+		if err := syscall.Chmod(path, 0o755); err != nil {
+			t.Fatalf("open %s to the step user: %v", path, err)
+		}
 	}
 }

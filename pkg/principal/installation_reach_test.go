@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -82,11 +83,11 @@ func putNamespacePrincipal(t *testing.T, st *sqlite.Store, id string) {
 		t.Fatalf("create namespace: %v", nsErr)
 	}
 
-	p := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: "prn-" + id,
+	p := principaltest.AsNamespaceService(principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: "name-" + id,
 		DisplayName: "d", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: "acme", GroupCount: 0, BreakGlass: false,
-	}
+	})
 	fence, e := storetest.GrantWrite(t, st, identity.NamespaceObject("acme"), at, principal.Ref(id))
 	if err := st.CreateNamespacePrincipal(t.Context(), p, fence, e); err != nil {
 		t.Fatalf("create principal: %v", err)
@@ -197,58 +198,65 @@ func namespaceDeleteOp() func(t *testing.T, svc principal.Service, pid string) e
 
 func reachCases() []reachOp {
 	return []reachOp{
-		{name: "no port uses true", reach: nil, id: "p1", wantDenied: false, disabled: false, run: updateOp()},
+		{name: "no port uses true", reach: nil, id: "prn-p1", wantDenied: false, disabled: false, run: updateOp()},
 		{
-			name: "false denies update", reach: falseReach{}, id: "p2", wantDenied: true, disabled: false,
+			name: "false denies update", reach: falseReach{}, id: "prn-p2", wantDenied: true, disabled: false,
 			run: updateOp(),
 		},
 		{
-			name: "false denies delete", reach: falseReach{}, id: "p3", wantDenied: true, disabled: false,
+			name: "false denies delete", reach: falseReach{}, id: "prn-p3", wantDenied: true, disabled: false,
 			run: deleteOp(),
 		},
 		{
-			name: "false denies enable", reach: falseReach{}, id: "p4", wantDenied: true, disabled: true,
+			name: "false denies enable", reach: falseReach{}, id: "prn-p4", wantDenied: true, disabled: true,
 			run: enableOp(),
 		},
 		{
-			name: "false denies disable", reach: falseReach{}, id: "p5", wantDenied: true, disabled: false,
+			name: "false denies disable", reach: falseReach{}, id: "prn-p5", wantDenied: true, disabled: false,
 			run: disableOp(),
 		},
-		{name: "true allows update", reach: trueReach{}, id: "p6", wantDenied: false, disabled: false, run: updateOp()},
 		{
-			name: "true allows delete", reach: trueReach{}, id: "p10", wantDenied: false, disabled: false,
+			name:       "true allows update",
+			reach:      trueReach{},
+			id:         "prn-p6",
+			wantDenied: false,
+			disabled:   false,
+			run:        updateOp(),
+		},
+		{
+			name: "true allows delete", reach: trueReach{}, id: "prn-p10", wantDenied: false, disabled: false,
 			run: deleteOp(),
 		},
 		{
-			name: "true allows enable", reach: trueReach{}, id: "p11", wantDenied: false, disabled: true,
+			name: "true allows enable", reach: trueReach{}, id: "prn-p11", wantDenied: false, disabled: true,
 			run: enableOp(),
 		},
 		{
-			name: "true allows disable", reach: trueReach{}, id: "p12", wantDenied: false, disabled: false,
+			name: "true allows disable", reach: trueReach{}, id: "prn-p12", wantDenied: false, disabled: false,
 			run: disableOp(),
 		},
 		{
-			name: "unreadable denies update", reach: errReach{}, id: "p7", wantDenied: true, disabled: false,
+			name: "unreadable denies update", reach: errReach{}, id: "prn-p7", wantDenied: true, disabled: false,
 			run: updateOp(),
 		},
 		{
-			name: "unreadable denies delete", reach: errReach{}, id: "p17", wantDenied: true, disabled: false,
+			name: "unreadable denies delete", reach: errReach{}, id: "prn-p17", wantDenied: true, disabled: false,
 			run: deleteOp(),
 		},
 		{
-			name: "unreadable denies enable", reach: errReach{}, id: "p18", wantDenied: true, disabled: true,
+			name: "unreadable denies enable", reach: errReach{}, id: "prn-p18", wantDenied: true, disabled: true,
 			run: enableOp(),
 		},
 		{
-			name: "unreadable denies disable", reach: errReach{}, id: "p19", wantDenied: true, disabled: false,
+			name: "unreadable denies disable", reach: errReach{}, id: "prn-p19", wantDenied: true, disabled: false,
 			run: disableOp(),
 		},
 		{
-			name: "namespace principal update still works", reach: falseReach{}, id: "p8",
+			name: "namespace principal update still works", reach: falseReach{}, id: "prn-p8",
 			wantDenied: false, disabled: false, run: namespaceUpdateOp(),
 		},
 		{
-			name: "namespace principal delete still works", reach: falseReach{}, id: "p13",
+			name: "namespace principal delete still works", reach: falseReach{}, id: "prn-p13",
 			wantDenied: false, disabled: false, run: namespaceDeleteOp(),
 		},
 	}
@@ -260,16 +268,16 @@ func TestInstallationReachPrincipalServiceAdmin(t *testing.T) {
 	t.Parallel()
 
 	svc, st := openPrincipalService(t, falseReach{})
-	putNamespacePrincipal(t, st, "p9")
+	putNamespacePrincipal(t, st, "prn-p9")
 
 	caller := reachAdminCaller()
 
-	_, err := svc.UpdatePrincipal(t.Context(), testEntry(), caller, "p9", principal.Change{DisplayName: nil})
+	_, err := svc.UpdatePrincipal(t.Context(), testEntry(), caller, "prn-p9", principal.Change{DisplayName: nil})
 	if err != nil {
 		t.Fatalf("update as admin = %v, want nil", err)
 	}
 
-	err = svc.DisablePrincipal(t.Context(), testEntry(), caller, "p9")
+	err = svc.DisablePrincipal(t.Context(), testEntry(), caller, "prn-p9")
 	if err != nil {
 		t.Fatalf("disable as admin = %v, want nil", err)
 	}

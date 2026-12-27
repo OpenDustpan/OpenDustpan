@@ -52,6 +52,7 @@ func sessionRoundTrip(t *testing.T, env *e2e.Env) {
 
 	run.refusedBeforeTheStepBegan(t, step, chunk)
 	run.writesTheStep(t.Context(), t, step, chunk)
+	run.needsThePlan(t.Context(), t)
 	run.finishesTwice(t.Context(), t, finishReason)
 
 	if env.InProcess() {
@@ -198,7 +199,7 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	wantInvalid(t, "end a step that never began", func() (int, []byte) {
@@ -241,7 +242,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 	wrongEnd := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 1, LogSHA256: strings.Repeat("0", len(sum)),
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 	endPath := pathOf(protocol.PathSessionStepEnd, step, 0)
 	if status, body := r.launcher.Post(ctx, t, endPath, wrongEnd); status != http.StatusConflict {
@@ -252,7 +253,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 1, LogSHA256: sum,
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	})
 }
@@ -280,18 +281,62 @@ func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []proto
 			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step.Name, 0), protocol.StepEnd{
 				ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		})
 	}
+}
+
+// storesThePlan uploads and commits each part of the plan that the steps of the
+// phase declare, as a launcher does before it reports a success.
+func (r *launched) storesThePlan(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	var parts []protocol.PlanPart
+
+	for _, step := range r.launcher.Assignment.Steps {
+		for _, out := range step.Outputs {
+			content := []byte("the plan of " + r.job)
+			parts = append(parts, planPartOf(out.Kind, content))
+
+			wantNoContent(t, "upload "+out.Kind, func() (int, []byte) {
+				return r.launcher.PutLog(ctx, t, planPartPath(protocol.PathSessionPlanUpload, out.Kind), content)
+			})
+		}
+	}
+
+	if len(parts) == 0 {
+		t.Fatal("no step of the phase declares a part of a plan")
+	}
+
+	wantNoContent(t, "commit the plan", func() (int, []byte) {
+		return r.launcher.Post(ctx, t, protocol.PathSessionPlanCommit, protocol.PlanCommit{Parts: parts})
+	})
+}
+
+// needsThePlan ends each other step and reports a success before the plan is
+// stored, which the server refuses. Then it stores the plan.
+func (r *launched) needsThePlan(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	r.endsTheOtherSteps(ctx, t)
+
+	wantInvalid(t, "report a success with no stored plan", func() (int, []byte) {
+		return r.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		)
+	})
+
+	r.storesThePlan(ctx, t)
 }
 
 // finishesTwice finishes the phase, and then finishes it again: the second
 // finish gets claim-lost.
 func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason string) {
 	t.Helper()
-
-	r.endsTheOtherSteps(ctx, t)
 
 	finish := protocol.Finish{Succeeded: true, Message: reason, ResourcesLeft: nil, LeaseLost: false}
 
