@@ -26,6 +26,10 @@ identity OpenDustpan checked. The next list says how:
 - The Pulumi `decrypt` and `batch-decrypt` routes write one entry each with
   the action `unit:decrypt`, the count of values in `valueCount` and an empty
   `version` and value path.
+- The Pulumi `encrypt` and `batch-encrypt` routes answer no secret value, so a
+  request that the server allows writes no entry. A request that the server
+  refuses for a missing permission writes an entry of the kind `change` with the
+  action `unit:encrypt`.
 - The OpenTofu state download writes one entry with the action
   `unit:read-secrets`, the state version in `version` and an empty value
   path. The TFE-compatible API (`GET /api/v2/state-versions/{id}/download`)
@@ -110,15 +114,25 @@ An entry holds these fields:
   `escaped-user-agent:` gets the same form. The server cuts a long escaped
   value at the 512 byte limit, so the cut text may not be a complete quoted
   string. The other `Where` field is
-  `channel` (`api` or `console`, as the client
-  declares it in the `Dustpan-Channel` header). Unknown values are `api`.
+  `channel`. An entry that records an action or a refusal of a console
+  session has the channel `console`, also when the client declares another
+  one. Three kinds of entries can have the channel `api` for such a request:
+  the use of a break-glass pass, an entry that the server writes for its
+  own follow-up work, and an entry that has only the count of
+  [repeated denials](#the-limit-on-repeated-denials). A request with an
+  access token can declare its channel in the `Dustpan-Channel` header (`api` or `console`). Unknown
+  values are `api`. The approval, the cancel and the log redaction of a job,
+  the connect of the built-in agent and a request for a blueprint do not read
+  this header: with an access token, their channel is `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
-  its own: `startup` and `config-file` (see "Settings entries").
+  its own: `startup` (see "Settings entries" and "Schedule interval entries")
+  and `config-file` (see "Settings entries").
 - `changes`: the keys of the entry with their values, else omitted. Each
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
-  here.
+  here. A `startup` entry of a changed schedule holds the interval (see
+  "Schedule interval entries").
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
@@ -355,10 +369,8 @@ another stack of the same namespace is a refusal too. The server checks this
 each time that it uses a key from a row, to read, to delete or to list.
 
 The channel of the entry is the channel of the request: `console` for a
-request from the console, and `api` for all other requests. Only the Pulumi
-routes set the `console` channel for these entries today. A refusal that a
-request on an OpenTofu route causes has the channel `api`, also when the
-request comes from the console.
+console session, and `api` for all other requests. A request on a Pulumi route
+that declares the channel `console` has the channel `console` too.
 
 A request for a Pulumi blob that meets such a refusal fails with a server
 error, and the entry is the record for the operator. The server stores the
@@ -384,7 +396,8 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 
 The check of the action can fail with an error that is not a refusal. The request then gets that error, and the server writes an entry too.
-The `reason` is then `authorization failed on` and the route. It never holds the text of the error.
+If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
+A gate can refuse a state write and the database can then fail to store the decision record. If the database did not answer, the client gets 503, because it may send the write again. For any other error, the client gets 403 with the code `gate.unavailable`. In both cases, the `reason` names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
@@ -415,16 +428,23 @@ All APIs of the server share one limit.
 For each principal, action, API, kind of object and namespace, the server writes the first denial in a window of 1 minute.
 It counts each other denial of that key in the window and writes nothing for it.
 The count goes out in the `reason` of the first entry of the next window (`N further refusals since the last entry`).
-When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one`).
+When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
+The `channel` of this last entry is always `api`. It does not say where the refusals came from, because one count can stand for refusals of a console session and of an access token.
+In the same way, `N further refusals since the last entry` can count refusals of another channel than the one of its entry.
 The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opentofu`).
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
 The API is part of the key too.
 A refusal on the TFE-compatible API and a refusal on the OpenTofu HTTP backend write one entry each.
+An entry with the reason `the store did not answer` has its own key, so an outage does not hide a refusal, and a refusal does not hide an outage.
 Each namespace that does not exist counts as the same namespace, so a principal cannot make keys with names that it invents.
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
 A new key of a principal that has 64 keys goes to the aggregate key of that principal.
-The entry of this aggregate names the principal, and its flush entry has the action `*` and is in the installation log (`@server`).
+The refusals of a job token do not count in the limit of its principal.
+Each job has its own limit of 64 keys, and all jobs of one principal have a limit of 256 keys.
+A new key of a job that has 64 keys goes to the aggregate key of that job.
+When all jobs of a principal hold 256 keys, a new key of a job goes to the aggregate key of the principal.
+The entry of such an aggregate names the principal, and the job for the aggregate of a job. Its flush entry has the action `*` and is in the installation log (`@server`).
 A denial of a new key beyond the 4096 keys adds to one aggregate for all principals.
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 
@@ -520,7 +540,7 @@ The overflow slot has a window of 1 minute.
 Then the limit of 1 entry for each person for each hour does not hold.
 When the refusals of the person stop, the first denial of any principal after the hour writes an entry.
 The `object` of this entry is the key `signin/server`.
-The entry holds the count (`N further refusals in the last window were not recorded one by one`).
+The entry holds the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
 When the server stops with a signal, it writes the counts that it still holds.
 A dev installation, and a person whose subject does not start with `dev:`, write no such entry.
 
@@ -544,7 +564,7 @@ The action is `server:manage-settings`, and the kind is `change`.
   the next start.
 
 - A change through the [settings API](../reference/settings-api.md) writes one
-  entry with the channel `api`. The subject is the principal that made the
+  entry with the channel of the request. The subject is the principal that made the
   change. The action is `server:manage-settings` for the installation. For a
   namespace, the entry is in the log of the namespace and the action is
   `namespace:manage-settings`. One request writes one entry, with one change
@@ -560,6 +580,18 @@ A sensitive setting (the database URL and each secret) shows only `set` or
 `not set`, never the value. When the server cannot write the start entry,
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
+
+## Schedule interval entries
+
+Each background job has a schedule, and the database holds one interval for it.
+When the start of a server changes this interval, the server writes one entry to the installation log (`@server`). The entry and the change are one transaction.
+
+- The action is `server:change-schedule-interval`, the kind is `change` and the channel is `startup`.
+- The subject is the ID of the server process that started. The object is the name of the schedule.
+- `changes` holds the key `interval` with the `old` and the `new` interval, for example `7h0m0s` and `1h0m0s`.
+- `reason` says why the server made the change.
+
+A start with the interval that the database holds writes no entry.
 
 ## Read the entries
 
@@ -735,6 +767,11 @@ The CLI cannot give a fresh authentication.
 `opendustpan audit-chain approve` sends no request.
 It prints where to approve and ends with an error.
 
+The approval answers 409 with the error code `audit-chain.changed` when another server process changed the state of the chain first.
+The approval then does not change the state of the chain, and it writes no entry.
+The server can stay in maintenance mode while a change waits.
+Read the state again before you repeat the approval.
+
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.
 
@@ -765,6 +802,9 @@ Approve a waiting change in the console.
 While a change waits or migrates, every server process answers 503 on most routes.
 The probes, GET of the metrics route, GET and POST of the audit chain route, the maintenance routes and the console files stay available.
 The server refuses a restore while a change waits, and refuses an approval while a restore runs.
+The server refuses to leave maintenance mode while a change waits.
+When a restore ends while a change waits, the restore keeps maintenance mode.
+An administrator then leaves maintenance mode after the change ends.
 A server process whose setting differs from the stored state also answers 503 on most routes, also after another server process approved the change.
 The maintenance routes stay available, so an operator can clear stale active work on a server process whose setting differs.
 Restart each server process with the stored setting.

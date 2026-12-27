@@ -2,7 +2,7 @@
 
 ### Requirement: Start follows plan on final version
 
-When the server records a final state version of a source unit of OpenTofu, the server SHALL start one plan job with source kind trigger for each enabled follows trigger whose source is that unit and whose when is applied. The plan SHALL run as the run-as principal of the trigger.
+When the server records a final state version of a source unit of OpenTofu, the server SHALL start one plan job with source kind trigger for each valid enabled follows trigger whose source is that unit and whose when is applied. The plan SHALL run as the run-as principal of the trigger.
 
 #### Scenario: OpenTofu apply starts follower plan
 - **WHEN** unit A writes a final state version and unit B has a follows trigger on A
@@ -42,11 +42,11 @@ If an event or a delivery names a version older than the last final version of t
 
 ### Requirement: Delivery stored with the state version
 
-The server SHALL store a final state version and one pending delivery for each enabled follower in one transaction.
+The server SHALL store a final state version and one pending delivery for each enabled follower within the publication byte budget in one transaction. Both stores SHALL apply the same combined key bound in design.md, “Publication byte budget”, before insertion. For keys over that bound the server SHALL store one skip record of the source, atomically with the version and other deliveries, and SHALL report it in the audit log through the shared denial limiter.
 
 #### Scenario: Write without a lock
 - **WHEN** a client writes a final version with no lock on the unit
-- **THEN** each enabled follower has one pending delivery for that version.
+- **THEN** each enabled follower within the bound has one pending delivery for that version.
 
 #### Scenario: Upload under a lock
 - **WHEN** a client uploads two versions under one lock and releases the lock
@@ -65,8 +65,35 @@ The server SHALL store a final state version and one pending delivery for each e
 - **THEN** the store holds neither the version as final nor a delivery.
 
 #### Scenario: Corrupt follower
-- **WHEN** one of three follower rows holds values that do not validate
-- **THEN** the state write passes and the other two followers start.
+- **WHEN** one of three follower rows is corrupt but its key fits the bound
+- **THEN** all three deliveries commit with the version, the first try of the corrupt delivery ends in refusal with one audit entry, and the other two followers can start.
+
+#### Scenario: Delivery key exceeds the publication bound
+- **WHEN** one of three enabled followers has a key over the bound
+- **THEN** the version and the other two deliveries commit with one skip record of count 1
+- **AND** the worker appends one denied audit entry with the reason `trigger.delivery-key-too-wide`, the source unit, the version and the count, with no follower data
+- **AND** the skipped follower has no delivery, job or dispatch
+- **AND** repeating the publication changes neither the count nor the deliveries.
+
+#### Scenario: Skips of several versions before a report
+- **WHEN** two versions of one source skip a follower before the worker reports the first, or within one window of the limiter after a report
+- **THEN** the next audit entry names the last version, its count and the number of publications since the last entry.
+
+#### Scenario: Report of a skip fails
+- **WHEN** the store cannot append the audit entry
+- **THEN** the record stays unreported and the next round reports it once.
+
+#### Scenario: Skip record in a backup
+- **WHEN** a backup with an unreported skip record and no damaged trigger is restored
+- **THEN** the worker reports that record and starts no follower for the restored version.
+
+#### Scenario: Source goes before the report
+- **WHEN** a person deletes or moves a source with an unreported skip record
+- **THEN** the same transaction appends the audit entry and deletes the record.
+
+#### Scenario: Skip record fails
+- **WHEN** the store cannot record a skip
+- **THEN** the transaction rolls back the final version, delivery changes and skip record together.
 
 ### Requirement: Newer version wins
 
@@ -80,9 +107,53 @@ When a newer final version is published, the server SHALL end each older pending
 - **WHEN** a newer version is published after the checks of a try and before its commit
 - **THEN** the server stores no job for the older version.
 
+### Requirement: Original lease for an automatic start
+
+For each automatic try the store SHALL issue an opaque receipt in the delivery reference only after the claim commits. It SHALL retain the original store claim time and full claimed row. The server SHALL reject invalid proof before protected lookups. It SHALL record each missing or foreign receipt as a denial through the shared denial limiter. At job creation it SHALL check the current fence, identity and grants and check the original claim against the locked row and fresh store time before any write or replay success. No caller can supply, derive or renew the claim time.
+
+#### Scenario: Lost claim
+- **WHEN** the receipt is valid, but a row field differs, the row is gone, or the clock is before the claim or at least 60 seconds after it
+- **THEN** the worker gets only a lost claim, even with no successor or with a matching job key. It gets no job information and causes no write, dispatch or audit entry.
+
+#### Scenario: No valid receipt
+- **WHEN** the receipt is missing, has another type or claim time, or comes from another store
+- **THEN** the server refuses the call and records the denial with the reason `trigger.delivery-proof`. Later identical refusals raise the count of the limiter. The entry names the namespace of the fence and nothing from the try. No delivery or job changes.
+
+#### Scenario: Publication expires during the lease
+- **WHEN** the publication reaches 24 hours with the original claim still live
+- **THEN** only an expiry with its audit entry can commit. If the lease has also ended, claim loss takes precedence and the next due selection records expiry without a new try.
+
+#### Scenario: Fire by hand
+- **WHEN** an authorized person fires a version by hand
+- **THEN** the server uses the person and version checks without a claim. A worker cannot select this path by omitting the receipt.
+
+### Requirement: Refuse a corrupt delivery at selection
+
+Within the claim transaction the store SHALL validate the locked due pending row of the fenced namespace before any lookup of its trigger, principal, units or jobs. For malformed stored data it SHALL refuse only that row and append one denied audit entry atomically.
+
+#### Scenario: Bad row before a valid follower
+- **WHEN** the oldest due row has a malformed ID or schedule
+- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, and the fence namespace. The entry names the trigger ID and the version ID when each one is valid. It lists the parts that the store could not read, without their bytes. When the trigger ID names a valid follows trigger of the namespace that matches the row, the entry names its last saver as the configurer, and its run-as principal as the actor when that is an enabled service principal. Else the actor is `system`. The store returns no try, does no lookup other than of this trigger and principal, and creates no job or dispatch. The next round can take the next row.
+
+#### Scenario: Backup after a refusal
+- **WHEN** a namespace holds a damaged delivery with any outcome and a backup runs
+- **THEN** the backup leaves out that delivery, records the count in its manifest, and restores without an error.
+
+#### Scenario: Fire after a refusal of a damaged row
+- **WHEN** a person fires the version of a delivery that was refused as damaged
+- **THEN** the server writes each column of the row again, except its key, and a later backup restores it.
+
+#### Scenario: Due time far in the future
+- **WHEN** a pending delivery has a next try more than 61 minutes after the clock of the store
+- **THEN** the delivery is due at once. The store claims it when the row is valid and refuses it when the row is damaged.
+
+#### Scenario: Failed selection or refusal
+- **WHEN** the fence is stale, the row is outside the selection, a read fails or the update or audit append fails
+- **THEN** no refusal or audit entry commits and the store issues no receipt. A retry after a lost commit response skips a row already refused.
+
 ### Requirement: One outcome with one record
 
-The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except when the trigger is gone or corrupt and in the entry of a restore. A superseded delivery has no audit entry: its row names the newer version.
+The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except for a missing or corrupt trigger, a corrupt delivery that matches no valid trigger, or a restore. A superseded delivery has no audit entry: its row names the newer version.
 
 #### Scenario: Two workers
 - **WHEN** two workers try the same delivery, or a worker continues after another one took its claim
@@ -117,8 +188,16 @@ When a rule refuses the plan of one follower, the server SHALL end that delivery
 - **THEN** the delivery is refused with `trigger.run-as-denied` and one denied audit entry.
 
 #### Scenario: Corrupt delivery
-- **WHEN** a delivery row names another namespace, target or malformed ID
-- **THEN** the server starts no job, ends the row as refused with one entry that holds no value of the row, and tries the next delivery.
+- **WHEN** a due delivery row of the namespace holds a malformed ID, schedule or history
+- **THEN** the server starts no job, ends the row as refused with one entry that says which parts it could not read, and tries the next delivery.
+
+#### Scenario: Delivery with another target
+- **WHEN** a delivery row names a valid target, source or run-as principal that is not the one of the trigger
+- **THEN** the server starts no job and ends the row as canceled with `trigger-changed` and one audit entry.
+
+#### Scenario: Delivery of another namespace
+- **WHEN** a delivery row names another namespace than the fence
+- **THEN** the server does not select the row, does not change it and starts no job for it.
 
 ### Requirement: An outage and a full job limit wait
 
@@ -290,7 +369,7 @@ After the restore of a backup the server SHALL start no follower for a version t
 
 #### Scenario: First new version after a restore
 - **WHEN** the source gets a new final version after the restore
-- **THEN** each enabled follower starts one plan.
+- **THEN** each valid enabled follower starts one plan.
 
 ### Requirement: Read check of a trigger plan
 

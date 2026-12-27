@@ -90,6 +90,7 @@ var (
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
+	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.
@@ -102,8 +103,10 @@ var (
 	// change.propose or state.write covers. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
-	// ErrCheckUnavailable reports that a start check could not run. Check
-	// it before ErrGateEnforced. A failed gate read matches both errors.
+	// ErrCheckUnavailable reports that a start check could not run. Check it
+	// before each refusal, because the error also matches the refusal: a failed
+	// gate read matches ErrGateEnforced, and a failed read of the unit matches
+	// ErrInvalid and ErrUnitOutsideFence.
 	ErrCheckUnavailable = errors.New("a start check is unavailable")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
@@ -477,7 +480,8 @@ type Job struct {
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
 	// which names the state versions that made its plan stale. A recheck
-	// that adds an approval wait records ReasonApprovalDefault.
+	// that adds an approval wait records ReasonApprovalDefault. A dispatch
+	// clears the reason.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.
@@ -547,6 +551,19 @@ type Job struct {
 	StateChangedAt time.Time
 }
 
+// Refusal is one claim of a phase that a runner refused. It names the runner,
+// so that a person can find a host with a fault.
+type Refusal struct {
+	// Runner is the owner of the refused claim.
+	Runner string
+	Reason ReleaseReason
+	At     time.Time
+	// OthersFirstUntil is the time until which each runner that refused the
+	// phase leaves it to another runner. It is zero when no other runner could
+	// take the phase: then every runner can take it at once.
+	OthersFirstUntil time.Time
+}
+
 // Phase is one phase of a job and its record.
 type Phase struct {
 	Kind PhaseKind
@@ -559,8 +576,9 @@ type Phase struct {
 	Claims int
 	// Waits counts the claims that Claimer.Postpone gave back.
 	Waits int
-	// Refusals counts the claims that a runner refused for this phase.
-	Refusals int
+	// Refusals are the claims that a runner refused for this phase, the
+	// oldest first. The refusal number MaxRefusals fails the phase.
+	Refusals []Refusal
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string
@@ -568,6 +586,9 @@ type Phase struct {
 	// the phase runs again from its first step, and the records of the
 	// earlier claims stay.
 	Steps []StepRecord
+	// ProxyLogs are the logs of the job proxies of the phase, one for each
+	// claim that opened a proxy session, in order.
+	ProxyLogs []ProxyLog
 	// StateVersion is the current state version of the unit at the last
 	// claim of a plan phase. The store sets it in the transaction of the
 	// claim. PutPlan copies it to the stored plan, and fails the phase when
