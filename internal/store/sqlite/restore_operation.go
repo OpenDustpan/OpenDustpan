@@ -1145,9 +1145,13 @@ func (s *Store) ApplyRestoreArea(
 // path of the area a: it checks the files of the live database, and then f and
 // the state of the swap.
 //
+// Each try of the swap makes these checks again.
+//
 // Defense in depth: the first pass and the swap check the fence and the state
 // again. This check stays so that a stale holder does not copy the staged file,
-// and it does not rely on the later checks.
+// and it does not rely on the later checks. The private VFS checks the live
+// database file and its -wal file again when the first pass and the swap attach
+// the live database, because the copy of the staged file is between the two.
 func (s *Store) prepareSwap(ctx context.Context, f durable.StepFence, a backup.StagingArea, path string) error {
 	if err := s.checkLiveFiles(); err != nil {
 		return err
