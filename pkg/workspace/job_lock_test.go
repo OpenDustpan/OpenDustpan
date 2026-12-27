@@ -48,7 +48,7 @@ func TestJobTakesALockOnlyWithThePortsAnswer(t *testing.T) {
 
 	jobOf := func(id workspace.ID, canceling, ended bool) jobPort {
 		return jobwritestest.Jobs[workspace.ID]{
-			{ID: jobWriter, Holds: id, PassedApply: true, Ended: ended, Canceling: canceling},
+			{ID: jobWriter, Holds: id, PassedApply: true, Ended: ended, Canceling: canceling, StepRuns: false},
 		}
 	}
 

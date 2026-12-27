@@ -28,7 +28,7 @@ func (f sessionsFixture) endedByTime(
 
 	f.clock.Add(elapsed)
 
-	m, err := svc.Authenticate(t.Context(), secret)
+	m, err := svc.Authenticate(t.Context(), secret, requestEntry())
 	if !errors.Is(err, session.ErrUnauthenticated) || m.Session.ID != "" {
 		t.Fatalf("authenticate = session %q, %v; want none and ErrUnauthenticated", m.Session.ID, err)
 	}

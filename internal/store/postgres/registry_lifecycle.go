@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/registrystore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -24,12 +25,14 @@ func (r registryStore) Move(
 	if err := registrystore.CheckMove(move, fence, e); err != nil {
 		return err
 	}
-	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		return moveRegistryRelease(ctx, q, move, e)
+	return r.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return moveRegistryRelease(ctx, locked, move, e)
 	})
 }
 
-func moveRegistryRelease(ctx context.Context, q *db.Queries, move registry.Move, e audit.Entry) error {
+func moveRegistryRelease(ctx context.Context, locked auditlock.Tx, move registry.Move, e audit.Entry) error {
+	q := locked.Queries()
+
 	addr, version := move.Address, move.Version
 	row, err := q.GetRegistryRelease(
 		ctx,
@@ -75,7 +78,7 @@ func moveRegistryRelease(ctx context.Context, q *db.Queries, move registry.Move,
 		// another write changed the row: the caller retries the move.
 		return fmt.Errorf("%w: the release changed during the move", namespace.ErrFenced)
 	}
-	if _, err = appendAuditEntry(ctx, q, moved); err != nil {
+	if _, err = appendAuditEntry(ctx, locked, moved); err != nil {
 		return fmt.Errorf("append release audit: %w", err)
 	}
 	return nil
