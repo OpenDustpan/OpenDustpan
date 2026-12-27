@@ -81,6 +81,17 @@ func TestJobServiceRefusesAPrincipalThatThePoliciesCannotName(t *testing.T) {
 	}
 }
 
+// TestPrincipalCheckNeedsAStoreOfPrincipals proves that a server that keeps no
+// principals refuses each one.
+func TestPrincipalCheckNeedsAStoreOfPrincipals(t *testing.T) {
+	t.Parallel()
+
+	err := newPrincipalCheck(new(settings))(t.Context(), adaPrincipal())
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("principal check = %v, want %v", err, identity.ErrDenied)
+	}
+}
+
 // createPersons stores ada, and eve who is disabled.
 func createPersons(t *testing.T, env *artifactEnv) {
 	t.Helper()
