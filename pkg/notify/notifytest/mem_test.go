@@ -280,6 +280,10 @@ func (m *memStore) PutSink(
 			return err
 		}
 
+		if err := m.appendKeyNotice(old, s, e); err != nil {
+			return err
+		}
+
 		if ok && destinationChanged(old, s) {
 			if err := m.suspendSubscriptionsOf(s.ID, s.Version+1, e); err != nil {
 				return err
@@ -689,6 +693,24 @@ func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence 
 	}), "delivery "+id)
 }
 
+// appendKeyNotice appends the notice of a write of s that changes the signing
+// keys of old, and nothing for another write.
+func (m *memStore) appendKeyNotice(old, s notify.Sink, e audit.Entry) error {
+	notice, changed := s.SigningKeyNotice(old.SecretRefs, s.Version+1, e)
+	if !changed {
+		return nil
+	}
+
+	add, err := m.planAppend([]notify.Notification{notice})
+	if err != nil {
+		return err
+	}
+
+	m.commitAppend(add)
+
+	return nil
+}
+
 // appendLocked appends ns to the outbox, each with the next sequence of
 // its scope, and skips a repeated dedupe key. The caller holds the mutex
 // of the domain.
@@ -861,7 +883,7 @@ func (m *memStore) check(d notify.Delivery, add map[string]notify.Delivery) (boo
 // destinationChanged reports whether s sends to another place than old: a
 // new kind, target or secret.
 func destinationChanged(old, s notify.Sink) bool {
-	return old.Kind != s.Kind || old.Target != s.Target || !slices.Equal(old.SecretRefs, s.SecretRefs)
+	return old.Kind != s.Kind || s.SendsElsewhere(old.Target, old.SecretRefs)
 }
 
 // suspendSubscriptionsOf suspends each active subscription of the sink id

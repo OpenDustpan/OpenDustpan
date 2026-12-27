@@ -113,6 +113,9 @@ const (
 	IncidentResolved      Type = "incident.resolved"
 	LockHeldTooLong       Type = "lock.held-too-long"
 	SubscriptionSuspended Type = "subscription.suspended"
+	// SigningKeyChanged reports a signing key that a person added to a webhook
+	// sink or deleted from it. It goes to the administrators of the scope.
+	SigningKeyChanged Type = "sink.signing-key-changed"
 	// IssuerKeyNext reports a new next key of the OIDC issuer of a
 	// namespace, with the time when it becomes active.
 	IssuerKeyNext Type = "issuer.key-next"
@@ -171,6 +174,7 @@ func Types() []Type {
 		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled, BreakGlassDeleted,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldTooLong, SubscriptionSuspended,
+		SigningKeyChanged,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,
 		SignInLocked,
 		MembershipMassRemoval,

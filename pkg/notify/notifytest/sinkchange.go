@@ -3,6 +3,7 @@ package notifytest
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -297,6 +298,7 @@ func testSinkSecretRefs(t *testing.T, h Harness) {
 			s,
 			[]notify.SealedSecret{secret(t.Context(), s, "itm-x")},
 		},
+		{"the URL item in the place of the signing key", withRefs(s, "itm-snk-1-url", "itm-snk-1-url"), nil},
 		{"a new sink with no value", sink("snk-2", shop), nil},
 		{
 			"a new sink that names the ref of another sink",
@@ -410,5 +412,238 @@ func checkSecrets(t *testing.T, h Harness, want string) {
 	_, otherErr := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(other), "snk-1")
 	if !errors.Is(otherErr, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets of another scope: err = %v, want ErrNotFound", otherErr)
+	}
+}
+
+// testKeyRotationKeepsSending checks that a second signing key, and then a
+// delete of the first, suspends no subscription, skips no pending delivery and
+// keeps the claim of a delivery, and that each write leaves the values of the
+// refs that the sink names, in their order.
+func testKeyRotationKeepsSending(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()), delivery("dlv-2", "ntf-2", now()))
+
+	held := claim(t, h, fence, now(), 1)
+	if len(held) != 1 {
+		t.Fatalf("Claim = %s, want one", ids(held))
+	}
+
+	s := sink("snk-1", shop)
+	url, first, second := s.SecretRefs[0], s.SecretRefs[1], "itm-snk-1-second"
+
+	steps := []struct {
+		name string
+		refs []string
+	}{
+		{"with a second key", []string{url, first, second}},
+		{"with the second key only", []string{url, second}},
+	}
+
+	for i, step := range steps {
+		s.Version, s.SecretRefs = int64(i)+1, step.refs
+
+		var added []notify.SealedSecret
+		if i == 0 {
+			added = []notify.SealedSecret{secret(t.Context(), s, second)}
+		}
+
+		if err := h.Subscriptions.PutSink(t.Context(), s, added, fence, manage()); err != nil {
+			t.Fatalf("PutSink %s: %v", step.name, err)
+		}
+
+		if got := subscriptionOf(t, h, "sub-1"); got.State != notify.SubscriptionStateActive || got.Version != 1 {
+			t.Fatalf("subscription after a sink %s = %+v, want active at version 1", step.name, got)
+		}
+
+		sealed, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), s.ID)
+		if err != nil || !slices.Equal(refsOf(sealed), step.refs) {
+			t.Fatalf("secrets of a sink %s = %v (%v), want %v", step.name, refsOf(sealed), err, step.refs)
+		}
+	}
+
+	if got := states(history(t, h, shop)); got != "[dlv-1=pending dlv-2=pending]" {
+		t.Fatalf("deliveries after the rotation = %s, want both pending", got)
+	}
+
+	if err := h.Deliveries.Record(t.Context(), fence, attempt(held[0], now())); err != nil {
+		t.Fatalf("Record of a claim from before the rotation: %v", err)
+	}
+}
+
+// refsOf returns the refs of the sealed items, in order.
+func refsOf(sealed []notify.SealedSecret) []string {
+	out := make([]string, 0, len(sealed))
+	for i := range sealed {
+		out = append(out, sealed[i].Ref())
+	}
+
+	return out
+}
+
+// testChatTokenChangeSuspends checks that a new access token of a chat sink
+// suspends the subscriptions of the sink and skips their pending deliveries: a
+// token names the account that the messages go to.
+func testChatTokenChangeSuspends(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	chat := withRefs(chatSink("snk-1"), "itm-chat-url", "itm-chat-token")
+
+	if err := h.Subscriptions.PutSink(t.Context(), chat, fresh(t.Context(), chat), fence, manage()); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if err := h.Subscriptions.PutSubscription(t.Context(), subscription("snk-1"), fence, manage()); err != nil {
+		t.Fatalf("PutSubscription: %v", err)
+	}
+
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
+
+	next := withRefs(chat, "itm-chat-url", "itm-chat-token-2")
+	next.Version = 1
+
+	err := h.Subscriptions.PutSink(
+		t.Context(),
+		next,
+		[]notify.SealedSecret{secret(t.Context(), next, "itm-chat-token-2")},
+		fence,
+		manage(),
+	)
+	if err != nil {
+		t.Fatalf("PutSink with a new access token: %v", err)
+	}
+
+	if s := subscriptionOf(t, h, "sub-1"); s.State != notify.SubscriptionStateSuspended {
+		t.Fatalf("subscription after a new access token is %s, want suspended", s.State)
+	}
+
+	if got := states(history(t, h, shop)); got != "[dlv-1=skipped]" {
+		t.Fatalf("deliveries after a new access token = %s, want skipped", got)
+	}
+
+	rows, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
+	if err != nil {
+		t.Fatalf("After: %v", err)
+	}
+
+	for i := range rows {
+		if rows[i].Type == notify.SigningKeyChanged {
+			t.Fatalf("a new access token gave the notice %+v, want none: it is no signing key", rows[i])
+		}
+	}
+}
+
+// testSigningKeyNotice checks that each change of the signing keys of a sink
+// appends one notice for the administrators that names the key by its ID, and
+// that a create, a new name and a refused change append none.
+func testSigningKeyNotice(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	putSink(t, h, fence)
+
+	s := sink("snk-1", shop)
+	url, first, second := s.SecretRefs[0], s.SecretRefs[1], "itm-snk-1-second"
+	three := withRefs(s, url, first, second)
+
+	stale := three
+	stale.Version = 7
+
+	err := h.Subscriptions.PutSink(
+		t.Context(), stale, []notify.SealedSecret{secret(t.Context(), stale, second)}, fence, manageBy("dave"),
+	)
+	if !errors.Is(err, notify.ErrConflict) {
+		t.Fatalf("PutSink at a stale version = %v, want ErrConflict", err)
+	}
+
+	steps := []struct {
+		name  string
+		refs  []string
+		added []string
+		want  map[string]string
+	}{
+		{"a new name", []string{url, first}, nil, nil},
+		{
+			"a second key",
+			[]string{url, first, second},
+			[]string{second},
+			map[string]string{"sink": "snk-1", "signing-key.added": second},
+		},
+		{
+			"a deleted key",
+			[]string{url, second},
+			nil,
+			map[string]string{"sink": "snk-1", "signing-key.deleted": first},
+		},
+	}
+
+	seen := 0
+
+	for i, step := range steps {
+		next := withRefs(s, step.refs...)
+		next.Version, next.Name = int64(i)+1, "Ops team"
+
+		var sealed []notify.SealedSecret
+		for _, ref := range step.added {
+			sealed = append(sealed, secret(t.Context(), next, ref))
+		}
+
+		if err = h.Subscriptions.PutSink(t.Context(), next, sealed, fence, manageBy("dave")); err != nil {
+			t.Fatalf("PutSink with %s: %v", step.name, err)
+		}
+
+		if step.want != nil {
+			seen++
+		}
+
+		got, readErr := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
+		if readErr != nil || len(got) != seen {
+			t.Fatalf("notifications after %s = %d (%v), want %d", step.name, len(got), readErr, seen)
+		}
+
+		if step.want != nil {
+			checkKeyNotice(t, got[seen-1], step.want)
+		}
+	}
+}
+
+// checkKeyNotice checks that n is the notice of a change of a signing key by
+// dave with the attributes want, for the administrators of shop only.
+func checkKeyNotice(t *testing.T, n notify.Notification, want map[string]string) {
+	t.Helper()
+
+	admins := []notify.Recipient{{Principal: "", Group: "", Admins: true}}
+	if n.Type != notify.SigningKeyChanged || n.Subject != "dave" || n.ObjectID != "snk-1" ||
+		n.Object != notify.NotificationsObject(scopeOfShop()) || !maps.Equal(n.Attributes, want) ||
+		!slices.Equal(n.Recipients, admins) {
+		t.Fatalf("notice = %+v, want sink.signing-key-changed by dave with %v for the administrators", n, want)
+	}
+}
+
+// testKeyAndURLChangeSuspends checks that a change of a signing key gives no
+// cover to a new URL in the same write: the store suspends and skips.
+func testKeyAndURLChangeSuspends(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
+
+	next := withRefs(sink("snk-1", shop), "itm-new-url", "itm-new-key")
+	next.Version = 1
+
+	if err := h.Subscriptions.PutSink(t.Context(), next, fresh(t.Context(), next), fence, manage()); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if s := subscriptionOf(t, h, "sub-1"); s.State != notify.SubscriptionStateSuspended {
+		t.Fatalf("subscription after a new URL and key is %s, want suspended", s.State)
+	}
+
+	if got := states(history(t, h, shop)); got != "[dlv-1=skipped]" {
+		t.Fatalf("deliveries after a new URL and key = %s, want skipped", got)
 	}
 }

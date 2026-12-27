@@ -486,6 +486,21 @@
         ],
         "type": "object"
       },
+      "AddedNotificationSinkSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "signingKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "signingKey"
+        ],
+        "type": "object"
+      },
       "AgentConnection": {
         "properties": {
           "document": {
@@ -2575,6 +2590,12 @@
           "signingKey": {
             "type": "string"
           },
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSinkSigningKey"
+            },
+            "type": "array"
+          },
           "target": {
             "type": "string"
           },
@@ -4069,9 +4090,13 @@
           "sink.delivery-too-soon",
           "sink.invalid",
           "sink.no-sender",
+          "sink.no-signing-keys",
           "sink.no-url",
           "sink.not-found",
           "sink.platform-host",
+          "sink.signing-key-last",
+          "sink.signing-key-limit",
+          "sink.signing-key-not-found",
           "sink.subscription-conflict",
           "sink.subscription-invalid",
           "sink.subscription-not-found",
@@ -7983,6 +8008,12 @@
           "platform": {
             "type": "string"
           },
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSinkSigningKey"
+            },
+            "type": "array"
+          },
           "target": {
             "type": "string"
           },
@@ -8003,6 +8034,17 @@
           "target",
           "urlSet",
           "version"
+        ],
+        "type": "object"
+      },
+      "NotificationSinkSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -30040,6 +30082,121 @@
                 }
               }
             },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "notification-sinks"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-notifications",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/sinks/{sink_id}/signing-keys": {
+      "post": {
+        "operationId": "addNotificationSinkSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sink_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedNotificationSinkSigningKey"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "notification-sinks"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-notifications",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/sinks/{sink_id}/signing-keys/{key_id}": {
+      "delete": {
+        "operationId": "deleteNotificationSinkSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sink_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
             "description": "The request succeeded."
           },
           "default": {
