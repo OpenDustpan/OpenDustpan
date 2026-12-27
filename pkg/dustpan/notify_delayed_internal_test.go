@@ -61,6 +61,12 @@ func newDelayedProbe() *delayedProbe {
 	return &f
 }
 
+func (f *delayedProbe) service(ns namespace.Name) {
+	f.p.Kind, f.p.Namespace = principal.KindService, ns
+	f.p.Subject = principal.NamespaceSubjectPrefix + f.id
+	f.p = f.p.WithStoredName("reader")
+}
+
 func (f *delayedProbe) GetUnit(_ context.Context, id string) (inventory.Entry, error) {
 	f.calls = append(f.calls, "get "+id)
 	if id == delayedTarget {
@@ -133,11 +139,11 @@ func TestDelayedReader(t *testing.T) {
 			0, reasonUnknownPrincipal, delayedReaderID, false,
 		},
 		{
-			"foreign service", func(f *delayedProbe) { f.p.Kind, f.p.Namespace = principal.KindService, "other" },
-			0, reasonNoGrant, "ada", false,
+			"foreign service", func(f *delayedProbe) { f.service("other") },
+			0, reasonNoGrant, principal.NamespaceSubjectPrefix + delayedReaderID, false,
 		},
 		{
-			"local service", func(f *delayedProbe) { f.p.Kind, f.p.Namespace = principal.KindService, "acme" },
+			"local service", func(f *delayedProbe) { f.service("acme") },
 			5, "", "", false,
 		},
 		{
