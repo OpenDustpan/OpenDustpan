@@ -181,6 +181,8 @@ type submit struct {
 	// applied is the last applied revision, or nil.
 	applied *selfservice.Revision
 	version selfservice.Version
+	// passed is the break-glass with the freeze that it passes, or nil.
+	passed *job.BreakGlass
 	// op is empty until the stored request is read.
 	op selfservice.Operation
 	// compared is true when applied is known, so that the changed inputs are
@@ -340,8 +342,7 @@ func (w *submit) build(ctx context.Context) (*selfservice.Submission, error) {
 
 	now := w.svc.cfg.Clock.Now().UTC()
 
-	breakGlass, err := w.passFreeze(ctx, now)
-	if err != nil {
+	if err := w.passFreeze(ctx, now); err != nil {
 		return nil, err
 	}
 
@@ -392,41 +393,43 @@ func (w *submit) build(ctx context.Context) (*selfservice.Submission, error) {
 	entry.Version = strconv.Itoa(w.stored.Last + 1)
 
 	return &selfservice.Submission{
-		Quota: write, Provision: nil, Request: request, Revision: w.revision(breakGlass, deadline),
+		Quota: write, Provision: nil, Request: request, Revision: w.revision(deadline),
 		Audit: []audit.Entry{entry}, Supersedes: 0,
 	}, nil
 }
 
-// passFreeze checks the freezes of the namespace and returns the break-glass with
-// the freeze that it passes, or nil. A break-glass with no active freeze is an
+// passFreeze checks the freezes of the namespace. It sets w.passed to the
+// break-glass with the freeze that it passes. A break-glass with no active freeze is an
 // error, as it is for a job start.
-func (w *submit) passFreeze(ctx context.Context, now time.Time) (*job.BreakGlass, error) {
+func (w *submit) passFreeze(ctx context.Context, now time.Time) error {
 	gate, err := job.NewFreezeGate(ctx, w.svc.cfg.Freezes, w.doc.Namespace, now)
 	if err != nil {
-		return nil, fmt.Errorf("read the freezes for the submit: %w", err)
+		return fmt.Errorf("read the freezes for the submit: %w", err)
 	}
 
 	if err = gate.Allow(job.PhaseApply, w.req.BreakGlass); err != nil {
-		return nil, fmt.Errorf("submit a self-service request: %w", err)
+		return fmt.Errorf("submit a self-service request: %w", err)
 	}
 
 	if w.req.BreakGlass == nil {
-		return nil, nil //nolint:nilnil // No break-glass is no freeze to pass and no error.
+		return nil
 	}
 
 	active, found := gate.Active()
 	if !found {
-		return nil, fmt.Errorf("%w: no change freeze of %s is active, so break-glass has nothing to pass",
+		return fmt.Errorf("%w: no change freeze of %s is active, so break-glass has nothing to pass",
 			selfservice.ErrInvalid, w.doc.Namespace)
 	}
 
-	return &job.BreakGlass{Reason: w.req.BreakGlass.Reason, Freeze: active.ID}, nil
+	w.passed = &job.BreakGlass{Reason: w.req.BreakGlass.Reason, Freeze: active.ID}
+
+	return nil
 }
 
-func (w *submit) revision(breakGlass *job.BreakGlass, deadline time.Time) selfservice.Revision {
+func (w *submit) revision(deadline time.Time) selfservice.Revision {
 	var rev selfservice.Revision
 
-	rev.BreakGlass, rev.Request, rev.Origin = breakGlass, w.stored.ID, selfservice.OriginAPI
+	rev.BreakGlass, rev.Request, rev.Origin = w.passed, w.stored.ID, selfservice.OriginAPI
 	rev.State, rev.Operation = selfservice.StateAccepted, w.op
 	rev.SubmittedBy, rev.Agent = w.actor.Principal.Subject, string(w.actor.Agent)
 	rev.Deadline, rev.Document, rev.BlueprintVersion = deadline, *w.doc, w.version.Number
