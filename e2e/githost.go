@@ -51,6 +51,16 @@ func NewGitHostFake(tb testing.TB) *GitHostFake {
 	return startGitHostFake(tb, nil, false)
 }
 
+// NewGitHostFakeInRealTime is NewGitHostFake with the real time, so that the
+// server and git accept the expiry of its tokens.
+func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	return startGitHostFake(tb, time.Now, false)
+}
+
+// startGitHostFake starts the fake with the clock now. Nil means the clock of the
+// fake. worker makes its environment run a worker too.
 func startGitHostFake(tb testing.TB, now func() time.Time, worker bool) *GitHostFake {
 	tb.Helper()
 

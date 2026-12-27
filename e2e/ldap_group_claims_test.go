@@ -112,6 +112,7 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkGroupTrust(ctx, t, env, dirGroups{ids: ids, client: c})
 	checkFilledGroupKeepsMembers(ctx, t, env, dirGroups{ids: ids, client: c})
 	checkSuspendedMemberComesBack(ctx, t, env, dirGroups{ids: ids, client: c}, dir)
+	checkProtectingGrant(ctx, t, env, dirGroups{ids: ids, client: c})
 }
 
 // groupMember is one member of a group in the API.
@@ -191,15 +192,18 @@ func checkSuspendEntries(ctx context.Context, t *testing.T, env *e2e.Env, group 
 
 // checkFilledGroupKeepsMembers gives a data role on the installation to the
 // open group, which the directory already filled. The group becomes protected
-// and names the grant. The member stays, also after the next sign-in.
+// and names the grant. The decision says that the identity provider gets no
+// trust. The member stays, also after the next sign-in.
 func checkFilledGroupKeepsMembers(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups) {
 	t.Helper()
 
 	var grant e2eGrant
 
 	principalCallWithToken(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/grants",
-		`{"subject":"group:` + g.ids[claimOpen] + `#member","role":"` + access.RoleWriter + `"}`, http.StatusCreated,
+		http.MethodPost,
+		"/api/server/grants",
+		`{"subject":"group:` + g.ids[claimOpen] + `#member","role":"` + access.RoleWriter + `","trustIdentityProvider":false}`,
+		http.StatusCreated,
 	}, &grant)
 
 	var group e2eGroup
@@ -265,13 +269,7 @@ func checkGroupTrust(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroup
 
 	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
 
-	got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
-	slices.Sort(got)
-
-	if want := []string{claimOpen, claimProtected, claimReaders}; !slices.Equal(got, want) {
-		t.Fatalf("groups of alice = %v, want %q", got, want)
-	}
-
+	wantGroupsOfAlice(ctx, t, env, claimOpen, claimProtected, claimReaders)
 	principalCallWithToken(ctx, t, env, principalStep{http.MethodDelete, trust, "", http.StatusNoContent}, nil)
 
 	group.Trust = nil
@@ -279,6 +277,46 @@ func checkGroupTrust(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroup
 
 	if group.Trust != nil {
 		t.Fatalf("trust after the clear = %+v, want null", group.Trust)
+	}
+
+	checkFullSync(ctx, t, env, g)
+}
+
+// checkFullSync turns full sync on with the access token of a site
+// administrator. The next sign-in adds the membership of the protected group,
+// which has no trust of its own. The closed group stays closed.
+func checkFullSync(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups) {
+	t.Helper()
+
+	alice := env.PrincipalIDOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
+	member := "/api/server/groups/" + g.ids[claimProtected] + "/members/" + alice
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodDelete, member, "", http.StatusNoContent}, nil)
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	wantGroupsOfAlice(ctx, t, env, claimOpen, claimReaders)
+
+	for _, body := range []string{`{"principal.fullSync":true}`, `{"principal.fullSync":false}`} {
+		read, _ := settingsRead(ctx, t, env, settingsRoute)
+		settingsWant(ctx, t, env, settingsReq{
+			path: settingsRoute, body: body, ifMatch: read.Header.Get("ETag"),
+		}, settingsAnswer{status: http.StatusOK, code: ""})
+
+		// The members stay when full sync is off.
+		g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+		wantGroupsOfAlice(ctx, t, env, claimOpen, claimProtected, claimReaders, claimWriters)
+	}
+}
+
+// wantGroupsOfAlice fails unless the active groups of alice are want.
+func wantGroupsOfAlice(ctx context.Context, t *testing.T, env *e2e.Env, want ...string) {
+	t.Helper()
+
+	got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
+	slices.Sort(got)
+	slices.Sort(want)
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("groups of alice = %v, want %v", got, want)
 	}
 }
 

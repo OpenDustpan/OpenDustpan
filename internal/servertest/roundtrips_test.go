@@ -72,9 +72,9 @@ import (
 const budgetSlack = 3
 
 // lateStartCheckTrips is the number of round trips of the check that the job service
-// makes directly before it stores the job of a trigger fire: 3 for the subjects and the
-// reach setting, and 21 for each of the two actions.
-const lateStartCheckTrips = 3 + 2*21
+// makes directly before it stores the job of a trigger fire: the subjects and the reach
+// setting, and the grants, the access limits and the gates of the two actions.
+const lateStartCheckTrips = 36
 
 // eventBatchSize is the number of events in the batch of the event flow: the
 // largest batch that the server takes.
@@ -1454,7 +1454,7 @@ func requestFlows() []requestFlow {
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
 		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
-		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
+		// On warm PostgreSQL both POSTs took 167 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
 		// The job service checks the two actions of the fire again directly before
@@ -1463,8 +1463,8 @@ func requestFlows() []requestFlow {
 		// grants, the access limits and the gates for each action.
 		// The last three reads of each are the groups of the saver and the setting
 		// of installation grants, which the saver check reads again.
-		{"trigger fire", 183 + 4 + 3 + 3 + 1 + lateStartCheckTrips + 3, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 183 + 1 + lateStartCheckTrips + 3, (*rtHarness).measureTriggerReplay},
+		{"trigger fire", 167 + 4 + 3 + 3 + 1 + lateStartCheckTrips + 3, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 167 + 1 + lateStartCheckTrips + 3, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -2422,8 +2422,8 @@ func restoreModel() costModel {
 			breakGlassPassTableTrips -
 			profileReferenceTrips -
 			profileUnitTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips + keptFullSyncTrips +
+			endedBackupMinimumTrips + endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2464,6 +2464,11 @@ const endedBackupMinimumTrips = 3
 // the password sign-in at "false", so the rule does not count the providers.
 // The count does not grow with the units.
 const restoredSignInPathTrips = 1
+
+// keptFullSyncTrips is the change in the fixed part for the full sync setting:
+// each swap attempt deletes the staged row and inserts the live row, 2
+// statements. The count does not grow with the units.
+const keptFullSyncTrips = 2
 
 // maintenanceScanSavedTrips is the change in the fixed part for the scan of
 // the active work: each of the 2 scans of a restore read the stacks of the

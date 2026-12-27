@@ -494,6 +494,53 @@ limit that names a group ID that no group has, with `422` and the code
 `gate.invalid`. A principal with no record, for example the bootstrap
 administrator, has no ID: its subject is the ID that a limit names.
 
+### A limit must leave a person who can delete it
+
+This version does not check access limits on the routes of the gate
+configuration. The save makes this check now, because a later version may check
+them.
+
+The save refuses a limit that leaves nobody who can manage the gates of its
+scope, with `422` and the code `gate.invalid`. The action is
+`installation:manage-gates` for a limit of the installation and
+`namespace:manage-gates` for a limit of a namespace. The server checks two
+things:
+
+- The limit alone does not refuse the action to every person with a sign-in of
+  the last 5 minutes. `forbid (principal, action, resource);` does, and a limit
+  on every session does too. The server tries a person in no group, in each
+  group that the limit names, in all of them, and in all but one.
+  `context.authAgeSeconds < 900` lets a person in for the 5 minutes, and
+  `context.authAgeSeconds < 60` does not, so the server refuses it.
+- One person who holds the action through a grant can still use it, with this
+  limit and the limits that are stored. A disabled person, a break-glass account
+  and a temporary administrator do not count. When no person holds the action,
+  the server checks the caller with its own credential, and refuses the limit of
+  a temporary administrator. An access token has no recent sign-in. So on a new
+  installation, give a person the role `site-administrator` before you save a
+  limit on `context.authAgeSeconds`. The server asks about at most 500 persons.
+
+To pass the check, name the actions that the limit forbids, or except a group
+that has an administrator:
+
+```text
+forbid (principal, action, resource)
+unless { principal in OpenDustpan::Group::"grp-..." };
+```
+
+A limit of a namespace, a collection or a unit cannot name
+`installation:manage-gates`, because it never holds for the installation.
+
+When another limit changes during the save, the save answers `409` with the code
+`gate.version-conflict` and stores nothing. Send it again.
+
+The server checks this at the save only. A later change can still leave nobody,
+for example when the last administrator leaves the group. The server also does
+not check that a person can sign in: a person with a role counts, also with no
+password and no identity provider. If no one can delete a limit, sign in with a
+[break-glass account](break-glass-accounts.md): its session is outside the access
+limits, so it can delete the limit.
+
 ## What a refusal looks like
 
 A refusal always answers 403 on the OpenTofu routes. So OpenTofu does not read
@@ -703,6 +750,8 @@ answer shows `"refProtected":true`. The second answer shows
   `onError: skip`. The decision record then shows each of these gates with
   `error` and `skipped`. When the engine does answer about some of the gates,
   each of these answers decides as usual.
+- A person can get a [break-glass pass](gate-break-glass.md) for a write that the
+  server refused because the engine did not answer.
 - The server fails closed for each other fault, also when each gate has
   `onError: skip`: a store error, an unknown value, a policy engine whose answer
   is not valid, and a read of the state that fails. A state that the client
@@ -816,7 +865,9 @@ still in the audit log. Retry the write after the server recovers.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.
-- A break-glass for a gate in error is not reachable yet. No route issues a
-  pass, so the write stays refused. Read the gate with
+- A person can pass a gate in error one time (see
+  [Pass a gate in error with a break-glass](gate-break-glass.md)). The `cloud`
+  block of OpenTofu and the Pulumi CLI cannot send the header of the pass. For
+  them, read the gate with
   `GET /api/dustpan/v1/namespaces/{namespace}/gates/{id}` and save it again.
 - An approval default does not apply at `state.write`.

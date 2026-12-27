@@ -68,6 +68,42 @@ func testNotFound(t *testing.T, h Harness, _ fixture) {
 	}
 }
 
+// testGetByID proves that an ID reads the request of its own namespace only,
+// and that a text that is no request ID finds nothing.
+func testGetByID(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	req, _ := submit(t, h, submission(f, none(), selfservice.OperationCreate, "small"), f)
+
+	got, err := h.Requests.GetByID(t.Context(), ns, req.ID)
+	if err != nil || got.ID != req.ID || got.Ref != req.Ref || got.Version != req.Version ||
+		got.Unit.UnitID() != req.Unit.UnitID() {
+		t.Fatalf("GetByID() = %+v, %v, want %+v", got, err, req)
+	}
+
+	if _, err := h.Domain.CreateNamespace(t.Context(), "other"); err != nil {
+		t.Fatalf("CreateNamespace(other) = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ns   namespace.Name
+		id   selfservice.RequestID
+	}{
+		{"another namespace", "other", req.ID},
+		{"no namespace", "", req.ID},
+		{"unknown ID", ns, "req-unknown"},
+		{"empty ID", ns, ""},
+		{"ID with a wildcard", ns, "req-%"},
+		{"ID with SQL", ns, req.ID + "' OR '1'='1"},
+		{"key of a revision", ns, selfservice.RequestID(selfservice.RevisionKey(req.ID, 1))},
+	} {
+		if _, err := h.Requests.GetByID(t.Context(), tc.ns, tc.id); !errors.Is(err, selfservice.ErrNotFound) {
+			t.Fatalf("GetByID(%s) = %v, want ErrNotFound", tc.name, err)
+		}
+	}
+}
+
 func testInFlight(t *testing.T, h Harness, f fixture) {
 	t.Helper()
 
