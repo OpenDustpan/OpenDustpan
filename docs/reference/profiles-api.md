@@ -108,7 +108,9 @@ the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
-`values` and read it with `${ values.<path> }`. The
+`values` and read it with `${ values.<path> }`. The `use` of a provider block
+is plain text: an expression there answers 400, also in a rollback to an older
+revision that has one. The
 server writes the document again from its tree when the document has a
 `$secret` or an entry with no ID. Each value and the order of keys stay. The
 spacing and the quotes can change, and a folded text (`>`) becomes a literal text
@@ -478,9 +480,9 @@ value.
 
 `POST /profiles/{profile}/rollback` saves the document of an earlier revision
 as a new revision. It is a save: it needs `If-Match` with the newest revision,
-`profile:write`, and `profile:open` for a routing change against the newest
-revision. The reads of the document must still resolve. The body names the
-revision, and can hold a reason:
+`profile:write`, `profile:open` for a routing change against the newest
+revision, and `profile:manage` for a change of a flag. The reads of the document
+must still resolve. The body names the revision, and can hold a reason:
 
 ```json
 {"revision": 2, "reason": "Back to the region of last week."}
@@ -489,10 +491,24 @@ revision, and can hold a reason:
 The answer is 201 with the profile and the new revision, as for a save. The
 audit entry holds the change `rollback to` with the revision.
 
+A caller with no `profile:read` on the profile gets 403 `access.denied` for each
+import or read of the document that the save checks refuse. The answer is the
+same for each cause. So it does not show if a profile exists that the caller
+cannot open.
+
+For a block with `use: outputs/opendustpan`, a rollback needs
+`unit:read-outputs` on each stack and workspace that the revision reads. This
+includes a deleted one, because a restore can bring it back. The rollback
+skips one that is purged. The new revision reads the same stacks and
+workspaces as the old one, also when another one has the name now.
+
 | Answer | When |
 | --- | --- |
-| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses. For such a document, fix it and save it as a new revision. The message names no part of it |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 400 `profile.invalid` | A block with `use: outputs/opendustpan` that has no stored stack or workspace. Save the text as a new revision |
+| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document. The audit entry has the outcome `denied` |
+| 403 `profile.flag-change-needs-manage` | A change of a flag, and the caller lacks `profile:manage`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
 
@@ -722,8 +738,9 @@ errors, `errorCode`.
 | --- | --- |
 | 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
-| 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
+| 403 | The caller lacks the action (`access.denied`). A save or a rollback of a block with `use: outputs/opendustpan` needs `unit:read-outputs` on each stack and workspace that the block reads. The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision, tag or session |
+| 404 | A save of a block with `use: outputs/opendustpan` that names a stack or a workspace that does not exist, or that the caller cannot see (`profile.object-not-found`) |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |

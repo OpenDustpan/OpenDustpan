@@ -20,7 +20,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. Put the socket in a directory that only the user of the job proxy can enter. If the mode stops without a cleanup, delete the socket file before the next start on that path. |
-| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 4294967294. |
+| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 1073741823 or from 2147483648 to 4294967294. Firecracker reserves the ports between them for the connections that the host opens. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
@@ -100,8 +100,10 @@ once, closes the pipe, and never writes the token to its output or to a log.
    answer names. The launcher does not log these bytes, because they can hold
    a token.
    For a call that gets no valid answer, the log holds the call and the class of
-   the failure, for example `the answer is cut off`. When the class is
-   not known, the log says that the text of the error is left out.
+   the failure, for example `the answer is cut off`. When a proxy refuses the
+   connection, the log holds the status of its answer. For a 407, check the
+   user and the password in `HTTPS_PROXY`. When the class is not known, the log
+   says that the text of the error is left out.
 4. It renews the claim before the first step, and then at each third of the lease,
    at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:

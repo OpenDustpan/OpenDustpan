@@ -101,6 +101,8 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 		return tokenErr
 	}
 
+	markVerified(r.Context())
+
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
 		reason = sessionRefusedStore
 		if errors.Is(err, runner.ErrReplay) {
@@ -166,13 +168,8 @@ func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Tim
 		return none, handoffRefusedKey, err
 	}
 
-	rel, err := runner.ParseRelease(req.Release)
-	if err != nil {
-		return none, handoffRefusedLauncherRelease, fmt.Errorf("parse launcher release: %w", err)
-	}
-
-	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return none, handoffRefusedLauncherRelease, fmt.Errorf("check launcher release: %w", err)
+	if _, err := h.clientRelease("launcher release", req.Release); err != nil {
+		return none, handoffRefusedLauncherRelease, err
 	}
 
 	return key, "", nil
@@ -235,6 +232,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
+
+	markVerified(r.Context())
 
 	// The proof came first, so a caller without the key learns nothing about
 	// the kind of the session. A launcher session never reaches a path of the
@@ -1674,11 +1673,7 @@ func (h *Handler) putLog(w http.ResponseWriter, r *http.Request, c *call) {
 		// A refusal of the recorder gets its own message and an audit entry.
 		// Other errors keep the answer of their sentinel.
 		if refused, ok := logRefusalOf(err, chunk.step, chunk.seq); ok {
-			// A refusal with a cause is logged by writeError in refuseLog.
-			if refused.cause == nil {
-				h.logRefused(ctx, err, refused.status, refused.body.Code, refused.body.Message)
-			}
-
+			refused.source = err
 			h.refuseLog(w, r, c, &sp, refused)
 
 			return
@@ -1731,7 +1726,7 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		return chunk, &logRefusalError{
 			reason: logRefusedBodyUnreadable, step: name,
 			cause:  fmt.Errorf("%w: the body is not readable", runner.ErrInvalid),
-			status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
+			source: nil, status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 		}
 	}
 
@@ -1757,7 +1752,7 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 	if err = runner.CheckContentHash(c.contentSHA256, got[:]); err != nil {
 		return chunk, &logRefusalError{
 			reason: logRefusedHashBody, step: name, cause: fmt.Errorf("log chunk: %w", err),
-			status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
+			source: nil, status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 		}
 	}
 
@@ -1792,11 +1787,13 @@ const logCapMessage = "the log of the step or of the phase is at its cap"
 // logRefusalError is the refusal of a log chunk: the audit reason, the checked
 // step name (empty when the name is not valid) and the answer. When cause is
 // not nil, the answer is the answer of cause (writeError), and status and body
-// are not used.
+// are not used. source is the error of the recorder for the log line, or nil when the
+// handler refused the chunk itself.
 type logRefusalError struct {
 	reason string
 	step   string
 	cause  error
+	source error
 	status int
 	body   protocol.Error
 }
@@ -1814,7 +1811,7 @@ func (e *logRefusalError) Error() string {
 // logRefusalOf knows. Its answer is the answer of err.
 func unknownLog(step string, err error) *logRefusalError {
 	return &logRefusalError{
-		reason: logRefusedUnknown, step: step, cause: err,
+		reason: logRefusedUnknown, step: step, cause: err, source: nil,
 		status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 	}
 }
@@ -1823,7 +1820,7 @@ func unknownLog(step string, err error) *logRefusalError {
 // answer 400 invalid with message.
 func invalidLog(reason, step, message string) *logRefusalError {
 	return &logRefusalError{
-		reason: reason, step: step, cause: nil, status: http.StatusBadRequest,
+		reason: reason, step: step, cause: nil, source: nil, status: http.StatusBadRequest,
 		body: protocol.Error{Code: protocol.ErrorInvalid, Message: message, Supported: ""},
 	}
 }
@@ -1888,7 +1885,12 @@ func (h *Handler) refuseLog(
 		return
 	}
 
-	h.writeJSON(r.Context(), w, refused.status, refused.body)
+	line := refusedRequest{err: refused, status: refused.status, body: refused.body, reason: refused.reason}
+	if refused.source != nil {
+		line.err = refused.source
+	}
+
+	h.writeRefusal(r.Context(), w, line)
 }
 
 // sessionLogCaps returns the caps of the log of a job session, from the limits

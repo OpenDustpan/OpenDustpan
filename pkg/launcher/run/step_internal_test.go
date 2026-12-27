@@ -383,6 +383,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		logStateStopped: false,
 		signalErr:       nil,
 		renewSent:       time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
+		changed:  nil,
 		checkout: filepath.Join(workDir, "checkout"),
 		home:     filepath.Join(workDir, "home"),
 		tmp:      filepath.Join(workDir, "tmp"),

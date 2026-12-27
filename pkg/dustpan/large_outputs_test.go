@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
@@ -34,7 +37,7 @@ type largeOutputsFixture struct {
 func newLargeOutputsFixture(t *testing.T, n int64) largeOutputsFixture {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -98,7 +101,7 @@ func newLargeOutputsFixture(t *testing.T, n int64) largeOutputsFixture {
 func newDefaultOutputsFixture(t *testing.T) largeOutputsFixture {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -485,117 +488,62 @@ func checkLargeHTTP(t *testing.T) {
 }
 
 // TestLargeOutputsBusyIsTransient proves a large upload that fits alone
-// answers 503 with jitter when the budget has no room, and 200 after the
-// room frees. A 40 MiB gate holds one open POST (8 MiB) plus the 5 MiB
-// outputs upload (about 34 MiB alone).
+// answers 503 with jitter while another body of the same caller is open, and
+// 200 after that body ends. The open POST holds 8 MiB of a 40 MiB gate. The
+// 5 MiB outputs upload needs about 34 MiB alone.
 func TestLargeOutputsBusyIsTransient(t *testing.T) {
 	t.Parallel()
 
-	for attempt := range 5 {
-		content := largeOutputsState(int64(attempt + 1))
-		if tryTransientUpload(t, content) {
-			return
-		}
+	content := largeOutputsState(1)
+	f := newLargeOutputsFixture(t, 40<<20)
+	_, lockID := prepareHTTPWorkspace(t, f)
+
+	end := holdGate(t, f, lockID)
+
+	status, retry, body := postHTTPBackend(t, f, lockID, content)
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("POST next to an open POST answers %d, want 503: %s", status, body)
 	}
 
-	t.Fatal("the large upload never met the full gate in 5 attempts")
+	checkTransientRetryAfter(t, retry)
+	end()
+
+	status, _, body = postHTTPBackend(t, f, lockID, content)
+	if status != http.StatusOK {
+		t.Fatalf("POST after the open POST answers %d, want 200: %s", status, body)
+	}
 }
 
-// startHolder starts one http backend POST with an open body under lockID and
-// reports when it ends. The POST holds the fixed cost while its body stays
-// open.
-func startHolder(t *testing.T, f largeOutputsFixture, lockID string, reader *io.PipeReader) chan struct{} {
+// holdGate starts one http backend POST under lockID and returns after the
+// server reserved the fixed cost of its body. The body then stays open until
+// the caller calls the returned function, which waits for the end of the POST.
+// The POST has no connection, so it has no time limit for a body that stops,
+// and a slow machine cannot end it early.
+func holdGate(t *testing.T, f largeOutputsFixture, lockID string) func() {
 	t.Helper()
 
-	done := make(chan struct{})
+	reads, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	end := sync.OnceFunc(func() {
+		close(stop)
+		<-done
+	})
+	t.Cleanup(end)
+
+	write := budgetRoute{
+		routeCase{"", http.MethodPost, "/tofu/state/acme/web?ID=" + lockID}, "Bearer " + adminToken,
+	}
 
 	go func() {
 		defer close(done)
 
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-			f.base.server.URL+"/tofu/state/acme/web?ID="+lockID, reader)
-		if err != nil {
-			return
-		}
-
-		req.ContentLength = -1
-		req.Header.Set("Authorization", "Bearer "+adminToken)
-
-		resp, err := f.base.server.Client().Do(req)
-		if err != nil {
-			return
-		}
-
-		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-			t.Errorf("drain write response: %v", err)
-		}
-
-		if err := resp.Body.Close(); err != nil {
-			t.Errorf("close write response: %v", err)
-		}
+		write.serve(t, f.base, &blockedBody{left: bodygate.StreamCost, reads: reads, end: stop}, "")
 	}()
 
-	return done
-}
-
-// waitHolder waits until the open POST likely holds the gate.
-func waitHolder(t *testing.T) {
-	t.Helper()
-
-	timer := time.NewTimer(300 * time.Millisecond)
-	defer timer.Stop()
-
 	select {
-	case <-t.Context().Done():
-		t.Fatalf("context done waiting for the write: %v", t.Context().Err())
-	case <-timer.C:
-	}
-}
-
-// endHolder ends the open POST and waits for it.
-func endHolder(t *testing.T, writer *io.PipeWriter, done chan struct{}) {
-	t.Helper()
-
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close write body: %v", err)
-	}
-
-	select {
+	case <-reads:
 	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the open POST did not finish after the body closed")
-	}
-}
-
-// tryTransientUpload runs one transient attempt with a fresh 40 MiB server.
-// It holds one POST open, POSTs content, and proves 503 with jitter while
-// the holder runs and 200 after it ends. It reports whether the POST met the
-// full gate.
-func tryTransientUpload(t *testing.T, content string) bool {
-	t.Helper()
-
-	f := newLargeOutputsFixture(t, 40<<20)
-	_, lockID := prepareHTTPWorkspace(t, f)
-
-	reader, writer := io.Pipe()
-	done := startHolder(t, f, lockID, reader)
-
-	waitHolder(t)
-
-	status, retry, _ := postHTTPBackend(t, f, lockID, content)
-	if status != http.StatusServiceUnavailable {
-		endHolder(t, writer, done)
-
-		return false
+		t.Fatal("the open POST ended before the server read its body")
 	}
 
-	checkTransientRetryAfter(t, retry)
-	endHolder(t, writer, done)
-
-	status, _, body := postHTTPBackend(t, f, lockID, content)
-	if status != http.StatusOK {
-		t.Fatalf("POST after the write answers %d, want 200: %s", status, body)
-	}
-
-	return true
+	return end
 }

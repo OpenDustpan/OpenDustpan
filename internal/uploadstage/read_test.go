@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,10 @@ import (
 
 const canary = "private-plan-canary"
 
-var errDependency = errors.New(canary)
+var (
+	errDependency = errors.New(canary)
+	errMetadata   = errors.New("returned sealed metadata on failure")
+)
 
 func exact(got, want error) bool {
 	return got != nil && want != nil && errors.Is(got, want) && got.Error() == want.Error() && errors.Unwrap(got) == nil
@@ -92,21 +96,39 @@ func measure(s string) uploadstage.Measurement {
 	return uploadstage.Measurement{Size: int64(len(s)), SHA256: sha256.Sum256([]byte(s))}
 }
 
+// refusal accepts only an error with no sealed metadata.
+func refusal(got uploadstage.SealedParts, err error) error {
+	if !got.Display.IsZero() || !got.Apply.IsZero() {
+		return errMetadata
+	}
+	return err
+}
+
 func TestUploadPartsReadback(t *testing.T) {
 	t.Parallel()
 	r, db := fixture(t)
-	a := attempt(t, r, r.Blobs)
+	store := new(reads)
+	store.Store = r.Blobs
+	a := attempt(t, r, store)
 	d, p := a.DisplayKey(), a.ApplyKey()
 	display, apply := canary, strings.Repeat(canary, 8192)
-	requireOK(t, r.Blobs.Put(t.Context(), d, bytes.NewReader(seal(t, r, a, d, display))))
-	requireOK(t, r.Blobs.Put(t.Context(), p, bytes.NewReader(seal(t, r, a, p, apply))))
+	sealedDisplay, sealedApply := seal(t, r, a, d, display), seal(t, r, a, p, apply)
+	requireOK(t, r.Blobs.Put(t.Context(), d, bytes.NewReader(sealedDisplay)))
+	requireOK(t, r.Blobs.Put(t.Context(), p, bytes.NewReader(sealedApply)))
 	first, second := measure(display), measure(apply)
-	requireOK(t, a.Verify(t.Context(), db, r.Sealer, first, second))
+	got, err := a.Verify(t.Context(), db, r.Sealer, first, second)
+	requireOK(t, err)
+	if got.Display != blob.DigestBytes(sealedDisplay) || got.Apply != blob.DigestBytes(sealedApply) {
+		t.Error("wrong size or MD5 for stored parts")
+	}
+	if len(store.keys) != 2 || store.keys[0] != d || store.keys[1] != p || store.closed != 2 {
+		t.Error("expected one read and close per part")
+	}
 	for i := range 2 {
 		for _, change := range []string{"short", "long", "digest", "empty", "above", "negative", "prefix"} {
 			parts := [2]uploadstage.Measurement{first, second}
 			want := changeMeasurement(t, &parts[i], change)
-			if err := a.Verify(t.Context(), db, r.Sealer, parts[0], parts[1]); !exact(err, want) {
+			if refused := refusal(a.Verify(t.Context(), db, r.Sealer, parts[0], parts[1])); !exact(refused, want) {
 				t.Errorf("part %d %s: wrong refusal", i, change)
 			}
 		}
@@ -177,7 +199,7 @@ func checkBinding(t *testing.T, r *secrettest.SealerRig, db *sqlite.Store, chang
 	if second != nil {
 		requireOK(t, r.Blobs.Put(t.Context(), p, bytes.NewReader(second)))
 	}
-	requireReadError(t, change, a.Verify(t.Context(), db, r.Sealer, m, m))
+	requireReadError(t, change, refusal(a.Verify(t.Context(), db, r.Sealer, m, m)))
 }
 
 func requireReadError(t *testing.T, change string, err error) {
@@ -244,6 +266,9 @@ func (s *stream) Read(p []byte) (int, error) {
 	if s.fault == "end" && errors.Is(err, io.EOF) {
 		return n, errDependency
 	}
+	if s.fault == "wrapped end" && errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("%s: %w", canary, io.EOF)
+	}
 	if errors.Is(err, io.EOF) {
 		return n, io.EOF
 	}
@@ -260,6 +285,20 @@ func (s *stream) Close() error {
 		return errDependency
 	}
 	return nil
+}
+
+// shortOpener returns matching plaintext after reading only a sealed prefix.
+type shortOpener struct {
+	secret.ItemSealer
+}
+
+func (shortOpener) OpenContent(
+	_ context.Context, _ secret.ItemRef, _ []byte, rd io.Reader,
+) (io.ReadCloser, error) {
+	if _, err := io.CopyN(io.Discard, rd, 1); err != nil {
+		return nil, errDependency
+	}
+	return io.NopCloser(strings.NewReader(canary)), nil
 }
 
 type opener struct {
@@ -305,12 +344,17 @@ func TestUploadPartsFailures(t *testing.T) {
 			} else {
 				s.fault = fault
 			}
-			err := a.Verify(t.Context(), db, s, m, m)
+			err := refusal(a.Verify(t.Context(), db, s, m, m))
 			if !exact(err, uploadstage.ErrRead) || store.closed != 1 || s.closed != 1 || len(store.keys) != 1 {
 				t.Errorf("%s layer %d: expected refusal and both closes before second read", fault, i)
 			}
 		}
 	}
+	// A store that wraps the end of the object did not prove that it is the end.
+	store.fault = "wrapped end"
+	requireReadError(t, "wrapped end", refusal(a.Verify(t.Context(), db, r.Sealer, m, m)))
+	store.fault = ""
+	requireReadError(t, "sealed prefix", refusal(a.Verify(t.Context(), db, shortOpener{ItemSealer: r.Sealer}, m, m)))
 	checkOpenAndLimit(t, store, a, db, r)
 }
 
@@ -324,18 +368,19 @@ func checkOpenAndLimit(
 	t.Helper()
 	m := measure(canary)
 	store.keys, store.closed, store.fault = nil, 0, "second"
-	secondErr := a.Verify(t.Context(), db, r.Sealer, m, m)
+	secondErr := refusal(a.Verify(t.Context(), db, r.Sealer, m, m))
 	if !exact(secondErr, uploadstage.ErrRead) || store.closed != 2 {
 		t.Error("second close failure")
 	}
 	store.fault = ""
 	store.closed = 0
-	if err := a.Verify(t.Context(), db, r.Unkeyed, m, m); !exact(err, uploadstage.ErrRead) || store.closed != 1 {
+	openErr := refusal(a.Verify(t.Context(), db, r.Unkeyed, m, m))
+	if !exact(openErr, uploadstage.ErrRead) || store.closed != 1 {
 		t.Error("open failure did not close blob")
 	}
 	s := new(opener)
 	s.ItemSealer = r.Sealer
-	err := a.Verify(t.Context(), db, s, measure(canary[:1]), m)
+	err := refusal(a.Verify(t.Context(), db, s, measure(canary[:1]), m))
 	if !exact(err, uploadstage.ErrMismatch) || s.last.total != 2 {
 		t.Error("expected one probe byte")
 	}
@@ -350,23 +395,23 @@ func TestUploadPartsPreflight(t *testing.T) {
 	m := measure(canary)
 	l := new(lookup)
 	l.ns = r.Acme
-	if !exact(a.Verify(t.Context(), nil, r.Sealer, m, m), uploadstage.ErrRead) ||
-		!exact(a.Verify(t.Context(), l, nil, m, m), uploadstage.ErrRead) {
+	if !exact(refusal(a.Verify(t.Context(), nil, r.Sealer, m, m)), uploadstage.ErrRead) ||
+		!exact(refusal(a.Verify(t.Context(), l, nil, m, m)), uploadstage.ErrRead) {
 		t.Error("absent dependency")
 	}
 	var zero uploadstage.Attempt
-	if !exact(zero.Verify(t.Context(), l, r.Sealer, m, m), uploadstage.ErrInvalid) {
+	if !exact(refusal(zero.Verify(t.Context(), l, r.Sealer, m, m)), uploadstage.ErrInvalid) {
 		t.Error("zero attempt")
 	}
-	if !exact(a.Verify(t.Context(), l, r.Sealer, m, measure("")), uploadstage.ErrInvalid) || l.calls != 0 {
+	if !exact(refusal(a.Verify(t.Context(), l, r.Sealer, m, measure(""))), uploadstage.ErrInvalid) || l.calls != 0 {
 		t.Error("lookup before validation")
 	}
 	l.err = errDependency
-	if !exact(a.Verify(t.Context(), l, r.Sealer, m, m), uploadstage.ErrRead) {
+	if !exact(refusal(a.Verify(t.Context(), l, r.Sealer, m, m)), uploadstage.ErrRead) {
 		t.Error("lookup failure")
 	}
 	l.err = namespace.ErrNotFound
-	if !exact(a.Verify(t.Context(), l, r.Sealer, m, m), namespace.ErrFenced) {
+	if !exact(refusal(a.Verify(t.Context(), l, r.Sealer, m, m)), namespace.ErrFenced) {
 		t.Error("namespace that is gone")
 	}
 	if len(store.keys) != 0 {
@@ -427,7 +472,7 @@ func TestUploadPartsCancel(t *testing.T) {
 		store.apply = a.ApplyKey()
 		requireOK(t, r.Blobs.Put(t.Context(), a.DisplayKey(), bytes.NewReader(seal(t, r, a, a.DisplayKey(), canary))))
 		requireOK(t, r.Blobs.Put(t.Context(), a.ApplyKey(), bytes.NewReader(seal(t, r, a, a.ApplyKey(), apply))))
-		err := a.Verify(ctx, db, r.Sealer, measure(canary), measure(apply))
+		err := refusal(a.Verify(ctx, db, r.Sealer, measure(canary), measure(apply)))
 		if !exact(err, uploadstage.ErrRead) {
 			t.Errorf("cancel in the last read %v: accepted or wrong refusal", last)
 		}
@@ -458,7 +503,7 @@ func TestUploadPartsFence(t *testing.T) {
 		default:
 			t.Fatal("unknown case")
 		}
-		if !exact(a.Verify(t.Context(), l, r.Sealer, m, m), namespace.ErrFenced) {
+		if !exact(refusal(a.Verify(t.Context(), l, r.Sealer, m, m)), namespace.ErrFenced) {
 			t.Errorf("accepted changed %s", field)
 		}
 	}
@@ -488,7 +533,8 @@ func TestUploadPartsLimit(t *testing.T) {
 	}
 	requireOK(t, r.Blobs.Put(t.Context(), p, rd))
 	maximum := uploadstage.Measurement{Size: job.MaxPlanPart, SHA256: [sha256.Size]byte(sum.Sum(nil))}
-	requireOK(t, a.Verify(t.Context(), db, r.Sealer, measure("x"), maximum))
+	_, verifyErr := a.Verify(t.Context(), db, r.Sealer, measure("x"), maximum)
+	requireOK(t, verifyErr)
 }
 
 func TestUploadPartsIdentity(t *testing.T) {
