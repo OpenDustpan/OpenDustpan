@@ -60,7 +60,7 @@ func newKeyedPassRig(t *testing.T) keyedPassRig {
 		t.Fatalf("idempotency: %v", err)
 	}
 
-	passes, authz := &fakePasses{err: nil, got: nil}, passHolder()
+	passes, authz := &fakePasses{err: nil, got: nil, unanswered: false}, passHolder()
 	h := buildKeyed(t, authz, newFakeRecords(), storingPasses{fakePasses: passes, records: records},
 		handlerParts{sink: &testAudit{entries: nil}, idem: idem})
 
@@ -160,7 +160,7 @@ func TestRefusedPassFreesTheKey(t *testing.T) {
 func TestIssueBreakGlassWithNoKeyStore(t *testing.T) {
 	t.Parallel()
 
-	passes := &fakePasses{err: nil, got: nil}
+	passes := &fakePasses{err: nil, got: nil, unanswered: false}
 	r := keyedPassRig{
 		h: buildWith(t, passHolder(), newFakeRecords(), passes, &testAudit{entries: nil}), passes: passes, authz: nil,
 	}
