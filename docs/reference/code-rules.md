@@ -503,6 +503,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: workspace.ErrClaimNoApply -->
+- Only a job with an apply phase registers an apply claim. A claim reserves
+  resources for an apply, so the claim of a job that only plans would block the
+  applies of other jobs. The server answers 403, stores no claim and writes a
+  denied audit entry. The rule does not apply to the local wrapper, which acts
+  for a person and names no job.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and
@@ -522,6 +528,13 @@ records `unit:write` with outcome `denied` in the audit log.
   because a store does not answer, it denies the write, and the audit entry has
   the code `claim-check-failed`. A denial stays a denial when the audit write
   fails.
+- The third refusal of a phase by a runner fails the phase. A refusal is a
+  release with a reason such as `image-pull-failed`. After the first and the
+  second refusal, the runners that refused the phase do not get it for 2
+  minutes, when another runner of the pool can take it. The reason: a host with
+  a fault must not use up the attempts of a phase while another host can do the
+  work. The job shows each refusal and the end of this time in the field
+  `refusals` of the phase.
 <!-- code-rule: workspace.ErrClaimTooLarge -->
 - An address of a claim has at most 256 characters, is valid UTF-8, and holds
   only printable characters. The server refuses a control, format,

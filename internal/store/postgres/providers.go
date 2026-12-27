@@ -303,7 +303,7 @@ func (s *Store) DisableProviderConfig(
 
 	noneLeft := false
 
-	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.signInFacts, func(q *db.Queries) error {
+	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.facts(), func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})

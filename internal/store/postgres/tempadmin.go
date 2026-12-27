@@ -73,11 +73,13 @@ func (s *Store) GetTempAdminBySubject(ctx context.Context, subject string) (temp
 func (s *Store) ListLastSiteAdministratorExpiries(
 	ctx context.Context, now, until time.Time,
 ) ([]tempadmin.TempAdmin, error) {
+	facts := s.facts()
+
 	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
 		NowMs:               codec.Millis(now),
 		UntilMs:             codec.Millis(until),
-		ConfiguredProviders: s.signInFacts.ConfiguredProviders(),
-		StaticPassword:      s.signInFacts.StaticPasswordSignIn(),
+		ConfiguredProviders: facts.ConfiguredProviders(),
+		StaticPassword:      facts.StaticPasswordSignIn(),
 		ServerScope:         serverScopeID,
 		PasswordSetting:     localuser.SettingEnabled,
 		Role:                access.RoleSiteAdministrator,

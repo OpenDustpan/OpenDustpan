@@ -115,7 +115,7 @@ func (s *Store) RecordUse(ctx context.Context, u mfa.PasskeyUse, regressed audit
 
 // RemovePasskey implements mfa.PasskeyStore.
 func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error {
-	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
 	}))
 }

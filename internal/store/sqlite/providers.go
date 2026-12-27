@@ -147,7 +147,7 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 	defer s.mu.RUnlock()
 
 	// An enabled provider turns the password sign-in of the local users off.
-	return s.inTx(ctx, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return s.inTx(ctx, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
@@ -241,7 +241,7 @@ func (s *Store) UpdateProviderConfig(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inTx(ctx, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return s.inTx(ctx, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
@@ -326,7 +326,7 @@ func (s *Store) DisableProviderConfig(
 
 	noneLeft := false
 
-	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.signInFacts, func(q *db.Queries) error {
+	err := s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministratorExcept(ctx, s.facts(), func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})

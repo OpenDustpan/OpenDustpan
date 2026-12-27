@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -552,6 +553,49 @@ func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) L
 	}
 
 	runLastingBreakGlassWrites(t, newHarness)
+}
+
+// RunSignInFactsInParallel checks that a server can give the store its
+// configuration while another server uses the store. Each count then uses the
+// old or the new values. The race detector finds a value with no
+// synchronization.
+func RunSignInFactsInParallel(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	const rounds = 20
+
+	h := newHarness(t)
+	seedKeeper(t, h)
+	seedOther("corp:zoe", false)(t, h)
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		for range rounds {
+			h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+			h.SetFacts(signinpath.NewFacts(nil, nil))
+		}
+	})
+
+	// The keeper is the last administrator only while the provider is not known.
+	for range rounds {
+		err := disableAdministrator(t, h, keeperID)
+		if err != nil && !errors.Is(err, access.ErrLastSiteAdministrator) {
+			t.Errorf("disable the keeper: %v, want nil or access.ErrLastSiteAdministrator", err)
+		}
+
+		if err == nil {
+			h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = NULL WHERE id = 'prn-keeper'`)
+		}
+	}
+
+	wg.Wait()
+
+	h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+
+	if err := disableAdministrator(t, h, keeperID); err != nil {
+		t.Errorf("disable the keeper with the last values: %v, want nil", err)
+	}
 }
 
 // wantLastingWrite runs w two times: with no provider of the second
