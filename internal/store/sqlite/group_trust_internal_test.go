@@ -87,7 +87,7 @@ func TestFullSyncReadsOnlyTheExactText(t *testing.T) {
 	t.Parallel()
 
 	s := openInternalTemplated(t)
-	tx := claimTx{claimReads{q: s.queries}}
+	tx := claimTx{q: s.queries, facts: signinpath.NewFacts(nil, nil)}
 
 	for _, value := range []string{"true", "false", "", "TRUE", "1", "true ", "on"} {
 		want := value == "true"
