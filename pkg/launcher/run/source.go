@@ -58,7 +58,10 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
 
 			return protocol.Finish{
-				Succeeded: false, Message: "source: " + stepchild.OneReason(r.sourceReason(err)),
+				Succeeded:     false,
+				Message:       "source: " + stepchild.OneReason(r.sourceReason(err)),
+				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}, launcher.ExitSource
 		}
 	}
