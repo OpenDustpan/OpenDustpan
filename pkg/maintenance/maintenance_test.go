@@ -114,7 +114,11 @@ func (f *fakeStateStore) LeaveMaintenance(ctx context.Context) error {
 	return f.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
-func (f *fakeStateStore) SetStateIf(_ context.Context, expected, next maintenance.State) error {
+func (f *fakeStateStore) SetStateIf(ctx context.Context, expected, next maintenance.State) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("set state: %w", err)
+	}
+
 	if expected != maintenance.StateNormal && expected != maintenance.StateMaintenance {
 		return fmt.Errorf("%w: expected %q", maintenance.ErrInvalidState, expected)
 	}

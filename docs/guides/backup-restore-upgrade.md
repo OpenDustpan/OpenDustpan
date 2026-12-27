@@ -310,7 +310,7 @@ These jobs count:
   resources, the state or the code in git: `apply` or `deliver`.
 - Such a job while its cancel runs, and after its runner stopped. It counts until
   the server stores the end of the job.
-- A running job whose record the server cannot read. The answer has only its ID.
+- A running job whose record the server cannot read. The answer has only its ID. Such a job stays until a person cancels it. See [Damaged jobs](jobs.md#damaged-jobs).
 
 A plan and a job that no runner has claimed do not count. They change nothing, and
 no runner gets a job in maintenance mode.
@@ -319,8 +319,9 @@ To enter maintenance mode with no risk for a job:
 
 1. Stop new changes. Create a [change freeze](freeze.md) on each namespace that
    has jobs. A phase that runs already goes on to its end. As an alternative,
-   [drain each runner](runner-pools.md#drain-a-runner). There is no one switch
-   for all namespaces.
+   [drain each runner](runner-pools.md#drain-a-runner). A drain does not stop
+   the `deliver` phases, which run in the server. There is no one switch for all
+   namespaces.
 2. Wait until the running jobs end. Or [cancel](jobs.md#cancel-a-job) a job, and
    wait until the job has ended.
 3. Enter maintenance mode, or start the restore, without force. If the answer
@@ -332,6 +333,12 @@ on while the job runs. The answer names each such job in `jobsLeft`, and the aud
 log has an entry in `@server` that names them. Examine the infrastructure and the
 state of each named unit before you start a new job on it. When the server
 cannot read the jobs, `jobsLeft` says that the jobs are unknown.
+
+The server looks for active work only when it enters maintenance mode. While
+maintenance mode is on already, a second enter and a restore do not look again,
+and they name no job. A restore then replaces the data of a job that still runs.
+To have the server look again, leave maintenance mode, wait until the jobs end,
+and enter it again without `force`.
 
 ### Limits of a restore
 

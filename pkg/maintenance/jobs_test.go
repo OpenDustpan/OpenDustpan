@@ -232,3 +232,51 @@ func TestEnterWhenTheJobsAreUnknown(t *testing.T) {
 		})
 	}
 }
+
+// TestEnterMovesBackWhenTheSecondListFails proves that an enter whose second
+// list fails, after it wrote the state, moves back to normal, also when the
+// request ended. The next enter then lists the jobs again and refuses.
+func TestEnterMovesBackWhenTheSecondListFails(t *testing.T) {
+	t.Parallel()
+
+	lost := fmt.Errorf("list: %w", namespace.ErrUnavailable)
+
+	for _, force := range []bool{false, true} {
+		f := newFixture(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		jobs := fixedJobs(nil, nil)
+		jobs.before = func(call int) {
+			if call == 2 {
+				jobs.err = lost
+
+				cancel()
+			}
+		}
+
+		svc := jobService(t, f, jobs)
+
+		if _, err := svc.Enter(ctx, force); !errors.Is(err, lost) || f.state.state != maintenance.StateNormal {
+			t.Fatalf("enter with force %v = %v in state %s, want the error of the list and normal",
+				force, err, f.state.state)
+		}
+
+		jobs.active, jobs.err, jobs.before = applyJob(), nil, nil
+
+		_, err := svc.Enter(t.Context(), false)
+		wantJobRefusal(t, f, err, jobNames())
+	}
+}
+
+// TestEnterReportsWhetherItEntered proves that only the enter that wrote the
+// state says so.
+func TestEnterReportsWhetherItEntered(t *testing.T) {
+	t.Parallel()
+
+	svc := jobService(t, newFixture(t), fixedJobs(nil, nil))
+
+	for _, want := range []bool{true, false} {
+		if res, err := svc.Enter(t.Context(), true); err != nil || res.Entered != want {
+			t.Fatalf("enter = %+v, %v; want Entered %v", res, err, want)
+		}
+	}
+}

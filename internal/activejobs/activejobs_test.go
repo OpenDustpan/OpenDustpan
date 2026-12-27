@@ -66,3 +66,36 @@ func TestActiveJobsCountsAnUnknownPhase(t *testing.T) {
 		}
 	}
 }
+
+// twoPages is a job list with one apply on each of two pages.
+type twoPages struct{}
+
+func (twoPages) List(_ context.Context, f job.Filter) (job.Page, error) {
+	var j job.Job
+
+	j.ID, j.Phases = "job-a", make([]job.Phase, 1)
+	j.Phases[0].Kind = job.PhaseApply
+
+	if f.After == "" {
+		return job.Page{Jobs: []job.Job{j}, Damaged: nil, After: "job-a"}, nil
+	}
+
+	j.ID = "job-b"
+
+	return job.Page{Jobs: []job.Job{j}, Damaged: nil, After: ""}, nil
+}
+
+// TestActiveJobsReadsEachPage proves that a job after the first page counts.
+func TestActiveJobsReadsEachPage(t *testing.T) {
+	t.Parallel()
+
+	active, err := activejobs.New(twoPages{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	got, err := active.ActiveJobs(t.Context())
+	if err != nil || len(got) != 2 || got[0].ID != "job-a" || got[1].ID != "job-b" {
+		t.Fatalf("ActiveJobs over two pages = %v, %v; want the job of each page", got, err)
+	}
+}

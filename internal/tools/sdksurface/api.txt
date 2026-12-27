@@ -7298,7 +7298,7 @@ type pkg/maintenance.ActiveWorkError struct{Work []string; HasJobs bool; Cancele
 type pkg/maintenance.CanceledError struct{Err error; Canceled []string}
 type pkg/maintenance.Config struct{Store pkg/maintenance.Store; Namespaces *pkg/namespace.Service; Stacks *pkg/stack.Service; Updates *pkg/stack.Updates; Workspaces *pkg/workspace.Service; Jobs pkg/maintenance.Jobs; Hold func(ctx context.Context) (bool, error)}
 type pkg/maintenance.EnterOptions struct{Force bool; Writer pkg/maintenance.StateWriter}
-type pkg/maintenance.EnterResult struct{Canceled []string; Left []string}
+type pkg/maintenance.EnterResult struct{Entered bool; Canceled []string; Left []string}
 type pkg/maintenance.Jobs interface{ActiveJobs(ctx context.Context) ([]pkg/maintenance.ActiveJob, error)}
 type pkg/maintenance.Revocation struct{ID int64; Kind string; Target string; EndReason string; Actor string; Object string; At time.Time}
 type pkg/maintenance.Service struct{}

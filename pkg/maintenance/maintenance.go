@@ -293,6 +293,10 @@ func (e *CanceledError) Unwrap() error { return e.Err }
 // EnterResult names the work that entering maintenance mode canceled. Each
 // entry is a unit reference, for example "pulumi:acme/web/prod".
 type EnterResult struct {
+	// Entered reports whether this enter moved the installation to maintenance
+	// mode. It is false when the state was maintenance already, or when another
+	// instance entered first: then nothing here lists the active work.
+	Entered  bool
 	Canceled []string
 	// Left holds the references of the jobs that change resources and that a
 	// forced enter did not stop, in a stable order. It holds the text
@@ -378,7 +382,7 @@ func (s *Service) EnterWith(ctx context.Context, opts EnterOptions) (EnterResult
 		if err == nil {
 			slices.Sort(canceled)
 
-			return EnterResult{Canceled: canceled, Left: res.Left}, nil
+			return EnterResult{Entered: res.Entered, Canceled: canceled, Left: res.Left}, nil
 		}
 
 		if len(canceled) > 0 {
@@ -391,7 +395,7 @@ func (s *Service) EnterWith(ctx context.Context, opts EnterOptions) (EnterResult
 			}
 		}
 
-		return EnterResult{Canceled: nil, Left: nil}, err
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 }
 
@@ -474,28 +478,28 @@ func (s *Service) RecheckWith(ctx context.Context, opts EnterOptions) (EnterResu
 
 	active, left, err := s.blockingWork(ctx, opts)
 	if err != nil {
-		return EnterResult{Canceled: nil, Left: nil}, err
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
 	if len(active) == 0 {
-		return EnterResult{Canceled: nil, Left: left}, nil
+		return EnterResult{Entered: false, Canceled: nil, Left: left}, nil
 	}
 
 	if !opts.Force {
 		if setErr := s.setStateIf(ctx, w, StateMaintenance, StateNormal); setErr != nil &&
 			!errors.Is(setErr, ErrStateChanged) {
-			return EnterResult{Canceled: nil, Left: nil}, setErr
+			return EnterResult{Entered: false, Canceled: nil, Left: nil}, setErr
 		}
 
-		return EnterResult{Canceled: nil, Left: nil}, activeWorkError(active)
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(active)
 	}
 
 	canceled, err := s.cancelWork(ctx, w, active)
 	if err != nil {
-		return EnterResult{Canceled: nil, Left: nil}, err
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
-	return EnterResult{Canceled: canceled, Left: left}, nil
+	return EnterResult{Entered: false, Canceled: canceled, Left: left}, nil
 }
 
 // storeWriter is the StateWriter of Enter and Leave: the store, with no
@@ -529,20 +533,20 @@ func (storeWriter) Actor() string { return "" }
 func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (bool, EnterResult, error) {
 	state, err := s.store.GetState(ctx)
 	if err != nil {
-		return false, EnterResult{Canceled: nil, Left: nil}, fmt.Errorf("get installation state: %w", err)
+		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("get installation state: %w", err)
 	}
 
 	if state == StateMaintenance {
-		return false, EnterResult{Canceled: nil, Left: nil}, nil
+		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
 	}
 
 	active, _, err := s.blockingWork(ctx, EnterOptions{Force: force, Writer: w})
 	if err != nil {
-		return false, EnterResult{Canceled: nil, Left: nil}, err
+		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
 	if len(active) > 0 && !force {
-		return false, EnterResult{Canceled: nil, Left: nil}, activeWorkError(active)
+		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(active)
 	}
 
 	var canceled []string
@@ -552,7 +556,7 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 
 		canceled, cancelErr = s.cancelWork(ctx, w, active)
 		if cancelErr != nil {
-			return false, EnterResult{Canceled: nil, Left: nil}, cancelErr
+			return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, cancelErr
 		}
 	}
 
@@ -560,7 +564,7 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 	if setErr != nil {
 		if !errors.Is(setErr, ErrStateChanged) {
 			// The cancel stays: the result names it, and Enter attaches it to the error.
-			return false, EnterResult{Canceled: canceled, Left: nil}, setErr
+			return false, EnterResult{Entered: false, Canceled: canceled, Left: nil}, setErr
 		}
 
 		return s.enterRaced(ctx, canceled)
@@ -578,7 +582,7 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 	// write: a forced Enter that gives up names it in the error.
 	raced, racedErr := s.refuseRaced(ctx, EnterOptions{Force: force, Writer: w}, already)
 
-	return false, EnterResult{Canceled: canceled, Left: raced.Left}, racedErr
+	return false, EnterResult{Entered: racedErr == nil, Canceled: canceled, Left: raced.Left}, racedErr
 }
 
 // enterRaced answers a lost compare-and-set: another instance changed the
@@ -589,14 +593,14 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 func (s *Service) enterRaced(ctx context.Context, canceled []string) (bool, EnterResult, error) {
 	state, err := s.store.GetState(ctx)
 	if err != nil {
-		return false, EnterResult{Canceled: nil, Left: nil}, fmt.Errorf("get installation state: %w", err)
+		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("get installation state: %w", err)
 	}
 
 	if state == StateMaintenance {
-		return false, EnterResult{Canceled: canceled, Left: nil}, nil
+		return false, EnterResult{Entered: false, Canceled: canceled, Left: nil}, nil
 	}
 
-	return true, EnterResult{Canceled: nil, Left: nil}, nil
+	return true, EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
 }
 
 // refuseRaced answers work that started between the enter check and its
@@ -607,11 +611,16 @@ func (s *Service) enterRaced(ctx context.Context, canceled []string) (bool, Ente
 // reported, but the state is left alone. Work in already is not raced: a
 // forced enter met it before the write and left it (a client-encrypted
 // state keeps its lock). The result of a forced enter names the jobs that
-// still run after the write.
+// still run after the write. When the server cannot list the work, it moves
+// back to normal too: a second enter would find maintenance and list nothing.
 func (s *Service) refuseRaced(ctx context.Context, opts EnterOptions, already activeWork) (EnterResult, error) {
 	found, left, err := s.blockingWork(ctx, opts)
 	if err != nil {
-		return EnterResult{Canceled: nil, Left: nil}, err
+		if backErr := s.moveBack(ctx, opts.Writer); backErr != nil && !errors.Is(backErr, ErrStateChanged) {
+			err = errors.Join(err, backErr)
+		}
+
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
 	raced := make(activeWork, 0, len(found))
@@ -623,18 +632,31 @@ func (s *Service) refuseRaced(ctx context.Context, opts EnterOptions, already ac
 	}
 
 	if len(raced) == 0 {
-		return EnterResult{Canceled: nil, Left: left}, nil
+		return EnterResult{Entered: false, Canceled: nil, Left: left}, nil
 	}
 
-	if err := s.setStateIf(ctx, opts.Writer, StateMaintenance, StateNormal); err != nil {
+	if err := s.moveBack(ctx, opts.Writer); err != nil {
 		if errors.Is(err, ErrStateChanged) {
-			return EnterResult{Canceled: nil, Left: nil}, activeWorkError(raced)
+			return EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(raced)
 		}
 
-		return EnterResult{Canceled: nil, Left: nil}, err
+		return EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 	}
 
-	return EnterResult{Canceled: nil, Left: nil}, activeWorkError(raced)
+	return EnterResult{Entered: false, Canceled: nil, Left: nil}, activeWorkError(raced)
+}
+
+// moveBackTimeout bounds the write that moves back to normal.
+const moveBackTimeout = 10 * time.Second
+
+// moveBack moves the state of this enter from maintenance back to normal. The
+// write also runs when the caller of the enter is gone, so that a request that
+// ends early does not leave maintenance mode on.
+func (s *Service) moveBack(ctx context.Context, w StateWriter) error {
+	backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), moveBackTimeout)
+	defer cancel()
+
+	return s.setStateIf(backCtx, w, StateMaintenance, StateNormal)
 }
 
 // activeWorkError reports ErrActiveWork naming each unit of work.

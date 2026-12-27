@@ -898,6 +898,7 @@ func (s *RestoreService) enterOrRecheck(
 	entered, err := s.live.RestoreMaintenanceEntered(ctx, id)
 	if err != nil {
 		return maintenance.EnterResult{
+			Entered:  false,
 			Canceled: nil,
 			Left:     nil,
 		}, fmt.Errorf(
@@ -914,6 +915,7 @@ func (s *RestoreService) enterOrRecheck(
 	state, err := s.maintenance.Get(ctx)
 	if err != nil {
 		return maintenance.EnterResult{
+			Entered:  false,
 			Canceled: nil,
 			Left:     nil,
 		}, fmt.Errorf(

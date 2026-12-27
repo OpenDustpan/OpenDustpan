@@ -146,7 +146,8 @@ func (h *Handler) enterMaintenance(
 		left = []string{}
 	}
 
-	if req.Force {
+	// An enter that found maintenance mode on changed nothing and lists no job.
+	if req.Force && res.Entered {
 		h.appendForcedEnter(r, p, left)
 	}
 
@@ -185,7 +186,8 @@ func (h *Handler) appendForcedEnter(r *http.Request, p identity.Principal, left 
 		})
 	}
 
-	if _, err := h.audit.AppendServer(r.Context(), entry); err != nil {
+	// The installation is in maintenance mode, also when the caller is gone.
+	if _, err := h.audit.AppendServer(context.WithoutCancel(r.Context()), entry); err != nil {
 		h.failAudit(r.Context())
 	}
 }

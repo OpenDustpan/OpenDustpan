@@ -17,12 +17,12 @@ The entry of maintenance mode without `force` SHALL answer 409 with the error co
 - **THEN** the server enters maintenance mode
 
 #### Scenario: The jobs cannot be read
-- **WHEN** the server cannot list the jobs before it writes the state
-- **THEN** the entry without `force` fails and the installation stays in normal mode
+- **WHEN** the server cannot list the jobs, before or after it writes the state
+- **THEN** the entry without `force` fails and the installation is in normal mode
 
 ### Requirement: A forced entry names the jobs that it leaves
 
-The entry with `force` SHALL go on while a job changes resources. The answer SHALL name each such job in `jobsLeft`, and the audit log SHALL hold one entry of the installation that names who entered and the jobs. A restore with `--force` SHALL write one audit entry for each such job.
+The entry with `force` SHALL go on while a job changes resources. The answer SHALL name each such job in `jobsLeft`, and the audit log SHALL hold one entry of the installation that names who entered and the jobs. An entry that finds maintenance mode on SHALL write no such audit entry. A restore with `--force` SHALL write one audit entry for each such job.
 
 #### Scenario: Force during an apply
 - **WHEN** an operator enters maintenance mode with `force` while a runner holds an apply phase

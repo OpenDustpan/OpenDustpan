@@ -668,11 +668,11 @@ func (m *restoreServiceMaintenance) EnterWith(
 	m.mu.Unlock()
 
 	if enterErr != nil {
-		return maintenance.EnterResult{Canceled: nil, Left: nil}, enterErr
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, enterErr
 	}
 
 	if state == maintenance.StateMaintenance {
-		return maintenance.EnterResult{Canceled: nil, Left: nil}, nil
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
 	}
 
 	var canceled []string
@@ -682,15 +682,15 @@ func (m *restoreServiceMaintenance) EnterWith(
 
 		canceled, err = script.run(ctx, opts.Writer)
 		if err != nil {
-			return maintenance.EnterResult{Canceled: nil, Left: nil}, err
+			return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 		}
 	}
 
 	if err := opts.Writer.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
-		return maintenance.EnterResult{Canceled: nil, Left: nil}, fmt.Errorf("enter: %w", err)
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("enter: %w", err)
 	}
 
-	return maintenance.EnterResult{Canceled: canceled, Left: m.left}, nil
+	return maintenance.EnterResult{Entered: false, Canceled: canceled, Left: m.left}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
@@ -700,7 +700,7 @@ func (m *restoreServiceMaintenance) RecheckWith(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return maintenance.EnterResult{Canceled: nil, Left: nil}, m.enterErr
+	return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, m.enterErr
 }
 
 // LeaveWith implements backup.RestoreMaintenance.

@@ -50,9 +50,10 @@ func (f *fakeMaintenance) Enter(_ context.Context, force bool) (maintenance.Ente
 		return maintenance.EnterResult{}, f.enterErr
 	}
 
+	entered := f.state != maintenance.StateMaintenance
 	f.state = maintenance.StateMaintenance
 
-	return maintenance.EnterResult{Canceled: f.canceled, Left: f.left}, nil
+	return maintenance.EnterResult{Entered: entered, Canceled: f.canceled, Left: f.left}, nil
 }
 
 func (f *fakeMaintenance) Leave(context.Context) error {
@@ -421,6 +422,58 @@ func wantForcedEntry(t *testing.T, entries []audit.Entry, want []string) {
 	if e.Action != string(identity.ActionServerMaintenance) || e.Outcome != audit.OutcomeSuccess ||
 		e.Subject == "" || e.Namespace != audit.ServerScope {
 		t.Fatalf("entry = %+v, want the action, the caller and the scope of the installation", e)
+	}
+}
+
+// goneCaller is an audit log that ends the request before each append and
+// refuses an append of a request that ended, as a SQL store does.
+type goneCaller struct {
+	*testAudit
+
+	leave context.CancelFunc
+}
+
+func (g goneCaller) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	g.leave()
+
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
+	return g.testAudit.AppendServer(ctx, e)
+}
+
+// TestForcedEnterIsRecordedWhenTheCallerLeaves proves that the entry of a
+// forced enter does not depend on the connection of the caller.
+func TestForcedEnterIsRecordedWhenTheCallerLeaves(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	entries := goneCaller{testAudit: newTestAudit(), leave: cancel}
+	handler := newAuditedMaintenanceHandler(t, newFakeMaintenance(maintenance.StateNormal), entries, nil)
+
+	req := httptest.NewRequestWithContext(
+		ctx, http.MethodPost, "/api/dustpan/v1/maintenance/enter", strings.NewReader(`{"force":true}`),
+	)
+	req.Header.Set("Authorization", "Bearer test-token")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	wantForcedEntry(t, entries.entries, []string{})
+}
+
+// TestForcedEnterThatEnteredNothing proves that an enter with force while
+// maintenance mode is on already writes no entry that says it started.
+func TestForcedEnterThatEnteredNothing(t *testing.T) {
+	t.Parallel()
+
+	entries := newTestAudit()
+	handler := newAuditedMaintenanceHandler(t, newFakeMaintenance(maintenance.StateMaintenance), entries, nil)
+
+	status, body := serveMaintenance(
+		t, handler, http.MethodPost, "/api/dustpan/v1/maintenance/enter", `{"force":true}`,
+	)
+	if status != http.StatusOK || len(entries.entries) != 0 {
+		t.Fatalf("POST enter = %d (%s) with the entries %+v, want 200 and none", status, body, entries.entries)
 	}
 }
 
