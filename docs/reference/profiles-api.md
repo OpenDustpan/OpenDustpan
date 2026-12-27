@@ -356,6 +356,11 @@ does not exist answers 404, and a retracted one answers 400. An import with
 `merge: false` is not supported yet: the save answers 400, and so does the open
 of a revision that an earlier build stored.
 
+A session never holds a value with `$neverStore: true`, or a value that an expression
+computes from one. An open that asks such a path answers 422 with the code
+`profile.never-store`, and the message names the paths. An open with no `paths` asks
+all paths, so it answers 422 too: list the paths that you want in `paths`.
+
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of

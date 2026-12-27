@@ -272,7 +272,9 @@ func newFixtureParts(t *testing.T) fixtureParts {
 		t.Fatalf("secret service: %v", err)
 	}
 
-	return fixtureParts{store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil}
+	return fixtureParts{
+		store: store, namespaces: namespaces, secrets: secrets, authz: nil, denied: nil, audit: store,
+	}
 }
 
 // fixtureParts holds what buildFixtureOn builds the service and the handler
@@ -284,6 +286,8 @@ type fixtureParts struct {
 	secrets    *secret.Service
 	authz      identity.Authorizer
 	denied     map[identity.Action]bool
+	// audit is the audit store of the service.
+	audit audit.Store
 }
 
 // buildFixtureOn builds the service and the handler over parts.
@@ -298,7 +302,7 @@ func buildFixtureOn(
 	reads := &atomic.Int64{}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
+		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: parts.audit, Authorizer: authz,
 		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
 		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})

@@ -3378,6 +3378,8 @@ func (*pkg/profile.Document).Seal(seal func(plain [][]byte) ([][]byte, error)) (
 func (*pkg/profile.Document).Secrets() ([]pkg/profile.Secret, error)
 func (*pkg/profile.Document).Text() []byte
 func (*pkg/profile.Entry).EffectiveAccess() string
+func (*pkg/profile.FlagError).Error() string
+func (*pkg/profile.FlagError).Unwrap() []error
 func (*pkg/profile.InUseError).Error() string
 func (*pkg/profile.InUseError).Unwrap() error
 func (*pkg/profile.RoutingError).Error() string
@@ -7768,6 +7770,7 @@ type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, va
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
 type pkg/profile.Exports map[string]any
 type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; After pkg/profile.Name; Limit int}
+type pkg/profile.FlagError struct{Changes []string}
 type pkg/profile.ID string
 type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}
