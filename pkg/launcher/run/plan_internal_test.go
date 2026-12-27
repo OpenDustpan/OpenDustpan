@@ -114,13 +114,32 @@ func TestReadFromKeepsTheEndOfThePhase(t *testing.T) {
 	}
 }
 
+// TestTheEndOfTheJobWinsOverAPlanFileFault gives a fault of the plan file to a phase
+// that already ended for another reason. The reason of the step is that end.
+func TestTheEndOfTheJobWinsOverAPlanFileFault(t *testing.T) {
+	t.Parallel()
+
+	for want, end := range map[string]func(r *phaseRun){
+		claimLostReason: (*phaseRun).markLost,
+		canceledReason:  func(r *phaseRun) { r.set(func() { r.canceled = true }) },
+	} {
+		r := guardRun(t, newGuardTransport(), assignmentOf("job-1", "plan"))
+		end(r)
+
+		if got := r.planFailed(t.Context(), storeWork, "plan", errPlanRead); got != want {
+			t.Errorf("planFailed = %q, want %q", got, want)
+		}
+	}
+}
+
 // brokenAt is a file whose read fails.
 type brokenAt struct{}
 
 func (brokenAt) ReadAt([]byte, int64) (int, error) { return 0, errFull }
 
 // TestHashPlanFileNamesTheRead checks the error of a file that the launcher cannot
-// read, or that is shorter than its size: the reason of the step then says that the launcher could not read it.
+// read, or that is shorter than its size: the reason of the step then says that the
+// launcher could not read it.
 func TestHashPlanFileNamesTheRead(t *testing.T) {
 	t.Parallel()
 
