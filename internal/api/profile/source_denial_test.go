@@ -90,6 +90,11 @@ func TestHiddenReadsKeepTheirCause(t *testing.T) {
 			`{"message":"the reads of revision 2 do not pass the checks of a save: this message leaves out names, ` +
 				`because they need the action profile:read","code":403,"errorCode":"access.denied"}`,
 		},
+		"a job token": {
+			errors.Join(identity.ErrDenied, identity.ErrJobTokenPhase),
+			`{"message":"forbidden: ` + identity.JobTokenRefusalText(identity.ErrJobTokenPhase) +
+				`","code":403,"errorCode":"access.denied"}`,
+		},
 		"an address": {
 			errors.Join(identity.ErrDenied, ipallow.ErrAddressNotAllowed),
 			`{"message":"forbidden","code":403,"errorCode":"access.ip-not-allowed"}`,

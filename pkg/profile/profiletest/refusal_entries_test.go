@@ -101,24 +101,26 @@ func TestRefusalNeedsItsEntry(t *testing.T) {
 	}
 }
 
-// faultyGets answers errCheck to each read of a profile after the first one.
+// faultyGets answers err to each read of a profile after the first one.
 type faultyGets struct {
 	*mem
 
+	err   error
 	reads int
 }
 
 func (s *faultyGets) Get(ctx context.Context, ns namespace.Name, ref profile.Ref) (profile.Profile, error) {
 	s.reads++
 	if s.reads > 1 {
-		return profile.Profile{}, errCheck
+		return profile.Profile{}, s.err
 	}
 
 	return s.mem.Get(ctx, ns, ref)
 }
 
 // TestRevealRefusalNeedsItsReads refuses a reveal while a read before the write of
-// the audit entry has a fault. The caller gets the fault and no refusal.
+// the audit entry has a fault. The caller gets the fault and no refusal. A namespace or
+// a profile that is gone has no entry to write, so the caller gets the refusal.
 func TestRevealRefusalNeedsItsReads(t *testing.T) {
 	t.Parallel()
 
@@ -133,7 +135,13 @@ func TestRevealRefusalNeedsItsReads(t *testing.T) {
 		want       error
 	}{
 		"the namespace": {f.m, faultNamespaces{Store: namespaces}, errGetFault},
-		"the profile":   {&faultyGets{mem: f.m, reads: 0}, namespaces, errCheck},
+		"the profile":   {&faultyGets{mem: f.m, err: errCheck, reads: 0}, namespaces, errCheck},
+		"a namespace that is gone": {
+			f.m, memNamespaces{m: newMem()}, identity.ErrDenied,
+		},
+		"a profile that is gone": {
+			&faultyGets{mem: f.m, err: profile.ErrNotFound, reads: 0}, namespaces, identity.ErrDenied,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -149,8 +157,9 @@ func TestRevealRefusalNeedsItsReads(t *testing.T) {
 
 			_, err = svc.Read(t.Context(), actor("reader"), f.target(profile.RefByName("app")),
 				profile.ReadOptions{Revision: 1, Tag: "", Reveal: true, Fresh: nil})
-			if !errors.Is(err, tc.want) || errors.Is(err, identity.ErrDenied) {
-				t.Errorf("error = %v, want only the fault", err)
+			if !errors.Is(err, tc.want) ||
+				errors.Is(err, identity.ErrDenied) != errors.Is(tc.want, identity.ErrDenied) {
+				t.Errorf("error = %v, want only %v", err, tc.want)
 			}
 		})
 	}
