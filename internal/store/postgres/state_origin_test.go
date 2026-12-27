@@ -53,9 +53,8 @@ func TestStateWriteOriginClosesWriteBack(t *testing.T) {
 	}
 }
 
-// awaitingWriteBackJob stores a write-back job of unit that delivered a direct
-// push and waits for a state version.
-func awaitingWriteBackJob(
+// queuedWriteBackJob stores a write-back job of unit that no executor claimed.
+func queuedWriteBackJob(
 	t *testing.T, s *postgres.Store, fence namespace.Fence, unit identity.Object,
 ) job.Job {
 	t.Helper()
@@ -122,7 +121,19 @@ func awaitingWriteBackJob(
 		t.Fatalf("Create = created %v, %v; want a new job", created, err)
 	}
 
-	_, err = s.DurableOperationsPort().Claim(t.Context(), durable.ClaimRequest{
+	return stored
+}
+
+// awaitingWriteBackJob stores a write-back job of unit that delivered a direct
+// push and waits for a state version.
+func awaitingWriteBackJob(
+	t *testing.T, s *postgres.Store, fence namespace.Fence, unit identity.Object,
+) job.Job {
+	t.Helper()
+
+	stored := queuedWriteBackJob(t, s, fence, unit)
+
+	_, err := s.DurableOperationsPort().Claim(t.Context(), durable.ClaimRequest{
 		Owner: "instance-a", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil,
 		Lease: time.Minute, TakeCanceled: false,
 	})

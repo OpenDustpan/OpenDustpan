@@ -35,6 +35,9 @@ var (
 	ErrSchemaVersion = errors.New("profile document schema version is too high")
 	// ErrLimit reports a write above a limit. The message names the limit.
 	ErrLimit = errors.New("profile limit reached")
+	// ErrUnknownObject reports a stack or a workspace that does not exist, or
+	// that the caller cannot see.
+	ErrUnknownObject = errors.New("the stack or the workspace does not exist, or you cannot see it")
 	// ErrProvider reports a profile that holds a provider block: the open
 	// cannot run it yet. The message names the block.
 	ErrProvider = errors.New("profile needs a provider")
@@ -118,8 +121,14 @@ const (
 // Limits of an open.
 const (
 	// MaxOpenRevisions is the largest number of profile revisions that one
-	// open reads.
+	// open reads, and that a saved document names. The own one counts.
 	MaxOpenRevisions = 64
+	// MaxOpenPaths is the largest number of paths that the merged values of all
+	// profiles of one open store. It limits the memory of an open.
+	MaxOpenPaths = 500_000
+	// MaxOpenPathBytes is the largest size of the paths of the own values of all
+	// profiles that one open reads.
+	MaxOpenPathBytes = 32 << 20
 	// MaxOpenDepth is the deepest import chain that one open follows.
 	MaxOpenDepth = 16
 )

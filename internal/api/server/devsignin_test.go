@@ -226,6 +226,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		Workers:           nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
+		Agreement:         nil,
 		StoreChecks:       nil,
 		LockRecorder:      nil,
 		NamespaceRecorder: nil,

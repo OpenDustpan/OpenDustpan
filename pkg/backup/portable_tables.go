@@ -53,6 +53,8 @@ const (
 	portColPosition      = "position"
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
+	portColUnitTool      = "unit_tool"
+	portColRequestID     = "request_id"
 	portColPrincipalID   = "principal_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
@@ -563,7 +565,7 @@ func portableSpec() []PortableTable {
 				{Name: "tool", Kind: KindText},
 				{Name: portColKind, Kind: KindText},
 				{Name: "outcome", Kind: KindText},
-				{Name: "request_id", Kind: KindText},
+				{Name: portColRequestID, Kind: KindText},
 				{Name: "prev_hash", Kind: KindText},
 				{Name: "hash", Kind: KindText},
 				{Name: "value_count", Kind: KindInteger},
@@ -707,6 +709,7 @@ func portableSpec() []PortableTable {
 				{Name: "auth_time_ms", Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 				{Name: "end_reason", Kind: KindText},
+				{Name: "sign_in_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
 				{Name: "generation", Kind: KindInteger},
@@ -881,6 +884,7 @@ func portableSpec() []PortableTable {
 		portableRedactionTables(),
 		portableSettingTables(),
 		portableSelfServiceTables(),
+		portableSelfServiceRequestTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
 		portableAgentRecordTables(),

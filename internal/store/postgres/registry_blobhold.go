@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/registrystore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -18,7 +19,9 @@ func (r registryStore) HoldBlobs(ctx context.Context, hold registry.BlobHold, fe
 		return err
 	}
 
-	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		added, err := addRegistryBlobHolds(ctx, q, fence.Namespace, registrystore.PublishHolds(hold))
 		if err != nil {
 			return err
@@ -43,7 +46,9 @@ func (r registryStore) ReleaseBlobs(ctx context.Context, hold registry.BlobHold,
 
 // releaseHolder deletes each hold of holder in the namespace of fence.
 func (r registryStore) releaseHolder(ctx context.Context, holder string, fence namespace.Fence) error {
-	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		return dropRegistryBlobHolds(ctx, q, fence.Namespace, holder)
 	})
 }
@@ -70,7 +75,9 @@ func (r registryStore) TakeBlobDelete(
 		return err
 	}
 
-	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := checkBlobDelete(ctx, q, d, fence.Namespace); err != nil {
 			return err
 		}
@@ -81,7 +88,7 @@ func (r registryStore) TakeBlobDelete(
 			}
 		}
 
-		if _, err := appendAuditEntry(ctx, q, e); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
