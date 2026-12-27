@@ -198,21 +198,37 @@ type Record struct {
 	Result     Result `json:"result"`
 	// OnlyGateErrors is true when gates in error are the only reason of the
 	// evaluation not to allow the write. It stays true in the record of a write
-	// that a break-glass pass then let through. It is false when a gate matched but its message did not render,
-	// when an approval rule or a state fact is missing and when the engine gave
-	// an answer that the server does not trust, although the gates of such a
-	// record show an error too. It is true when the engine did not answer. A
-	// person gets a break-glass pass only for a record where it is true.
+	// that a break-glass pass then let through. It is false when a gate matched
+	// but its message did not render, when an approval rule or a state fact is
+	// missing and when the engine gave an answer that the server does not
+	// trust, although the gates of such a record show an error too. It is true
+	// when the engine did not answer. A person gets a break-glass pass only for
+	// a record where it is true.
 	OnlyGateErrors bool `json:"onlyGateErrors"`
 	// Action is the authorization action of the refused call. It is empty
 	// for every other record.
 	Action string `json:"action"`
+	// Access holds the object and the access limits of a refused call on an
+	// object that is not a unit, for example a namespace. It is nil for every
+	// other record: a refused call on a unit is in Units.
+	Access *AccessRefusal `json:"access"`
 	// Count is the count of refusals that share the record: refusals of
 	// one principal, one action and one access limit within
 	// AccessRefusalWindow. It is 1 for every other record.
 	Count int `json:"count"`
 	// LastAt is the time of the last refusal that the record counts.
 	LastAt time.Time `json:"lastAt"`
+}
+
+// AccessRefusal is the refusal of a call on an object that is not a unit.
+type AccessRefusal struct {
+	// Object is the wire form of the object of the call.
+	Object string `json:"object"`
+	// Digest is the SHA-256 of the facts of the call.
+	Digest string `json:"digest"`
+	// Limits holds the result of each access limit of the scopes of the
+	// object.
+	Limits []PolicyResult `json:"limits"`
 }
 
 // GatesInError returns the result of each enforced gate of r that gave an

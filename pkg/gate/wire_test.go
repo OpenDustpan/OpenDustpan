@@ -134,10 +134,14 @@ func fullRecord(t *testing.T) gate.Record {
 
 	return gate.Record{
 		SubjectID: "",
-		ID:        "gdr-abcdefghij0123456789", Point: gate.PointChangePlanned,
-		Change: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"}, Namespace: "acme", At: at, Subject: "alice",
-		Schema:   gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
-		PathSets: []gate.PathSetVersion{{Scope: acme, ID: "network", Version: 3}},
+		ID:        "gdr-abcdefghij0123456789",
+		Point:     gate.PointChangePlanned,
+		Change:    gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"},
+		Namespace: "acme",
+		At:        at,
+		Subject:   "alice",
+		Schema:    gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		PathSets:  []gate.PathSetVersion{{Scope: acme, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
 			UnitID: "",
 			Unit:   unitRef(t), Facts: plannedFacts(), Digest: "5e1f",
@@ -181,10 +185,16 @@ func fullRecord(t *testing.T) gate.Record {
 				Evaluate:         false,
 			},
 		},
-		Warnings:   []string{"budget at 82 percent"},
-		AutoApply:  false,
-		Controls:   []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: ""}},
-		BreakGlass: "", Result: gate.ResultAwaitingApproval, OnlyGateErrors: false, Action: "", Count: 1, LastAt: at,
+		Warnings:       []string{"budget at 82 percent"},
+		AutoApply:      false,
+		Controls:       []gate.FixedControl{{Kind: gate.ControlFreeze, Passed: true, Detail: ""}},
+		BreakGlass:     "",
+		Result:         gate.ResultAwaitingApproval,
+		OnlyGateErrors: false,
+		Access:         nil,
+		Action:         "",
+		Count:          1,
+		LastAt:         at,
 	}
 }
 

@@ -103,10 +103,10 @@ func pruneRecord(id gate.RecordID, ns namespace.Name, point gate.DecisionPoint, 
 		Controls:       nil,
 		BreakGlass:     "",
 		Result:         "",
-		OnlyGateErrors: false,
-		Action:         "",
-		Count:          0,
-		LastAt:         time.Time{},
+		OnlyGateErrors: false, Access: nil,
+		Action: "",
+		Count:  0,
+		LastAt: time.Time{},
 	}
 }
 
