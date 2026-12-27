@@ -40,6 +40,64 @@ func (s *Service) GroupTrustEndCheck(
 func (s *Service) trustCheckOf(
 	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
 ) principal.MemberCheck {
+	return s.inWriteReachCheck(ctx, caller, groupID, read, func(ctx context.Context, w *Service) error {
+		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
+	})
+}
+
+// GroupOpenCheck implements principal.GroupReach. The closed switch stops
+// the identity provider in each group, also in a trusted group and while full
+// sync is on. A caller that opens the group gives the identity provider the
+// right to hand out the reach of the group. So a disabled principal counts, as
+// in GroupTrustCheck.
+func (s *Service) GroupOpenCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	return s.inWriteReachCheck(ctx, caller, groupID, GroupTargetReachOf, func(ctx context.Context, w *Service) error {
+		err := w.authz.Authorize(ctx, caller, identity.ActionServerManageGroups, identity.ServerObject())
+		if err != nil {
+			return err
+		}
+
+		protected, err := w.openGroupProtected(ctx, groupID)
+		if err != nil {
+			return err
+		}
+
+		if !protected {
+			return nil
+		}
+
+		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
+	})
+}
+
+// openGroupProtected reports whether the group groupID reaches a protected
+// action. It refuses when it cannot tell.
+//
+// Defense in depth: the cover check that runs after it refuses with no reach
+// ports and on a failed read too. These two refusals stay so that the group
+// never counts as not protected, and they do not rely on the cover check.
+func (s *Service) openGroupProtected(ctx context.Context, groupID string) (bool, error) {
+	if err := s.reachReady(); err != nil {
+		return true, groupReachRefusal(groupID, nil, err)
+	}
+
+	protected, err := Protected(ctx, s.reach, groupID)
+	if err != nil {
+		return true, groupReachRefusal(groupID, nil, fmt.Errorf("read the protection of the group: %w", err))
+	}
+
+	return protected, nil
+}
+
+// inWriteReachCheck returns a check that runs authorize and the cover check of
+// the group groupID, whose reach read returns, with the reads of the write
+// transaction.
+func (s *Service) inWriteReachCheck(
+	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
+	authorize func(ctx context.Context, w *Service) error,
+) principal.MemberCheck {
 	if !caller.Admin {
 		w := *s
 		w.snapshotReach(ctx)
@@ -61,7 +119,7 @@ func (s *Service) trustCheckOf(
 
 		// Defense in depth: the route authorized the action before the write.
 		// This check does not rely on it: a revoke that commits first counts.
-		if err := w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, server); err != nil {
+		if err := authorize(ctx, w); err != nil {
 			return err
 		}
 
@@ -70,8 +128,8 @@ func (s *Service) trustCheckOf(
 }
 
 // coverGroup refuses when the reach of caller does not cover the reach of the
-// group groupID that read returns. It fails closed: a missing port, a caller with no principal
-// record and a failed read refuse.
+// group groupID that read returns. It fails closed: a missing port, a caller
+// with no principal record and a failed read refuse.
 func (s *Service) coverGroup(
 	ctx context.Context, caller identity.Principal, groupID string, read readGroupTarget,
 ) error {
