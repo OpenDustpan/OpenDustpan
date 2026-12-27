@@ -53,6 +53,8 @@ func TestStoredTextThatBreaksARule(t *testing.T) {
 
 	for name, bad := range map[string]string{
 		"neverStore": "schemaVersion: 1\nproviders: { hidden: { use: login/vault, neverStore: true } }\n",
+		"neverStore and an import that is gone": "schemaVersion: 1\nimports: [hidden-base]\n" +
+			"providers: { hidden: { use: login/vault, neverStore: true } }\n",
 		"unit": "schemaVersion: 1\nproviders:\n  hidden: { use: outputs/opendustpan, " +
 			"with: { units: { core: { unit: \"pulumi:hidden/app/prod\", outputs: [a] } } } }\n",
 	} {

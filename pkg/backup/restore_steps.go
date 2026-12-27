@@ -1782,6 +1782,15 @@ func (w restoreWriter) SetStateIf(ctx context.Context, expected, next maintenanc
 	return nil
 }
 
+// LeaveMaintenance implements maintenance.StateWriter.
+func (w restoreWriter) LeaveMaintenance(ctx context.Context) error {
+	if err := w.s.live.LeaveRestoreMaintenance(ctx, w.fence, w.id); err != nil {
+		return fmt.Errorf("leave maintenance mode for restore %s: %w", w.id, err)
+	}
+
+	return nil
+}
+
 // Check implements maintenance.StateWriter: it reads the operation again and
 // reports durable.ErrClaimLost unless the claim of the fence still holds it.
 // Then it stores the cancel of unit as an audit event of the restore, under
