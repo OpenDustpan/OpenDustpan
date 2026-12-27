@@ -29,7 +29,9 @@ func TestArtifactStoresAppendChunkRefusesTheChunkAfterTheLimit(t *testing.T) {
 	err := (&ArtifactStores{
 		ArtifactReads: nil, records: nil, redactions: nil, jobs: nil, blobs: nil, sealer: nil, namespaces: nil,
 		now: nil,
-	}).appendChunk(t.Context(), w, &chunkSet{rows: nil, refs: nil, whole: nil, sum: "", size: 0}, MaxLogChunks, []byte("x"))
+	}).appendChunk(t.Context(), w, &chunkSet{
+		rows: nil, stored: nil, refs: nil, whole: nil, sum: "", size: 0,
+	}, MaxLogChunks, []byte("x"))
 	if err == nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "a log has at most") {
 		t.Fatalf("appendChunk at the limit = %v, want ErrInvalid and the limit text", err)
 	}
