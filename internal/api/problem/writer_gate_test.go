@@ -75,7 +75,7 @@ func ownBodies() map[string]map[string]string {
 			"offerFirstAdministratorResponse": "a 201 row; code is the one-time code of the offer, no error code",
 			"redeemFirstAdministratorRequest": "the request body of the redeem; code is the one-time code, no error code",
 			"restoreWarningJSON":              "a warning in the report of a restore that succeeded; it is no error answer",
-			"uncheckedRestoreJSON":            "a member of the 200 answer with the maintenance state; it names the restore that keeps the mode",
+			"uncheckedRestoreJSON":            "a member of the 200 answer with the maintenance state; code is the catalog code of the restore, no error answer",
 		},
 		"settings": {
 			"bulkError": "the error of one item inside a 200 bulk answer",
