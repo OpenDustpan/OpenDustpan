@@ -270,7 +270,8 @@ func TestAddLeftOutKeepsNoFreeReason(t *testing.T) {
 	for reason, want := range map[string]string{
 		ReasonBodyValue: ReasonLeftOutValue, ReasonBodyUnit: ReasonLeftOutUnit,
 		ReasonLeftOutValue: ReasonLeftOutValue, ReasonLeftOutUnit: ReasonLeftOutUnit,
-		ReasonRowUnit: ReasonRowUnit, "x); job job-real (y": ReasonNotKnown, "": ReasonNotKnown,
+		ReasonBodyVerification: ReasonBodyVerification,
+		ReasonRowUnit:          ReasonRowUnit, "x); job job-real (y": ReasonNotKnown, "": ReasonNotKnown,
 	} {
 		var row JobRow
 

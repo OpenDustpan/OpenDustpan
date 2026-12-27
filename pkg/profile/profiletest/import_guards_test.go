@@ -68,6 +68,8 @@ func TestOpenRefusesAnImportThatItCannotRead(t *testing.T) {
 			if _, err := openRoot(t, fx); !errors.Is(err, tc.want) {
 				t.Errorf("open error = %v, want %v", err, tc.want)
 			}
+
+			wantNoSession(t, fx)
 		})
 	}
 }
@@ -125,6 +127,8 @@ func TestOpenRefusesANullInAComputedMap(t *testing.T) {
 	if _, err := openRoot(t, fx); !errors.Is(err, profile.ErrInvalid) || !strings.Contains(err.Error(), "m.password") {
 		t.Errorf("open = %v, want ErrInvalid that names the path", err)
 	}
+
+	wantNoSession(t, fx)
 }
 
 // TestOpenFinalNullReachedTwice reaches one final null through two imports.

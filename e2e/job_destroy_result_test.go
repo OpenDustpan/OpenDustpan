@@ -54,8 +54,9 @@ func destroyResultOfWorkspace(t *testing.T, env *e2e.Env) {
 	left.put(t, env)
 	mergeLock(t, env, ws, "unlock", env.TokenA())
 
-	mergeRun{env: env, ws: ws, base: left.id}.register(t, partial.job, partialToken.Token, "aws_instance.a")
+	// Only a job with an apply phase registers a claim.
 	env.PassDestroyOfJob(ctx, t, partial.job)
+	mergeRun{env: env, ws: ws, base: left.id}.register(t, partial.job, partialToken.Token, "aws_instance.a")
 	partial.endsAsDestroy(t, "failed", "the destroy left 1 resource in the state")
 
 	full, fullToken := secondJobToken(ctx, t, env)
@@ -65,8 +66,8 @@ func destroyResultOfWorkspace(t *testing.T, env *e2e.Env) {
 	empty.put(t, env)
 	mergeLock(t, env, ws, "unlock", env.TokenA())
 
-	mergeRun{env: env, ws: ws, base: empty.id}.register(t, full.job, fullToken.Token, "aws_instance.a")
 	env.PassDestroyOfJob(ctx, t, full.job)
+	mergeRun{env: env, ws: ws, base: empty.id}.register(t, full.job, fullToken.Token, "aws_instance.a")
 	full.endsAsDestroy(t, "succeeded", "")
 }
 
@@ -124,7 +125,12 @@ func (r *launched) endsAsDestroy(t *testing.T, state, reason string) {
 
 	r.endsTheSteps(ctx, t, r.launcher.Assignment.Steps)
 	wantNoContent(t, "finish the destroy", func() (int, []byte) {
-		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return r.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+		)
 	})
 
 	r.env.APIStepA(ctx, t, e2e.APIStepSpec{

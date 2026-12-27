@@ -289,10 +289,18 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j 
 	if j.Source == job.SourceTrigger {
 		var p jobProbe
 		p.consumer.Unit = j.Spec.Unit
+		// Defense in depth: the claim can change after authentication.
+		// Check it again before reading the service or its grants.
+		if err := jobclaim.Recheck(ctx, req.Caller, j); err != nil {
+			p.followErr = errTriggerStart
+			if class := c.claimCause(ctx, req.Caller, err); class != "" {
+				p.followErr = class
+			}
+			return p
+		}
 		err := c.jobs.CheckFollowsAuthority(ctx, j, req)
-		// Neither the trigger reference nor an unexpired job token proves
-		// the original source version and binding or the current operation
-		// claim. Refuse even a matching row before looking up any state.
+		// A live claim and current grants do not prove which delivery
+		// started the job. Refuse before reading state.
 		p.followErr = followsCause(err)
 		return p
 	}
@@ -347,9 +355,9 @@ func (c *Checker) jobGrants(
 	}
 	in := triggerRead(j, req)
 	in.Caller = &caller
-	// Memberships and roles of both the saver and the caller can change
-	// between the check before a checkpoint load and the final read.
-	if err := c.jobs.triggers.Allow(access.WithoutRequestCache(ctx), in); err != nil {
+	// checkJob gives a context that reads the memberships and roles of both the
+	// saver and the caller again for each check.
+	if err := c.jobs.triggers.Allow(ctx, in); err != nil {
 		g.outputsErr = triggerCause(err)
 		return g
 	}
@@ -391,7 +399,10 @@ func (c *Checker) checkJob(
 			Hidden:   true,
 		}
 	}
-	p := c.probeJob(ctx, req, j)
+	// The route and the check before the load can have read the callers earlier.
+	// Each check reads the starter, its groups and the saver of a trigger again.
+	current := access.WithCurrentCallers(ctx, access.Maker{ID: j.StartedByID, Subject: j.StartedBy})
+	p := c.probeJob(current, req, j)
 	if latest != nil {
 		*latest = p.grants.state.ID
 		if req.Latest == "" {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -31,10 +32,14 @@ func serverEntryInNamespace(at time.Time, ns namespace.Name, object string) audi
 func seedGroupFloorAdministrator(t *testing.T, s *Store, at time.Time) {
 	t.Helper()
 
+	// The account signs in through the provider corp. So it counts as the last
+	// site administrator, and only the floor of the break-glass accounts refuses.
+	s.SetSignInFacts(signinpath.NewFacts([]string{"corp"}, nil))
+
 	ctx := t.Context()
 
 	p := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ops", Subject: "ops",
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ops", Subject: "corp:ops",
 		DisplayName: "ops", Kind: principal.KindPerson, Source: principal.SourceLocal,
 		Namespace: "", GroupCount: 0, BreakGlass: false,
 	}

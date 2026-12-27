@@ -27,13 +27,14 @@ const LeftOutJobBody = `{"leftOut":true}`
 // The reasons why the server cannot read the body of a job row. The job store
 // answers one of them for each damaged row.
 const (
-	ReasonBodyJSON    = "the body is not JSON"
-	ReasonBodyValue   = "the body holds a value that this version does not know"
-	ReasonBodyUnit    = "the body holds a unit reference that this version does not know"
-	ReasonBodyTrigger = "the body holds a trigger reference that is not valid"
-	ReasonBodyCleanup = "the body holds a delivery intent or a cleanup that is not valid"
-	ReasonRowUnit     = "the body names another namespace or unit than its row"
-	ReasonBodyDecode  = "the body does not decode"
+	ReasonBodyJSON         = "the body is not JSON"
+	ReasonBodyValue        = "the body holds a value that this version does not know"
+	ReasonBodyUnit         = "the body holds a unit reference that this version does not know"
+	ReasonBodyTrigger      = "the body holds a trigger reference that is not valid"
+	ReasonBodyVerification = "the body holds a verification note that is not valid"
+	ReasonBodyCleanup      = "the body holds a delivery intent or a cleanup that is not valid"
+	ReasonRowUnit          = "the body names another namespace or unit than its row"
+	ReasonBodyDecode       = "the body does not decode"
 	// ReasonLeftOutBefore is the reason of a job whose body an earlier backup
 	// left out, before a restore brought the row to this server.
 	ReasonLeftOutBefore = "a backup left out the body, because the server could not read it"
@@ -62,7 +63,7 @@ func knownLeftOutReason(reason string) string {
 		return ReasonLeftOutValue
 	case ReasonBodyUnit:
 		return ReasonLeftOutUnit
-	case ReasonBodyJSON, ReasonBodyTrigger, ReasonBodyCleanup, ReasonRowUnit, ReasonBodyDecode,
+	case ReasonBodyJSON, ReasonBodyTrigger, ReasonBodyCleanup, ReasonBodyVerification, ReasonRowUnit, ReasonBodyDecode,
 		ReasonLeftOutBefore, ReasonLeftOutValue, ReasonLeftOutUnit:
 		return reason
 	default:

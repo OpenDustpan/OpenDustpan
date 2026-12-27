@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -62,7 +63,7 @@ type Entry struct {
 	// none.
 	ID string
 	// Access says which jobs get a static secret. It is empty when the entry has
-	// no $access.
+	// no $access. In a View, it is also the access of a value of an expression.
 	Access string
 	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
 	AllowUntrustedPreviews bool
@@ -512,38 +513,52 @@ func checkNoEntryKeys(top map[string]*yaml.Node) error {
 	return nil
 }
 
-func noEntryKeys(n *yaml.Node, path string) error {
-	if n.Kind == yaml.MappingNode {
-		return noEntryKeysInMap(n, path)
-	}
+// maxKeyPathText is the longest path of an entry key in an error, in characters.
+const maxKeyPathText = 200
 
-	if n.Kind != yaml.SequenceNode {
+func noEntryKeys(n *yaml.Node, path string) error {
+	under, found := entryKeyUnder(n)
+	if !found {
 		return nil
 	}
 
-	for i, c := range n.Content {
-		if err := noEntryKeys(c, fmt.Sprintf("%s[%d]", path, i)); err != nil {
-			return err
-		}
-	}
+	slices.Reverse(under)
 
-	return nil
+	return fmt.Errorf("%w: %.*s: entry keys such as $secret are allowed only under values: "+
+		"put the secret in values and read it with ${ values.<path> }",
+		ErrInvalid, maxKeyPathText, path+strings.Join(under, ""))
 }
 
-func noEntryKeysInMap(n *yaml.Node, path string) error {
+// entryKeyUnder returns the parts of the path from n to the first key that starts
+// with "$", the last part first. The caller joins them once: a join at each level
+// would copy a long key once for each map above it, or for each key under it.
+func entryKeyUnder(n *yaml.Node) ([]string, bool) {
+	if n.Kind == yaml.SequenceNode {
+		for i, c := range n.Content {
+			if under, found := entryKeyUnder(c); found {
+				return append(under, "["+strconv.Itoa(i)+"]"), true
+			}
+		}
+
+		return nil, false
+	}
+
+	if n.Kind != yaml.MappingNode {
+		return nil, false
+	}
+
 	for i := 0; i+1 < len(n.Content); i += pairSize {
 		k := n.Content[i].Value
 		if strings.HasPrefix(k, "$") {
-			return fmt.Errorf("%w: %s.%s: entry keys such as $secret are allowed only under values: "+
-				"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, k)
+			return []string{"." + k}, true
 		}
 
-		if err := noEntryKeys(n.Content[i+1], path+"."+k); err != nil {
-			return err
+		if under, found := entryKeyUnder(n.Content[i+1]); found {
+			return append(under, "."+k), true
 		}
 	}
 
-	return nil
+	return nil, false
 }
 
 // encode writes the document from its tree. It refuses a text that does not read
@@ -801,6 +816,11 @@ func joinPath(parent, key string) string {
 	}
 
 	return parent + "." + escapeKey(key)
+}
+
+// joinPaths returns the path of an entry with these keys.
+func joinPaths(keys []string) string {
+	return strings.TrimPrefix(joinSegments(keys), ".")
 }
 
 func joinSegments(p []string) string {

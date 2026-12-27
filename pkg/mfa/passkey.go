@@ -221,8 +221,9 @@ func ValidCeremony(c Ceremony) bool {
 
 // Validate returns ErrInvalid for a challenge that a store must not hold:
 // an unknown kind, a lifetime that is not above 0 or is longer than
-// ChallengeLifetime, or the wrong set of IDs for the kind. A
-// CeremonySignIn names no person, no pending sign-in and no session. A
+// ChallengeLifetime, or the wrong set of IDs for the kind. A CeremonySignIn
+// is always refused: its start is public, so its challenge lives in a sealed
+// cookie of the browser and no caller can fill a table with starts. A
 // CeremonyRegister and a CeremonyFresh name a person and a session. A
 // CeremonySecondFactor names a person and a pending sign-in.
 func (c Challenge) Validate() error {
@@ -238,12 +239,14 @@ func (c Challenge) Validate() error {
 		return fmt.Errorf("%w: challenge lifetime is above %s", ErrInvalid, ChallengeLifetime)
 	}
 
-	want := map[Ceremony][3]bool{
-		CeremonySignIn:       {false, false, false},
+	want, stored := map[Ceremony][3]bool{
 		CeremonyRegister:     {true, false, true},
 		CeremonyFresh:        {true, false, true},
 		CeremonySecondFactor: {true, true, false},
 	}[c.Kind]
+	if !stored {
+		return fmt.Errorf("%w: no store holds the challenge of a %s ceremony", ErrInvalid, c.Kind)
+	}
 
 	fields := []struct {
 		name  string
@@ -253,10 +256,6 @@ func (c Challenge) Validate() error {
 		{name: "person ID", value: c.PersonID, set: want[0]},
 		{name: "pending ID", value: c.PendingID, set: want[1]},
 		{name: "session ID", value: c.SessionID, set: want[2]},
-	}
-
-	if err := c.validateSource(); err != nil {
-		return err
 	}
 
 	for _, f := range fields {
@@ -271,29 +270,6 @@ func (c Challenge) Validate() error {
 		if err := validID(f.name, f.value); err != nil {
 			return err
 		}
-	}
-
-	return nil
-}
-
-// ValidSource reports whether source is 1 to MaxSourceBytes printable ASCII
-// characters.
-func ValidSource(source string) bool {
-	return source != "" && len(source) <= MaxSourceBytes &&
-		!strings.ContainsFunc(source, func(r rune) bool { return r < ' ' || r > '~' })
-}
-
-// validateSource returns ErrInvalid unless only a CeremonySignIn has a source,
-// and that source is 1 to MaxSourceBytes printable ASCII characters. The
-// source goes to a count by source and to the audit log, so it holds no line
-// break and no control character.
-func (c Challenge) validateSource() error {
-	if (c.Kind == CeremonySignIn) != (c.Source != "") || (c.Kind == CeremonySignIn) != (c.SourceGroup != "") {
-		return fmt.Errorf("%w: only a %s ceremony has a source and a source group", ErrInvalid, CeremonySignIn)
-	}
-
-	if (c.Source != "" && !ValidSource(c.Source)) || (c.SourceGroup != "" && !ValidSource(c.SourceGroup)) {
-		return fmt.Errorf("%w: challenge source is not %d printable ASCII bytes or fewer", ErrInvalid, MaxSourceBytes)
 	}
 
 	return nil

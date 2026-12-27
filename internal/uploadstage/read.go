@@ -97,8 +97,17 @@ func (a Attempt) DisplayKey() blob.Key { return a.display }
 // ApplyKey identifies the secret saved plan. Use its full string as the sealing binding.
 func (a Attempt) ApplyKey() blob.Key { return a.apply }
 
-// Verify checks both parts or fails the whole attempt. The caller checks
-// actor and reservation ownership before this read and again at publication.
+// SealedParts holds backup checksums of the stored bytes at the time of the
+// read. The MD5 finds copy errors. It does not prove that nobody replaced an
+// object. Only the plaintext SHA-256 measurements identify the plan contents.
+type SealedParts struct {
+	Display blob.Digest
+	Apply   blob.Digest
+}
+
+// Verify returns both sealed digests on success and a zero value on any
+// failure. The caller checks actor and reservation ownership before this
+// read and again at publication.
 // It returns ErrInvalid for a bad size, ErrMismatch for other plaintext,
 // namespace.ErrFenced for a namespace that changed or is gone, and ErrRead for
 // each other failure and for a canceled context.
@@ -107,15 +116,31 @@ func (a Attempt) Verify(
 	namespaces secret.NamespaceReader,
 	sealer secret.ItemSealer,
 	display, apply Measurement,
-) error {
+) (SealedParts, error) {
 	if a.store == nil || !display.valid() || !apply.valid() {
-		return ErrInvalid
+		return SealedParts{}, ErrInvalid
 	}
 
 	if namespaces == nil || sealer == nil {
-		return ErrRead
+		return SealedParts{}, ErrRead
 	}
 
+	if err := a.checkNamespace(ctx, namespaces); err != nil {
+		return SealedParts{}, err
+	}
+
+	displayDigest, err := a.check(ctx, sealer, a.display, display)
+	if err != nil {
+		return SealedParts{}, err
+	}
+	applyDigest, err := a.check(ctx, sealer, a.apply, apply)
+	if err != nil {
+		return SealedParts{}, err
+	}
+	return SealedParts{Display: displayDigest, Apply: applyDigest}, nil
+}
+
+func (a Attempt) checkNamespace(ctx context.Context, namespaces secret.NamespaceReader) error {
 	// Defense in depth: the publication must check the namespace and the fence
 	// in its transaction too. This check does not replace that one. It stops
 	// the read for a namespace that changed or is gone.
@@ -132,27 +157,34 @@ func (a Attempt) Verify(
 		return namespace.ErrFenced
 	}
 
-	if err := a.check(ctx, sealer, a.display, display); err != nil {
-		return err
-	}
-
-	return a.check(ctx, sealer, a.apply, apply)
+	return nil
 }
 
-func (a Attempt) check(ctx context.Context, sealer secret.ItemSealer, key blob.Key, want Measurement) error {
+func (a Attempt) check(
+	ctx context.Context, sealer secret.ItemSealer, key blob.Key, want Measurement,
+) (blob.Digest, error) {
 	sealed, err := a.store.Get(ctx, key)
 	if err != nil {
-		return ErrRead
+		return blob.Digest{}, ErrRead
 	}
 
-	source := &checkedSource{Reader: sealed, canceled: ctx.Err, failed: false}
-	err = a.measure(ctx, sealer, key, source, want)
+	source := &checkedSource{Reader: sealed, canceled: ctx.Err, failed: false, eof: false}
+	measured := blob.NewDigestReader(source)
+	err = a.measure(ctx, sealer, key, measured, want)
 	// The source stops a canceled read early. The check here also refuses a
 	// cancel that comes with the last bytes.
 	if closeErr := sealed.Close(); closeErr != nil || source.failed || ctx.Err() != nil {
-		return ErrRead
+		return blob.Digest{}, ErrRead
 	}
-	return err
+	if err != nil {
+		return blob.Digest{}, err
+	}
+	// Defense in depth: the item sealer checks for trailing bytes. A
+	// different opener that stops early must never yield a prefix digest.
+	if !source.eof {
+		return blob.Digest{}, ErrRead
+	}
+	return measured.Digest(), nil
 }
 
 // ReadFull in the unsealer can discard an error returned with a full
@@ -162,6 +194,7 @@ type checkedSource struct {
 
 	canceled func() error
 	failed   bool
+	eof      bool
 }
 
 func (s *checkedSource) Read(p []byte) (int, error) {
@@ -171,6 +204,7 @@ func (s *checkedSource) Read(p []byte) (int, error) {
 	}
 	n, err := s.Reader.Read(p)
 	if err == io.EOF {
+		s.eof = true
 		return n, io.EOF
 	}
 	if err != nil {

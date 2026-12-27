@@ -137,7 +137,10 @@ func fullJob(t *testing.T) job.Job {
 				},
 			},
 			StartedAt: at, FinishedAt: at,
-			Refusals: 0,
+			Refusals: []job.Refusal{
+				{Runner: "run-1", Reason: job.ReleaseImagePullFailed, At: at, OthersFirstUntil: at},
+			},
+			Waits: 0,
 		}},
 		Current:    1,
 		StartedBy:  "ada",
@@ -155,14 +158,15 @@ func fullJob(t *testing.T) job.Job {
 		Closed: &job.StateVersion{
 			Unit: unit, VersionID: "sv-2", Commit: "c0ffee", Job: "job-1", At: at, Final: true,
 		},
-		Verification:   job.VerificationPending,
-		IdempotencyKey: "key",
-		RequestHash:    "hash",
-		Version:        7,
-		CreatedAt:      at,
-		UpdatedAt:      at,
-		StateChangedAt: time.Time{},
-		StartedByID:    "prn-alice",
+		Verification:     job.VerificationPending,
+		VerificationNote: nil,
+		IdempotencyKey:   "key",
+		RequestHash:      "hash",
+		Version:          7,
+		CreatedAt:        at,
+		UpdatedAt:        at,
+		StateChangedAt:   time.Time{},
+		StartedByID:      "prn-alice",
 	}
 }
 
@@ -277,6 +281,30 @@ func TestLogOfRowRefusesAVersionOfAnotherStep(t *testing.T) {
 	}
 }
 
+// TestBodyKeepsTheVerificationNote proves that the rule and the reason survive the body.
+func TestBodyKeepsTheVerificationNote(t *testing.T) {
+	t.Parallel()
+
+	for state, note := range map[job.Verification]job.VerificationNote{
+		job.VerificationVerified:   {Rule: job.RuleMergeCommit, Reason: ""},
+		job.VerificationUnverified: {Rule: "", Reason: "no commit"},
+	} {
+		j := fullJob(t)
+		j.Verification, j.VerificationNote = state, &note
+
+		body, err := jobstore.EncodeJobBody(&j)
+		if err != nil {
+			t.Fatalf("EncodeJobBody = %v", err)
+		}
+
+		var got job.Job
+		if err = jobstore.DecodeJobBody(body, &got); err != nil || got.VerificationNote == nil ||
+			*got.VerificationNote != note {
+			t.Errorf("note = %+v, %v; want %+v", got.VerificationNote, err, note)
+		}
+	}
+}
+
 // TestBodyChecksTheEnumValues proves that each source kind, agent mode and
 // verification result that this server writes survives the body.
 func TestBodyChecksTheEnumValues(t *testing.T) {
@@ -311,6 +339,7 @@ func TestBodyChecksTheEnumValues(t *testing.T) {
 		{"verification", string(job.VerificationPending)},
 		{"verification", string(job.VerificationVerified)},
 		{"verification", string(job.VerificationUnverified)},
+		{"verification", string(job.VerificationUnknown)},
 	}
 
 	for _, tt := range tests {
@@ -355,6 +384,13 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"agent mode", `"agentMode":"direct"`, `"agentMode":"bogus"`, "bogus"},
 		{"verification", `"verification":"pending"`, `"verification":"bogus"`, "bogus"},
 		{"source", `"source":"schedule"`, `"source":""`, ""},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":"bogus"`, "bogus"},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":""`, ""},
+		{"refusal reason", `"reason":"image-pull-failed"`, `"reason":"give-back"`, "give-back"},
+		{"refusal runner", `"runner":"run-1"`, `"runner":""`, ""},
+		{"refusal runner", `"runner":"run-1"`, `"runner":"run <b>"`, "run <b>"},
+		{"refusal runner", `"runner":"run-1"`, `"runner":"run\r\n1"`, "run\r\n1"},
+		{"refusal runner", `"runner":"run-1"`, `"runner":"` + strings.Repeat("r", 65) + `"`, strings.Repeat("r", 65)},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},
@@ -692,6 +728,15 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 		"a cleanup state that this version does not know": {
 			`{"spec":{` + unit + `},"source":"api","cleanup":{"state":"` + stored + `"}}`,
 			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"a verified job with a rule that this version does not know": {
+			`{"spec":{` + unit + `},"source":"api","verification":"verified","verificationNote":{"rule":"` + stored + `"}}`,
+			"the body holds a verification note that is not valid",
+		},
+		"a verification reason with a line break": {
+			`{"spec":{` + unit + `},"source":"api","verification":"unknown","verificationNote":{"reason":"` + stored +
+				`\n"}}`,
+			"the body holds a verification note that is not valid",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

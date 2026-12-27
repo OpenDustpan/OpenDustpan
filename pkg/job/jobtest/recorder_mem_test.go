@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -89,10 +90,7 @@ type memKeyIndex struct {
 	keys map[secret.ItemRef]secret.ItemKey
 }
 
-var (
-	_ secret.ItemKeyStore = (*memKeyIndex)(nil)
-	_ secret.ItemKeyTx    = (*memKeyTx)(nil)
-)
+var _ secret.ItemKeyIndex = (*memKeyIndex)(nil)
 
 // newMemKeyIndex returns an empty item key index that checks the fences of db.
 func newMemKeyIndex(db *memDB) *memKeyIndex {
@@ -108,8 +106,10 @@ type memKeyTx struct {
 	staged map[secret.ItemRef]secret.ItemKey
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
-func (t *memKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey stages the record of p unless a record for its item exists.
+func (t *memKeyTx) CreateItemKey(ctx context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
+
 	if k.Ref.Scope.Namespace != t.fence.Namespace {
 		return secret.ItemKey{}, namespace.ErrFenced
 	}
@@ -118,23 +118,30 @@ func (t *memKeyTx) CreateItemKey(ctx context.Context, k secret.ItemKey) (secret.
 		return have, err
 	}
 
+	if p.Stored() {
+		return secret.ItemKey{}, secret.ErrKeyNotFound
+	}
+
+	if err := secret.CheckAttemptDeadline(p.Deadline(), time.Now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if err := secret.CheckAttemptStarted(p.Started(), time.Now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
 	t.staged[k.Ref] = k
 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey reads a staged record, or a record of the index.
 func (t *memKeyTx) GetItemKey(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	if k, ok := t.staged[ref]; ok {
 		return k, nil
 	}
 
 	return t.idx.GetItemKey(ctx, ref)
-}
-
-// GetNamespace implements secret.ItemKeyTx. The memDB is locked already.
-func (t *memKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	return t.idx.db.namespaceLocked(name)
 }
 
 // commit stores the staged records.
@@ -145,51 +152,25 @@ func (t *memKeyTx) commit() {
 	maps.Copy(t.idx.keys, t.staged)
 }
 
-// InItemKeyTx implements secret.ItemKeyStore.
-func (m *memKeyIndex) InItemKeyTx(_ context.Context, fence namespace.Fence, fn func(secret.ItemKeyTx) error) error {
+// SeedItemKey stores the record of p in one transaction under fence.
+func (m *memKeyIndex) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
 	m.db.mu.Lock()
 	defer m.db.mu.Unlock()
 
 	if err := m.db.checkFence(fence); err != nil {
-		return err
-	}
-
-	tx := m.begin(fence)
-	if err := fn(tx); err != nil {
-		return err
-	}
-
-	tx.commit()
-
-	return nil
-}
-
-// CreateItemKey implements secret.ItemKeyIndex.
-func (m *memKeyIndex) CreateItemKey(_ context.Context, k secret.ItemKey, f namespace.Fence) (secret.ItemKey, error) {
-	if k.Ref.Scope.Namespace != f.Namespace {
-		return secret.ItemKey{}, namespace.ErrFenced
-	}
-
-	m.db.mu.Lock()
-	err := m.db.checkFence(f)
-	m.db.mu.Unlock()
-
-	if err != nil {
 		return secret.ItemKey{}, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	tx := m.begin(fence)
 
-	if have, ok := m.keys[k.Ref]; ok {
-		if have.Shredded() {
-			return have, secret.ErrShredded
-		}
-
-		return have, nil
+	k, err := tx.CreateItemKey(ctx, p)
+	if err != nil {
+		return k, err
 	}
 
-	m.keys[k.Ref] = k
+	tx.commit()
 
 	return k, nil
 }
@@ -209,6 +190,14 @@ func (m *memKeyIndex) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	}
 
 	return k, nil
+}
+
+// GetItemKeyNow implements secret.ItemKeyIndex. The clock of the process is the
+// clock of the database here.
+func (m *memKeyIndex) GetItemKeyNow(ctx context.Context, ref secret.ItemRef) (secret.ItemKey, time.Time, error) {
+	k, err := m.GetItemKey(ctx, ref)
+
+	return k, time.Now(), err
 }
 
 // ShredItemKey implements secret.ItemKeyIndex.
@@ -446,11 +435,7 @@ func (m *memDB) ReserveLogChunk(
 
 		log := newLog.Log
 
-		itemKey, keyErr := m.newKey(
-			ctx,
-			pc.Fence,
-			&memNewItem{mk: newLog.NewKey, ref: newLog.Ref, kind: secret.ItemKindJobLog, id: log.ID},
-		)
+		itemKey, keyErr := m.newKey(ctx, pc.Fence, job.LogItem(memUnit(&next), log.ID), newLog.Key)
 		if keyErr != nil {
 			return job.ChunkPlan{}, fmt.Errorf("reserve log chunk: %w", keyErr)
 		}
@@ -701,33 +686,35 @@ type memGate struct {
 	stale error
 }
 
-// memNewItem names a new plan or log version and its item key function.
-type memNewItem struct {
-	mk   job.NewItemKeyFunc
-	ref  secret.ItemRef
-	kind secret.ItemKind
-	id   string
+// memUnit returns the unit of the items of the job j.
+func memUnit(j *job.Job) history.Unit {
+	return history.Unit{Namespace: j.Spec.Unit.Namespace(), Tool: j.Spec.Unit.Tool(), ID: j.Spec.Unit.UnitID()}
 }
 
-// newKey makes the item key of a new item with mk in a transaction of the key
-// index, and commits the transaction when mk succeeds. The caller holds m.mu.
-func (m *memDB) newKey(ctx context.Context, fence namespace.Fence, n *memNewItem) (secret.ItemKey, error) {
-	mk, ref := n.mk, n.ref
-	if mk == nil || ref.Kind != n.kind || ref.Item != n.id || ref.Scope.Namespace != fence.Namespace {
-		return secret.ItemKey{}, fmt.Errorf("%w: the item key function or reference does not fit the new item",
-			job.ErrInvalid)
+// newKey stores the record of the prepared key of the new item. The caller holds
+// m.mu.
+func (m *memDB) newKey(
+	ctx context.Context, fence namespace.Fence, item history.ItemRef, key secret.PreparedItemKey,
+) (secret.ItemKey, error) {
+	want, err := item.KeyRef()
+	if err != nil {
+		return secret.ItemKey{}, fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if err = key.CheckItem(want); err != nil {
+		return secret.ItemKey{}, fmt.Errorf("%w: %w", job.ErrInvalid, err)
 	}
 
 	keyTx := m.itemKeys.begin(fence)
 
-	key, err := mk(ctx, keyTx, ref, fence)
+	stored, err := keyTx.CreateItemKey(ctx, key)
 	if err != nil {
 		return secret.ItemKey{}, err
 	}
 
 	keyTx.commit()
 
-	return key, nil
+	return stored, nil
 }
 
 // ReservePlan implements job.RecordStore.
@@ -756,11 +743,7 @@ func (m *memDB) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 		return e.plan, nil
 	}
 
-	key, err := m.newKey(
-		ctx,
-		pc.Fence,
-		&memNewItem{mk: np.NewKey, ref: np.Ref, kind: secret.ItemKindPlan, id: np.Plan.ID},
-	)
+	key, err := m.newKey(ctx, pc.Fence, job.PlanItem(memUnit(&next), np.Plan.ID), np.Key)
 	if err != nil {
 		return job.PlanRef{}, fmt.Errorf("reserve plan: %w", err)
 	}
@@ -833,7 +816,7 @@ func (m *memDB) failStalePhase(ctx context.Context, pc job.PhaseClaim, why error
 		Dispatch: nil, PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
 		Approval: nil,
 		End: &job.OperationEnd{
-			Claim: pc.Claim, Kind: job.EndFail, Refusal: false,
+			Claim: pc.Claim, Kind: job.EndFail, Refusal: "", Delay: 0, Avoid: nil,
 			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 		},
 	}

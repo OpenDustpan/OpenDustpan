@@ -4,6 +4,9 @@ A job runs a plan or an apply for one unit. These routes act on a job that
 exists already. Each route needs an access token. A caller without `job:read`
 on the unit gets the same 404 as for an unknown job.
 
+To start a job that changes a config value in git, see
+[Edit config values through the API](unit-config-edits.md).
+
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
 | Route | Action | Object |
@@ -21,7 +24,7 @@ Send a body with an optional `reason`. The server writes the reason to the
 audit log with the name of the caller.
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"reason":"wrong branch"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel"
 ```
@@ -33,7 +36,7 @@ code for a job or a log that is in the wrong state. To see the
 state of the job, run:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 A caller with `job:read` but without `job:cancel` gets 403 with the code
@@ -53,8 +56,15 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
 
 The 409 has the same text each time. The text names the cancel route. It holds
-no content of the row. For a job of a deleted stack or workspace, the object of
-each action is the namespace. A caller without `job:read` on that object, a damaged job of
+no content of the row. The field `errorArgs.unit` names the stack or workspace
+of the job, with `id`, `tool` and `name`. The field `errorArgs.state` has the
+state of the row. It is absent when this version of the server does not know the
+state. Both values come from the columns of the row and from the inventory, never
+from the body. A client can use the unit to find if the caller has `job:cancel`.
+
+For a job of a deleted stack or workspace, the object of each action is the
+namespace. The field `errorArgs.unit` then has the `id` and `"deleted": true`, and
+`tool` and `name` are empty. A caller without `job:read` on that object, a damaged job of
 another namespace, and a damaged job whose unit ID is not valid get the
 same 404 as for an unknown job, so these answers never tell that the row
 exists.
@@ -68,7 +78,7 @@ When the stack or workspace is deleted, `unit` has its `id` and
 To find the damaged jobs of a namespace:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs" | jq '.damagedJobs.rows'
 ```
 
@@ -79,7 +89,7 @@ To cancel a damaged job, send the same request as for any job, with the `id`
 from `damagedJobs.rows`:
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"reason":"damaged"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel"
 ```
@@ -102,11 +112,15 @@ answers 409: send the request again. The answer has `"deleted": true` in `unit`.
 The audit entry names the namespace, and its change `deletedUnit` has the ID of
 the stack or workspace.
 
-The server changes the state of the row to `canceled` and writes the audit entry
-`job:cancel` with the reason of the caller and the change `damaged`. It ends no
-durable operation for the row. The answer holds the ID, the unit and the state
-`canceled`. It holds no other stored value, because the server cannot read the
-body of the row.
+The server changes the state of the row to `failed` and writes the audit entry
+`job:cancel` with the name and the reason of the caller, the change `damaged`
+and the change `state`. The state is not `canceled`: that state says that nothing
+changed, and the server cannot read which steps of this job began. Read the state
+of the stack or workspace before you start a new job. If a runner still runs a
+step of this job, wait until the step stops: the server ends no durable operation
+for the row. The answer holds the ID, the unit, the state `failed` and the `reason`,
+which says the same. It holds no other stored value, because the server cannot
+read the body of the row.
 
 A second cancel of the same job answers 409 with the code `job.wrong-state`.
 If the row was repaired while the server canceled it, the answer is 409 with
@@ -163,8 +177,9 @@ approve a plan in its first 24 hours only.
 | `(masked: unclassified)` | The server cannot tell if the value is a secret. The reveal shows it when the plan holds it. |
 | `(masked: not-stored)` | The plan does not hold the value, so nobody can see it. It can also be unknown. |
 | `(unknown until the apply)` | The tool knows the value only after the apply. |
+| `(a part is unknown until the apply, and the plan holds the other part)` | Nothing here is masked, but the summary cannot compare the two sides part by part. This occurs, for example, when a text becomes an object. The summary does not show the part that the plan holds, and the reveal does not show it either. |
 | `(unknown until the apply, and masked: sensitive)` | The tool knows the value only after the apply, and one side of the change is or holds a secret. The reveal shows nothing more. The reason can also be `unclassified`. |
-| `(masked: sensitive, and a part is unknown until the apply)` | The plan holds one part of the value, and the tool knows the other part only after the apply. The reveal shows the part that the plan holds when the change changes that part, except when the two sides have different types. The reason can also be `unclassified`. |
+| `(masked: sensitive, and a part is unknown until the apply)` | The plan holds one part of the value, and the tool knows the other part only after the apply. The reveal shows the part that the plan holds when the change changes that part. [The jobs API](../reference/jobs-api.md) lists the exceptions. The reason can also be `unclassified`. |
 | `(no value)` | The value does not exist on this side. |
 | `(too large to show: 20000 bytes)` | The value is larger than 16 KiB. No answer shows it, and the reveal does not show it either. |
 | `(the whole resource)` | The value is the resource, and not one of its fields. |
@@ -187,7 +202,7 @@ changes, and it does not cut a value. The API gives the same summary in pages. S
 url="$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/summary"
 page=
 while :; do
-  body=$(curl -fsS -G -H "Authorization: Bearer $TOKEN" -d pageSize=200 \
+  body=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -G -H @- -d pageSize=200 \
     ${page:+--data-urlencode "pageToken=$page"} "$url") ||
     { page=failed; break; }
   printf '%s\n' "$body" | jq -ac '.changes[] | [.needsAttention, .kind, .address]' &&
@@ -211,7 +226,7 @@ them, so use the API. Send the plan ID from `planBinding.plan` of the summary. E
 writes one entry to the audit log:
 
 ```sh
-curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -X POST -H @- \
   -d '{"plan":"<plan_id>"}' \
   "$SERVER/api/dustpan/v1/namespaces/acme/jobs/<job_id>/plan/reveal" | jq -a .
 ```
@@ -226,7 +241,7 @@ To approve the plan that you read, copy `planBinding` from the answer of
 refuses the approval:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"verdict":"approve","planBinding":{"plan":"<plan>","displaySha256":"<displaySha256>","applySha256":"<applySha256>","stateVersion":"<stateVersion>"}}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals"
 ```
@@ -294,6 +309,9 @@ The `log-redactions` route needs `unit:redact` on the unit. The built-in
 | `reason` | Required. The reason, 1 to 1000 characters of plain text. |
 
 The route replaces each match with the text `[redacted]` in a new log version.
+Matches that overlap in the log get one `[redacted]` together, and no part of
+them stays. For example, the matches `abc` and `cdef` make `k=[redacted];` from
+`k=abcdef;`. Matches that only touch get one `[redacted]` each.
 The server never keeps the text of a match.
 
 A match is UTF-8 text. JSON cannot hold a byte that is not valid UTF-8, so a
@@ -310,7 +328,7 @@ version. The ID starts with `jlv-`. Read the job and copy the `id` of the log
 that holds the text:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
 An old log version shows under `earlier` of the step, with `redacted` as
@@ -321,7 +339,7 @@ An old log version shows under `earlier` of the step, with `redacted` as
 Send the ID as `version`. Each `match` is the exact text to replace:
 
 ```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -X POST -H @- -H "Content-Type: application/json" \
   -d '{"version":"jlv-abc123","substitutions":[{"match":"s3cr3t-value"}],"reason":"a key in the log"}' \
   "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions"
 ```
@@ -332,15 +350,20 @@ The answer has these fields:
 | --- | --- |
 | `log` | The new log version, with its `id` and `version`. |
 | `redactedVersion` | The ID of the log version that you redacted. |
-| `matches` | The number of matches that the server replaced. |
+| `matches` | The number of places that the server replaced. Matches that overlap count as one place. |
+
+With this answer, the server replaced each text that you sent, in every place.
+The new version can still hold a text that is part of the marker `[redacted]`,
+for example when you send `red` or `[redacted]` as the match. It can also hold
+a text that a marker makes together with the text next to it, for example `]x`.
 
 ### Read the log
 
 Read the log of the phase, `plan`, `apply` or `deliver`. The new version
-shows `[redacted]` where each match was:
+shows `[redacted]` in each place that the server replaced:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
 ```
 
 ### Read the audit entry
@@ -351,7 +374,7 @@ holds the caller, the reason, the job, the old and the new log version, and
 `namespace:read-audit` on the namespace:
 
 ```
-curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
 ```
 
 ### What stays
@@ -366,6 +389,12 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={
 - The text can stay in a place that the server does not control, for example
   in a copy that a runner or a person made.
 - Rotate each secret that was in the log.
+
+A log that an earlier build redacted can stop each backup with the error
+`backup data is corrupt: blob "…/log/jlv-…" holds N bytes, the SQL data names M`.
+Redact the current version of that log one more time.
+Send `[redacted]` as the match. The text of the log does not change.
+The job ID and the log version are in the key of the blob.
 
 ### Errors
 
@@ -382,3 +411,21 @@ The server answers in this order:
    and redact the newer version in `log`.
 5. A server with no store for job logs answers 422 with the code
    `job.unsupported`. It writes nothing.
+6. A `match` that is not in the log answers 400 with the code
+   `job.log-match-not-found`. The error names the position of the substitution,
+   for example "substitution 2 of 2", and never its text. The log does not
+   change, also when other matches are in it. Read the log again and send only
+   text that it holds.
+   A caller with no `job:read-logs` on the unit gets the code `job.invalid`
+   and no positions, because the positions tell which texts the log holds. That
+   caller gets the same answer when the new text of the log is too large.
+7. An error 500 can leave a new version while the old version stays readable.
+   The new version shows in `log`, and the old one shows under `earlier` with
+   `redacted` as `false`. Send the same request again to finish the redaction.
+8. If you send other matches for the old version after such an error, the server
+   redacts the old version and answers 409 with the code
+   `job.log-other-redaction`. It does not replace your matches in the new
+   version. Read the log again, choose the text from what it shows now, and send
+   a new redaction for the version in
+   `log`. For example, when the first request replaced `abc` and you want to
+   replace `abcdef`, the log shows `[redacted]def`. Send that text.

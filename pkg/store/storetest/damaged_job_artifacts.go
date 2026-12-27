@@ -66,8 +66,8 @@ func testOneDamagedJobArtifact(t *testing.T, newRig StoredBlobBackupFactory, bad
 
 	left, err := source.Backups.Check(ctx, id)
 	if err != nil || left.Count != 1 || len(left.Jobs) != 1 || left.Jobs[0].ID != string(badID) ||
-		left.Jobs[0].State != string(job.StateCanceled) {
-		t.Fatalf("check after the cancel = %+v with %v, want the canceled job %s", left, err, badID)
+		left.Jobs[0].State != string(job.StateFailed) {
+		t.Fatalf("check after the cancel = %+v with %v, want the damaged job %s in the failed state", left, err, badID)
 	}
 
 	dest := newRig(t, in)

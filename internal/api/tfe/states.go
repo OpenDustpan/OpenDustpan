@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/holdername"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -423,8 +424,8 @@ func (h *Handler) readStateVersion(
 // content. The CLI sends its token, so this is a normal authorized route,
 // not a capability. It writes one audit entry before it sends a byte, of the
 // kind reveal for a person and tool-operation for any other caller. A failed
-// append answers 500 with no content, so a download without its entry never
-// reaches the CLI.
+// append answers no content, so a download without its entry never reaches the
+// CLI. The status is 503 when the store did not answer, else 500.
 func (h *Handler) downloadState(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -452,7 +453,7 @@ func (h *Handler) downloadState(
 
 	if err := h.appendDownloadAudit(r, p, obj, sv.ID.String()); err != nil {
 		h.failAudit(ctx)
-		h.writeInternal(ctx, w)
+		h.writeError(ctx, w, problem.AuditLost(err))
 
 		return
 	}
@@ -512,6 +513,7 @@ func (h *Handler) restoreStateVersion(
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
+		h.recordClaimRefusal(r, p, obj, err)
 
 		h.writeRestoreError(ctx, w, src.Workspace, err)
 
@@ -658,8 +660,8 @@ func (h *Handler) readCurrentOutputs(
 // unit:read-secrets for a sensitive output. The read of an older state version
 // needs unit:read, and unit:read-secrets for a sensitive output. A sensitive output writes one audit entry of
 // the kind tool-operation with the value path of the output before it
-// answers: a failed append answers 500 with no value (ADR 41 decision 5). A
-// non-sensitive output writes no entry.
+// answers: a failed append answers no value, with 503 when the store did not
+// answer, else 500. A non-sensitive output writes no entry.
 func (h *Handler) readStateOutput(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -741,7 +743,7 @@ func (h *Handler) writeStateOutput(w http.ResponseWriter, r *http.Request, p ide
 		err = h.appendToolOperationAudit(r, p, f.obj, f.version.ID.String(), "/outputs/"+attributes.Name)
 		if err != nil {
 			h.failAudit(ctx)
-			h.writeInternal(ctx, w)
+			h.writeError(ctx, w, problem.AuditLost(err))
 
 			return
 		}
@@ -1093,6 +1095,19 @@ func (h *Handler) guardRestore(
 	record, ok := h.admitStateWrite(w, r, p, obj, check)
 
 	return expect, record, ok
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a restore that a live
+// claim of a runner job refuses. Each other error writes nothing here.
+func (h *Handler) recordClaimRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "an apply holds the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordChangedRestore writes the denied audit entry of a restore that found

@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // grantAuthorizer allows exactly the grants that the suite gave. The cases of
@@ -204,7 +205,8 @@ func newOutputShareRig(t *testing.T, dialect string) *outputShareRig {
 // harness returns the harness of the suite over the rig.
 func (r *outputShareRig) harness() outputsharetest.Harness {
 	return outputsharetest.Harness{
-		Store: nil,
+		Store:   nil,
+		Records: nil,
 		// This rig serves the setting and the checker, not the rule store. The rule
 		// cases and the cases of the unit hooks skip when Store is nil.
 		RemoveUnit: nil, PurgeUnit: nil, RenameUnit: nil, MoveUnit: nil, RemakeCollection: nil,
@@ -466,16 +468,17 @@ func (r *outputShareRig) saveOutputs(t *testing.T, unit outputshare.Placement) s
 		content := fmt.Sprintf(`{"serial":%d,"lineage":"lineage-1","outputs":{`+
 			`%q:{"sensitive":false,"value":%s,"type":"string"},`+
 			`%q:{"sensitive":true,"value":%s,"type":"string"},`+
-			`%q:{"sensitive":true,"value":{"name":"web","inner":%s},"type":["object",{}]}}}`,
+			`%q:{"sensitive":true,"value":{"name":"web","inner":%s},"type":["object",{}]},`+
+			`%q:{"sensitive":false,"value":%s,"type":["object",{}]}}}`,
 			serial, outputsharetest.OutputPlainName, plain, outputsharetest.OutputSecretName, hidden,
-			outputsharetest.OutputNestedName, hidden)
+			outputsharetest.OutputNestedName, hidden, outputsharetest.OutputShapeName, outputsharetest.OutputShapeValue)
 
 		return r.saveWorkspaceState(t, unit.Unit, serial, content)
 	case "pulumi":
 		sealed := `{"` + stackSigKey + `":"` + stackSecretSig + `","ciphertext":"` + hiddenCiphertext() + `"}`
-		outputs := fmt.Sprintf(`{%q:%s,%q:%s,%q:{"name":"web","inner":%s}}`,
+		outputs := fmt.Sprintf(`{%q:%s,%q:%s,%q:{"name":"web","inner":%s},%q:%s}`,
 			outputsharetest.OutputPlainName, plain, outputsharetest.OutputSecretName, sealed,
-			outputsharetest.OutputNestedName, sealed)
+			outputsharetest.OutputNestedName, sealed, outputsharetest.OutputShapeName, outputsharetest.OutputShapeValue)
 
 		return r.saveStackDeployment(t, unit.Unit, fmt.Appendf(nil,
 			`{"manifest":{"time":"2026-01-01T00:00:00Z","magic":"","version":""},`+
@@ -517,7 +520,7 @@ func (r *outputShareRig) deleteUnit(t *testing.T, unit outputshare.Placement) {
 		}
 
 		ref := workspace.Ref{Namespace: unit.Unit.Namespace(), Name: name}
-		if err := r.svc.Workspaces.Delete(t.Context(), ref, entry); err != nil {
+		if err := workspacetest.CheckedDelete(t.Context(), r.svc.Workspaces, ref, entry); err != nil {
 			t.Fatalf("delete %s: %v", unit.Unit, err)
 		}
 	case "pulumi":

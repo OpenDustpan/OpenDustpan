@@ -69,7 +69,7 @@ func (r settingsRig) settings() unitsettings.Settings {
 		Unit: r.unit, Executor: "", Pool: "", Steps: nil, Version: 0, UpdatedAt: time.Time{},
 		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "acme/infra", Ref: "main", Directory: ""},
 		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false},
+		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, ApplyTiming: "",
 	}
 }
 
@@ -87,7 +87,12 @@ func (r settingsRig) seedDefaults(t *testing.T) {
 	t.Helper()
 
 	d := unitsettings.NamespaceDefaults{
-		Namespace: r.ns.Name, Pool: "rp-0123456789abcdef", Version: 0, UpdatedAt: time.Time{},
+		Namespace:            r.ns.Name,
+		Pool:                 "rp-0123456789abcdef",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
 	}
 	e := membershipEntry(time.UnixMilli(1_700_000_100_000).UTC(), r.ns.Name, "namespace:manage")
 
@@ -276,6 +281,8 @@ func TestCheckStagedUnitSettings(t *testing.T) {
 		"a body that is not JSON":         `UPDATE unit_settings SET body = 'nope'`,
 		"a directory that leaves":         `UPDATE unit_settings SET body = '{"codeLocation":{"directory":"/etc"}}'`,
 		"defaults with a bad pool":        `UPDATE unit_defaults SET pool = 'x y'`,
+		"defaults with a bad timing":      `UPDATE unit_defaults SET apply_timing = 'later'`,
+		"a forbid with no timing":         `UPDATE unit_defaults SET forbid_timing_override = 1`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

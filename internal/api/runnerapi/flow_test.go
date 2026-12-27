@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -338,10 +340,13 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit = f.unit
 	// The plan phase stored a plan, so the apply phase may run.
 	j.Phases[0].Plan = storedPlan()
+	// The claim of the job is for this plan.
+	j.Phases[0].Plan.ID = claimplantest.ManagedID(string(id))
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		ProxyLogs: nil, Refusals: 0,
+		ProxyLogs: nil, Refusals: nil,
+		Waits: 0,
 	})
 
 	if op := f.operation.Load(); op != nil {
@@ -493,7 +498,8 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	held := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1"); err != nil {
+	planID := claimplantest.ManagedID("job-1")
+	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1", planID); err != nil {
 		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
 	}
 
@@ -707,15 +713,13 @@ func TestRefusedClaimReadDeniedWhenTheJobIsGone(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	first := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	// The refusal is stored before the block, and the block of a job that
-	// does not exist fails.
-	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-4"),
-		registerBody(w, "job-4", "aws_instance.a"))
-	if status == http.StatusConflict || status == http.StatusCreated {
-		t.Fatalf("claim of a job that does not exist = %d %s, want an error", status, raw)
+	// The handler refuses the claim of a job that does not exist, so the refused
+	// claim goes to the registry.
+	if err := w.registerDirect(t, "job-4", "aws_instance.a"); !errors.Is(err, workspace.ErrClaimOverlap) {
+		t.Fatalf("claim of a job that does not exist = %v, want an overlap", err)
 	}
 
-	status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
 	if status != http.StatusNotFound {
 		t.Fatalf("list with the refused claim of a missing job = %d %s, want 404", status, raw)
 	}
@@ -1604,7 +1608,11 @@ func (e *env) checkPoolRequests(policy *controlPolicy) string {
 
 	var pool controlPool
 	decode(t, create(http.StatusCreated), &pool)
-	create(http.StatusConflict)
+
+	e.controlAnswer(http.MethodPost, controlBase+controlPools, controlPoolBody, "create-prod",
+		controlResponse{status: http.StatusCreated, replay: []string{"true"}})
+	e.control(http.MethodPost, controlBase+controlPools, controlPoolBody, "create-prod-again", http.StatusConflict)
+
 	pools, err := e.store.runners.Pools(t.Context(), "acme")
 	if err != nil || len(pools) != 1 || pools[0].ID != pool.ID || pool.ID == "" || pools[0].Name != "prod" {
 		t.Fatal("duplicate create did not preserve the original pool")

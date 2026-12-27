@@ -295,7 +295,7 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	unit, err := s.units.Unit(ctx, ref)
 
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case unitMissing(err):
 		return identity.Object{}, fmt.Errorf("%w: %s", identity.ErrDenied, errNoUnit)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit: %w", err)
@@ -312,6 +312,12 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	}
 
 	return unit, nil
+}
+
+// unitMissing says that the unit does not exist. A failed check does not prove
+// it, also when its error wraps ErrNotFound.
+func unitMissing(err error) bool {
+	return errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCheckUnavailable)
 }
 
 // preAuthorize returns nil when the principal of a holds the start action of
@@ -737,25 +743,26 @@ func (s *service) newJob(a Actor, c *decided) Job {
 			[]Phase,
 			len(c.kinds),
 		),
-		Current:        0,
-		StartedBy:      a.Principal.Subject,
-		StartedByID:    c.starterID,
-		Source:         c.source,
-		Agent:          string(a.Agent),
-		AgentMode:      a.Mode,
-		BreakGlass:     c.bg,
-		Trigger:        copyTrigger(c.req.Trigger),
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   VerificationNone,
-		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash:    requestHash(c.source, c.req, c.starterID),
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
+		Current:          0,
+		StartedBy:        a.Principal.Subject,
+		StartedByID:      c.starterID,
+		Source:           c.source,
+		Agent:            string(a.Agent),
+		AgentMode:        a.Mode,
+		BreakGlass:       c.bg,
+		Trigger:          copyTrigger(c.req.Trigger),
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
+		RequestHash:      requestHash(c.source, c.req, c.starterID),
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
 	}
 
 	for i, k := range c.kinds {

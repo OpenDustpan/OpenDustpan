@@ -41,16 +41,17 @@ func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 		return nil
 	}
 
-	ds, last, err := d.routeNotifications(ctx, fence, scope, ns)
-	if err != nil {
-		return err
+	last, err := d.routeNotifications(ctx, fence, scope, ns)
+	// A subscription changed after the route read it. The cursor stays, so the
+	// next round routes the notifications again.
+	if errors.Is(err, notify.ErrConflict) {
+		d.warn(ctx, "enqueue deliveries", scope.String(), err)
+
+		return nil
 	}
 
-	// Enqueue is idempotent, so a repeated round makes no second delivery.
-	if len(ds) > 0 {
-		if err := d.cfg.Deliveries.Enqueue(ctx, fence, ds); err != nil {
-			return fmt.Errorf("enqueue deliveries: %w", err)
-		}
+	if err != nil {
+		return err
 	}
 
 	move := notify.CursorMove{Name: CursorName, Scope: scope, From: cursor, To: last}
@@ -66,17 +67,18 @@ func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 	return nil
 }
 
-// routeNotifications routes ns and returns the deliveries to enqueue and the
-// sequence of the last notification. The cursor never passes a notification
-// that failed to route.
+// routeNotifications routes ns, stores the deliveries and returns the sequence
+// of the last notification. The cursor never passes a notification that failed
+// to route. It returns notify.ErrConflict when a subscription changed between
+// the read of the route and the write of its deliveries.
 func (d *Dispatcher) routeNotifications(
 	ctx context.Context, fence namespace.Fence, scope notify.Scope, ns []notify.Notification,
-) ([]notify.Delivery, int64, error) {
+) (int64, error) {
 	now := d.cfg.Now().UTC()
 
 	subs, err := d.managedSubscriptions(ctx, fence, scope, now)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 
 	var (
@@ -93,7 +95,7 @@ func (d *Dispatcher) routeNotifications(
 			nil,
 		)
 		if err != nil {
-			return nil, 0, fmt.Errorf("route %s: %w", ns[i].ID, err)
+			return 0, fmt.Errorf("route %s: %w", ns[i].ID, err)
 		}
 
 		for j := range matched {
@@ -103,7 +105,16 @@ func (d *Dispatcher) routeNotifications(
 		last = ns[i].Sequence
 	}
 
-	return ds, last, nil
+	if len(ds) == 0 {
+		return last, nil
+	}
+
+	// Enqueue is idempotent, so a repeated round makes no second delivery.
+	if err := d.cfg.Deliveries.Enqueue(ctx, fence, ds, subs); err != nil {
+		return 0, fmt.Errorf("enqueue deliveries: %w", err)
+	}
+
+	return last, nil
 }
 
 // managedSubscriptions returns the active subscriptions of scope, without those

@@ -110,6 +110,10 @@ func (f *fakeStateStore) SetState(_ context.Context, state maintenance.State) er
 	return nil
 }
 
+func (f *fakeStateStore) LeaveMaintenance(ctx context.Context) error {
+	return f.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 func (f *fakeStateStore) SetStateIf(_ context.Context, expected, next maintenance.State) error {
 	if expected != maintenance.StateNormal && expected != maintenance.StateMaintenance {
 		return fmt.Errorf("%w: expected %q", maintenance.ErrInvalidState, expected)
@@ -228,17 +232,8 @@ type fakeUpdates struct {
 	updates map[stack.UpdateID]stack.Update
 }
 
-func (*fakeUpdates) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
-) error {
-	item, err := key.RefFor(u.Ref.Namespace, "stk-maintenance", u.ID)
-	if err != nil {
-		return err
-	}
-
-	_, err = key.NewKey(ctx, nil, item, fence)
-
-	return err
+func (*fakeUpdates) CreateUpdate(context.Context, stack.Update, secret.PreparedItemKey, namespace.Fence) error {
+	return nil
 }
 
 func (f *fakeUpdates) GetUpdate(_ context.Context, _ stack.Ref, id stack.UpdateID) (stack.Update, error) {
@@ -246,6 +241,8 @@ func (f *fakeUpdates) GetUpdate(_ context.Context, _ stack.Ref, id stack.UpdateI
 	if !ok {
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
+
+	u.ReadAt = time.Now()
 
 	return u, nil
 }
@@ -406,18 +403,6 @@ func (f *fakeWorkspaces) GetWorkspaceByID(_ context.Context, id workspace.ID) (w
 	return w, nil
 }
 
-func (f *fakeWorkspaces) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, 0, len(ids))
-
-	for _, id := range ids {
-		if w, ok := f.workspaces[id]; ok {
-			out = append(out, w)
-		}
-	}
-
-	return out, nil
-}
-
 func (f *fakeWorkspaces) ListWorkspaces(_ context.Context, _ namespace.Name) ([]workspace.Workspace, error) {
 	out := make([]workspace.Workspace, 0, len(f.workspaces))
 	for id := range f.workspaces {
@@ -455,7 +440,9 @@ func (f *fakeWorkspaces) SaveWorkspace(
 }
 
 // DeleteWorkspace implements workspace.Store.
-func (*fakeWorkspaces) DeleteWorkspace(context.Context, workspace.Ref, namespace.Fence, inventory.Deletion) error {
+func (*fakeWorkspaces) DeleteWorkspace(
+	context.Context, workspace.Ref, workspace.DeleteGuard, namespace.Fence, inventory.Deletion,
+) error {
 	return workspace.ErrNotFound
 }
 
@@ -786,6 +773,7 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 		CreatedAt:       time.Now(),
 		StartedAt:       time.Now(),
 		EndedAt:         time.Now(),
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Now().Add(time.Hour), Digest: token.Digest{}},
 		ID:              id,
 		Kind:            stack.KindUpdate,
@@ -1258,6 +1246,10 @@ func (errStore) SetState(context.Context, maintenance.State) error {
 	return errTestUnavailable
 }
 
+func (s errStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 func (errStore) SetStateIf(context.Context, maintenance.State, maintenance.State) error {
 	return errTestUnavailable
 }
@@ -1278,6 +1270,10 @@ func (s *countStore) SetState(_ context.Context, state maintenance.State) error 
 	s.state = state
 
 	return nil
+}
+
+func (s *countStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (s *countStore) SetStateIf(_ context.Context, expected, next maintenance.State) error {
@@ -1340,6 +1336,10 @@ func (s *flakyStore) SetState(_ context.Context, state maintenance.State) error 
 	s.state = state
 
 	return nil
+}
+
+func (s *flakyStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
 func (s *flakyStore) SetStateIf(_ context.Context, _, next maintenance.State) error {
