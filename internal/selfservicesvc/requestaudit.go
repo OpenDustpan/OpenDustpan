@@ -108,17 +108,28 @@ func (c *requestCall) authorize(ctx context.Context) error {
 // fail appends the audit entry of the error err and returns err. A denied read
 // becomes selfservice.ErrNotFound. The entry holds no text of the error.
 func (c *requestCall) fail(ctx context.Context, err error) error {
-	outcome, reason := refusalOf(err)
+	auditErr := c.recordError(ctx, err)
 
 	if c.read && errors.Is(err, identity.ErrDenied) {
 		err = errRequestNotFound
 	}
 
-	if auditErr := c.record(ctx, outcome, reason); auditErr != nil {
-		return errors.Join(err, fmt.Errorf("audit self-service request failure: %w", auditErr))
+	if auditErr != nil {
+		return errors.Join(err, auditErr)
 	}
 
 	return err
+}
+
+// recordError appends the audit entry of the error err.
+func (c *requestCall) recordError(ctx context.Context, err error) error {
+	outcome, reason := refusalOf(err)
+
+	if auditErr := c.record(ctx, outcome, reason); auditErr != nil {
+		return fmt.Errorf("audit self-service request failure: %w", auditErr)
+	}
+
+	return nil
 }
 
 // record appends the audit entry of a refused or failed call.
@@ -127,6 +138,11 @@ func (c *requestCall) record(ctx context.Context, outcome audit.Outcome, reason 
 	defer cancel()
 
 	entry, err := c.entry(ctx, outcome)
+	if c.breakGlass != nil && c.breakGlass.Reason != "" && audit.ValidateReason(c.breakGlass.Reason) == nil {
+		// The reason of the entry says why the server refused the call.
+		entry.Changes = append(entry.Changes, textChange("break-glass-reason", c.breakGlass.Reason))
+	}
+
 	if err != nil {
 		// The entry cannot hold the reference of the agent, and a refusal still
 		// needs an entry.
@@ -220,7 +236,8 @@ func (c *requestCall) entry(ctx context.Context, outcome audit.Outcome) (audit.E
 	}
 
 	channel := c.channel
-	if channel == "" {
+	if channel == "" || !submitChannel(channel) {
+		// checkSubmit refuses an unknown channel, and the refusal needs an entry.
 		channel = audit.ChannelFrom(ctx)
 	}
 
@@ -256,6 +273,14 @@ func (c *requestCall) entry(ctx context.Context, outcome audit.Outcome) (audit.E
 		Reason:        reason,
 		Origin:        origin,
 	}, err
+}
+
+// submitChannel reports whether a submit can state the channel c. Empty takes the
+// channel of the context.
+func submitChannel(c audit.Channel) bool {
+	return slices.Contains([]audit.Channel{
+		"", audit.ChannelAPI, audit.ChannelConsole, audit.ChannelAgent, audit.ChannelMCP, audit.ChannelMCPProxy,
+	}, c)
 }
 
 // originOf returns the agent block of an entry, or nil for a person with no

@@ -141,6 +141,10 @@ func checkSubmit(a *job.Actor, req *selfservice.SubmitRequest) error {
 		return fmt.Errorf("%w: a job token cannot submit a self-service request", identity.ErrDenied)
 	}
 
+	if !submitChannel(req.Channel) {
+		return fmt.Errorf("%w: channel %q of the submit", selfservice.ErrInvalid, req.Channel)
+	}
+
 	if _, err := originOf(a.Agent, req.Channel, false); err != nil {
 		return err
 	}
@@ -284,8 +288,12 @@ func (w *submit) readRevisions(ctx context.Context) error {
 	ref := selfservice.BlueprintRef{Namespace: w.doc.Namespace, Name: w.doc.Blueprint.Name}
 
 	version, err := w.svc.cfg.Blueprints.Version(ctx, ref, w.doc.Blueprint.Version)
-	if err != nil {
+	if errors.Is(err, selfservice.ErrNotFound) {
 		return fmt.Errorf("read the blueprint version of the request: %w", err)
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the blueprint version of the request: %w", storeFault(err))
 	}
 
 	// Defense in depth: the store reads by the reference. This check stays so
@@ -500,6 +508,10 @@ func (w *submit) write(
 		return none, quotaFailures(exceeded)
 	}
 
+	if errors.Is(err, selfservice.ErrLimit) {
+		return none, fmt.Errorf("store the self-service request: %w", err)
+	}
+
 	if err != nil {
 		return none, fmt.Errorf("store the self-service request: %w", storeFault(err))
 	}
@@ -512,14 +524,18 @@ func (w *submit) write(
 var errRequestNotFound = fmt.Errorf("read self-service request: %w", selfservice.ErrNotFound)
 
 // ErrStoreFault is an answer of the store that this service does not expect, for
-// example a damaged row. It is a fault of the server and never of the caller.
+// example a damaged row. It is a fault of the server and never of the caller. Its
+// text can name a stored value, so an adapter logs it and does not send it.
 var ErrStoreFault = errors.New("the server cannot use the stored self-service request")
 
-// storeFault hides the errors selfservice.ErrInvalid and ErrNotFound of the store
-// where they are not about the call: the service checked the submit, and a
-// request names only revisions that exist. It keeps each other error.
+// storeFault hides the errors selfservice.ErrInvalid, ErrNotFound and ErrLimit of
+// the store where they are not about the call but about a stored row. The service
+// checked the submit and the filter, and a request names only revisions that
+// exist. A caller of storeFault first handles each of these errors that is about
+// the call. It keeps each other error.
 func storeFault(err error) error {
-	if errors.Is(err, selfservice.ErrInvalid) || errors.Is(err, selfservice.ErrNotFound) {
+	if errors.Is(err, selfservice.ErrInvalid) || errors.Is(err, selfservice.ErrNotFound) ||
+		errors.Is(err, selfservice.ErrLimit) {
 		return fmt.Errorf("%w: %s", ErrStoreFault, err.Error())
 	}
 
@@ -559,8 +575,7 @@ type ListResult struct {
 
 // List returns the requests of f.Namespace that f selects and that the caller can
 // read, by ID. It checks the action for each request. A removed request takes no
-// place in the page. The number of requests in a namespace has a limit, so the
-// number of reads has one too.
+// place in the page.
 func (s *Requests) List(
 	ctx context.Context, a job.Actor, f selfservice.ListFilter,
 ) (ListResult, error) {
@@ -583,25 +598,44 @@ func (s *Requests) List(
 		return none, call.fail(ctx, err)
 	}
 
-	out, err := s.page(ctx, &a, f)
-	if err != nil {
-		return none, call.fail(ctx, err)
-	}
-
+	out, pageErr := s.page(ctx, &a, f)
 	out.Partial = out.Partial || !whole
 
-	// The entry is the same with and without requests in the namespace.
-	if !whole && len(out.Requests) == 0 {
-		if err = call.record(ctx, audit.OutcomeDenied, "the caller can read no request of the list"); err != nil {
-			return none, fmt.Errorf("audit the list of self-service requests: %w", err)
-		}
+	if err = call.recordList(ctx, out, pageErr, whole); err != nil {
+		return none, err
 	}
 
 	return out, nil
 }
 
+// recordList appends the audit entry that a list with no request needs, and
+// returns the error that the caller of the list gets. pageErr is the error of
+// the read. whole is true for a caller who can read the units of the namespace.
+func (c *requestCall) recordList(ctx context.Context, out ListResult, pageErr error, whole bool) error {
+	empty := len(out.Requests) == 0
+
+	switch {
+	case errors.Is(pageErr, ErrStoreFault) && !whole && empty:
+		// The caller can read nothing so far, so the answer does not tell that the
+		// namespace has a request. The audit log has the fault.
+		return c.recordError(ctx, pageErr)
+	case pageErr != nil:
+		return c.fail(ctx, pageErr)
+	case out.Partial && empty:
+		// The entry is the same with and without requests in the namespace.
+		if err := c.record(ctx, audit.OutcomeDenied, "the caller can read no request of the list"); err != nil {
+			return fmt.Errorf("audit the list of self-service requests: %w", err)
+		}
+	default:
+	}
+
+	return nil
+}
+
 // page reads the store until it has f.Limit requests that the caller can read and
-// knows whether there is one more.
+// knows whether there is one more. After the first read, it reads the largest
+// page, so a small limit does not cause many reads: a namespace has at most
+// selfservice.MaxRequests requests.
 func (s *Requests) page(ctx context.Context, a *job.Actor, f selfservice.ListFilter) (ListResult, error) {
 	out := ListResult{Requests: nil, Next: "", Partial: false}
 	want := f.Limit
@@ -634,7 +668,7 @@ func (s *Requests) page(ctx context.Context, a *job.Actor, f selfservice.ListFil
 			return out, nil
 		}
 
-		f.After = rows[len(rows)-1].ID
+		f.After, f.Limit = rows[len(rows)-1].ID, selfservice.MaxListLimit
 	}
 }
 

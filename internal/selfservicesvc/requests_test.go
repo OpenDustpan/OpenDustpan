@@ -61,6 +61,8 @@ type requestPorts struct {
 	stringErr    error
 	auditErr     error
 	storeErr     error
+	versionErr   error
+	listErr      error
 	unitName     string
 	freezes      []job.Freeze
 	request      selfservice.Request
@@ -92,6 +94,10 @@ func (p *requestPorts) Get(_ context.Context, ref selfservice.RequestRef) (selfs
 func (p *requestPorts) GetByID(
 	_ context.Context, _ namespace.Name, id selfservice.RequestID,
 ) (selfservice.Request, error) {
+	if p.storeErr != nil {
+		return selfservice.Request{}, p.storeErr
+	}
+
 	if p.request.ID != id {
 		return selfservice.Request{}, fmt.Errorf("request: %w", selfservice.ErrNotFound)
 	}
@@ -114,6 +120,9 @@ func (p *requestPorts) ListRequests(
 	_ context.Context, f selfservice.ListFilter,
 ) ([]selfservice.Request, error) {
 	p.listed = append(p.listed, f)
+	if p.listErr != nil {
+		return nil, p.listErr
+	}
 
 	var out []selfservice.Request
 
@@ -156,6 +165,10 @@ func (p *requestPorts) Version(
 	_ context.Context, _ selfservice.BlueprintRef, n int,
 ) (selfservice.Version, error) {
 	p.order = append(p.order, "version")
+
+	if p.versionErr != nil {
+		return selfservice.Version{}, p.versionErr
+	}
 
 	if p.wrongVersion {
 		other := p.version
@@ -607,6 +620,27 @@ func TestRequestsSubmitRefuses(t *testing.T) {
 		) {
 			a.Agent, p.storeErr = "agent\n1", errPort
 		}, selfservice.ErrInvalid, audit.OutcomeDenied},
+		{"stored text that is too long", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.storeErr = fmt.Errorf("damaged row: %w", selfservice.ErrLimit)
+		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
+		{"damaged blueprint version", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.versionErr = fmt.Errorf("damaged version: %w", selfservice.ErrInvalid)
+		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
+		{"request that names no applied revision", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
+			p.request.ID, p.request.Last, p.request.Applied = "req-1", 1, 7
+			p.request.Ref = selfservice.RequestRef{Namespace: "payments", Blueprint: "postgres", Name: "orders-db"}
+
+			var last selfservice.Revision
+
+			last.Number, last.State = 1, selfservice.StateFailed
+			p.revisions = map[int]selfservice.Revision{1: last}
+		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
+		{"unknown channel", func(_ *requestPorts, _ *job.Actor, req *selfservice.SubmitRequest) {
+			req.Channel = "pigeon"
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
+		{"channel of the server", func(_ *requestPorts, _ *job.Actor, req *selfservice.SubmitRequest) {
+			req.Channel = audit.ChannelStartup
+		}, selfservice.ErrInvalid, audit.OutcomeDenied},
 		{"damaged row", func(p *requestPorts, _ *job.Actor, _ *selfservice.SubmitRequest) {
 			p.storeErr = fmt.Errorf("damaged row: %w", selfservice.ErrInvalid)
 		}, selfservicesvc.ErrStoreFault, audit.OutcomeFailure},
@@ -976,7 +1010,8 @@ func TestRequestsSubmitEntryOfARefusal(t *testing.T) {
 	}{
 		{
 			"before the read", "agent-1", "3",
-			`{"key":"blueprint-version","new":"1"},{"key":"ensure","new":"absent"},{"key":"request","new":"orders-db"}`,
+			`{"key":"blueprint-version","new":"1"},{"key":"break-glass-reason","new":"outage"},` +
+				`{"key":"ensure","new":"absent"},{"key":"request","new":"orders-db"}`,
 		},
 		{
 			"failed check", "", `"big"`,
@@ -1006,6 +1041,24 @@ func TestRequestsSubmitEntryOfARefusal(t *testing.T) {
 				t.Fatalf("changes = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestRequestsSubmitEntryOfABadAgent proves that the entry says why it has no
+// agent block.
+func TestRequestsSubmitEntryOfABadAgent(t *testing.T) {
+	t.Parallel()
+
+	p, a := newRequestPorts(t), person()
+	a.Agent = "agent\n1"
+
+	if _, err := p.runSubmit(t, a, submitOf(document("3"))); err == nil || len(p.entries) != 1 {
+		t.Fatalf("Submit() = %v with %d entries, want a refusal", err, len(p.entries))
+	}
+
+	want := "the submit is not valid; the agent reference is not valid"
+	if e := &p.entries[0]; e.Origin != nil || e.Reason != want {
+		t.Fatalf("entry = %+v, want the reason %q", e, want)
 	}
 }
 
@@ -1268,6 +1321,101 @@ func TestRequestsGetRefuses(t *testing.T) {
 				t.Fatalf("entries = %+v, want one denied read", p.entries)
 			}
 		})
+	}
+}
+
+// TestRequestsReadFaults proves that a damaged row is a failure of the server in
+// the answer and in the audit log.
+func TestRequestsReadFaults(t *testing.T) {
+	t.Parallel()
+
+	damaged := fmt.Errorf("damaged row: %w", selfservice.ErrInvalid)
+
+	for name, breakIt := range map[string]func(*requestPorts){
+		"request":  func(p *requestPorts) { p.storeErr = damaged },
+		"revision": func(p *requestPorts) { clear(p.revisions) },
+	} {
+		p := newRequestPorts(t)
+		p.withApplied(t)
+		breakIt(p)
+
+		_, _, err := p.service(t).Get(t.Context(), person(), "payments", "req-1")
+		if !errors.Is(err, selfservicesvc.ErrStoreFault) || errors.Is(err, selfservice.ErrInvalid) ||
+			errors.Is(err, selfservice.ErrNotFound) {
+			t.Fatalf("%s: Get() = %v, want a fault of the store", name, err)
+		}
+
+		if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeFailure {
+			t.Fatalf("%s: entries = %+v, want one failure", name, p.entries)
+		}
+	}
+}
+
+// TestRequestsListEmptyForAReader proves that a list that can lack each request
+// leaves an entry, also for a caller who can read the units of the namespace.
+func TestRequestsListEmptyForAReader(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.withApplied(t)
+	p.request.Unit, p.denied = identity.Object{}, []identity.Action{selfservice.ActionSelfServiceRequest}
+
+	got, err := p.service(t).List(t.Context(), person(), listOf(1))
+	if err != nil || !got.Partial || len(got.Requests) != 0 {
+		t.Fatalf("List() = %+v, %v, want an empty partial list", got, err)
+	}
+
+	if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denial", p.entries)
+	}
+}
+
+// TestRequestsListWithADamagedRow proves that a caller with no action gets the
+// answer of a namespace with no request, and that the audit log has the fault.
+func TestRequestsListWithADamagedRow(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		denied []identity.Action
+		want   error
+	}{
+		{nil, selfservicesvc.ErrStoreFault},
+		{[]identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead}, nil},
+	} {
+		p := newRequestPorts(t)
+		p.denied, p.listErr = tc.denied, fmt.Errorf("damaged row req-1: %w", selfservice.ErrInvalid)
+
+		got, err := p.service(t).List(t.Context(), person(), listOf(1))
+		if !errors.Is(err, tc.want) || len(got.Requests) != 0 || got.Next != "" || got.Partial != (tc.want == nil) {
+			t.Fatalf("List() = %+v, %v, want %v", got, err, tc.want)
+		}
+
+		if len(p.entries) != 1 || p.entries[0].Outcome != audit.OutcomeFailure {
+			t.Fatalf("entries = %+v, want one failure", p.entries)
+		}
+	}
+}
+
+// TestRequestsListReadsFewPages proves that a small limit over many requests that
+// the caller cannot read does not cause one read for each of them.
+func TestRequestsListReadsFewPages(t *testing.T) {
+	t.Parallel()
+
+	p := newRequestPorts(t)
+	p.withApplied(t)
+	p.denied = []identity.Action{selfservice.ActionSelfServiceRequest, selfservice.ActionSelfServiceRead}
+
+	first := p.request
+	p.request.ID = "req-00000"
+
+	for i := range selfservice.MaxRequests - 1 {
+		first.ID = selfservice.RequestID(fmt.Sprintf("req-%05d", i+1))
+		p.others = append(p.others, first)
+	}
+
+	got, err := p.service(t).List(t.Context(), person(), listOf(1))
+	if err != nil || len(got.Requests) != 0 || len(p.listed) != 11 {
+		t.Fatalf("List() = %+v, %v after %d reads, want an empty list after 11", got, err, len(p.listed))
 	}
 }
 

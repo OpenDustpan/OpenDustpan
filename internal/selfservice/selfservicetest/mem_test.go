@@ -172,7 +172,7 @@ func (m *memDB) CreateUnit(_ context.Context, fence namespace.Fence, tool, name 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	o = o.WithUnitID("ws-" + name)
+	o = o.WithUnitID("ws-" + strings.ReplaceAll(name, "/", "-"))
 	m.units[unitKey(fence.Namespace, tool, name)] = ownedUnit{unit: o, request: ""}
 
 	return o, nil

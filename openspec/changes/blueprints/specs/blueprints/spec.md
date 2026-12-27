@@ -74,7 +74,7 @@ If a caller has no action for a request, then the server SHALL answer a read as 
 
 #### Scenario: List with no action
 - **WHEN** a caller with no action lists the requests of a namespace
-- **THEN** the server gives an empty list that says that it can lack requests, with and without requests in the namespace, and writes one denial to the audit log
+- **THEN** the server gives an empty list that says that it can lack requests, with and without requests in the namespace, and writes one entry to the audit log
 
 #### Scenario: List with some requests that the caller cannot read
 - **WHEN** a caller lists requests and can read only some of them
