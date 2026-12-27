@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -54,7 +55,7 @@ type blobAuditWorld struct {
 func newBlobAuditWorld(t *testing.T) blobAuditWorld {
 	t.Helper()
 
-	dbPath := filepath.Join(t.TempDir(), "dustpan.db")
+	dbPath := sqlitetest.Path(t)
 
 	st, err := sqlite.Open(t.Context(), dbPath)
 	if err != nil {

@@ -121,7 +121,7 @@ func (r *saveReads) target(ctx context.Context, ref reference) (readTarget, erro
 }
 
 // next returns the profile id with the reads of its newest revision. It reports
-// false for a deleted profile.
+// false for a deleted or purged profile.
 func (r *saveReads) next(ctx context.Context, id ID) (readTarget, bool, error) {
 	if target, ok := r.newest[id]; ok || r.gone[id] {
 		return target, ok, nil
@@ -141,6 +141,15 @@ func (r *saveReads) next(ctx context.Context, id ID) (readTarget, bool, error) {
 	}
 
 	rev, err := r.svc.store.Revision(ctx, r.ns, p.ID, At{Number: 0, Tag: ""})
+	if errors.Is(err, ErrNotFound) {
+		// A purge took the profile after the read above.
+		r.gone[id] = true
+
+		var none readTarget
+
+		return none, false, nil
+	}
+
 	if err != nil {
 		return readTarget{}, false, fmt.Errorf("read revision of %s: %w", p.Name, err)
 	}
@@ -401,13 +410,14 @@ func (w *readWalk) checkDepth(p Profile, depth int) error {
 
 // refuseReads writes the audit entry of a save that the read checks refused,
 // and answers err. The entry names the profile and the outcome, and never a
-// value. If the entry cannot be written, the answer holds both errors.
+// value. If the entry cannot be written, it answers that fault with err as text
+// only, so that the caller gets the fault and not a refusal with no entry.
 func (s *Service) refuseReads(
 	ctx context.Context, a *Actor, job readsJob, outcome audit.Outcome, err error,
 ) error {
 	fence, fenceErr := s.fence(ctx, job.ns)
 	if fenceErr != nil {
-		return errors.Join(err, fenceErr)
+		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fenceErr)
 	}
 
 	action := identity.ActionProfileWrite
@@ -421,7 +431,7 @@ func (s *Service) refuseReads(
 	e.Outcome = outcome
 
 	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused save of %s: %w", job.name, appendErr))
+		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), appendErr)
 	}
 
 	return err
