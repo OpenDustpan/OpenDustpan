@@ -298,3 +298,21 @@ func TestDeploymentShapeNamesTheWrongTypeOfTheFeatures(t *testing.T) {
 		}
 	}
 }
+
+// TestParseFeaturesReadsOneList checks the empty values, and that nothing
+// follows the list.
+func TestParseFeaturesReadsOneList(t *testing.T) {
+	t.Parallel()
+
+	for data, want := range map[string][]string{"": nil, "null": nil, "[]": nil, ` ["a","b"] `: {"a", "b"}} {
+		if got, err := ParseFeatures([]byte(data)); err != nil || !slices.Equal(got, want) {
+			t.Errorf("ParseFeatures(%q) = %q, %v, want %q", data, got, err, want)
+		}
+	}
+
+	for _, data := range []string{`["a"] x`, `["a"]["b"]`, `["a"`, `null null`, `{}`} {
+		if got, err := ParseFeatures([]byte(data)); !errors.Is(err, ErrInvalidUpdate) || got != nil {
+			t.Errorf("ParseFeatures(%q) = %q, %v, want ErrInvalidUpdate", data, got, err)
+		}
+	}
+}

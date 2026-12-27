@@ -8,8 +8,8 @@
   Before, it did not see the feature.
 - A stack whose last update used journaling can already have a list. Its export
   shows the list directly after you update the server, so an older CLI can
-  refuse this stack before its next update. Each other stack gets the list with
-  its next update.
+  refuse this stack before its next update. Each other stack gets the full list
+  with its next `pulumi up` without `--target`.
 - A stack that uses no such feature stays at version 3.
 - A save or an import with more than 64 features, or with a feature name of
   more than 128 bytes, gets the answer 400.

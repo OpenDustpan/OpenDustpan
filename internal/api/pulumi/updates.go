@@ -97,25 +97,8 @@ type completeUpdateRequest struct {
 type checkpointRequest struct {
 	IsInvalid  bool            `json:"isInvalid"`
 	Version    int             `json:"version"`
-	Features   featureList     `json:"features,omitempty"`
+	Features   json.RawMessage `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
-}
-
-// featureList is the list of features of a full save or an import. It follows
-// the rules of the list in a sequenced save. A []string would take a null entry
-// as an empty name, and would hold a list of any length before a check.
-type featureList []string
-
-// UnmarshalJSON implements json.Unmarshaler.
-func (l *featureList) UnmarshalJSON(data []byte) error {
-	features, err := stack.ParseFeatures(data)
-	if err != nil {
-		return fmt.Errorf("read the features: %w", err)
-	}
-
-	*l = features
-
-	return nil
 }
 
 // verbatimCheckpointRequest is the first save of an update with the delta
@@ -232,7 +215,7 @@ func (h *Handler) storeCheckpointDelta(
 type importStackRequest struct {
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
-	Features   featureList     `json:"features,omitempty"`
+	Features   json.RawMessage `json:"features,omitempty"`
 }
 
 // importStackResponse answers an import with the ID of the import update.
@@ -274,16 +257,23 @@ func (h *Handler) storeImport(w http.ResponseWriter, r *http.Request, call impor
 	ctx := r.Context()
 	p, obj, req := call.principal, call.object, call.req
 
+	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
+		return
+	}
+
+	features, err := stack.ParseFeatures(req.Features)
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return
+	}
+
 	in := stack.CheckpointInput{
-		Features:      req.Features,
+		Features:      features,
 		Deployment:    req.Deployment,
 		SchemaVersion: req.Version,
 		Sequence:      0,
 		Invalid:       false,
-	}
-
-	if !h.guardStateWrite(w, r, p, obj, checkImport()) {
-		return
 	}
 
 	u, err := h.updates.Import(ctx, call.ref, p.Subject, in)
@@ -792,8 +782,15 @@ func (h *Handler) storeCheckpoint(
 ) {
 	ctx := r.Context()
 
+	features, err := stack.ParseFeatures(req.Features)
+	if err != nil {
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
+
+		return
+	}
+
 	in := stack.CheckpointInput{
-		Features:      req.Features,
+		Features:      features,
 		Deployment:    req.Deployment,
 		SchemaVersion: req.Version,
 		Sequence:      0,

@@ -128,11 +128,27 @@ func checkDeploymentShape(deployment []byte, seq int64) ([]string, error) {
 	return features, nil
 }
 
-// ParseFeatures reads data, the JSON list of the features of a deployment. A null
-// value is no list. It returns an error that matches ErrInvalidUpdate when an
-// entry is not a string, and at the first entry over a limit.
+// ParseFeatures reads data, the JSON list of the features of a deployment. No
+// data and a null value are no list. It returns an error that matches
+// ErrInvalidUpdate when an entry is not a string, at the first entry over a
+// limit, and when other data follows the list.
 func ParseFeatures(data []byte) ([]string, error) {
-	return readFeatures(jsontext.NewDecoder(bytes.NewBuffer(data)))
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	dec := jsontext.NewDecoder(bytes.NewBuffer(data))
+
+	features, err := readFeatures(dec)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, deploymentShapeError("data follows the list of features")
+	}
+
+	return features, nil
 }
 
 // readFeatures reads the list of features that dec streams. A null value reads
