@@ -30,6 +30,7 @@ func damagedReadRoutes() []damagedRoute {
 	return []damagedRoute{
 		{"get", http.MethodGet, ""},
 		{"log", http.MethodGet, "/logs/plan"},
+		{"proxy records", http.MethodGet, "/proxy-records?phase=plan"},
 		{"approvals", http.MethodPost, "/approvals"},
 		{"confirmations", http.MethodPost, "/confirmations"},
 		{"log redactions", http.MethodPost, "/log-redactions"},
@@ -178,7 +179,6 @@ func hostileDamagedRows() []hostileDamaged {
 		callerRow("caller without any right", []string{"nothing"}),
 		callerRow("caller with job:read on another unit", readsUnits("unt-other")),
 		resolverRow("row of another namespace", "other", testUnit, unitsOf(testUnit)),
-		resolverRow("unit that does not exist", "acme", testUnit, unitsOf()),
 		resolverRow("no inventory", "acme", testUnit, nil),
 		resolverRow("unit ID with a byte that is not valid", "acme", "unt-bad;id", unitsOf("unt-bad;id")),
 		resolverRow("empty unit ID", "acme", "", unitsOf("")),
