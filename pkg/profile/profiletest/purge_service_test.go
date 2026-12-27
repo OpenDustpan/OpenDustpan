@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ type purgeFixture struct {
 	notes *tagNotes
 }
 
-func newPurgeFixture(t *testing.T, authz identity.Authorizer) purgeFixture {
+func newPurgeFixture(t *testing.T, authz identity.Authorizer, opts ...profile.Option) purgeFixture {
 	t.Helper()
 
 	f := newFixture(t)
@@ -38,7 +39,7 @@ func newPurgeFixture(t *testing.T, authz identity.Authorizer) purgeFixture {
 		Store: f.m, Namespaces: memNamespaces{m: f.m}, Sealer: scopedSealer{}, Audit: memAudit{m: f.m},
 		Authorizer: authz, Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{},
 		Now: func() time.Time { return clock }, Retention: time.Hour, Notifier: notes, Logger: nil,
-	})
+	}, opts...)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -139,6 +140,28 @@ func TestPurgeNeedsTheGrant(t *testing.T) {
 	})
 	if err != nil || len(page.Profiles) != 1 {
 		t.Errorf("deleted profiles after a denied purge = %+v, %v, want the profile", page, err)
+	}
+}
+
+// TestDeniedPurgeCountsItsLostEntry denies a purge while the audit store is down.
+// The pass fails, the profile stays, and the server counts the lost entry.
+func TestDeniedPurgeCountsItsLostEntry(t *testing.T) {
+	t.Parallel()
+
+	var lost atomic.Int64
+
+	f := newPurgeFixture(t, noPurgeGrants(), profile.WithLostRefusalCount(func() { lost.Add(1) }))
+	f.deleteOne(t)
+	*f.clock = f.clock.Add(2 * time.Hour)
+	f.m.failAppend = true
+
+	purged, err := f.svc.Purge(t.Context(), purgeActor(t))
+	if !errors.Is(err, errAppend) || len(purged) != 0 {
+		t.Errorf("Purge = %v, %v, want the fault of the entry and nothing purged", purged, err)
+	}
+
+	if n := lost.Load(); n != 1 {
+		t.Errorf("lost entries = %d, want 1", n)
 	}
 }
 

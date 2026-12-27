@@ -32,7 +32,7 @@ The cloud stores the issuer URL. Choose a host that stays the same:
 Read the issuer of a namespace to see the URL that it uses now:
 
 ```sh
-curl -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -H @- \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/issuer
 ```
 
@@ -95,7 +95,7 @@ If you think that a key leaked, for example a copy of the database or of the
 key-encryption key, rotate in an emergency:
 
 ```sh
-curl -X POST -H "Authorization: token $TOKEN" \
+printf 'Authorization: token %s\n' "$TOKEN" | curl -X POST -H @- \
   -d '{"emergency": true, "reason": "database copy found on a laptop"}' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/issuer/keys/rotate
 ```

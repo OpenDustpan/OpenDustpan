@@ -185,7 +185,7 @@ func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
 
 	jobOf := func(id workspace.ID, passed, ended bool) jobPort {
 		return jobwritestest.Jobs[workspace.ID]{
-			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
+			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false, StepRuns: false},
 		}
 	}
 
@@ -388,7 +388,7 @@ func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
 			putInCollection(f)
 
 			jobs := jobwritestest.Jobs[workspace.ID]{
-				{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+				{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false, StepRuns: false},
 			}
 			svc := newServiceWithJobs(t, f, f.blobs, jobs)
 
@@ -425,7 +425,7 @@ func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
 	putInCollection(f)
 
 	jobs := jobwritestest.Jobs[workspace.ID]{
-		{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false},
+		{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false, StepRuns: false},
 	}
 	svc := newServiceWithJobs(t, f, f.blobs, jobs)
 

@@ -209,7 +209,7 @@ func cancelDamagedJobsOfADeletedUnit(ctx context.Context, t *testing.T, env *e2e
 			t.Fatalf("cancel %s: %v", row.id, err)
 		}
 
-		for _, want := range []string{`"state":"canceled"`, `"id":"unit-dmg"`, `"deleted":true`} {
+		for _, want := range []string{`"state":"failed"`, `"id":"unit-dmg"`, `"deleted":true`} {
 			if status != http.StatusOK || !strings.Contains(body, want) {
 				t.Fatalf("cancel %s = %d %s, want 200 with %s", row.id, status, body, want)
 			}

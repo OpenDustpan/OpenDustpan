@@ -108,7 +108,7 @@ var (
 	md5RE      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	platformRE = regexp.MustCompile(`^[a-z0-9]+_[a-z0-9]+$`)
 	// slugRE is the registry-safe subset: lowercase letters and digits, with
-	// single dashes inside. A name outside it cannot publish.
+	// single dashes inside. Other namespace names need an ID on the wire.
 	slugRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	// systemRE is the target system of a module. OpenTofu allows only ASCII
 	// letters and digits there.
@@ -138,10 +138,9 @@ type Address struct {
 // Validate reports whether a holds an allowed namespace, kind, name and
 // system. It uses an allowlist and returns ErrInvalid otherwise.
 //
-// The namespace and the name use only the registry-safe subset: lowercase
-// letters, digits and single dashes, with no dash at the start or the end,
-// at most 64 characters. A namespace whose name is outside the subset cannot
-// publish. The check does not fold case, so "Acme" and "acme" never meet.
+// Provider and module addresses hold the resolved namespace name, including
+// names that require an ID on the wire. Plugins and artifact names require
+// the registry-safe subset. No name is case folded.
 // A module name refuses "_" too, although OpenTofu allows it. The system of a
 // module is lowercase letters and digits only, as OpenTofu asks.
 func (a Address) Validate() error {
@@ -149,7 +148,7 @@ func (a Address) Validate() error {
 		return fmt.Errorf("%w: namespace: %w", ErrInvalid, err)
 	}
 
-	if !validSlug(a.Namespace.String()) {
+	if a.Kind == KindPlugin && !SafeNamespaceName(a.Namespace) {
 		return fmt.Errorf("%w: namespace %q cannot publish: %s", ErrInvalid, a.Namespace, slugRule)
 	}
 
@@ -238,6 +237,9 @@ func ParseAddressKey(ns namespace.Name, kind Kind, key string) (Address, error) 
 
 	return addr, nil
 }
+
+// SafeNamespaceName reports whether a namespace can use its name in an install address.
+func SafeNamespaceName(ns namespace.Name) bool { return validSlug(ns.String()) }
 
 // validSlug reports whether s is in the registry-safe subset.
 func validSlug(s string) bool {

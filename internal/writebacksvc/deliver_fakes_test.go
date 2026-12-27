@@ -72,6 +72,7 @@ type delivery struct {
 	delivered   *job.DeliveryResult
 	outcome     *job.Outcome
 	released    int
+	postponed   []time.Duration
 	logger      *slog.Logger
 	// needsLimit makes each call of a store check that it has a time limit.
 	needsLimit bool
@@ -536,6 +537,17 @@ func (c claimer) Release(_ context.Context, _ job.PhaseClaim, reason job.Release
 	}
 
 	c.w.released++
+
+	return nil
+}
+
+func (c claimer) Postpone(_ context.Context, _ job.PhaseClaim, d time.Duration, why job.WaitReason) error {
+	if why != job.WaitGitHostBudget || d <= 0 || d > job.MaxPostpone {
+		c.w.t.Errorf("Postpone(%s, %q)", d, why)
+	}
+
+	c.w.postponed = append(c.w.postponed, d)
+	c.w.job.Phases[0].Waits++
 
 	return nil
 }

@@ -33,6 +33,11 @@ import (
 // Header is the request header that carries the key.
 const Header = "Idempotency-Key"
 
+// RefOf returns the reference of the record of key for the request r of principal.
+func RefOf(r *http.Request, principal string, key idempotency.Key) idempotency.Ref {
+	return idempotency.Ref{Principal: principal, Method: r.Method, Path: r.URL.EscapedPath(), Key: key}
+}
+
 // ReplayedHeader is the answer header of a replay.
 const ReplayedHeader = "Idempotent-Replayed"
 
@@ -276,7 +281,7 @@ func (m *Middleware) serveCall(
 		return err
 	}
 
-	ref := idempotency.Ref{Principal: c.Principal, Method: r.Method, Path: r.URL.EscapedPath(), Key: key}
+	ref := RefOf(r, c.Principal, key)
 
 	//nolint:forbidigo // The raw query goes into a digest as bytes. No parameter is read from it.
 	query := []byte(r.URL.RawQuery)

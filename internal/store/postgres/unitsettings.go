@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/settingsstore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -53,7 +54,9 @@ func (u UnitSettingsStore) Put(
 
 	var out unitsettings.PutResult
 
-	err := u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := u.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		tx := settingsTx{q: q}
 
 		stored, entry, err := settingsstore.Write(ctx, tx, s, expected, e)
@@ -71,7 +74,7 @@ func (u UnitSettingsStore) Put(
 
 		out = unitsettings.PutResult{Settings: stored, Levels: levels}
 
-		return appendAndFinish(ctx, q, entry, out, nil)
+		return appendAndFinish(ctx, locked, entry, out, nil)
 	})
 	if err != nil {
 		return unitsettings.PutResult{}, err
@@ -92,7 +95,9 @@ func (u UnitSettingsStore) Delete(
 		return err
 	}
 
-	return u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return u.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		entry, err := settingsstore.Remove(ctx, settingsTx{q: q}, unit, expected, e)
 		if err != nil {
 			return err
@@ -102,7 +107,7 @@ func (u UnitSettingsStore) Delete(
 
 		gone.Unit = unit
 
-		return appendAndFinish(ctx, q, &entry, gone, nil)
+		return appendAndFinish(ctx, locked, &entry, gone, nil)
 	})
 }
 
@@ -133,7 +138,9 @@ func (u UnitSettingsStore) SetDefaults(
 
 	stored := d
 
-	err := u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := u.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		var (
 			entry *audit.Entry
 			err   error
@@ -141,7 +148,7 @@ func (u UnitSettingsStore) SetDefaults(
 
 		stored, entry, err = settingsstore.WriteDefaults(ctx, settingsTx{q: q}, d, expected, e)
 
-		return appendAndFinish(ctx, q, entry, stored, err)
+		return appendAndFinish(ctx, locked, entry, stored, err)
 	})
 	if err != nil {
 		return unitsettings.NamespaceDefaults{}, err
@@ -204,7 +211,9 @@ func (u UnitSettingsStore) SetCollectionDefaults(
 
 	var out unitsettings.Levels
 
-	err := u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := u.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		var (
 			entry *audit.Entry
 			err   error
@@ -212,7 +221,7 @@ func (u UnitSettingsStore) SetCollectionDefaults(
 
 		out, entry, err = settingsstore.WriteCollectionDefaults(ctx, settingsTx{q: q}, d, expected, e)
 
-		return appendAndFinish(ctx, q, entry, out, err)
+		return appendAndFinish(ctx, locked, entry, out, err)
 	})
 	if err != nil {
 		return unitsettings.Levels{}, err
@@ -226,13 +235,15 @@ func (u UnitSettingsStore) SetCollectionDefaults(
 // what the write passes to the Completion. The answer is the last step of the
 // transaction. A nil entry is a write that changed nothing, and it appends
 // nothing. An error err of the write comes back as it is.
-func appendAndFinish(ctx context.Context, q *db.Queries, entry *audit.Entry, result any, err error) error {
+func appendAndFinish(ctx context.Context, locked auditlock.Tx, entry *audit.Entry, result any, err error) error {
+	q := locked.Queries()
+
 	if err != nil {
 		return err
 	}
 
 	if entry != nil {
-		if _, appendErr := appendAuditEntry(ctx, q, *entry); appendErr != nil {
+		if _, appendErr := appendAuditEntry(ctx, locked, *entry); appendErr != nil {
 			return fmt.Errorf("append audit entry: %w", appendErr)
 		}
 	}

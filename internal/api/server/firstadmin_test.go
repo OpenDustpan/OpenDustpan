@@ -319,6 +319,7 @@ func newFAFixture(t *testing.T) faFixture {
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
+			CASAllowedRanges: nil,
 			Service: newTestSignInService(
 				t,
 				st,
@@ -327,6 +328,8 @@ func newFAFixture(t *testing.T) faFixture {
 			),
 			OnDevRefused:        nil,
 			Sealer:              testSealer(),
+			ChallengeSealer:     nil,
+			Switch:              nil,
 			DevCode:             nil,
 			DevAdmin:            noBootstrapAdmin,
 			Sessions:            sessions,
@@ -345,6 +348,7 @@ func newFAFixture(t *testing.T) faFixture {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,

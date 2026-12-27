@@ -43,7 +43,8 @@ func TestStateBlobRefusalReachesTheServerAuditChain(t *testing.T) {
 
 	foreign := blob.Key(strings.Replace(sv.Content.String(), acme.ID.String(), other.ID.String(), 1))
 
-	if _, openErr := svc.OpenStateBlob(t.Context(), foreign); !errors.Is(openErr, blob.ErrOutOfScope) {
+	_, openErr := w.backupStates(t, svc).OpenStateBlob(t.Context(), foreign)
+	if !errors.Is(openErr, blob.ErrOutOfScope) {
 		t.Fatalf("open a key of another namespace: err = %v, want blob.ErrOutOfScope", openErr)
 	}
 
@@ -60,6 +61,18 @@ func TestStateBlobRefusalReachesTheServerAuditChain(t *testing.T) {
 	if text := entries[0].Reason; strings.Contains(text, "namespaces/") || strings.Contains(text, other.ID.String()) {
 		t.Errorf("reason %q names a key or the other namespace", text)
 	}
+}
+
+// backupStates returns the opener that the backup uses, over svc.
+func (w *contextWorld) backupStates(t *testing.T, svc *workspace.Service) *workspace.BackupStates {
+	t.Helper()
+
+	states, err := svc.ForBackup(w.store)
+	if err != nil {
+		t.Fatalf("backup states: %v", err)
+	}
+
+	return states
 }
 
 // pushState locks the workspace of the world as alice and writes one state

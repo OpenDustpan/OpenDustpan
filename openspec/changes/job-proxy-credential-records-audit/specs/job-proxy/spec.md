@@ -115,3 +115,18 @@ When a phase with a job proxy ends, the server SHALL write one audit entry in th
 #### Scenario: Takeover
 - **WHEN** a second claim takes the phase over and ends it
 - **THEN** the audit log holds one entry with the counts of both claims
+
+### Requirement: Credentials stay with the job proxy
+
+The server SHALL refuse an unbound credential, client certificate or CA
+before proxy handoff, assignment and pool credential release. Only the job
+proxy SHALL receive resolved proxy credentials. Assignments SHALL carry
+references only.
+
+#### Scenario: An export cannot be bound
+- **WHEN** a rule names a missing, ambiguous or wrong-kind export
+- **THEN** the service fails with `jobproxy.ErrCredential`, the runner gets 422 rules-not-renderable and one denied event, and no request reaches the target
+
+#### Scenario: An attached profile supplies the credential
+- **WHEN** a live proxy session of the authorized job requests an allowed service
+- **THEN** the proxy injects the credential, the tool gets a placeholder and no value reaches the launcher, logs, records or audit

@@ -208,6 +208,7 @@ func corpProviders() []apiserver.SignInProvider {
 			Method: kindOnlyMethod{
 				kind: session.MethodOIDC,
 			},
+			Header:      nil,
 			ID:          "corp",
 			DisplayName: "Corp",
 			Issuer:      "",
