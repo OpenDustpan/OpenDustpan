@@ -45,7 +45,12 @@ func TestSourceRefusalKeepsItsCause(t *testing.T) {
 				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
 		},
 		"a refused flag too": {
-			[]error{profile.ErrFlagChange, missing},
+			[]error{&profile.FlagError{Changes: []string{"values.a"}}, missing},
+			`{"message":"p: you need the action unit:read-outputs on this stack or workspace","code":403,` +
+				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
+		},
+		"a refused routing too": {
+			[]error{&profile.RoutingError{Changes: []string{"backend"}, MissingIDs: nil}, missing},
 			`{"message":"p: you need the action unit:read-outputs on this stack or workspace","code":403,` +
 				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
 		},

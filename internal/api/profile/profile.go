@@ -242,7 +242,9 @@ func profileErrors(err error) (problem.Problem, bool) {
 // Defense in depth: the service joins no fault to a refusal. This function does
 // not rely on that, so a wrap of a refusal never reaches the caller.
 func keepDenied(err error) (problem.Problem, bool) {
-	// First, because the text of the whole error can name the source.
+	// First, so that an error with a second refusal keeps the action that the caller
+	// needs on the source. The text of the error can name the source, so the answer
+	// never uses it.
 	if source, ok := errors.AsType[*profile.SourceError](err); ok {
 		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
 			" on this stack or workspace")

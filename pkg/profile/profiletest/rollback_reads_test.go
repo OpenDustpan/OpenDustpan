@@ -185,7 +185,6 @@ func TestRollbackFaults(t *testing.T) {
 		want    error
 		entries int
 	}{
-		"the audit log": {func(f fixture, _ *faultyChecks) { f.m.failAppend = true }, errAppend, 0},
 		"the check of profile:read": {
 			func(_ fixture, checks *faultyChecks) { checks.fail = read }, errCheck, 1,
 		},
@@ -210,17 +209,39 @@ func TestRollbackFaults(t *testing.T) {
 	}
 }
 
-// TestSaveRefusalNeedsItsEntry proves that a create and a save with a read that
-// the checks refuse answer the fault when the audit entry cannot be written. The
-// write of the entry has a fault, or the read of the namespace before it.
-func TestSaveRefusalNeedsItsEntry(t *testing.T) {
+// TestRollbackRefusalHidesTheFaultOfItsEntry rolls back to a revision that imports a
+// profile that is gone, as a caller with no profile:read, while the audit store is
+// down. The answer is the same denial as with a working store.
+func TestRollbackRefusalHidesTheFaultOfItsEntry(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	target := f.appWithOldText(t, "schemaVersion: 1\nimports: [hidden-base]\n")
+
+	_, _, want := f.svc.Rollback(t.Context(), actor("writeonly"), target, 2, 1)
+	if !errors.Is(want, identity.ErrDenied) {
+		t.Fatalf("rollback = %v, want a denial", want)
+	}
+
+	f.m.failAppend = true
+
+	_, _, got := f.svc.Rollback(t.Context(), actor("writeonly"), target, 2, 1)
+	if got == nil || got.Error() != want.Error() || errors.Is(got, errAppend) {
+		t.Errorf("rollback = %v, want only %v", got, want)
+	}
+}
+
+// TestSaveRefusalHidesTheFaultOfItsEntry proves that a create and a save with a read
+// that the checks refuse answer the refusal when the audit entry cannot be written.
+// The write of the entry has a fault, or the read of the namespace before it.
+func TestSaveRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	t.Parallel()
 
 	const hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
 
 	for name, tc := range map[string]struct {
 		breakIt func(m *mem)
-		want    error
+		fault   error
 	}{
 		"the entry":     {func(m *mem) { m.failAppend = true }, errAppend},
 		"the namespace": {func(m *mem) { delete(m.namespaces, "acme") }, namespace.ErrNotFound},
@@ -237,8 +258,8 @@ func TestSaveRefusalNeedsItsEntry(t *testing.T) {
 				profile.Change{Base: 1, Document: []byte(hidden), Reason: ""})
 
 			for call, err := range map[string]error{"create": createErr, "save": saveErr} {
-				if !errors.Is(err, tc.want) || errors.Is(err, profile.ErrInvalid) {
-					t.Errorf("%s = %v, want only the fault %v", call, err, tc.want)
+				if !errors.Is(err, profile.ErrInvalid) || errors.Is(err, tc.fault) {
+					t.Errorf("%s = %v, want the refusal with no fault %v", call, err, tc.fault)
 				}
 			}
 		})
