@@ -66,9 +66,9 @@ func (s *loadHook) Outputs(ctx context.Context, u identity.Object, id string) ([
 
 func namedOutputs() []outputshare.Output {
 	return []outputshare.Output{
-		{Name: "password", Secret: true, Value: []byte(`"hidden-value"`)},
-		{Name: "vpc", Secret: false, Value: []byte(`"v"`)},
-		{Name: "zone", Secret: false, Value: []byte(`"z"`)},
+		{Name: "password", Secret: true, Value: []byte(`"hidden-value"`), HoldsSecret: false},
+		{Name: "vpc", Secret: false, Value: []byte(`"v"`), HoldsSecret: false},
+		{Name: "zone", Secret: false, Value: []byte(`"z"`), HoldsSecret: false},
 	}
 }
 
@@ -216,9 +216,9 @@ func TestJobReadHostileName(t *testing.T) {
 
 	long := strings.Repeat("n", 300)
 	outputs := []outputshare.Output{
-		{Name: "a\nrule-9 forged\u202e", Secret: false, Value: []byte("1")},
-		{Name: "b\xff", Secret: false, Value: []byte("2")},
-		{Name: long, Secret: false, Value: []byte("3")},
+		{Name: "a\nrule-9 forged\u202e", Secret: false, Value: []byte("1"), HoldsSecret: false},
+		{Name: "b\xff", Secret: false, Value: []byte("2"), HoldsSecret: false},
+		{Name: long, Secret: false, Value: []byte("3"), HoldsSecret: false},
 	}
 
 	f := newJobReadFixture(t)
@@ -258,7 +258,7 @@ func TestJobReadLongList(t *testing.T) {
 			i/26%40,
 		) + time.Duration(i).
 			String()
-		outputs = append(outputs, outputshare.Output{Name: name, Secret: false, Value: []byte("1")})
+		outputs = append(outputs, outputshare.Output{Name: name, Secret: false, Value: []byte("1"), HoldsSecret: false})
 	}
 
 	f := newJobReadFixture(t)
@@ -348,7 +348,7 @@ func TestJobReadHugeList(t *testing.T) {
 	outputs := make([]outputshare.Output, 0, count)
 	for i := range count {
 		name := strings.Repeat("n", 240) + strconv.Itoa(i)
-		outputs = append(outputs, outputshare.Output{Name: name, Secret: false, Value: []byte("1")})
+		outputs = append(outputs, outputshare.Output{Name: name, Secret: false, Value: []byte("1"), HoldsSecret: false})
 	}
 
 	f := newJobReadFixture(t)
