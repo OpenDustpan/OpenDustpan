@@ -118,7 +118,7 @@ func newSpyHarness(
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
-			Outbox:     nil,
+			Outbox:     nil, KeyRecords: nil,
 		},
 		Records:  spy,
 		ItemKeys: keys,
@@ -409,7 +409,7 @@ func TestRecorderAppendLogRoundTrips(t *testing.T) {
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
-			Outbox:     nil,
+			Outbox:     nil, KeyRecords: nil,
 		},
 		Records: records, ItemKeys: keys, Blobs: inner, Wrapper: nil,
 	})

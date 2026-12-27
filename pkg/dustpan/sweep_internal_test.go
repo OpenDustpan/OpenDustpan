@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/placementtest"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -62,7 +62,7 @@ type sweepFixture struct {
 func newSweepFixture(t *testing.T) sweepFixture {
 	t.Helper()
 
-	dbPath := filepath.Join(t.TempDir(), "dustpan.db")
+	dbPath := sqlitetest.Path(t)
 
 	st, err := sqlite.Open(t.Context(), dbPath)
 	if err != nil {

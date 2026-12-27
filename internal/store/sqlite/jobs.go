@@ -649,6 +649,15 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
 		rule = releaseEnd
+
+		if end.Avoid != nil {
+			avoiding, err := avoidingReleaseEnd(*end.Avoid)
+			if err != nil {
+				return fmt.Errorf("release operation %s: %w", end.Claim.Operation, err)
+			}
+
+			rule = avoiding
+		}
 	default:
 		return fmt.Errorf("%w: unknown end %q", job.ErrInvalid, end.Kind)
 	}
@@ -670,6 +679,11 @@ func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	}
 
 	return nil
+}
+
+// FinishCompletion implements jobstore.Tx.
+func (t *jobTx) FinishCompletion(ctx context.Context, result any) error {
+	return finishCompletion(ctx, t.q, result)
 }
 
 // zeroRow returns the row that a lookup answers when it finds none.

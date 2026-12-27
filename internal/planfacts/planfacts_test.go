@@ -605,6 +605,26 @@ func faultyParts(tries *int, faults int, fault error) partsFunc {
 	}
 }
 
+// takes runs run in a bubble of synctest and checks that it ends exactly d later on the
+// clock of the bubble: a context that ends just before that time is over, and one that
+// ends just after it is not.
+func takes(t *testing.T, d time.Duration, run func()) {
+	t.Helper()
+
+	before, cancelBefore := context.WithTimeout(t.Context(), d-time.Nanosecond)
+	defer cancelBefore()
+
+	after, cancelAfter := context.WithTimeout(t.Context(), d+time.Nanosecond)
+	defer cancelAfter()
+
+	run()
+
+	if before.Err() == nil || after.Err() != nil {
+		t.Errorf("the end is not after %v: ended earlier = %t, ended later = %t",
+			d, before.Err() == nil, after.Err() != nil)
+	}
+}
+
 // TestProduceTriesAStorageFaultAgain proves that a short fault of a store costs a pause
 // and not the plan, that three faults end the read, and that a plan which no later read
 // can make known gets one try.
@@ -628,18 +648,24 @@ func TestProduceTriesAStorageFaultAgain(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				unit, tries, start := unitOf(t, "opentofu", "acme", "ws-1"), 0, time.Now()
+				unit, tries := unitOf(t, "opentofu", "acme", "ws-1"), 0
 				parts := faultyParts(&tries, tc.faults, tc.fault)
 
-				var f gate.Facts
+				var (
+					f   gate.Facts
+					err error
+				)
 
-				err := newProducer(t, holding(plannedJob(unit)), parts).Produce(t.Context(), changeOf(unit), 0, &f)
+				takes(t, tc.took, func() {
+					err = newProducer(t, holding(plannedJob(unit)), parts).Produce(t.Context(), changeOf(unit), 0, &f)
+				})
+
 				if !errors.Is(err, tc.want) || f.Plan.Available != (tc.want == nil) {
 					t.Fatalf("Produce() = %v with %+v, want %v", err, f.Plan, tc.want)
 				}
 
-				if took := time.Since(start); tries != tc.tries || took != tc.took {
-					t.Errorf("%d tries in %v, want %d in %v", tries, took, tc.tries, tc.took)
+				if tries != tc.tries {
+					t.Errorf("%d tries, want %d", tries, tc.tries)
 				}
 			})
 		})
@@ -665,38 +691,36 @@ func TestProduceLimitsTheTime(t *testing.T) {
 
 		var f gate.Facts
 
-		start := time.Now()
-		err := newProducer(t, holding(plannedJob(unit)), silent).Produce(t.Context(), changeOf(unit), 0, &f)
-
-		if took := time.Since(start); !errors.Is(err, gate.ErrFactsNoAnswer) || took != time.Minute || tries != 1 {
-			t.Errorf(
-				"Produce() = %v after %v and %d tries, want ErrFactsNoAnswer after one minute and 1",
-				err,
-				took,
-				tries,
-			)
-		}
+		takes(t, time.Minute, func() {
+			err := newProducer(t, holding(plannedJob(unit)), silent).Produce(t.Context(), changeOf(unit), 0, &f)
+			if !errors.Is(err, gate.ErrFactsNoAnswer) || tries != 1 {
+				t.Errorf("Produce() = %v after %d tries, want ErrFactsNoAnswer after 1", err, tries)
+			}
+		})
 	})
 
 	// A store that is slow and then fails gets one minute for all tries, not for each.
 	synctest.Test(t, func(t *testing.T) {
 		slow := partsFunc(func(ctx context.Context, _ string, _ job.OutputKind) (io.ReadCloser, error) {
+			timer := time.NewTimer(40 * time.Second)
+			defer timer.Stop()
+
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(40 * time.Second):
+			case <-timer.C:
 				return nil, errFault
 			}
 		})
 
 		var f gate.Facts
 
-		start := time.Now()
-		err := newProducer(t, holding(plannedJob(unit)), slow).Produce(t.Context(), changeOf(unit), 0, &f)
-
-		if took := time.Since(start); !errors.Is(err, gate.ErrFactsNoAnswer) || took != time.Minute {
-			t.Errorf("Produce() = %v after %v, want ErrFactsNoAnswer after one minute", err, took)
-		}
+		takes(t, time.Minute, func() {
+			err := newProducer(t, holding(plannedJob(unit)), slow).Produce(t.Context(), changeOf(unit), 0, &f)
+			if !errors.Is(err, gate.ErrFactsNoAnswer) {
+				t.Errorf("Produce() = %v, want ErrFactsNoAnswer", err)
+			}
+		})
 	})
 
 	synctest.Test(t, func(t *testing.T) {
@@ -705,13 +729,14 @@ func TestProduceLimitsTheTime(t *testing.T) {
 
 		var f gate.Facts
 
-		start := time.Now()
 		faulty := refusedOpen(errFault, nil).parts
-		err := newProducer(t, holding(plannedJob(unit)), faulty).Produce(ctx, changeOf(unit), 0, &f)
 
-		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != time.Millisecond {
-			t.Errorf("Produce() = %v after %v, want the end of the context after 1ms", err, took)
-		}
+		takes(t, time.Millisecond, func() {
+			err := newProducer(t, holding(plannedJob(unit)), faulty).Produce(ctx, changeOf(unit), 0, &f)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Produce() = %v, want the end of the context", err)
+			}
+		})
 	})
 }
 

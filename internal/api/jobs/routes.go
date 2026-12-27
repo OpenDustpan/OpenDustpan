@@ -242,7 +242,7 @@ func (h *Handler) personRoutes() []Route {
 			Method: http.MethodPost, Path: applyStartsPath, Scope: ScopeAuthorized,
 			Reads: []identity.Action{identity.ActionJobRead}, Actions: nil, Filters: nil,
 			Writes:         writes,
-			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.startApply,
+			IdempotencyKey: true, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.startApply,
 		},
 	}
 }

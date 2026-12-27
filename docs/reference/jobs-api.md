@@ -418,6 +418,13 @@ bootstrap administrator token cannot. The server cannot see which program uses a
 access token: a program with the access token of a person starts the apply as that
 person.
 
+The route takes the `Idempotency-Key` header. A repeat with the same key and the
+same body gets the answer that the server stored with the start, with the header
+`Idempotent-Replayed: true`, and starts nothing. A repeat needs `job:read` only. The
+answer is the job as the start stored it, so read the job for its state now. The
+server keeps the answer for 24 hours. After a 403 or a 409, you can send the
+request again with the same key.
+
 The start does not replace an approval. A job with approvals waits for them after
 the start. The start holds for this plan only: when the job plans again, the gates
 decide the new plan, and the start is gone. As with an approval, the start
@@ -430,6 +437,8 @@ that is not valid, a job that does not wait, and a version conflict add none.
 
 | Status | Code | Reason |
 | --- | --- | --- |
+| 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key |
+| 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records: send the request without the header |
 | 403 | `access.denied` | The caller lacks the start action on the unit |
 | 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them. A user of the development sign-in gets this code on a production installation too |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
@@ -438,7 +447,10 @@ that is not valid, a job that does not wait, and a version conflict add none.
 | 409 | `job.plan-stale` | The state changed after the plan, or the server redacted the plan |
 | 409 | `job.conflict` | The job changed while the request ran: read the job again |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended: send it again later |
+| 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key`. The server stored nothing |
 | 422 | `job.invalid` | `decision` is not the ID of a decision record |
+| 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request |
 
 ## List jobs
 
@@ -548,6 +560,18 @@ of a chunk that failed its check.
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
+
+## Redact a job log
+
+`POST /namespaces/{namespace}/jobs/{job_id}/log-redactions` replaces text in a
+log version. The caller needs `job:read` and `unit:redact` on the unit. The
+[jobs guide](../guides/jobs.md#redact-a-log) has the body, the answer and the
+steps. These two answers have a code of their own:
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 400 | `job.log-match-not-found` | One or more matches are not in the log. The log did not change. `errorArgs` has `unmatchedCount`, the count of these matches, and `sentCount`, the count of all matches. `positions` has the positions of the first 10 of them as numbers. The first substitution is 1. A caller with no `job:read-logs` on the unit gets `job.invalid` with none of these fields |
+| 409 | `job.log-other-redaction` | An earlier redaction replaced this log version with another text than this request makes. The old version is redacted now, and the current version did not change. Read the log again and send a new redaction for what it shows |
 
 ## Read what a job will change
 
@@ -791,6 +815,7 @@ the item key of a plan or of a log.
 | `kind` | `plan`, `apply` or `deliver` |
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
+| `refusals` | The claims that a runner refused, the oldest first: `runner`, `reason`, `at` and `othersFirstUntil`. The third refusal fails the phase. Until `othersFirstUntil`, all runners that refused the phase leave it to another runner. A refusal has no `othersFirstUntil` when no other runner could take the phase. A later refusal ends the time of the earlier ones. A new run of the plan phase, for a plan that is stale, starts with an empty list. |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |

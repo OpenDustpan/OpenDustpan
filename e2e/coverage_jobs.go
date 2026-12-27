@@ -48,6 +48,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Sessions:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		FreshPolicy:    nil,
+		Idempotency:    nil,
 	})
 	if err != nil {
 		tb.Fatalf("jobs handler: %v", err)
