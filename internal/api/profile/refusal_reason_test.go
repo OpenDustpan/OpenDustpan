@@ -3,6 +3,7 @@ package profile_test
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -146,5 +147,38 @@ func TestRefusedDeleteKeepsTheGivenReason(t *testing.T) {
 		return c.Key == "given reason" && c.New == "no longer used"
 	}) || !strings.HasPrefix(e.Reason, "refused: ") {
 		t.Errorf("entry = %+v, want both reasons", e)
+	}
+}
+
+// TestHostileGivenReasonIsRefused sends a delete and a restore that the server refuses,
+// each with a reason that an entry cannot hold. The answer is 400 for the reason, and no
+// entry has the text.
+func TestHostileGivenReasonIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, reason := range map[string]string{
+		"too long": strings.Repeat("x", audit.MaxReasonLen+1), "line break": "hidden\nb",
+		"escape": "hidden\x1b[2J", "text direction": "hidden\u202eb",
+	} {
+		for route, call := range map[string]func(*testing.T, refusalFixture) request{
+			"delete": deleteInUse, "restore": restoreNameInUse,
+		} {
+			t.Run(name+" "+route, func(t *testing.T) {
+				t.Parallel()
+
+				f := newRefusalFixture(t)
+				r := call(t, f)
+				r.token = holder(manage)
+				r.target += "?reason=" + url.QueryEscape(reason)
+
+				if got := f.do(t, r); got.code != http.StatusBadRequest {
+					t.Errorf("answer = %d %s, want 400", got.code, got.body)
+				}
+
+				if entries := f.refusedEntries(t); len(entries) != 0 {
+					t.Errorf("entries = %+v, want none", entries)
+				}
+			})
+		}
 	}
 }

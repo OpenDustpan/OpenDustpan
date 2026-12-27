@@ -12,6 +12,9 @@ import (
 // for a refused request.
 const keyGivenReason = "given reason"
 
+// givenReasonLeftOut replaces a given reason that an audit entry cannot hold.
+const givenReasonLeftOut = "left out: the text is not a valid reason"
+
 const (
 	reasonSource = "refused: a source of a login block needs unit:read-outputs"
 	reasonFault  = "refused: a check of the server did not answer"

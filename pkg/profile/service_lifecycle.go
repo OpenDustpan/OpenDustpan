@@ -207,9 +207,17 @@ func (s *Service) SetSettings(ctx context.Context, a *Actor, at Anchor, set Sett
 // refusal err, and returns err. The reason of the entry says why the server refused.
 // The reason that the caller gave moves to a change of the entry.
 func (s *Service) refuseLifecycle(ctx context.Context, e audit.Entry, err error) error {
-	if e.Reason != "" {
+	if given := e.Reason; given != "" {
+		// Defense in depth: the delete and the restore check the reason first, and the
+		// audit store checks only the reason of an entry, not the text of a change. This
+		// check stays so that a new caller cannot store a text that is too long or that
+		// has a hidden character. It does not rely on the callers.
+		if audit.ValidateReason(given) != nil {
+			given = givenReasonLeftOut
+		}
+
 		e.Changes = append(e.Changes, audit.Change{
-			Key: keyGivenReason, Old: nil, New: e.Reason, Layer: "", TakesEffect: "",
+			Key: keyGivenReason, Old: nil, New: given, Layer: "", TakesEffect: "",
 		})
 	}
 
