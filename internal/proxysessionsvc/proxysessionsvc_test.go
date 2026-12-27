@@ -62,6 +62,27 @@ func TestAssignmentHoldsRulesOfClaimOnly(t *testing.T) {
 	}
 }
 
+// TestAssignmentUsesTheCurrentName checks that a rule with the name of the unit gets
+// the name in the inventory. The job of the fixture has the name from before a rename.
+//
+// Removal test: use the name of the job in varsOf.
+func TestAssignmentUsesTheCurrentName(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.rules.set(rulestore.Scope{Namespace: nsAcme, UnitID: unitWeb},
+		rulesDoc("unit-rule", "registry.example.com", "/{{ unit.name }}/**"))
+
+	got, err := f.svc.Assignment(t.Context(), assignmentRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+	if err != nil {
+		t.Fatalf("Assignment: %v", err)
+	}
+
+	if len(got.Rules) != 1 || !slices.Equal(got.Rules[0].Paths, []string{"/web-prod/**"}) {
+		t.Fatalf("rules = %+v, want one rule with the path of the current name", got.Rules)
+	}
+}
+
 // checkAssignmentRules checks that got holds the namespace rule, then the
 // unit rule with the label of the unit, and no other rule.
 func checkAssignmentRules(t *testing.T, got *proxysessionsvc.Assignment) {
@@ -318,6 +339,14 @@ func sweepFixture(t *testing.T) fixture {
 	return newFixtureWith(t, "", job.OperationPlan)
 }
 
+// cancelingFixture is newFixture with a canceling job whose operation holds no
+// cancel, as if the store of the operations lost it.
+func cancelingFixture(t *testing.T) fixture {
+	t.Helper()
+
+	return newFixtureOf(t, jobWeb, job.OperationPlan, job.StateCanceling)
+}
+
 // unknownOperationFixture is a fixture whose job has an operation that the
 // job proxy does not know.
 func unknownOperationFixture(t *testing.T) fixture {
@@ -364,6 +393,11 @@ func TestServiceHostile(t *testing.T) {
 		op.Claim.Owner = "rnr-b"
 		f.ops.set(op)
 	}
+	canceled := func(f fixture) {
+		op := liveOp()
+		op.CancelRequested = true
+		f.ops.set(op)
+	}
 	none := func(fixture) {}
 
 	cases := []struct {
@@ -405,6 +439,22 @@ func TestServiceHostile(t *testing.T) {
 			name: "credential after a takeover", prepare: takenOver, call: credential(runner.SessionKindProxy, nsAcme),
 			want: runner.ErrClaimLost, reason: proxysessionsvc.ReasonClaimLost,
 			fixture: newFixture,
+		},
+		{
+			name: "assignment after a cancel", prepare: canceled, call: assignment(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: newFixture,
+		},
+		{
+			name: "credential after a cancel", prepare: canceled, call: credential(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: newFixture,
+		},
+		{
+			name: "assignment of a canceling job", prepare: none, call: assignment(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: cancelingFixture,
+		},
+		{
+			name: "credential of a canceling job", prepare: none, call: credential(runner.SessionKindProxy, nsAcme),
+			want: job.ErrCanceled, reason: proxysessionsvc.ReasonCanceled, fixture: cancelingFixture,
 		},
 		{
 			name: "assignment of a claim of another runner", prepare: otherRunner,

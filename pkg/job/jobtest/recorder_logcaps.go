@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -125,7 +126,7 @@ func testLogCapReservePhaseBytes(t *testing.T, h RecorderHarness) {
 
 	const content = "xy"
 
-	c := job.ChunkReserve{Seq: 1, SHA256: hashOf(content), Size: int64(len(content)), Caps: &caps}
+	c := job.ChunkReserve{Seq: 1, SHA256: hashOf(content), Size: int64(len(content)), Caps: &caps, Newest: time.Time{}}
 
 	_, err := h.Records.ReserveLogChunk(t.Context(), a.Claim, stepPrepare, c, nil)
 	wantCap(t, "the reserve of a chunk above the phase byte cap", err, job.LogCapPhaseBytes)
@@ -159,7 +160,7 @@ func testLogCapReservedCounts(t *testing.T, h RecorderHarness) {
 
 	const content = "xy"
 
-	c := job.ChunkReserve{Seq: 1, SHA256: hashOf(content), Size: int64(len(content)), Caps: &caps}
+	c := job.ChunkReserve{Seq: 1, SHA256: hashOf(content), Size: int64(len(content)), Caps: &caps, Newest: time.Time{}}
 
 	// The reserve of the step prepare stays unconfirmed: 6 bytes are confirmed
 	// and 2 are reserved, which is the cap of 8.

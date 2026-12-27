@@ -42,6 +42,16 @@ A write or a delete does not need `profile:read`. A caller with only
 `profile:write` can save a revision, and a caller with only `profile:manage`
 can delete a profile.
 
+The message of a refused write can name a part of a stored document or another
+profile. A caller with no `profile:read` gets the same status and code, but the
+message has no such name. It says that names are left out and that
+`profile:read` shows them. For a restore, this is `profile:read` on the
+namespace. There is one exception: a rollback with a refused import or read
+answers 403, see [Rollback](#rollback). A refused create still names the parts
+of the document that the caller sent. The message of a refused open is the same
+for each caller. It can name a path of the profile, and a profile that it
+imports.
+
 The built-in roles give `profile:read` to each role that holds
 `namespace:read`. The role `admin` holds all the profile actions.
 
@@ -89,8 +99,18 @@ A revision holds one YAML document. The top-level keys are
 | `$sealed` | A sealed secret. Only the server writes it. |
 | `$final` | `true` or `false` |
 | `$neverStore` | `true` or `false`. It needs `$secret` or `$sealed`. |
+| `$access` | `read` or `write`. It needs `$secret` or `$sealed`. See [Access of a secret](#access-of-a-secret). |
+| `$allowUntrustedPreviews` | `true` only. It needs `$access: read`. See [Flags](#flags). |
+| `$allowReviewUnitApplies` | `true` only. It needs `$access: write`. See [Flags](#flags). |
+| `$id` | The stable ID of the entry. Only the server makes it. |
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
+
+A block of `providers` or `rotators` cannot have the key `neverStore` yet. A
+create or a save of a document with this key answers 400, also when its value is
+`false`. The key would mark each output of the block, and no open reads it. A
+rollback to a revision with this key answers 400 too. A save that takes the key
+from a stored block is a routing change, so it needs `profile:open`.
 
 A key under `values` is never empty. A map in a list or in
 a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
@@ -98,24 +118,110 @@ the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
-`values` and read it with `${ values.<path> }`. The
+`values` and read it with `${ values.<path> }`. The `use` of a provider block
+is plain text: an expression there answers 400, also in a rollback to an older
+revision that has one. The
 server writes the document again from its tree when the document has a
-`$secret`. Each value and the order of keys stay. The spacing and the quotes can
-change, and a folded text (`>`) becomes a literal text (`|`). Comments stay, but
-one in an empty map or list, or beside a tag with no value, can go, and one in a
-nested list can move. The server refuses a text that it cannot write again with the
-same values, for example a `|+` text at the end of `values` with a comment after it.
-Write such a text in double quotes.
+`$secret` or an entry with no ID. Each value and the order of keys stay. The
+spacing and the quotes can change, and a folded text (`>`) becomes a literal text
+(`|`). Comments stay, but one in an empty map or list, or beside a tag with no
+value, can go, and one in a nested list can move. The server refuses a text that it
+cannot write again with the same values, for example a `|+` text at the end of
+`values` with a comment after it. Write such a text in double quotes.
 
 A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
 reads `#b` as a comment, so the server refuses the save. Write a secret that holds
-` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. A
-line that starts with `#` is always a comment and stays in the stored text, so write a
-secret of more than one line in double quotes or after `|`.
+` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. Outside
+quotes and `|`, a line that starts with `#` is a comment and stays in the stored
+text. So write a secret of more than one line in double quotes or after `|`.
 
-A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
-levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
-has at most 1,000 profiles. An answer with status 422 names the limit.
+A document has at most 256 KiB, with the IDs that the server adds. It has at most
+4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator
+blocks and 32 imports. The path of a value, its keys with a dot between them, has at
+most 512 bytes. A namespace has at most 1,000 profiles. An answer with status 422
+names the limit. For a path, it also gives the line and the start of the path.
+
+### Access of a secret
+
+`$access` says which jobs can get a static secret:
+
+| `$access` | The read of a revision shows | Who can get it |
+| --- | --- | --- |
+| `read` | `read` | A plan |
+| `write` | `write` | An apply |
+| No key | `read+write (default)` | A plan and an apply |
+
+A value that an expression computes has the access that every secret it reads
+allows, directly or through other expressions. It has no `access` when it reads
+no secret, and it never has a flag. The read of a revision can show two more
+values for it:
+
+| The read of a revision shows | Meaning |
+| --- | --- |
+| `none` | The expression reads a `read` secret and a `write` secret. No job can get the value |
+| `unknown` | The expression reads a value that this document does not hold, for example from an import, or a map with a later expression. The read of a revision resolves no import |
+
+No job opens a profile yet, so today `$access` is a record only. It does not
+limit a person: a person with `profile:open` sees every secret.
+
+When a profile has a `write` secret and a secret with no access, the read of a
+revision has a warning, for example `3 entries have no access. Plans receive
+them.`
+
+### Flags
+
+A flag lets a secret go to a job that would not get it:
+
+| Flag | Where | What it allows |
+| --- | --- | --- |
+| `$allowUntrustedPreviews: true` | A secret with `$access: read` | The plan of an untrusted ref gets the secret |
+| `allowUntrustedPreviews: true` | A block of `providers` | The plan of an untrusted ref uses the login |
+| `$allowReviewUnitApplies: true` | A secret with `$access: write` | The applies of a review unit get the secret |
+
+No job opens a profile yet, so today a flag is a record only.
+
+The server judges nothing about the secret. Before you set a flag, make sure
+that the code of a stranger can hold the secret.
+
+These changes need `profile:manage` as well as `profile:write`. Of the built-in
+roles, `admin`, `account-administrator` and `site-administrator` hold both:
+
+- You set or clear a flag, or save a document without an entry or a block that
+  had one.
+- You put a `$sealed` text into an entry with a flag, and the entry did not hold
+  that text before. A new `$secret` needs no `profile:manage`.
+- You change a block with a flag, or a value that the block reads.
+
+The rule applies to a create, a save, a rollback and a tag move. Without the
+action, the answer is 403 with the error code
+`profile.flag-change-needs-manage`. The audit log has one entry for each flag
+that a change sets or clears, and an entry with the outcome `denied` for each
+refusal.
+
+A block with a flag reads only values of its own document. The save answers 400
+when an input reads an import, another block, `$env`, a value that the document
+does not hold or a secret with `$access: write`, directly or through other
+expressions. It also answers 400 when an expression reads a later one: move the
+other one up. The save reads the names `providers`, `rotators`, `imports`,
+`profiles` and `context` in a quoted text of the block as reads too.
+
+### IDs of entries and login blocks
+
+A save writes an ID into each entry map that has none, as `$id`, and into each
+block of `providers`, as `id`. The ID starts with `ent-`. A plain value with no
+entry map has none.
+
+Keep the `$id` line when you rename or move an entry: the ID then stays. An
+entry with no `$id` is a new entry, also when it has the name of an earlier
+entry. A rollback brings back the IDs of the earlier revision.
+
+An ID that the newest revision does not hold, or that a document holds two
+times, answers 400. Save the entry with no ID, and the server makes one. So a document
+that you copy to another profile must have no IDs.
+
+The read of a revision gives `id`, `access` and the two flags for each entry. It
+gives `loginBlocks` with the `name`, the `id` and the flag of each block of
+`providers`, and `warnings` with a `kind` and a `message`.
 
 ## Exports
 
@@ -258,10 +364,32 @@ The body has three fields:
 | `duration` | The life of the session, for example `"90m"`. Empty means 2 hours. From 1 minute to 12 hours. |
 
 A later import wins over an earlier one: a map merges key by key, a list or
-a scalar replaces, and a `null` deletes. A value that is `$final` in an
-import cannot change: the open answers 422. An expression reads `values`
-only: any other name answers 422. A profile with a provider block answers
-422, because no provider runs yet.
+a scalar replaces, and a `null` deletes. A `null` for a part of a map that an
+expression computed answers 400: set `null` for the whole map. A value that is
+`$final` in an import cannot change: the open answers 422. An expression reads
+`values` only: any other name answers 422. A profile with a provider block
+answers 422, because no provider runs yet.
+
+An import with `@<tag>` or `@<number>`, or with `at` in a map, reads that
+revision. An import with no revision reads the newest one. A revision that
+does not exist answers 404, and a retracted one answers 400. An import with
+`merge: false` is not supported yet: the save answers 400, and so does the open
+of a revision that an earlier build stored.
+
+A session never holds a value with `$neverStore: true`, or a value that an expression
+computes from one. An open that asks such a path answers 422 with the code
+`profile.never-store`, and the message names the paths. An open with no `paths` asks
+all paths, so it answers 422 too: list the paths that you want in `paths`.
+
+This also applies to a path when a never-store value decides if the path has a value.
+For example, an expression reads a never-store value and can give null, and an import
+has another value at the same path. The answer is then 422 for each result of the
+expression. A profile that puts a plain value at the path of the expression does not
+get this answer.
+
+An open can stop with another code for one of the results, for example
+`profile.final` when the result replaces a final value. Such an answer can show
+something about the never-store value to a person with `profile:open`.
 
 A value that an expression computes from a secret is a secret too. The server
 finds the reads in the syntax of the expression. An index that is not a string
@@ -278,7 +406,11 @@ outcome `denied`.
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
 and answers at most 4 MiB. The values that its expressions compute have the
 same limit of 4 MiB in total. Each computed value also counts 24 bytes of
-overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
+overhead, so many small values reach the limit earlier. The profiles that one
+open reads store at most 500,000 paths together. Each profile also stores the
+paths of its imports, so one path can count more than once. The paths of the own
+values of these profiles have at most 32 MiB in total. An open takes at most 60 seconds. After that, it
+answers 422 with the code `profile.limit`. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -306,17 +438,35 @@ again. If the session ended at the same time, the reason is `the open session
 ended before the denied read could delete it`.
 
 A read by another principal answers 404: it never shows that the session
-exists. A session that ended answers 404. A forged ID answers 404.
+exists. A session that ended answers 404. A forged ID answers 404. A caller without
+`profile:open` on the namespace gets 403 in each of these cases.
 
 ## Routing changes
 
 A change of a provider block, a rotator block, `imports` or `exports`
 changes where secrets go. So does a change of a value that a block or an
 export reads, directly or through other expressions. The exports are
-`variables`, `files`, `pulumi`, `opentofu` and `proxy`. Such a save needs
-`profile:open` as
-well as `profile:write`. Without it, the answer is 403 with the error code
+`variables`, `files`, `pulumi`, `opentofu` and `proxy`. So does another
+order of such expressions, because an expression reads only the ones before it.
+Such a save needs `profile:open` as well as `profile:write`. Without it, the answer is 403 with the error code
 `profile.routing-change-needs-open` and the list of the blocks and paths.
+
+A stored secret is bound to its entry. A `$sealed` text is a routing change when
+the revision before does not hold the same text with the same `$id` and the same
+`$access`. So these actions need `profile:open` too:
+
+- A save that changes `$access`, or that has a `$sealed` text with no `$id`.
+- The first change of a profile that has a secret and no IDs.
+- A rollback or a tag move to another value of a secret.
+- A new tag on a revision with a secret.
+- A retract that moves a tag to another value, another ID or another access of a
+  secret.
+
+A new `$secret` needs only `profile:write` when no block and no export reads it.
+A block that gets the `id` of another block is a routing change.
+
+If you edit a document in Git, read the profile again after the save and keep the
+`$id` lines. When the refusal names a `$sealed` value with no `$id`, do the same.
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts
@@ -370,9 +520,9 @@ value.
 
 `POST /profiles/{profile}/rollback` saves the document of an earlier revision
 as a new revision. It is a save: it needs `If-Match` with the newest revision,
-`profile:write`, and `profile:open` for a routing change against the newest
-revision. The reads of the document must still resolve. The body names the
-revision, and can hold a reason:
+`profile:write`, `profile:open` for a routing change against the newest
+revision, and `profile:manage` for a change of a flag. The reads of the document
+must still resolve. The body names the revision, and can hold a reason:
 
 ```json
 {"revision": 2, "reason": "Back to the region of last week."}
@@ -381,10 +531,24 @@ revision, and can hold a reason:
 The answer is 201 with the profile and the new revision, as for a save. The
 audit entry holds the change `rollback to` with the revision.
 
+A caller with no `profile:read` on the profile gets 403 `access.denied` for each
+import or read of the document that the save checks refuse. The answer is the
+same for each cause. So it does not show if a profile exists that the caller
+cannot open.
+
+For a block with `use: outputs/opendustpan`, a rollback needs
+`unit:read-outputs` on each stack and workspace that the revision reads. This
+includes a deleted one, because a restore can bring it back. The rollback
+skips one that is purged. The new revision reads the same stacks and
+workspaces as the old one, also when another one has the name now.
+
 | Answer | When |
 | --- | --- |
-| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses. For such a document, fix it and save it as a new revision. The message names no part of it |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 400 `profile.invalid` | A block with `use: outputs/opendustpan` that has no stored stack or workspace. Save the text as a new revision |
+| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document, for a caller with `profile:read`. The audit entry has the outcome `denied` |
+| 403 `profile.flag-change-needs-manage` | A change of a flag, and the caller lacks `profile:manage`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
 
@@ -530,6 +694,14 @@ from the text of the document:
   cycle.
 - A chain of reads of more than 16 levels below the saved profile answers 422
   with the error code `profile.limit`, and the message names the chain.
+  The checks for a cycle and for the depth follow the newest revision of each
+  profile that a named profile reads.
+- A document names at most 64 revisions, and the saved one counts. Each
+  revision counts once, also when the document names it with a number and with
+  a tag. A save above the limit answers 422 with the error code
+  `profile.limit`. A stored document above the limit stays readable, and its
+  next save must name fewer. The revisions that the named profiles read do not
+  count here. An open counts them.
 
 Each refusal writes an audit entry with the outcome `failure`, or `denied`
 for a missing `profile:open`. The entry names the profile and never a value.
@@ -572,13 +744,13 @@ does the write one time.
 - **The scope.** The server keeps the first answer for the caller, the method,
   the path and the key. The same key from another caller, or on another path,
   is a new key. A caller never sees the answer of another caller.
-- **A replay.** A request with a known key and the same body, query and
-  `If-Match` header gets the first answer again, with its status and its headers, and the server
+- **A replay.** A request with a known key and the same body, query,
+  `If-Match` header and `If-None-Match` header gets the first answer again, with its status and its headers, and the server
   does not write again. The answer has the header `Idempotent-Replayed: true`.
   The server checks the permissions of the caller again before it sends the
   answer. A caller that lost the permission gets 403.
-- **Another request.** The server compares the body, the query and `If-Match`.
-  The same key with another body, query or `If-Match` answers 422 with
+- **Another request.** The server compares the body, the query, `If-Match` and
+  `If-None-Match`. The same key with another one of them answers 422 with
   the error code `request.idempotency-key-reused` and changes nothing.
 - **A request that runs.** A request with a key whose first request has not
   ended answers 409 with the error code `request.idempotency-key-in-progress`.
@@ -614,8 +786,9 @@ errors, `errorCode`.
 | --- | --- |
 | 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
-| 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
+| 403 | The caller lacks the action (`access.denied`). A save or a rollback of a block with `use: outputs/opendustpan` needs `unit:read-outputs` on each stack and workspace that the block reads. The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision, tag or session |
+| 404 | A save of a block with `use: outputs/opendustpan` that names a stack or a workspace that does not exist, or that the caller cannot see (`profile.object-not-found`) |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
@@ -623,10 +796,10 @@ errors, `errorCode`.
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
-| 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
+| 422 | A save whose chain of imports is deeper than 16 levels, or whose document names more than 64 revisions (`profile.limit`) |
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
-| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
+| 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |
 | 428 | A write with no `If-Match` |
 | 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 

@@ -83,14 +83,33 @@ func (h *Hasher) Hash(ctx context.Context, password string, p localuser.HashPara
 		return "", err
 	}
 
-	if len(password) > localuser.MaxBytes {
-		return "", fmt.Errorf("%w: %d bytes", localuser.ErrPasswordTooLong, len(password))
-	}
-
 	salt := make([]byte, p.SaltBytes)
 	// crypto/rand.Read never returns an error: it panics when the system
 	// source fails.
 	_, _ = rand.Read(salt)
+
+	return h.HashWithSalt(ctx, password, salt, p)
+}
+
+// HashWithSalt is Hash with the salt of the caller. The same password, salt
+// and parameters give the same hash, so a caller can compare one secret with
+// many hashes of the same salt after one hash. Use Hash for a password: each
+// password needs its own salt. It returns localuser.ErrInvalid when salt does
+// not have p.SaltBytes bytes.
+func (h *Hasher) HashWithSalt(
+	ctx context.Context, password string, salt []byte, p localuser.HashParams,
+) (localuser.PasswordHash, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+
+	if len(salt) != int(p.SaltBytes) {
+		return "", fmt.Errorf("%w: the salt has %d bytes, want %d", localuser.ErrInvalid, len(salt), p.SaltBytes)
+	}
+
+	if len(password) > localuser.MaxBytes {
+		return "", fmt.Errorf("%w: %d bytes", localuser.ErrPasswordTooLong, len(password))
+	}
 
 	key, err := h.derive(ctx, password, salt, p)
 	if err != nil {

@@ -70,7 +70,7 @@ const (
 
 // The tables of the replay records of the Idempotency-Key header, the server
 // key of their fingerprints, the heartbeats of the workers, and the state
-// version of each unit. See EmptiedTables. TableBlobDeleteLeases stays in this
+// version of each unit. See EmptiedTables and DerivedTables. TableBlobDeleteLeases stays in this
 // block with the lease tables, but a restore keeps its live rows: see
 // ControlTables.
 const (
@@ -122,6 +122,11 @@ const (
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.
 	TableProfileOpenSessions = "profile_open_sessions"
+	// TableRegistryBlobHolds holds the holds of the publishes and of the
+	// registry sweep on content blobs. A hold names work that runs now, so a
+	// backup leaves it out. A restore empties it: a publish from before the
+	// restore then holds nothing, and the store refuses its release.
+	TableRegistryBlobHolds = "registry_blob_holds"
 	// TableSessionKeys holds the session key versions, wrapped by the
 	// key-encryption key. A backup leaves it out, and a restore empties it:
 	// the running server then makes a new ring, so each session and each
@@ -157,6 +162,14 @@ const (
 	// process. The rows describe the processes that run now, so a restore
 	// keeps the live rows.
 	TableInstanceVersions = "instance_versions"
+	// TableAuditSigningKeys, TableBootstrapTokens and
+	// TableBootstrapTokenHashing hold the record that each start of a server
+	// compares its audit signing key and its bootstrap admin tokens with. The
+	// keys and the tokens belong to the processes that run now, so a restore
+	// keeps the live rows, and no backup holds a verifier of a token.
+	TableAuditSigningKeys      = "audit_signing_keys"
+	TableBootstrapTokens       = "bootstrap_tokens"
+	TableBootstrapTokenHashing = "bootstrap_token_hashing"
 	// TableOutputSharingRules holds the sharing rules of the producers of a
 	// namespace.
 	TableOutputSharingRules = "output_sharing_rules"
@@ -258,6 +271,7 @@ var Tables = []string{
 	"job_log_chunks",
 	"profiles",
 	"profile_revisions",
+	"profile_revision_units",
 	"profile_references",
 	"profile_tags",
 	"profile_labels",
@@ -288,6 +302,7 @@ var Tables = []string{
 	"notification_sink_secrets",
 	"notification_sink_refs",
 	"agent_probe_usage",
+	TableAgentHMACKey,
 	"agent_secret_items",
 	"agent_connection_current",
 	"agent_secret_refs",
@@ -307,6 +322,8 @@ var Tables = []string{
 	"settings_state",
 	"self_service_blueprints",
 	"self_service_blueprint_versions",
+	"self_service_requests",
+	"self_service_revisions",
 	"quota_keys",
 	"quota_reservations",
 	"quota_reservation_keys",

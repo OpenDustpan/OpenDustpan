@@ -670,6 +670,24 @@ func runCheckRefusesHasOnSchemaAttribute(t *testing.T, e gate.Engine) {
 	checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "has-cost"), pointPlanned, "context has cost", ""))
 }
 
+// runCheckRefusesWholeContext has conditions that read the cost and do not read its
+// flag in a form that names both.
+func runCheckRefusesWholeContext(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	fx := newFixtures()
+	planned := plannedSchema()
+
+	for _, clause := range []string{
+		"(if true then context else context).cost.deltaMonthly == 0",
+		`{"all": context}.all.cost.deltaMonthly == 0`,
+		"context == context",
+	} {
+		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "whole"), pointPlanned, clause, ""))
+		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "whole"), pointPlanned, "true", clause))
+	}
+}
+
 func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 	t.Helper()
 
@@ -705,6 +723,25 @@ func runCheckRefusesGroupOfOtherPoint(t *testing.T, e gate.Engine) {
 		schemaOf(string(gate.PointStateWrite)),
 		gatePolicy(pid(fx.acme, "write-cost"), gate.PointStateWrite, costCap, ""),
 	)
+}
+
+func runCheckRefusesImportAtStateWrite(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	const importOnly = `context.operation.kind == "import"`
+
+	id := pid(newFixtures().acme, "import-kind")
+
+	diags := check(t, e, schemaOf(string(gate.PointStateWrite)), gatePolicy(id, gate.PointStateWrite, importOnly, ""))
+	wantDiagnostics(t, diags, id)
+
+	for i := range diags {
+		if !strings.Contains(diags[i].Message, string(gate.OperationApply)) {
+			t.Errorf("diagnostic %q does not name the kind %s", diags[i].Message, gate.OperationApply)
+		}
+	}
+
+	wantDiagnostics(t, check(t, e, plannedSchema(), gatePolicy(id, pointPlanned, importOnly, "")))
 }
 
 func runCheckRefusesUnknownPathSet(t *testing.T, e gate.Engine) {
@@ -756,6 +793,33 @@ func runCheckLimitMembershipNeedsAGroup(t *testing.T, e gate.Engine) {
 	}
 }
 
+// namesOfALimit is an access limit with names in its scope and in its clauses.
+const namesOfALimit = `forbid (principal in OpenDustpan::Group::"grp-b", ` +
+	`action in [OpenDustpan::Action::"unit:write", OpenDustpan::Action::"unit:read"], resource) ` +
+	`when { principal in [OpenDustpan::Group::"grp-a", OpenDustpan::Group::"grp-b"] } ` +
+	`unless { principal == OpenDustpan::Principal::"prn-z" || principal == OpenDustpan::Principal::"prn-a" || ` +
+	`action == OpenDustpan::Action::"unit:delete" };`
+
+// damagedLimit is a text that does not parse.
+const damagedLimit = `forbid (principal, action`
+
+// runLimitNames returns the runner of the case for one kind of names: want are
+// the names of namesOfALimit, sorted and once.
+func runLimitNames(read func(gate.Engine, context.Context, string) ([]string, error), want ...string) engineRunner {
+	return func(t *testing.T, e gate.Engine) {
+		t.Helper()
+
+		got, err := read(e, t.Context(), namesOfALimit)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("names = %v, %v, want %v", got, err, want)
+		}
+
+		if _, err := read(e, t.Context(), damagedLimit); err == nil {
+			t.Fatal("the names of a text that does not parse gave no error")
+		}
+	}
+}
+
 // engineRunners returns the runner of each executable case, by name.
 func engineRunners() map[string]engineRunner {
 	return map[string]engineRunner{
@@ -784,13 +848,23 @@ func engineRunners() map[string]engineRunner {
 		"check-refuses-action":                  runCheckRefusesAction,
 		"check-refuses-unknown-attribute":       runCheckRefusesUnknownAttribute,
 		"check-refuses-has-on-schema-attribute": runCheckRefusesHasOnSchemaAttribute,
+		"check-refuses-whole-context":           runCheckRefusesWholeContext,
 		"check-refuses-unread-available":        runCheckRefusesUnreadAvailable,
 		"check-refuses-type-error":              runCheckRefusesTypeError,
 		"check-refuses-group-of-other-point":    runCheckRefusesGroupOfOtherPoint,
+		"check-refuses-import-at-state-write":   runCheckRefusesImportAtStateWrite,
 		"check-refuses-unknown-path-set":        runCheckRefusesUnknownPathSet,
 		"check-one-diagnostic-each":             runCheckOneDiagnosticEach,
 		"check-limit-membership-needs-a-group":  runCheckLimitMembershipNeedsAGroup,
-		"check-unusable-schema":                 runCheckUnusableSchema,
+		"limit-principals-each-principal":       runLimitNames(gate.Engine.LimitPrincipals, "prn-a", "prn-z"),
+		"limit-groups-each-group":               runLimitNames(gate.Engine.LimitGroups, "grp-a", "grp-b"),
+		"limit-actions-each-action": runLimitNames(
+			gate.Engine.LimitActions,
+			"unit:delete",
+			"unit:read",
+			"unit:write",
+		),
+		"check-unusable-schema": runCheckUnusableSchema,
 	}
 }
 

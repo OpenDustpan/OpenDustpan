@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -23,22 +25,38 @@ func noOne() graph.Unit { return graph.Unit{Namespace: "", Tool: "", ID: ""} }
 
 func follows(id trigger.ID, unit, source graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
-		ID: id, Unit: unit, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: source, Enabled: true, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+		ID:          id,
+		Unit:        unit,
+		Kind:        trigger.KindFollows,
+		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		Source:      source,
+		Enabled:     true,
+		LastSaver:   "user:ada",
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-user:ada",
 	}
 }
 
 func schedule(id trigger.ID, unit graph.Unit, f trigger.Frequency) trigger.Trigger {
 	return trigger.Trigger{
 		ID: id, Unit: unit, Kind: trigger.KindSchedule, Frequency: f, Source: noOne(), Enabled: true,
-		LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+		LastSaver: "user:ada", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 	}
 }
 
 func review(id trigger.ID, unit graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
-		ID: id, Unit: unit, Kind: trigger.KindReviewRequestPush, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: noOne(), Enabled: false, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+		ID:          id,
+		Unit:        unit,
+		Kind:        trigger.KindReviewRequestPush,
+		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		Source:      noOne(),
+		Enabled:     false,
+		LastSaver:   "user:ada",
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-user:ada",
 	}
 }
 
@@ -133,6 +151,11 @@ func TestTriggerRefusesACorruptRow(t *testing.T) {
 		{"cron too fast", func(r *triggerstore.Row) { r.Preset, r.Cron = "", "*/10 * * * *" }, good},
 		{"source on a schedule trigger", func(r *triggerstore.Row) {
 			r.SourceNamespace, r.SourceTool, r.SourceUnitID = "acme", "opentofu", "a"
+		}, good},
+		{"paths on a schedule trigger", func(r *triggerstore.Row) { r.Paths = "net" }, good},
+		{"paths on a follows trigger", func(r *triggerstore.Row) { r.Paths = "net" }, goodFollows},
+		{"paths that escape the repository", func(r *triggerstore.Row) {
+			r.Kind, r.Preset, r.Paths = string(trigger.KindReviewRequestPush), "", "../other"
 		}, good},
 		{"empty saver", func(r *triggerstore.Row) { r.LastSaverSubject = "" }, good},
 		{
@@ -634,6 +657,24 @@ func TestApplyClaimMovesTheSlotOnce(t *testing.T) {
 	_, err = triggerstore.ApplyClaim(t.Context(), tx, claimAt(slot))
 	if !errors.Is(err, trigger.ErrNotDue) {
 		t.Fatalf("second claim = %v, want ErrNotDue", err)
+	}
+}
+
+func TestApplyClaimRefusesStoredTimeBetweenSlots(t *testing.T) {
+	t.Parallel()
+
+	tx := newMemTx(hourly())
+	tx.clock = claimSlot()
+	row := tx.rows["s1"]
+	row.NextSlotMs = tx.clock.Add(-time.Minute).UnixMilli()
+	tx.rows["s1"] = row
+
+	id, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(tx.clock))
+	if !errors.Is(err, trigger.ErrInvalid) || id != "" || tx.moves != 0 {
+		t.Fatalf("claim = %q, %v, moves %d, want no unit, ErrInvalid and no move", id, err, tx.moves)
+	}
+	if err.Error() != "claim trigger: invalid trigger: the stored time is not a slot of the schedule" {
+		t.Fatalf("unexpected refusal: %v", err)
 	}
 }
 
@@ -1147,5 +1188,45 @@ func TestApplyPutPresetClockFailure(t *testing.T) {
 	err := triggerstore.ApplyPut(t.Context(), tx, tr, tx.clock, nil)
 	if !errors.Is(err, errTxRead) || tx.upserts != 0 {
 		t.Fatalf("re-enable = %v, writes = %d, want clock error and no write", err, tx.upserts)
+	}
+}
+
+// TestSaveChecksPool proves that a write needs a pool only for a trigger that is
+// on, for each kind and with or without a binding.
+func TestSaveChecksPool(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []trigger.Kind{trigger.KindSchedule, trigger.KindFollows, trigger.KindReviewRequestPush} {
+		for _, on := range []bool{true, false} {
+			var tr trigger.Trigger
+			tr.Kind, tr.Enabled = kind, on
+
+			for _, b := range []*trigger.Binding{nil, new(trigger.Binding)} {
+				if got := triggerstore.SaveChecks(tr, b); got.JobPool != on || got.Binding != b {
+					t.Errorf("SaveChecks of a %s trigger, on %t = %+v", kind, on, got)
+				}
+			}
+		}
+	}
+}
+
+var errPoolCanary = errors.New("private-canary")
+
+func TestCheckJobPool(t *testing.T) {
+	t.Parallel()
+	var pool runner.Pool
+	pool.Namespace, pool.Purpose = "other", runner.PurposeJobs
+	err := triggerstore.CheckJobPool("acme", []runner.Pool{pool}, nil)
+	if !errors.Is(err, runner.ErrPoolRequired) {
+		t.Fatal("accepted jobs pool from another namespace")
+	}
+	pool.Namespace = "acme"
+	err = triggerstore.CheckJobPool("acme", []runner.Pool{pool}, errPoolCanary)
+	if err == nil || errors.Is(err, runner.ErrPoolRequired) || strings.Contains(err.Error(), "private-canary") {
+		t.Fatal("partial read must fail without disclosing the cause")
+	}
+	err = triggerstore.CheckJobPool("acme", nil, storeerr.New(storeerr.ConnectionFailed, errPoolCanary))
+	if !errors.Is(err, namespace.ErrUnavailable) || strings.Contains(err.Error(), "private-canary") {
+		t.Fatalf("lost database = %v, want ErrUnavailable without the cause", err)
 	}
 }

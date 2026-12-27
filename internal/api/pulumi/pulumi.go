@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -59,6 +60,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -348,8 +350,36 @@ type deltaCheckpointConfig struct {
 	CheckpointCutoffSizeBytes int `json:"checkpointCutoffSizeBytes"`
 }
 
+// schemaVersionCapability advertises the newest format version of a deployment
+// that the server keeps. The CLI reads it as deployment-schema-version. For a
+// server without it, the CLI writes version 3 and leaves out the features that
+// a CLI must know to read the state.
+const schemaVersionCapability = "deployment-schema-version"
+
+// schemaVersionConfig is the configuration of the format version capability as
+// the CLI reads it.
+type schemaVersionConfig struct {
+	Version int `json:"version"`
+}
+
+const (
+	// schemaVersionCapabilityVersion is the version of the capability itself.
+	schemaVersionCapabilityVersion = 1
+	// newestSchemaVersion is the newest format version of a deployment. The
+	// journal replay writes it too.
+	newestSchemaVersion = 4
+)
+
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	caps := []apiCapabilityConfig{{Capability: batchEncryptionCapability, Version: 0, Configuration: nil}}
+
+	if cfg, err := json.Marshal(schemaVersionConfig{Version: newestSchemaVersion}); err == nil {
+		caps = append(caps, apiCapabilityConfig{
+			Capability:    schemaVersionCapability,
+			Version:       schemaVersionCapabilityVersion,
+			Configuration: cfg,
+		})
+	}
 
 	if h.deltaCutoff > 0 {
 		cfg, err := json.Marshal(deltaCheckpointConfig{CheckpointCutoffSizeBytes: h.deltaCutoff})
@@ -532,6 +562,14 @@ func (h *Handler) includeNamespace(
 	}
 
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
+
+	// The Authorizer refuses a holder of only a collection or unit grant before
+	// it checks the address, so the lookup of the grant refuses the address. The
+	// namespace is skipped for the same reason as above.
+	if errors.Is(holdsErr, ipallow.ErrAddressNotAllowed) {
+		return false, "", nil
+	}
+
 	if holdsErr != nil {
 		// Fail closed: the read of the grants failed, so the request is
 		// refused and the refusal gets an audit entry.
@@ -916,6 +954,18 @@ func (h *Handler) updateStackTags(
 ) {
 	ctx := r.Context()
 
+	// The tags are part of the control of a stack, for example an incident tag, so
+	// no job changes them in any phase. No command of the Pulumi CLI that a job
+	// runs sends this request.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.ClaimsJob() {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("%w: a job changes no tags", stack.ErrJobWrite))
+
+		return
+	}
+
 	ref, err := stack.ParseRef(r.PathValue("namespace"), r.PathValue("project"), r.PathValue("stack"))
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -954,7 +1004,7 @@ func (h *Handler) updateStackTags(
 	})
 
 	if _, err := h.stacks.UpdateTags(ctx, ref, tags, entry); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeStateError(w, r, p, obj, err)
 
 		return
 	}
@@ -1324,6 +1374,12 @@ func (h *Handler) writeAnswer(
 }
 
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
+		// The text and the arguments name the holder only to a caller that may
+		// see it.
+		err = holdername.Manual(ctx, manual)
+	}
+
 	f := classify(err)
 
 	if f.status == http.StatusInternalServerError {
@@ -1366,6 +1422,9 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 // authorization of a request. ok is false for any other error.
 func classifyAuth(err error) (failure, bool) {
 	switch {
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return coded(http.StatusServiceUnavailable, problem.RequestUnrecordedMessage,
+			errcode.BreakGlassRequestUnrecorded), true
 	case errors.Is(err, identity.ErrRateLimited):
 		return coded(http.StatusTooManyRequests, "too many failed sign-ins from this address: try again later",
 			errcode.AuthRateLimited), true
@@ -1378,6 +1437,8 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.UpdateConsoleSession), true
 	case errors.Is(err, errSessionSecrets):
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
+	case identity.JobTokenRefusalText(err) != "":
+		return coded(http.StatusForbidden, identity.JobTokenRefusalText(err), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	}

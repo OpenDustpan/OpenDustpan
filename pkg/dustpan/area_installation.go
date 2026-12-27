@@ -91,6 +91,7 @@ type serverHandlerInputs struct {
 	shipper          *audit.Shipper
 	workers          *workerWatch
 	instances        installation.InstanceStore
+	agreement        *serverapi.Agreement
 	installationKind installation.Kind
 	denialLimiter    *denylimit.Limiter
 	version          string
@@ -176,6 +177,7 @@ func buildServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		InstallationKind:   in.installationKind,
 		StateWriteGates:    in.stateWrite,
 		Instances:          in.instances,
+		Agreement:          in.agreement,
 		StoreChecks:        in.checks,
 		Cursors:            in.cursors,
 		ProxyRules:         in.proxyRules,

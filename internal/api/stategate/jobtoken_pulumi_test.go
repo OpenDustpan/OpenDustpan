@@ -73,10 +73,8 @@ func (idleEngine) Version() string {
 type unitStub struct{}
 
 // Unit implements gate.UnitSource.
-func (unitStub) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	var info gate.UnitInfo
-
-	return info, nil
+func (unitStub) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Current: withTestID(unit), Collection: "", Labels: nil}, nil
 }
 
 // namespaceFences gives the fence of a namespace from the namespace service.
@@ -98,6 +96,17 @@ type kindStub struct{}
 // ReadKind implements gate.KindReader.
 func (kindStub) ReadKind(context.Context) (string, error) {
 	return "production", nil
+}
+
+// withTestID returns unit with a stable ID that is the same for each reference with
+// its name, or with the stable ID that it has. The real unit source and the unit of a
+// real job have a stable ID.
+func withTestID(unit identity.Object) identity.Object {
+	if unit.UnitID() != "" {
+		return unit
+	}
+
+	return unit.WithUnitID("unt-" + unit.String())
 }
 
 // newJobGate returns the real gate service with the subjects of a job token.
@@ -136,6 +145,7 @@ func newJobGate(t *testing.T, subjects gate.SubjectSource) *gate.Service {
 		KindReader: kindStub{},
 		IsDev:      func(string) bool { return false },
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -161,7 +171,8 @@ func jobUnit(t *testing.T, tool, name string) identity.Object {
 // jobWrite returns a write by p to unit with the operation op.
 func jobWrite(unit identity.Object, op gate.OperationKind, p identity.Principal) stategate.Write {
 	return stategate.Write{
-		Principal: p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
+		BreakGlass: "",
+		Principal:  p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
 	}
 }
@@ -245,15 +256,15 @@ func TestPulumiJobTokenStateWrites(t *testing.T) {
 	api := jobUnit(t, "pulumi", "api")
 
 	plan := gate.JobClaim{
-		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{web},
+		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{withTestID(web)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 	planOfAPI := gate.JobClaim{
-		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{api},
+		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{withTestID(api)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 	applied := gate.JobClaim{
-		Job: jobID, Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+		Job: jobID, Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(web)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 

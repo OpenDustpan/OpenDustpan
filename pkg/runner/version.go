@@ -24,8 +24,16 @@ const MaxSkew = 2
 // durable operation of a runner kind. A runner sends the highest version
 // that it reads, and the claim never takes an operation above it
 // (durable.ClaimRequest.MaxVersions). So a new field that an old launcher
-// cannot honor never reaches an old launcher.
+// must honor needs a new version. A field that an old launcher can ignore, for
+// example the mark of the step after which a launcher counts, needs none.
 const AssignmentVersion = 1
+
+// FileSetAssignmentVersion is the version of an assignment with an uploaded
+// file set or with run variables. An older launcher would run such a phase
+// without its files. Each other assignment must keep its lower version, so that
+// an older launcher can still run it. This release reads neither field, so
+// AssignmentVersion is lower and no runner of it claims such a phase.
+const FileSetAssignmentVersion = 2
 
 // Release is a release of OpenDustpan: major, minor and patch, and an
 // optional pre-release tag. A runner, a launcher and the server of one
