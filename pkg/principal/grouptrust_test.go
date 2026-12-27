@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -25,6 +26,10 @@ type trustReach struct {
 }
 
 func (r trustReach) GroupTrustCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return r.err }
+}
+
+func (r trustReach) GroupTrustEndCheck(context.Context, identity.Principal, string) principal.MemberCheck {
 	return func(context.Context, principal.GroupReads) error { return r.err }
 }
 
@@ -165,6 +170,41 @@ func checkTrustGuard(t *testing.T, base, svc *principal.Service, want error) {
 
 	if !isTrusted(t, base, g.ID) {
 		t.Fatal("a refused change cleared the trust")
+	}
+}
+
+// TestGroupTrustRefusesAJobFirst proves that a job gets its refusal before the
+// service reads anything: the service has no trust port, and no group has the
+// ID. Without the check, the answer is ErrNoGroupTrust.
+func TestGroupTrustRefusesAJobFirst(t *testing.T) {
+	t.Parallel()
+
+	s := newServiceOverStore(t)
+	fromEntry := testEntry()
+	fromEntry.JobID = "job-a"
+	job := adminCaller()
+	job.JobID = "job-a"
+
+	for name, tc := range map[string]struct {
+		entry  audit.Entry
+		caller identity.Principal
+	}{
+		"the entry names a job":  {fromEntry, adminCaller()},
+		"the caller names a job": {testEntry(), job},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := s.TrustGroup(t.Context(), tc.entry, tc.caller, "grp-none")
+			if !errors.Is(err, identity.ErrJobTokenPhase) {
+				t.Errorf("trust: err = %v, want ErrJobTokenPhase", err)
+			}
+
+			err = s.ClearGroupTrust(t.Context(), tc.entry, tc.caller, "grp-none")
+			if !errors.Is(err, identity.ErrJobTokenPhase) {
+				t.Errorf("clear: err = %v, want ErrJobTokenPhase", err)
+			}
+		})
 	}
 }
 
