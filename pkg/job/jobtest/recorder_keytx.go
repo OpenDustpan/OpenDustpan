@@ -635,6 +635,10 @@ func (s *rivalRecords) ReserveLogChunk(
 		return job.ChunkPlan{}, s.unknown
 	}
 
+	if nl == nil {
+		return s.RecordStore.ReserveLogChunk(ctx, c, step, r, nl)
+	}
+
 	// Each new log version has an ID of its own.
 	rival := *nl
 	rival.Log.ID += "r"

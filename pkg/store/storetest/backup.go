@@ -278,7 +278,7 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 	})
 
 	scopes := []secret.Scope{
-		seedBackupKey(t, s, acme, prod, "kek-1"),
+		seedBackupKey(t, s, acme, prod, updateKeyWrapper),
 		seedBackupKey(t, s, acme, dev, "kek-2"),
 	}
 
@@ -569,7 +569,9 @@ func seedBackupItemKeys(t *testing.T, s BackupStore, acme namespace.Namespace) {
 			t.Fatalf("item ref: %v", refErr)
 		}
 
-		if _, err = keys.SeedItemKey(t.Context(), secrettest.PreparedKey(t, ref), acme.Fence()); err != nil {
+		// The wrapper is the one of a data key of the seed.
+		p := secrettest.PreparedKeyWrapped(t, ref, updateKeyWrapper)
+		if _, err = keys.SeedItemKey(t.Context(), p, acme.Fence()); err != nil {
 			t.Fatalf("seed item key %d: %v", i, err)
 		}
 

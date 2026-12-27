@@ -29,6 +29,14 @@ func PreparedKeyFor(tb testing.TB, ref secret.ItemRef, left time.Duration) secre
 	return preparedKeyOf(tb, ref, "builtin-1", left)
 }
 
+// PreparedKeyWrapped returns the key of PreparedKey with the wrapper ID wrapperID, for a
+// case that reads the wrapper IDs of a store.
+func PreparedKeyWrapped(tb testing.TB, ref secret.ItemRef, wrapperID string) secret.PreparedItemKey {
+	tb.Helper()
+
+	return preparedKeyOf(tb, ref, wrapperID, secret.ItemKeyAttemptDeadline)
+}
+
 // PreparedKeyStarted returns the key of PreparedKeyFor with an attempt that started
 // at started on the clock of the database. It is for a case where that clock and the
 // clock of the process differ, and for a start that a store must refuse.

@@ -163,9 +163,15 @@ func sealUpdates(t *testing.T, store EventSealStore, keyBlobs blob.Store) *stack
 	return updates
 }
 
+// itemKeySource is the part of a store that a secret.ItemKeySealer reads.
+type itemKeySource interface {
+	secret.ItemKeyIndex
+	secret.NamespaceReader
+}
+
 // realItemSealer returns a secret.ItemKeySealer over the item key records of
 // store, wrapped key blobs in keyBlobs and a fixed key-encryption key.
-func realItemSealer(t *testing.T, store EventSealStore, keyBlobs blob.Store) *secret.ItemKeySealer {
+func realItemSealer(t *testing.T, store itemKeySource, keyBlobs blob.Store) *secret.ItemKeySealer {
 	t.Helper()
 
 	blobs, err := secret.NewItemKeyBlobs(keyBlobs, stacktest.NewRefusals(), itemKeyNoRefusals{})
