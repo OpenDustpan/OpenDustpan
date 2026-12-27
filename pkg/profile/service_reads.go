@@ -171,11 +171,13 @@ func (r *saveReads) next(ctx context.Context, id ID) (readTarget, bool, error) {
 func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]ID, error) {
 	refs, err := job.doc.references()
 	if err != nil {
-		return nil, err
+		// Defense in depth: the parser of the document refuses the same reads. This
+		// check stays and does not rely on it, and its refusal has an entry too.
+		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, err)
 	}
 
 	if mergeErr := checkMergedImports(job.doc); mergeErr != nil {
-		return nil, mergeErr
+		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, mergeErr)
 	}
 
 	reads := newSaveReads(s, job.ns)
@@ -190,7 +192,9 @@ func (s *Service) resolveReads(ctx context.Context, a *Actor, job readsJob) ([]I
 	}
 
 	if graphErr := checkReadGraph(ctx, reads, job, targets); graphErr != nil {
-		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure, graphErr)
+		// The path names profiles that the caller did not name.
+		return nil, s.refuseReads(ctx, a, job, audit.OutcomeFailure,
+			s.hideNames(ctx, a, job.ns, job.id, graphErr))
 	}
 
 	ids := make([]ID, 0, len(targets))
@@ -410,8 +414,7 @@ func (w *readWalk) checkDepth(p Profile, depth int) error {
 
 // refuseReads writes the audit entry of a save that the read checks refused,
 // and answers err. The entry names the profile and the outcome, and never a
-// value. If the entry cannot be written, it answers that fault with err as text
-// only, so that the caller gets the fault and not a refusal with no entry.
+// value.
 func (s *Service) refuseReads(
 	ctx context.Context, a *Actor, job readsJob, outcome audit.Outcome, err error,
 ) error {
@@ -425,13 +428,7 @@ func (s *Service) refuseReads(
 	})
 	e.Outcome = outcome
 
-	if fault := s.writeRefusal(ctx, e); fault != nil {
-		// The API answers a fault with a text that does not name the refusal, so
-		// the log names it.
-		s.warnNoRefusalEntry(ctx, action, outcome)
-
-		return fmt.Errorf("record refused save of %s (%s): %w", job.name, err.Error(), fault)
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
 }

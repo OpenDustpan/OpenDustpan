@@ -96,4 +96,5 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 ```
 
 The answer is 204. The dispatcher then sends it. A delivery from before a
-change of the sink or of the subscription never goes to the new place.
+change of the destination or of the subscription never goes to a place that its
+creator did not approve.

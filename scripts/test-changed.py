@@ -13,18 +13,22 @@ script does these steps:
    does not fail the step: on a part of the packages a linter can stay
    silent where the full run reports, so the finding is not reliable.
    The full lint in CI keeps that check.
-4. `go vet` of the packages with a build tag, for example ./e2e, once for each
+4. The linter exhaustruct on each package that imports a changed package, if
+   the fields of an exported struct changed. A literal in such a package can
+   miss the new field, and step 3 does not read the package. After 3 minutes
+   the step stops, and the script writes the command to run it with no limit.
+5. `go vet` of the packages with a build tag, for example ./e2e, once for each
    set of tags in the `//go:build` lines. `go build ./...` leaves these files
    out. The step only compiles and vets, and it runs only if a changed file is
    in such a package or in a package that it imports.
-5. The tests that read the Go files of other packages, for example the list of
+6. The tests that read the Go files of other packages, for example the list of
    the environment variables in ./internal/cli. These packages do not import
-   what they read, so step 7 does not select them. The step runs if a Go file
+   what they read, so step 8 does not select them. The step runs if a Go file
    changed. The names are in REPO_SCANS.
-6. The rules of the project in .semgrep on the changed files. When a rule
+7. The rules of the project in .semgrep on the changed files. When a rule
    changed, the step reads the full repository. It uses no network. The rules
    of the Semgrep registry run in `make semgrep` and in CI.
-7. `go test` on those packages and on each package whose tests import one
+8. `go test` on those packages and on each package whose tests import one
    of them. The flags are the defaults, so the test cache stays valid: no
    -race and no -count. The packages under internal/store/ run in a second
    command with a longer limit, because their suites can take more than 20
@@ -61,6 +65,18 @@ import tempfile
 STORE_PREFIXES = ("pkg/store/", "internal/store/")
 STORE_DIRS = ("internal/store/sqlite", "internal/store/postgres")
 SLOW_PREFIX = "internal/store/"
+
+# The module path of go.mod.
+MODULE = "opendustpan.org/opendustpan"
+
+# The time limit of the lint of the importing packages. golangci-lint exits with
+# LINT_TIMEOUT when it reaches a limit.
+IMPORTERS_LIMIT = "--timeout=3m"
+LINT_TIMEOUT = 4
+
+# The first line of an exported struct, alone or in a group of types. The last
+# group is set when the struct has no field.
+STRUCT_LINE = re.compile(r"^(type |\t)([A-Z]\w*)(?:\[.*\])? struct ?\{(\})?")
 
 # The tests that read the Go files of packages that their own package does not
 # import, by the directory of their package. Add a new test of this kind here.
@@ -273,6 +289,81 @@ def scan_checks(files, timeout):
     return [("scans of the repository", "go", ["go", "test", "-timeout", timeout, "-run", f"^({names})$", *pkgs])]
 
 
+def exported_structs(text):
+    """Return {name: fields} of the exported structs in Go source text.
+
+    The text has the format of gofmt, so a struct ends at the first line that
+    holds only the brace, with the indent of the declaration. The fields have
+    no comment and no alignment, so a change of only these gives an equal value.
+    """
+    structs = {}
+    name, end = "", ""
+    for line in text.splitlines():
+        if name and line != end:
+            code = " ".join(line.split("//")[0].split())
+            structs[name] += [code] if code else []
+            continue
+        name = ""
+        m = STRUCT_LINE.match(line)
+        if m:
+            structs[m.group(2)] = []
+            if not m.group(3):
+                name, end = m.group(2), "}" if m.group(1) == "type " else "\t}"
+    return structs
+
+
+def changed_structs(files, old_text, new_text):
+    """Return the sorted directories of the packages in which the fields of an
+    exported struct changed.
+
+    old_text and new_text return the text of a file before and after the change,
+    or "". A new struct has no literal in another package yet.
+    """
+    changed = set()
+    for directory in {os.path.dirname(f) for f in files}:
+        old, new = {}, {}
+        for f in files:
+            if os.path.dirname(f) == directory and f.endswith(".go") and not f.endswith("_test.go"):
+                old.update(exported_structs(old_text(f)))
+                new.update(exported_structs(new_text(f)))
+        if any(new[name] != fields for name, fields in old.items() if name in new):
+            changed.add(directory)
+    return sorted(changed)
+
+
+def importer_checks(files, lint_dirs, base, root):
+    """Return the (name, tool, argv) of the linter exhaustruct on the packages
+    that import a package of changed_structs.
+
+    A literal of a struct needs a direct import of its package. The search
+    reads the text of the files, so it also finds a file with a build tag.
+    """
+    merge_base = git_lines(["merge-base", "HEAD", base]) or [base]
+
+    def old_text(name):
+        return "\n".join(git_lines(["show", f"{merge_base[0]}:{name}"]) or [])
+
+    def new_text(name):
+        path = os.path.join(root, name)
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    changed = changed_structs(files, old_text, new_text)
+    if not changed:
+        return []
+    imports = [arg for d in changed for arg in ("-e", f'"{MODULE}/{d}"')]
+    found = git_lines(["grep", "--untracked", "-l", "-F", *imports, "--", ":/*.go"]) or []
+    dirs = {os.path.dirname(f) for f in found if "/testdata/" not in f and not f.startswith(".")}
+    importers = ["./" + d for d in sorted(dirs - set(lint_dirs))]
+    if not importers:
+        return []
+    note("the fields of an exported struct changed in " + ", ".join(changed))
+    return [("exhaustruct on the importing packages", "golangci-lint",
+             ["golangci-lint", "run", IMPORTERS_LIMIT, "--enable-only", "exhaustruct_v5", *importers])]
+
+
 def semgrep_checks(files, root):
     """Return the (name, tool, argv) of the rules in .semgrep on the changed
     files that exist.
@@ -407,6 +498,7 @@ def main(argv):
         if not test_dirs:
             note("no changed Go package; skipped the lint and the tests")
         checks += package_checks(lint_dirs, test_dirs, options["--timeout"], options["--store-timeout"])
+        checks += importer_checks(files, lint_dirs, base, root)
     if files:
         checks += tagged_checks(files, root)
         checks += scan_checks(files, options["--timeout"])
@@ -414,6 +506,7 @@ def main(argv):
 
     # Run each check, also after a failure, so that one run shows all failures.
     failed = []
+    stopped = []
     gone = missing_scans(REPO_SCANS, root)
     if gone:
         note("found no test for these names in REPO_SCANS of scripts/test-changed.py: " + ", ".join(gone))
@@ -423,8 +516,13 @@ def main(argv):
             note(f"{tool} is not installed; skipped {name}")
             continue
         runner = run_lint if tool == "golangci-lint" else run
-        if runner(argv, root) != 0:
+        code = runner(argv, root)
+        if code == LINT_TIMEOUT and IMPORTERS_LIMIT in argv:
+            stopped.append(" ".join("--timeout=0" if a == IMPORTERS_LIMIT else a for a in argv))
+        elif code != 0:
             failed.append(name)
+    for command in stopped:
+        note("not complete: exhaustruct on the importing packages took more than 3 minutes. Run: " + command)
     if failed:
         note("failed: " + ", ".join(failed))
         return 1
@@ -506,6 +604,30 @@ def selftest():
             f.write("package a\n\nfunc TestA(t *testing.T) {}\n")
         got = missing_scans({"a": ["TestA", "TestB"], "b": ["TestC"]}, tmp)
         assert got == ["a TestB", "b TestC"], got
+
+    # A change of a field, also in a group of types, selects the package. A
+    # change of a comment, the alignment, a method or a new struct does not.
+    before = ("package a\n\n// T is a type.\ntype T struct {\n\tA int // one\n\tB struct {\n\t\tC int\n\t}\n}\n\n"
+              "type (\n\tG[K any] struct {\n\t\tX K\n\t}\n\tE struct{}\n)\n\ntype low struct {\n\tA int\n}\n")
+    assert exported_structs(before) == {"T": ["A int", "B struct {", "C int", "}"], "G": ["X K"], "E": []}
+    for old, new, want in [
+        ("\tA int // one", "\tA int\n\tD int", ["a"]),
+        ("\t\tC int", "\t\tC, D int", ["a"]),
+        ("\t\tX K", "\t\tX K\n\t\tY K", ["a"]),
+        ("\tE struct{}", "\tE struct {\n\t\tY int\n\t}", ["a"]),
+        ("// one", "// two", []),
+        ("\tA int // one", "\tA   int", []),
+        ("type low struct {", "type low struct {\n\tB int", []),
+        ("type low", "type New struct {\n\tA int\n}\n\nfunc (T) M() {}\n\ntype low", []),
+    ]:
+        assert before.count(old) == 1, old
+        after = before.replace(old, new)
+        got = changed_structs(["a/a.go", "docs/x.md"], lambda f: before if f == "a/a.go" else "",
+                              lambda f, text=after: text if f == "a/a.go" else "")
+        assert got == want, (old, new, got)
+    # A struct that moves to another file of its package does not change.
+    moved = {"a/a.go": (before, ""), "a/b.go": ("", before), "a/a_test.go": ("type Z struct {\n}\n", "")}
+    assert changed_structs(list(moved), lambda f: moved[f][0], lambda f: moved[f][1]) == []
 
     # The rules of the project read the changed files that exist, and all files
     # when a rule changed. They never read the test cases of the rules.

@@ -29,13 +29,18 @@ var ErrFlagChange = errors.New("this change sets or clears a flag, or changes wh
 
 // FlagError refuses a change of flags for a caller with no profile:manage. It
 // wraps ErrFlagChange and identity.ErrDenied. Changes names each entry and each
-// login block, and never a value.
+// login block, and never a value. It is empty for a caller with no profile:read, who
+// does not get the names.
 type FlagError struct {
 	Changes []string
 }
 
 // Error implements error.
 func (e *FlagError) Error() string {
+	if len(e.Changes) == 0 {
+		return ErrFlagChange.Error() + " and needs profile:manage: " + namesLeftOut
+	}
+
 	return ErrFlagChange.Error() + " (" + strings.Join(e.Changes, ", ") + ") and needs profile:manage"
 }
 

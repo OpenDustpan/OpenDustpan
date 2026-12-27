@@ -54,6 +54,7 @@ func (h *Handler) admitStateWrite(
 	out := h.admit.Admit(r.Context(), stategate.Write{
 		Principal: p, Unit: obj, Operation: check.op, Action: check.action, Source: gate.SourceCLI,
 		State: check.state, StateErr: check.stateErr,
+		BreakGlass: stategate.PassOf(r.Header.Values(stategate.BreakGlassHeader)),
 	}, h.refusalRecorder(r, p, obj, check.action))
 
 	return h.answerOutcome(w, r, out)
@@ -71,7 +72,8 @@ func (h *Handler) guardJobWrite(
 ) bool {
 	_, ok := h.answerOutcome(w, r, h.admit.AdmitUnderLock(r.Context(), stategate.Write{
 		Principal: p, Unit: obj, Operation: gate.OperationApply, Action: identity.ActionUnitWrite,
-		Source: gate.SourceCLI, State: nil, StateErr: nil,
+		// The gates do not run here, so a pass of the request is not used.
+		Source: gate.SourceCLI, State: nil, StateErr: nil, BreakGlass: "",
 	}, h.refusalRecorder(r, p, obj, identity.ActionUnitWrite)))
 
 	return ok
@@ -81,10 +83,10 @@ func (h *Handler) guardJobWrite(
 func (h *Handler) refusalRecorder(
 	r *http.Request, p identity.Principal, obj identity.Object, action identity.Action,
 ) stategate.Recorder {
-	return func(ctx context.Context, reason string) {
-		h.guard.Record(ctx, r, p, refusal.Denial{
+	return func(ctx context.Context, reason, cause string) {
+		h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
 			Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-		})
+		}, refusal.KeyHint{Code: cause, ByClient: false})
 	}
 }
 
