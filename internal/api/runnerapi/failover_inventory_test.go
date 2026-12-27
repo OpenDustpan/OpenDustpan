@@ -122,7 +122,7 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 	}
 	check(since)
 
-	finish := protocol.Finish{Succeeded: true, Message: ""}
+	finish := protocol.Finish{Succeeded: true, Message: "", LeaseLost: false}
 	stale.expect(
 		t,
 		"stale finish",

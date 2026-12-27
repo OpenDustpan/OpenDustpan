@@ -476,7 +476,11 @@ runner key cannot call them.
 | `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded` and a reason | 204 |
+| `POST /session/finish` | `succeeded`, a reason, and `leaseLost` when the launcher ended its steps because its lease ended | 204 |
+
+This version of the server does not use `leaseLost`. While the claim is live, it takes the result
+as a normal one, and the apply claims of the job end. A state lock that the step still holds stays.
+After the lease, it answers `claim-lost`.
 
 The server does not take the word of a runner for a success. `succeeded: true`
 needs an end record under the current claim for each step of the phase, with the

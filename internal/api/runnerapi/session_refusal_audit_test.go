@@ -508,7 +508,10 @@ func jobSessionRoutes() []sessionRoute {
 		{
 			name: "finish", status: http.StatusNoContent, call: "",
 			build: func(l *launcher) lcall {
-				return l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+				return l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+				)
 			},
 		},
 	}
