@@ -96,7 +96,7 @@ func TestPrincipalCheckNeedsAStoreOfPrincipals(t *testing.T) {
 func createPersons(t *testing.T, env *artifactEnv) {
 	t.Helper()
 
-	at := time.Now()
+	at := time.Date(2026, time.December, 27, 0, 0, 0, 0, time.UTC)
 
 	for _, subject := range []string{"ada", "eve"} {
 		p := principal.Principal{
