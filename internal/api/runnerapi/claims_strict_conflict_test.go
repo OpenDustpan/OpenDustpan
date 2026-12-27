@@ -20,8 +20,12 @@ import (
 
 // TestStrictConflictAudit checks the decision before the response drops the
 // strict cause in favor of a shared address.
-func TestStrictConflictAudit(t *testing.T) {
-	t.Parallel()
+func TestStrictConflictAudit(t *testing.T) { t.Parallel(); testWaitRegister(t) }
+
+func TestStrictWaitRegister(t *testing.T) { t.Parallel(); testWaitRegister(t) }
+
+func testWaitRegister(t *testing.T) {
+	t.Helper()
 	for name, tc := range map[string]strictAuditCase{
 		"strict holder":      {true, false, "aws_instance.b", workspace.StrictDataSource},
 		"strict applicant":   {false, true, "aws_instance.b", workspace.StrictDataSource},
