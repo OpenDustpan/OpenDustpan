@@ -28,10 +28,9 @@ var _ jobstore.RestoreTx = restoreJobTx{q: nil, tx: nil}
 
 // OpenJobs implements jobstore.RestoreTx.
 func (t restoreJobTx) OpenJobs(ctx context.Context, after job.ID, limit int) ([]jobstore.Row, error) {
-	// The limit is at most jobstore.MaxLimit, so it fits in an int32.
-	capped := int32(min(limit, jobstore.MaxLimit)) //nolint:gosec // See the line above.
-
-	rows, err := t.q.ListOpenJobs(ctx, db.ListOpenJobsParams{AfterID: string(after), MaxRows: capped})
+	rows, err := t.q.ListOpenJobs(ctx, db.ListOpenJobsParams{
+		AfterID: string(after), MaxRows: rowLimit(min(limit, jobstore.MaxLimit)),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select open jobs: %w", err)
 	}
