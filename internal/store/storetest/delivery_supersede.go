@@ -71,7 +71,7 @@ func retainedDeliveries() [][]any {
 			deliveryPending, "", "", 0, "", "", "", 100, 0, 0, 100, "", 0, 0,
 		},
 		{
-			supersedeNamespace, "ended", supersedeSource, priorVersion, priorTarget, priorActor,
+			supersedeNamespace, endedName, supersedeSource, priorVersion, priorTarget, priorActor,
 			"refused", "job.invalid", "", 0, "", "", "", 100, 400, 1, 0, "", 0, 0,
 		},
 	}
@@ -139,7 +139,7 @@ func (f Supersession) reject(t *testing.T, p Publication) {
 	}
 	for _, change := range []func(*Publication){
 		func(v *Publication) { v.Fence = stale },
-		func(v *Publication) { v.Fence.Namespace = "remote-team" },
+		func(v *Publication) { v.Fence.Namespace = otherScope },
 		func(v *Publication) { v.Source = "other-source" },
 		func(v *Publication) { v.Version = "v-wrong" },
 		func(v *Publication) { v.At++ },

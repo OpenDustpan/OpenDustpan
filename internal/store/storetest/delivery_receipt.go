@@ -125,18 +125,18 @@ func checkReceiptRow(t *testing.T, check DeliveryReceiptCheck, d trigger.Claimed
 	const other = "another"
 	var empty trigger.DeliveryClaimRow
 	for name, change := range map[string]func(*trigger.DeliveryClaimRow){
-		"missing":     func(r *trigger.DeliveryClaimRow) { *r = empty },
-		namespaceName: func(r *trigger.DeliveryClaimRow) { r.NamespaceID = "ns-other" },
-		triggerName:   func(r *trigger.DeliveryClaimRow) { r.TriggerID = other },
-		"version":     func(r *trigger.DeliveryClaimRow) { r.VersionID = other },
-		"source":      func(r *trigger.DeliveryClaimRow) { r.SourceUnitID = other },
-		"target":      func(r *trigger.DeliveryClaimRow) { r.TargetUnitID = other },
-		"service":     func(r *trigger.DeliveryClaimRow) { r.RunAsID = other },
-		"outcome":     func(r *trigger.DeliveryClaimRow) { r.Outcome = "started" },
-		"publication": func(r *trigger.DeliveryClaimRow) { r.PublishedAtMS++ },
-		"wait":        func(r *trigger.DeliveryClaimRow) { r.NextAttemptMS++ },
-		"attempt":     func(r *trigger.DeliveryClaimRow) { r.AttemptCount++ },
-		"claim":       func(r *trigger.DeliveryClaimRow) { r.ClaimID = other },
+		"missing":       func(r *trigger.DeliveryClaimRow) { *r = empty },
+		namespaceName:   func(r *trigger.DeliveryClaimRow) { r.NamespaceID = "ns-other" },
+		triggerName:     func(r *trigger.DeliveryClaimRow) { r.TriggerID = other },
+		"version":       func(r *trigger.DeliveryClaimRow) { r.VersionID = other },
+		sourceName:      func(r *trigger.DeliveryClaimRow) { r.SourceUnitID = other },
+		targetName:      func(r *trigger.DeliveryClaimRow) { r.TargetUnitID = other },
+		"service":       func(r *trigger.DeliveryClaimRow) { r.RunAsID = other },
+		"outcome":       func(r *trigger.DeliveryClaimRow) { r.Outcome = "started" },
+		publicationName: func(r *trigger.DeliveryClaimRow) { r.PublishedAtMS++ },
+		"wait":          func(r *trigger.DeliveryClaimRow) { r.NextAttemptMS++ },
+		"attempt":       func(r *trigger.DeliveryClaimRow) { r.AttemptCount++ },
+		"claim":         func(r *trigger.DeliveryClaimRow) { r.ClaimID = other },
 	} {
 		row := d.Row()
 		change(&row)
