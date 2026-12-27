@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,11 +48,14 @@ var (
 	errCorpusSequence = errors.New("the entries of the batches are not in one sequence")
 )
 
-// machinePattern finds a directory of a machine, the start of a URL, and an
-// IPv4 address.
+// machineRoots are the usual directories at the root of a machine.
+const machineRoots = `/(Users|Volumes|build|data|etc|github|home|lib|lib64|mnt|nix|opt|private|root|run|srv|tmp|usr|var|workspace)/`
+
+// machinePattern finds a directory of a machine, also after a scheme with no
+// host, a URL with a host, the name localhost, and an IPv4 address.
 var machinePattern = regexp.MustCompile(
-	`(^|[^A-Za-z0-9+/=])/(Users|build|data|etc|home|mnt|opt|private|root|run|srv|tmp|usr|var|workspace)/` +
-		`|https?://[^/"\\\s]*|\b\d{1,3}(\.\d{1,3}){3}\b`,
+	`(^|[^A-Za-z0-9+/])` + machineRoots + `|://` + machineRoots +
+		`|\b[a-z][a-z0-9+.-]*://[^/"\\\s]+|\blocalhost\b|\b\d{1,3}(\.\d{1,3}){3}\b`,
 )
 
 // outsideCorpusPattern finds the directory of a source file outside the project,
@@ -408,15 +412,8 @@ func recordCorpusCase(t *testing.T, on, off *corpusSide, c corpusCase) {
 
 	release := on.env.Install().Version
 
-	if c.since != "" {
-		ok, err := e2e.VersionAtLeast(release, c.since)
-		if err != nil {
-			t.Fatalf("compare the CLI version: %v", err)
-		}
-
-		if !ok {
-			t.Skipf("pulumi %s cannot run this case: it needs %s", release, c.since)
-		}
+	if !corpusCaseRuns(t, release, c) {
+		t.Skipf("pulumi %s cannot run this case: it needs %s", release, c.since)
 	}
 
 	journaled, checkpointed := on.record(t, c), off.record(t, c)
@@ -508,13 +505,30 @@ func checkCorpusSequence(batches [][]byte) error {
 	return nil
 }
 
+// corpusCaseRuns reports whether release can run the case c.
+func corpusCaseRuns(t *testing.T, release string, c corpusCase) bool {
+	t.Helper()
+
+	if c.since == "" {
+		return true
+	}
+
+	ok, err := e2e.VersionAtLeast(release, c.since)
+	if err != nil {
+		t.Fatalf("compare the CLI version: %v", err)
+	}
+
+	return ok
+}
+
 // corpusCaseDir returns the directory of a case of a release.
 func corpusCaseDir(release, name string) string {
 	return filepath.Join(journalCorpusDir, "v"+strings.TrimPrefix(release, "v")+"-"+name)
 }
 
-// removeOldCorpusCases removes the cases of release that cases does not name,
-// for example after a new name of a case. A failed recording removes nothing.
+// removeOldCorpusCases removes the cases of release that the recorder does not
+// record now, for example after a new name of a case. A failed recording removes
+// nothing.
 func removeOldCorpusCases(t *testing.T, release string, cases []corpusCase) {
 	t.Helper()
 
@@ -527,33 +541,43 @@ func removeOldCorpusCases(t *testing.T, release string, cases []corpusCase) {
 		t.Fatalf("list the cases: %v", err)
 	}
 
-	for _, dir := range found {
-		if slices.ContainsFunc(cases, func(c corpusCase) bool { return dir == corpusCaseDir(release, c.name) }) {
-			continue
-		}
-
+	for _, dir := range oldCorpusCases(t, found, release, cases) {
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatalf("remove an old case: %v", err)
 		}
 	}
 }
 
+// oldCorpusCases returns the directories of found that hold no case of cases
+// that release can run.
+func oldCorpusCases(t *testing.T, found []string, release string, cases []corpusCase) []string {
+	t.Helper()
+
+	return slices.DeleteFunc(slices.Clone(found), func(dir string) bool {
+		return slices.ContainsFunc(cases, func(c corpusCase) bool {
+			return dir == corpusCaseDir(release, c.name) && corpusCaseRuns(t, release, c)
+		})
+	})
+}
+
 // writeCorpusCase replaces the files of the directory dir. It writes a new
-// directory first, so an interrupt leaves no case with a part of its files.
+// directory first, so an interrupt leaves no case with a part of its files. It
+// removes the old files last, and puts them back if the move fails.
 func writeCorpusCase(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 
-	// The new directory is beside the corpus, so a test never reads a part of it.
-	fresh := filepath.Join(filepath.Dir(filepath.Dir(dir)), "new-"+filepath.Base(dir))
+	// Both directories are beside the corpus, so a test never reads a part of them.
+	beside := filepath.Dir(filepath.Dir(dir))
+	fresh := filepath.Join(beside, "new-"+filepath.Base(dir))
+	old := filepath.Join(beside, "old-"+filepath.Base(dir))
 
 	remove := func() {
-		if err := os.RemoveAll(fresh); err != nil {
-			t.Errorf("remove the new directory: %v", err)
+		if err := errors.Join(os.RemoveAll(fresh), os.RemoveAll(old)); err != nil {
+			t.Errorf("remove the work directories: %v", err)
 		}
 	}
 
 	remove()
-	t.Cleanup(remove)
 
 	if err := os.Mkdir(fresh, 0o750); err != nil {
 		t.Fatalf("make the directory: %v", err)
@@ -565,13 +589,15 @@ func writeCorpusCase(t *testing.T, dir string, files map[string]string) {
 		}
 	}
 
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatalf("remove the old files: %v", err)
+	if err := os.Rename(dir, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("move the old files: %v", err)
 	}
 
 	if err := os.Rename(fresh, dir); err != nil {
-		t.Fatalf("move the new files: %v", err)
+		t.Fatalf("move the new files: %v, put the old files back: %v", err, os.Rename(old, dir))
 	}
+
+	remove()
 }
 
 // corpusBase returns the deployment that the server gives to the replay. A
@@ -678,9 +704,89 @@ func TestCleanCorpusFile(t *testing.T) {
 	for _, leak := range []string{
 		home + "/file", "http://127.0.0.1:9999", "http://localhost:4321", "http://192.0.2.7:80", "192.0.2.7",
 		"/usr/local/lib/file.py", "/opt/build/person/src", "https://dustpan.example.org/x",
+		"project:///home/other/x.py", "file:///usr/lib/x.py", "at=/home/other/x", "/nix/store/x",
+		"localhost:4321", "ftp://files.example/x",
 	} {
 		if _, err := cleanCorpusFile(`{"text":"`+leak+`"}`, servers, refused); !errors.Is(err, errCorpusLeak) {
 			t.Errorf("%s: err = %v, want errCorpusLeak", leak, err)
 		}
+	}
+}
+
+// TestRecordedCorpusHoldsNoMachineData checks the recorded files of the
+// repository with the rules of the recorder, so a wider rule also covers the
+// files from before it.
+func TestRecordedCorpusHoldsNoMachineData(t *testing.T) {
+	t.Parallel()
+
+	corpus := os.DirFS(journalCorpusDir)
+
+	files, err := fs.Glob(corpus, "v*/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("found %d recorded files: %v", len(files), err)
+	}
+
+	for _, name := range files {
+		content, err := fs.ReadFile(corpus, name)
+		if err != nil {
+			t.Fatalf("read a recorded file: %v", err)
+		}
+
+		if _, err := cleanCorpusFile(string(content), nil, nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestOldCorpusCases checks that a new recording removes a case with a name that
+// is gone, and one that the release cannot run.
+func TestOldCorpusCases(t *testing.T) {
+	t.Parallel()
+
+	const release = "3.250.0"
+
+	cases := []corpusCase{
+		{name: "kept", since: "", setup: nil, update: corpusUp("")},
+		{name: "newer", since: "3.254.0", setup: nil, update: corpusUp("")},
+	}
+	found := []string{
+		corpusCaseDir(release, "kept"), corpusCaseDir(release, "newer"), corpusCaseDir(release, "renamed"),
+	}
+
+	if got := oldCorpusCases(t, found, release, cases); !slices.Equal(got, found[1:]) {
+		t.Errorf("old cases = %q, want %q", got, found[1:])
+	}
+}
+
+// TestWriteCorpusCase checks that a write replaces all files of a case and
+// leaves nothing beside the corpus.
+func TestWriteCorpusCase(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "corpus", "v1.0.0-case")
+
+	if err := os.Mkdir(filepath.Dir(dir), 0o750); err != nil {
+		t.Fatalf("make the corpus: %v", err)
+	}
+
+	writeCorpusCase(t, dir, map[string]string{"a.json": "1", "b.json": "1"})
+	writeCorpusCase(t, dir, map[string]string{"a.json": "2"})
+
+	var got []string
+
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			got = append(got, path)
+		}
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list the files: %v", err)
+	}
+
+	if want := []string{filepath.Join(dir, "a.json")}; !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
 	}
 }

@@ -18,9 +18,9 @@ Pulumi CLI. No recorded file is written or changed by hand.
 
 Each case is replayed in two orders: the suite replays the batches in arrival
 order, and `TestCorpusSequenceOrder` replays the same entries in `sequenceID`
-order. Both results must match the export. In the recorded cases the two orders
-are the same, because the CLI sends its batches one after the other. The tests of
-the package cover other orders. `TestCorpusVersion` checks the version and the
+order. Both results must match the export. The CLI sends its batches one after the
+other, but the entries of one batch can have another order. That is so in some
+cases with a refresh, for example `v3.268.0-refresh-links`. `TestCorpusVersion` checks the version and the
 features of the result.
 
 ## Record the cases of a release
@@ -41,8 +41,8 @@ resource. The cases are in `e2e/journal_corpus_cases_test.go`. They hold no
 secret. The recorder writes a fixed address for the server, and `outside` for the
 directory of a source file that is not in the project. It refuses a file that
 still holds the token, the host name or a directory of this machine, a URL of
-another server, an IPv4 address, or a path below a usual root directory such as
-`/usr` or `/home`.
+another server, `localhost`, an IPv4 address, or a path below a usual root
+directory such as `/usr` or `/home`.
 
 It also refuses a case if the two servers had different states at the start of the
 update, or if an entry is missing or came two times. The recorder reads a batch
@@ -109,7 +109,9 @@ No recorded case holds these forms, because no program was found that makes the
 CLI send them. The tests of `internal/pulumijournal` that build their entries by
 hand cover them:
 
-- a success that removes a resource which the same update made;
+- a success or a refresh that removes or changes a resource which the same update
+  made;
+- a success that is part of a refresh;
 - a state migration that patches the base or the new states;
 - a state migration after a mark for a delete or a replacement;
 - the outputs of a resource that the update does not touch otherwise;
@@ -145,7 +147,10 @@ replayer of the Pulumi CLI has the first two as well:
   of `propertyDependencies`. The engine reads a missing property in the same way.
 - An empty list of resources. The CLI leaves the member out.
 
-Each other difference fails. `TestNormalize` in `pkg/stack/replayertest` shows it
+The comparison reads the deployment only. `TestCorpusVersion` checks the features
+beside it.
+
+Each other difference in the deployment fails. `TestNormalize` in `pkg/stack/replayertest` shows it
 for a lost resource, a lost or changed dependency, a changed output, a lost
 pending operation and others.
 
