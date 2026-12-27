@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -99,7 +100,9 @@ func (s *Store) AdvanceSinkCursor(
 	sink string,
 	seq int64,
 ) error {
-	inTx := func(fn func(q *db.Queries) error) error { return s.inMinimumFencedUpdateTx(ctx, fence, fn) }
+	inTx := func(fn func(q *db.Queries) error) error {
+		return s.inMinimumFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error { return fn(locked.Queries()) })
+	}
 	if fence.Namespace == audit.ServerScope {
 		inTx = func(fn func(q *db.Queries) error) error { return s.inMinimumTx(ctx, fn) }
 	}

@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // historyOf returns the change log reader of s, and skips the test for a store
@@ -252,7 +253,7 @@ func testWorkspaceChangeLog(t *testing.T, s WorkspaceStore) {
 	assertKinds(t, historyOf(t, s), ns.Name, inventory.ChangeCreated, inventory.ChangeChanged)
 
 	deletion := inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()}
-	if err = s.DeleteWorkspace(t.Context(), w.Ref, ns.Fence(), deletion); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, w.Ref, ns.Fence(), deletion); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -262,7 +263,7 @@ func testWorkspaceChangeLog(t *testing.T, s WorkspaceStore) {
 	}
 
 	restored := workspace.Ref{Namespace: ns.Name, Name: "network-2"}
-	if err = s.DeleteWorkspace(t.Context(), restored, ns.Fence(), deletion); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), s, restored, ns.Fence(), deletion); err != nil {
 		t.Fatalf("delete restored workspace: %v", err)
 	}
 
@@ -302,7 +303,7 @@ func testWorkspaceChangeLogFence(t *testing.T, s WorkspaceStore) {
 	}
 
 	deletion := inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()}
-	if err := s.DeleteWorkspace(t.Context(), w.Ref, stale, deletion); !errors.Is(err, namespace.ErrFenced) {
+	if err := workspacetest.ForceDelete(t.Context(), s, w.Ref, stale, deletion); !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("delete with a stale fence: err = %v, want ErrFenced", err)
 	}
 

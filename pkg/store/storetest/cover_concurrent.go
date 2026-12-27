@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // CoverConcurrentStore is what the cover concurrent suite wires: the
@@ -610,7 +611,7 @@ func (c *coverConcurrent) setupLockWait(t *testing.T) lockWaitState {
 		t.Fatalf("create workspace: %v", err)
 	}
 
-	err = c.st.DeleteWorkspace(ctx, s.goneSpace.Ref, fence, inventory.Deletion{
+	err = workspacetest.ForceDelete(ctx, c.st, s.goneSpace.Ref, fence, inventory.Deletion{
 		Entry: workspaceDeleteEntry(c.ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -1065,7 +1066,7 @@ func testRestoreWorkspaceAuditEntryPreserved(t *testing.T, c *coverConcurrent) {
 		t.Fatalf("create workspace: %v", err)
 	}
 
-	err := c.st.DeleteWorkspace(ctx, w.Ref, fence, inventory.Deletion{
+	err := workspacetest.ForceDelete(ctx, c.st, w.Ref, fence, inventory.Deletion{
 		Entry: workspaceDeleteEntry(c.ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -1105,7 +1106,7 @@ func testPurgeUnitAuditEntryPreserved(t *testing.T, c *coverConcurrent) {
 	c.putReadPathSet(t)
 	putGateAt(t, c.st, unit, fence)
 
-	err = c.st.DeleteWorkspace(ctx, w.Ref, fence, inventory.Deletion{
+	err = workspacetest.ForceDelete(ctx, c.st, w.Ref, fence, inventory.Deletion{
 		Entry: workspaceDeleteEntry(c.ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
