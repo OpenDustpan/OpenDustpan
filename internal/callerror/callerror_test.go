@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/callerror"
@@ -129,6 +130,57 @@ func TestDoSizedRefusesARedirect(t *testing.T) {
 
 		if !errors.Is(err, callerror.ErrRedirect) {
 			t.Errorf("DoSized with %d = %v, want ErrRedirect", status, err)
+		}
+	}
+}
+
+// errFile is the error of a local file that quotes a secret.
+var errFile = errors.New("cannot read the file fake-secret")
+
+// refusesTheBody is a transport to a server that answers 400 to a broken body. It
+// always gives that answer. net/http gives either the answer or the error of the
+// body.
+type refusesTheBody struct{ t *testing.T }
+
+func (r refusesTheBody) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, err := io.Copy(io.Discard, io.LimitReader(req.Body, req.ContentLength)); err == nil {
+		r.t.Error("the read of the content gives no error")
+	}
+
+	var resp http.Response
+
+	resp.StatusCode, resp.Body, resp.Request = http.StatusBadRequest, http.NoBody, req
+
+	return &resp, nil
+}
+
+// TestABrokenContentWinsOverTheAnswer sends a content that breaks, and the server
+// answers. The error names the fault of this side.
+//
+// Guards under test: the check of the content in DoSized, and the size in Read.
+func TestABrokenContentWinsOverTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		content io.Reader
+		cause   error
+	}{
+		"first byte": {iotest.ErrReader(errFile), errFile},
+		"later byte": {io.MultiReader(strings.NewReader("a p"), iotest.ErrReader(errFile)), errFile},
+		"short file": {strings.NewReader("a p"), io.ErrUnexpectedEOF},
+	} {
+		resp, err := callerror.NewClient(refusesTheBody{t}, time.Minute).
+			DoSized(t.Context(), http.MethodPut, "https://dustpan.example.com", nil,
+				callerror.Content{Reader: tc.content, Size: 6})
+		if err == nil {
+			t.Errorf("%s: DoSized = %d, %v, want an error", name, resp.StatusCode, resp.Body.Close())
+
+			continue
+		}
+
+		if !errors.Is(err, callerror.ErrContent) || !errors.Is(err, tc.cause) ||
+			err.Error() != callerror.ErrContent.Error() {
+			t.Errorf("%s: DoSized = %v, want %q with its cause", name, err, callerror.ErrContent)
 		}
 	}
 }
