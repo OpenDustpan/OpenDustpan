@@ -25,9 +25,11 @@ const (
 	// jobs does not bound the calls.
 	//
 	// All namespaces of one GitHub App share 80 signed requests in one minute on
-	// one instance. A start costs four of them, a view two, and a delivery three or
-	// four. So the three budgets of one connection take 50 when no call needs a
-	// retry. The rest is for the retries, the cleanups and the other connections.
+	// one instance. At the first use of a connection, a start and a view cost two of
+	// them, and a delivery three or four. They cost less while the server still has the
+	// tokens of the connection. So the three budgets of one connection take at most 40
+	// when no call needs a retry. The rest is for the retries, the cleanups and the
+	// other connections.
 	startsPerWindow = 5
 	// viewsPerWindow is the most views of one connection that call the Git host
 	// in one window. A view from memory does not count. The views have a budget of
