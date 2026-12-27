@@ -394,8 +394,8 @@ func (r *DurableRecorder) PutPlan(ctx context.Context, c PhaseClaim, parts []Pla
 // commit that the server made.
 func provesRollback(err error) bool {
 	for _, target := range []error{
-		ErrPlanStale, ErrConflict, ErrClaimLost, namespace.ErrFenced, ErrNotFound, ErrInvalid,
-		blob.ErrAttemptExpired,
+		ErrPlanStale, ErrConflict, ErrClaimLost, namespace.ErrFenced, namespace.ErrInMaintenance, ErrNotFound,
+		ErrInvalid, blob.ErrAttemptExpired,
 	} {
 		if errors.Is(err, target) {
 			return true

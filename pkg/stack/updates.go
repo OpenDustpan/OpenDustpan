@@ -601,8 +601,8 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 // commit the update. Only the errors that the store returns before it commits do.
 func createRefused(err error) bool {
 	for _, target := range []error{
-		namespace.ErrFenced, namespace.ErrNotFound, ErrNotFound, secret.ErrInvalidItemRef, secret.ErrShredded,
-		blob.ErrAttemptExpired,
+		namespace.ErrFenced, namespace.ErrNotFound, namespace.ErrInMaintenance, ErrNotFound,
+		secret.ErrInvalidItemRef, secret.ErrShredded, blob.ErrAttemptExpired,
 	} {
 		if errors.Is(err, target) {
 			return true

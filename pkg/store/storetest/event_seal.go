@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
@@ -34,6 +35,8 @@ type EventSealStore interface {
 	UpdatesStore
 	secrettest.ItemKeyStore
 	EventRows
+	// SetState sets the installation state, so a case can start maintenance mode.
+	SetState(ctx context.Context, state maintenance.State) error
 }
 
 // EventSealFactory returns a fresh, empty store for one case.
@@ -67,6 +70,7 @@ func RunEventSealing(t *testing.T, newStore EventSealFactory) {
 		{name: "a second create of one update keeps the first key record", test: testUpdateKeyStored},
 		{name: "a failed key blob write starts no create", test: testUpdateFailedKeyBlob},
 		{name: "a create that the store refuses leaves no key blob", test: testUpdateRefusedKeyBlob},
+		{name: "a create in maintenance mode leaves no key blob", test: testUpdateMaintenanceKeyBlob},
 		{name: "an unknown answer of a create keeps the key blob", test: testUpdateUnknownKeyBlob},
 		{name: "a slow blob store does not hold the namespace", test: testUpdateSlowBlobs},
 		{name: "a payload moved to another sequence does not open", test: testEventSwapSequence},
@@ -549,6 +553,36 @@ func testUpdateRefusedKeyBlob(t *testing.T, r *sealRig) {
 	}
 
 	wantKeyBlobs(t, blobs, "after the refusal", 0)
+}
+
+// testUpdateMaintenanceKeyBlob starts maintenance mode between the write of the key
+// blob and the create. The store refuses the create before it writes, so no record
+// names the blob. A client that tries again leaves no blob for each try.
+func testUpdateMaintenanceKeyBlob(t *testing.T, r *sealRig) {
+	t.Helper()
+
+	blobs := openCaseBlobsIn(t, t.TempDir())
+	store := changedCreates{
+		EventSealStore: r.store,
+		create: func(u stack.Update, key secret.PreparedItemKey, fence namespace.Fence) error {
+			wantKeyBlobs(t, blobs, "before the create", 1)
+
+			if err := r.store.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+				t.Fatalf("start maintenance mode: %v", err)
+			}
+
+			return r.store.CreateUpdate(t.Context(), u, key, fence)
+		},
+	}
+
+	for range 2 {
+		_, err := sealUpdates(t, store, blobs).Create(t.Context(), r.ref, mutating())
+		if !errors.Is(err, maintenance.ErrInMaintenance) {
+			t.Fatalf("create in maintenance mode = %v, want ErrInMaintenance", err)
+		}
+
+		wantKeyBlobs(t, blobs, "after the refusal", 0)
+	}
 }
 
 // testUpdateUnknownKeyBlob loses the answer of a create, with and without a commit,

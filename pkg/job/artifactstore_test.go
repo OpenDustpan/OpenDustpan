@@ -718,6 +718,7 @@ func TestArtifactStoreDiscardsTheKeyOfARefusedReserve(t *testing.T) {
 		want   int
 	}{
 		{namespace.ErrFenced, 1},
+		{namespace.ErrInMaintenance, 1},
 		{job.ErrConflict, 1},
 		{job.ErrInvalid, 1},
 		{history.ErrInProgress, 1},

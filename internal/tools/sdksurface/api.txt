@@ -8259,7 +8259,7 @@ type pkg/store/storetest.DriftBackend struct{Drift pkg/drift.Store; Jobs pkg/job
 type pkg/store/storetest.DriftSeeder interface{SeedDriftResult(t *testing.T, ns pkg/namespace.Namespace)}
 type pkg/store/storetest.EventRows interface{EventPayloads(ctx context.Context) ([][]byte, error); SwapEventPayloads(ctx context.Context, au pkg/stack.UpdateID, a int64, bu pkg/stack.UpdateID, b int64) error}
 type pkg/store/storetest.EventSealFactory func(t *testing.T) pkg/store/storetest.EventSealStore
-type pkg/store/storetest.EventSealStore interface{pkg/store/storetest.UpdatesStore; pkg/secret/secrettest.ItemKeyStore; pkg/store/storetest.EventRows}
+type pkg/store/storetest.EventSealStore interface{SetState(ctx context.Context, state pkg/maintenance.State) error; pkg/store/storetest.UpdatesStore; pkg/secret/secrettest.ItemKeyStore; pkg/store/storetest.EventRows}
 type pkg/store/storetest.Factory func(t *testing.T) pkg/store/storetest.Store
 type pkg/store/storetest.FaultFactory func(t *testing.T, name string) (pkg/store/storetest.Store, pkg/store/storetest.StateFault)
 type pkg/store/storetest.GateFactory func(t *testing.T) pkg/store/storetest.GateStore
@@ -9131,6 +9131,7 @@ var pkg/mfa.ErrWrongPerson error
 var pkg/mfa/gowebauthn.ErrConfig error
 var pkg/namespace.ErrAlreadyExists error
 var pkg/namespace.ErrFenced error
+var pkg/namespace.ErrInMaintenance error
 var pkg/namespace.ErrInvalidID error
 var pkg/namespace.ErrInvalidInstallationName error
 var pkg/namespace.ErrInvalidName error

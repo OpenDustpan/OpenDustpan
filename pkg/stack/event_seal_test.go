@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -261,11 +263,17 @@ func TestCreateOnRemadeStack(t *testing.T) {
 	}
 }
 
-// countingKeys counts the item keys that an update prepares.
+// countingKeys counts the item keys that an update prepares and discards.
 type countingKeys struct {
 	secret.ItemSealer
 
-	prepared atomic.Int64
+	prepared  atomic.Int64
+	discarded atomic.Int64
+}
+
+func (c *countingKeys) DiscardItemKey(ctx context.Context, p secret.PreparedItemKey) {
+	c.discarded.Add(1)
+	c.ItemSealer.DiscardItemKey(ctx, p)
 }
 
 func (c *countingKeys) PrepareItemKey(
@@ -302,7 +310,7 @@ func TestCreateAwayFromHomeWritesNoKey(t *testing.T) {
 				t.Fatalf("namespace service: %v", err)
 			}
 
-			keys := &countingKeys{ItemSealer: f.sealer, prepared: atomic.Int64{}}
+			keys := &countingKeys{ItemSealer: f.sealer, prepared: atomic.Int64{}, discarded: atomic.Int64{}}
 			cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
 			cfg.Namespaces, cfg.Sealer, cfg.Now = namespaces, keys, f.clock.Now
 
@@ -319,5 +327,65 @@ func TestCreateAwayFromHomeWritesNoKey(t *testing.T) {
 				t.Errorf("Create prepared %d item keys, want %d", n, tc.prepared)
 			}
 		})
+	}
+}
+
+// errCreateLost is an answer of the store that says nothing about the commit.
+var errCreateLost = errors.New("lost the connection in the commit")
+
+// answeringUpdates answers each create with err.
+type answeringUpdates struct {
+	stack.UpdateStore
+
+	err error
+}
+
+func (a answeringUpdates) CreateUpdate(
+	context.Context, stack.Update, secret.PreparedItemKey, namespace.Fence,
+) error {
+	return fmt.Errorf("create update: %w", a.err)
+}
+
+// TestCreateDiscardsTheKeyOfARefusal proves that Create discards the prepared key
+// after an answer that proves a rollback, and keeps it after an answer that does not.
+func TestCreateDiscardsTheKeyOfARefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		answer error
+		want   int64
+	}{
+		{namespace.ErrFenced, 1},
+		{namespace.ErrNotFound, 1},
+		{namespace.ErrInMaintenance, 1},
+		{stack.ErrNotFound, 1},
+		{secret.ErrInvalidItemRef, 1},
+		{secret.ErrShredded, 1},
+		{blob.ErrAttemptExpired, 1},
+		// The commit can come after the deadline, so this error proves nothing.
+		{secret.ErrItemKeyAttemptExpired, 0},
+		{namespace.ErrUnavailable, 0},
+		{context.Canceled, 0},
+		{context.DeadlineExceeded, 0},
+		{errCreateLost, 0},
+	} {
+		f := newUpdates(t)
+		keys := &countingKeys{ItemSealer: f.sealer, prepared: atomic.Int64{}, discarded: atomic.Int64{}}
+		cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
+		cfg.Updates, cfg.Sealer, cfg.Now = answeringUpdates{UpdateStore: f.store, err: tc.answer}, keys, f.clock.Now
+
+		svc, err := stack.NewUpdates(cfg)
+		if err != nil {
+			t.Fatalf("NewUpdates = %v", err)
+		}
+
+		if _, err = svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false)); !errors.Is(err, tc.answer) {
+			t.Errorf("Create = %v, want %v", err, tc.answer)
+		}
+
+		if p, d := keys.prepared.Load(), keys.discarded.Load(); p != 1 || d != tc.want {
+			t.Errorf("Create with the answer %v prepared %d and discarded %d item keys, want 1 and %d",
+				tc.answer, p, d, tc.want)
+		}
 	}
 }

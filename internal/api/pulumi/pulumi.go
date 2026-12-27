@@ -1728,9 +1728,11 @@ func classifyUpdateState(err error) (failure, bool) {
 
 // classifyAttempt maps the refusal of a write attempt that ran past its
 // deadline. The CLI sends the request again, and the new attempt has a new
-// start time. ok is false for any other error.
+// start time. An item key that passed its deadline can follow a commit. Then the
+// first update stays with no start, and the second request makes another one. ok is
+// false for any other error.
 func classifyAttempt(err error) (failure, bool) {
-	if errors.Is(err, blob.ErrAttemptExpired) {
+	if errors.Is(err, blob.ErrAttemptExpired) || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		return coded(http.StatusServiceUnavailable, blob.ErrAttemptExpired.Error()+": try again",
 			errcode.UpdateAttemptExpired), true
 	}
