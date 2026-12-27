@@ -61,6 +61,19 @@ func startCases(unit identity.Object) []startCase {
 		{"a gate that names no ID", job.ErrGateEnforced, "an enforced gate covers the unit", plan, unit},
 		{"no runner pool", runner.ErrPoolRequired, "runner.pool-required", plan, unit},
 		{"an unsupported job", job.ErrUnsupported, "the server cannot start this job", plan, unit},
+		{
+			"no code for the runner", job.ErrNoSource,
+			"the server cannot give the code of the job to a runner", plan, unit,
+		},
+		{
+			"no check of the resource claim", job.ErrNoResourceClaim,
+			"the server cannot check the claim on the resources of the job", plan, unit,
+		},
+		{
+			"two missing parts", fmt.Errorf("%w; %w", job.ErrNoSource, job.ErrNoResourceClaim),
+			"the server cannot give the code of the job to a runner; " +
+				"the server cannot check the claim on the resources of the job", plan, unit,
+		},
 		{"no freeze store", job.ErrNoFreezeStore, "the server cannot read the freezes", plan, unit},
 		{
 			"approval defaults that no job enforces", gate.ErrUnavailable,
