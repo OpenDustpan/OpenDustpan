@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/settingsstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
@@ -65,15 +67,15 @@ func (u UnitSettingsStore) Put(
 			return err
 		}
 
-		// The defaults are read in the transaction of the write, so the
+		// The levels are read in the transaction of the write, so the
 		// effective value that the caller computes from them matches the
 		// record that this write stores.
-		defaults, err := settingsstore.ReadDefaults(ctx, tx, s.Unit.Namespace())
+		levels, err := settingsstore.ReadLevels(ctx, tx, s.Unit)
 		if err != nil {
 			return err
 		}
 
-		out = unitsettings.PutResult{Settings: stored, Defaults: defaults}
+		out = unitsettings.PutResult{Settings: stored, Levels: levels}
 
 		return appendAndFinish(ctx, q, entry, out, nil)
 	})
@@ -161,6 +163,86 @@ func (u UnitSettingsStore) SetDefaults(
 	}
 
 	return stored, nil
+}
+
+// Levels implements unitsettings.Store.
+func (u UnitSettingsStore) Levels(ctx context.Context, unit identity.Object) (unitsettings.Levels, error) {
+	u.s.mu.RLock()
+	defer u.s.mu.RUnlock()
+
+	var out unitsettings.Levels
+
+	err := u.s.inReadTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		out, err = settingsstore.ReadLevels(ctx, settingsTx{q: q}, unit)
+
+		return err
+	})
+	if err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	return out, nil
+}
+
+// CollectionLevels implements unitsettings.Store.
+func (u UnitSettingsStore) CollectionLevels(ctx context.Context, c identity.Object) (unitsettings.Levels, error) {
+	u.s.mu.RLock()
+	defer u.s.mu.RUnlock()
+
+	var out unitsettings.Levels
+
+	err := u.s.inReadTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		out, err = settingsstore.ReadCollectionLevels(ctx, settingsTx{q: q}, c)
+
+		return err
+	})
+	if err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	return out, nil
+}
+
+// SetCollectionDefaults implements unitsettings.Store.
+func (u UnitSettingsStore) SetCollectionDefaults(
+	ctx context.Context, d *unitsettings.CollectionDefaults, expected int64, fence namespace.Fence, e audit.Entry,
+) (unitsettings.Levels, error) {
+	if err := d.Validate(); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	if err := settingsstore.CheckFence(d.Collection.Namespace(), fence); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	if err := settingsstore.CheckEntry(&e, fence.Namespace); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	u.s.mu.RLock()
+	defer u.s.mu.RUnlock()
+
+	var out unitsettings.Levels
+
+	err := u.s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		var (
+			entry *audit.Entry
+			err   error
+		)
+
+		out, entry, err = settingsstore.WriteCollectionDefaults(ctx, settingsTx{q: q}, d, expected, e)
+
+		return appendAndFinish(ctx, q, entry, out, err)
+	})
+	if err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	return out, nil
 }
 
 // appendAndFinish appends entry in the transaction of q, and then stores the
@@ -276,14 +358,16 @@ func (t settingsTx) Defaults(ctx context.Context, ns namespace.Name) (settingsst
 	}
 
 	return settingsstore.DefaultsRow{
-		Namespace: row.Namespace, Pool: row.Pool, Version: row.Version, UpdatedAtMs: row.UpdatedAtMs,
+		Namespace: row.Namespace, Pool: row.Pool, ApplyTiming: row.ApplyTiming,
+		ForbidTimingOverride: row.ForbidTimingOverride != 0, Version: row.Version, UpdatedAtMs: row.UpdatedAtMs,
 	}, true, nil
 }
 
 // InsertDefaults implements settingsstore.Tx.
 func (t settingsTx) InsertDefaults(ctx context.Context, r settingsstore.DefaultsRow) (bool, error) {
 	n, err := t.q.InsertUnitDefaults(ctx, db.InsertUnitDefaultsParams{
-		Namespace: r.Namespace, Pool: r.Pool, UpdatedAtMs: r.UpdatedAtMs,
+		Namespace: r.Namespace, Pool: r.Pool, ApplyTiming: r.ApplyTiming,
+		ForbidTimingOverride: codec.Flag(r.ForbidTimingOverride), UpdatedAtMs: r.UpdatedAtMs,
 	})
 	if err != nil {
 		return false, fmt.Errorf("insert unit defaults: %w", err)
@@ -295,7 +379,8 @@ func (t settingsTx) InsertDefaults(ctx context.Context, r settingsstore.Defaults
 // UpdateDefaults implements settingsstore.Tx.
 func (t settingsTx) UpdateDefaults(ctx context.Context, r settingsstore.DefaultsRow, expected int64) (bool, error) {
 	n, err := t.q.UpdateUnitDefaults(ctx, db.UpdateUnitDefaultsParams{
-		Pool: r.Pool, Expected: expected, UpdatedAtMs: r.UpdatedAtMs, Namespace: r.Namespace,
+		Pool: r.Pool, ApplyTiming: r.ApplyTiming, ForbidTimingOverride: codec.Flag(r.ForbidTimingOverride),
+		Expected: expected, UpdatedAtMs: r.UpdatedAtMs, Namespace: r.Namespace,
 	})
 	if err != nil {
 		return false, fmt.Errorf("update unit defaults: %w", err)
@@ -322,4 +407,94 @@ func (t settingsTx) NamespaceExists(ctx context.Context, ns namespace.Name) (boo
 	}
 
 	return true, nil
+}
+
+// CollectionID implements settingsstore.Tx.
+func (t settingsTx) CollectionID(ctx context.Context, obj identity.Object) (string, bool, error) {
+	row, err := t.q.GetCollection(ctx, db.GetCollectionParams{
+		Namespace: obj.Namespace().String(), NameKey: collection.Name(obj.CollectionName()).Key(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select collection: %w", err)
+	}
+
+	return row.ID, true, nil
+}
+
+// CollectionOfUnit implements settingsstore.Tx.
+func (t settingsTx) CollectionOfUnit(
+	ctx context.Context, ns namespace.Name, unitID string,
+) (identity.Object, bool, error) {
+	var none identity.Object
+
+	row, err := t.q.GetCollectionOfUnit(ctx, db.GetCollectionOfUnitParams{UnitID: unitID, Namespace: ns.String()})
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select collection of unit: %w", err)
+	}
+
+	return identity.CollectionObject(ns, row.Name).WithCollectionID(row.ID), true, nil
+}
+
+// CollectionDefaults implements settingsstore.Tx.
+func (t settingsTx) CollectionDefaults(
+	ctx context.Context, ns namespace.Name, collectionID string,
+) (settingsstore.CollectionRow, bool, error) {
+	var none settingsstore.CollectionRow
+
+	row, err := t.q.GetCollectionDefaults(ctx, db.GetCollectionDefaultsParams{
+		Namespace: ns.String(), CollectionID: collectionID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select collection defaults: %w", err)
+	}
+
+	return settingsstore.CollectionRow{
+		Namespace: ns.String(), CollectionID: collectionID, ApplyTiming: row.ApplyTiming,
+		ForbidTimingOverride: row.ForbidTimingOverride != 0, Version: row.Version, UpdatedAtMs: row.UpdatedAtMs,
+	}, true, nil
+}
+
+// InsertCollectionDefaults implements settingsstore.Tx.
+func (t settingsTx) InsertCollectionDefaults(ctx context.Context, r settingsstore.CollectionRow) (bool, error) {
+	n, err := t.q.InsertCollectionDefaults(ctx, db.InsertCollectionDefaultsParams{
+		Namespace: r.Namespace, CollectionID: r.CollectionID, ApplyTiming: r.ApplyTiming,
+		ForbidTimingOverride: codec.Flag(r.ForbidTimingOverride), UpdatedAtMs: r.UpdatedAtMs,
+	})
+	if err != nil {
+		return false, fmt.Errorf("insert collection defaults: %w", err)
+	}
+
+	return n == 1, nil
+}
+
+// UpdateCollectionDefaults implements settingsstore.Tx.
+func (t settingsTx) UpdateCollectionDefaults(
+	ctx context.Context, r settingsstore.CollectionRow, expected int64,
+) (bool, error) {
+	n, err := t.q.UpdateCollectionDefaults(ctx, db.UpdateCollectionDefaultsParams{
+		ApplyTiming: r.ApplyTiming, ForbidTimingOverride: codec.Flag(r.ForbidTimingOverride), Expected: expected,
+		UpdatedAtMs: r.UpdatedAtMs, Namespace: r.Namespace, CollectionID: r.CollectionID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("update collection defaults: %w", err)
+	}
+
+	// Defense in depth: the query matches the version and the fenced transaction
+	// serializes the writers. This check stays so that a statement that matches no row, or
+	// more than one, never reads as a success, and it relies on neither the version
+	// compare of the store nor the lock of the namespace row.
+
+	return n == 1, nil
 }

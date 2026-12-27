@@ -342,11 +342,17 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, errNotFound.Error()), true
 	case errors.Is(err, errDamaged):
-		return problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), true
+		return withDamagedUnit(problem.New(http.StatusConflict, errcode.JobDamaged, damagedText), err), true
 	case errors.Is(err, errTooManyStreams):
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errTooManyStreams.Error()), true
 	case errors.Is(err, errLogNotAvailable):
 		return problem.New(http.StatusNotFound, errcode.JobLogNotAvailable, errLogNotAvailable.Error()), true
+	case errors.Is(err, errRecordsStopped):
+		// The text is fixed: the wrapped error can hold driver text.
+		return problem.RefusedText(errRecordsStopped.Error(),
+			http.StatusServiceUnavailable, errcode.JobRecordsReadStopped), true
+	case errors.Is(err, errRecordsGone):
+		return problem.New(http.StatusGone, errcode.JobLogGone, errRecordsGone.Error()), true
 	case errors.Is(err, job.ErrNoActiveFreeze):
 		return problem.New(http.StatusNotFound, errcode.JobNotFound, job.ErrNoActiveFreeze.Error()), true
 	case errors.Is(err, errPageToken):
@@ -375,7 +381,18 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused), true
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
+	// Both are an ErrUnsupported, so they come before classifyJobRefusal. The
+	// text names each missing part. The code names the first one.
+	case errors.Is(err, job.ErrNoSource):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoSource), true
+	case errors.Is(err, job.ErrNoResourceClaim):
+		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim), true
 	default:
+		// Before classifyJobRefusal: an UnmatchedError is a job.ErrInvalid too.
+		if p, ok := classifyRedaction(err); ok {
+			return p, true
+		}
+
 		return classifyJobRefusal(err)
 	}
 }
@@ -383,14 +400,11 @@ func classifyStart(err error) (problem.Problem, bool) {
 // classifyJobRefusal maps the refusals that the rules of a job give. An error
 // that no case knows is answered by package problem.
 func classifyJobRefusal(err error) (problem.Problem, bool) {
+	if p, ok := problem.UnitRefusal(err); ok {
+		return p, true
+	}
+
 	switch {
-	case errors.Is(err, job.ErrUnitOutsideFence):
-		// The text of this refusal can hold the text of a driver error. Send a
-		// fixed text. Defense in depth: this case is a layer of its own and does
-		// not rely on the store to keep driver text, a namespace name or a unit
-		// ID out of its error. It stays so that no such text can reach a caller.
-		return problem.RefusedText("the unit is not a live unit of this namespace",
-			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):

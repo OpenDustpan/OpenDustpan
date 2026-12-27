@@ -84,12 +84,43 @@ one line ending at the end of the file.
 The issuer must use HTTPS. It must have no user information, no query and
 no fragment. The server refuses the start with such an issuer, and it does not
 change the issuer. The IDs `dev`, `housekeeping`,
-`identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses
-them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
+`identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`,
+`system` and `token` are reserved: the server refuses them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
 discovery document of the
 provider at the first sign-in, not at start. So the server starts while the
 provider is down. When the provider does not answer, the start of a
 sign-in answers 502.
+
+### How the server authenticates at the token endpoint
+
+The server sends the client ID and the client secret with the method that the
+discovery document of the provider names in
+`token_endpoint_auth_methods_supported`:
+
+| Methods in the document | Method of the server |
+| --- | --- |
+| none, or a list with `client_secret_basic` | `client_secret_basic` |
+| a list with `client_secret_post` and without `client_secret_basic` | `client_secret_post` |
+| a list with neither | none: the start of a sign-in answers 502 |
+
+For a list with neither, the log line `identity provider not available` names
+the methods of the document.
+
+The server sends the code of a sign-in one time. It tries no second method and
+follows no redirect of the token endpoint.
+Some providers let you choose one method for each client, for example the
+setting "Token endpoint authentication method". Choose `client_secret_basic`
+there when the document names it. Else the sign-in fails, and the log line
+`sign-in refused` holds the status and the error code of the provider, for
+example `invalid_client`. The log leaves out an error code that OAuth 2.0 does
+not define, because it can hold a secret.
+
+The server follows no redirect of the token endpoint, because the request holds
+the code and the client secret. A provider that answers the token request with
+a redirect does not work, and the log line holds the status, for example 307.
+
+A provider whose document names no method, but that takes the client secret only
+in the body of the request, does not work.
 
 ## Set providers through the API
 
@@ -140,8 +171,8 @@ The rules:
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
   for tests. The IDs `dev`, `housekeeping`,
-  `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token`
-  are reserved: the server refuses them.
+  `identity-provider`, `local`, `namespace-principal`, `scim-token`,
+  `sign-in`, `system` and `token` are reserved: the server refuses them.
 - The server does not read the discovery document of a new provider. The
   first sign-in through a provider with a bad issuer answers 502.
 - At a sign-in, the server reads the discovery document from the issuer.
@@ -152,6 +183,11 @@ The rules:
   `issuerRefused: true` for it. That provider cannot sign a person in.
   Disable it with `"enabled": false`, which works with any stored value,
   and make a new provider with a new ID for the issuer.
+- A stored provider that the server cannot read or that its rules refuse is
+  damaged. Only this provider is off. The answer gives the reason in `damage`,
+  and names a list that the server cannot read in `unreadable`: `scopes` or
+  `header.trustedProxies`. Set the wrong setting again with a `PATCH`, or
+  disable or delete the provider.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry
@@ -169,13 +205,24 @@ The rules:
   `local-user.unavailable` and changes nothing.
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
+- Each create, change or delete of a provider writes an audit entry, and
+  then one WARN line `sign-in provider changed` in the server log. The line
+  names the provider ID, the kind of the change and the changed settings,
+  and never a value. When the server cannot write the audit entry, the
+  request answers 500 and the provider stays as it was.
 
 ## Plain OAuth 2.0 providers
 
-A provider with no OpenID Connect, for example GitHub, signs persons in
-through plain OAuth 2.0. Such a provider has no discovery document and no
-ID token. So the server calls its user-info endpoint with the access
-token, and a claim of the answer identifies the person.
+A provider with no OpenID Connect signs persons in through plain OAuth 2.0.
+Such a provider has no discovery document and no ID token. So the server
+calls its user-info endpoint with the access token. The `sub` claim of the
+answer identifies the person.
+
+The provider must send a `sub` claim that never changes for a person. The
+server uses no other claim as the subject, and it has no setting for one. A
+name or an email address can move to another person, who would then sign in
+as the first one. The user API of GitHub sends `id` and no `sub`, so GitHub
+does not work as a plain OAuth 2.0 provider.
 
 Create such a provider through the API with `"mode": "oauth"`. It needs
 the authorization URL, the token URL and the user-info URL, and no
@@ -187,12 +234,12 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Origin: https://dustpan.example" \
   -H "X-Dustpan-CSRF: $CSRF" \
   -H "Content-Type: application/json" \
-  -d '{"id":"github","mode":"oauth","displayName":"GitHub",
-       "clientID":"...","clientSecret":"...","scopes":["read:user"],
-       "authorizationURL":"https://github.com/login/oauth/authorize",
-       "tokenURL":"https://github.com/login/oauth/access_token",
-       "userinfoURL":"https://api.github.com/user",
-       "claims":{"subject":"id","name":"name","username":"login","email":"email"},
+  -d '{"id":"accounts","mode":"oauth","displayName":"Example accounts",
+       "clientID":"...","clientSecret":"...","scopes":["profile"],
+       "authorizationURL":"https://accounts.example.com/oauth/authorize",
+       "tokenURL":"https://accounts.example.com/oauth/token",
+       "userinfoURL":"https://accounts.example.com/oauth/userinfo",
+       "claims":{"name":"name","username":"login","email":"email"},
        "autoCreate":false}'
 ```
 
@@ -200,22 +247,27 @@ The rules:
 
 - Each URL must be an `https` URL. The server accepts an `http` URL only
   on a loopback host, for tests.
-- `claims.subject` names the claim that identifies the person. Its value
-  must be a string or a whole number, and it must never change for a
-  person. Use an ID, not a name or an email address. The defaults are
-  `sub`, `name`, `preferred_username` and `email`.
-- The subject of a person is `<provider ID>:<value of the subject claim>`.
+- `claims` names the claims that give the name of the person that the
+  console shows: `name`, `username` and `email`. The defaults are `name`, `preferred_username` and `email`.
+  They never identify a person. A request with `claims.subject` answers 400.
+- The subject of a person is `<provider ID>:<value of the sub claim>`. The
+  value must be a string or a whole number.
+- When the answer has no usable `sub` claim, the callback answers 400 with
+  `sign-in failed: start the sign-in again`, and no session starts. The
+  audit entry of the refusal has the reason `sign-in.subject-missing`.
 - `autoCreate` is false when absent: any account at such a provider, for
-  example any GitHub user, can complete a sign-in. So an administrator
+  example any customer of it, can complete a sign-in. So an administrator
   makes the principal of each person first, with that subject. Set
   `"autoCreate": true` only for a provider whose accounts are all your
   people.
-- The server records the user-info URL and the subject claim of each
-  provider ID. A change of either one answers 409, as a change of the
-  issuer of an OpenID provider does. A change of the mode answers 400.
+- The server records the user-info URL of each provider ID. A change of it
+  answers 409, as a change of the issuer of an OpenID provider does. A change of the mode answers 400.
   Make a new provider ID for another identity provider.
 - The server sends a PKCE challenge and a state, as for an OpenID
   provider.
+- The server authenticates at the token URL with HTTP Basic
+  (`client_secret_basic`). A provider that takes the client secret only in the
+  body of the request does not work.
 
 ### A fresh sign-in through a plain OAuth 2.0 provider
 
@@ -244,7 +296,15 @@ grant.
 The issuer is not part of the subject. So the server records the issuer
 of each provider ID at its first start. A later start that gives a
 recorded provider ID another issuer stops before it serves, and the
-error names the provider ID and both issuers. The server compares the
+error names the provider ID and both issuers. In maintenance mode, the
+server records nothing. A provider with no recorded issuer then stays
+off, and the server starts. A sign-in through it answers 503, and the
+list of the sign-in providers shows `"enabled": false` with
+`"offReason": "issuer-not-recorded"`. The server records the issuer and
+turns the provider on within 10 seconds after the mode ends. If another
+instance recorded another issuer first, the provider stays off with the
+reason `issuer-changed`: correct the issuer and restart the server. The
+server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
 

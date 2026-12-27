@@ -84,8 +84,9 @@ const (
 	ChannelAPI Channel = "api"
 	// ChannelConsole is a request from the web console.
 	ChannelConsole Channel = "console"
-	// ChannelStartup is the entry that an instance writes at each start with
-	// its settings (ADR 63 decision 10).
+	// ChannelStartup is an entry of the start of an instance: the entry with
+	// its settings that it writes at each start, and the entry of a schedule
+	// whose interval the start changed (see ScheduleIntervalEntry).
 	ChannelStartup Channel = "startup"
 	// ChannelConfigFile is the entry of a reload of the configuration file
 	// that changed a setting (ADR 63 decision 9).
@@ -137,6 +138,17 @@ const MaxAgentFieldLen = 256
 
 // MaxReasonLen caps the reason of an entry, in Unicode code points.
 const MaxReasonLen = 500
+
+// MaxFieldLen caps each text field of an entry that has no smaller limit, in
+// bytes. It equals MaxChangeValueLen. The server reads at most 64 KiB of
+// request line and headers, so a value from there never reaches the limit and
+// a caller cannot suppress the entry of a refused request with a long path.
+// The recorder of refused requests also cuts the subject to 255 bytes and the
+// object to 512 bytes before the append.
+//
+// The limit bounds one field and not the memory of an entry: the changes of
+// one entry can hold MaxChanges values of MaxChangeValueLen bytes each.
+const MaxFieldLen = 1 << 20
 
 // DefaultPageSize is the page size of a list that names none.
 const DefaultPageSize = 50
@@ -438,6 +450,50 @@ type Entry struct {
 	JobID         string
 	Reason        string
 	Origin        *Origin
+
+	label *subjectLabel
+}
+
+// subjectLabel is the short name and the namespace of a subject that is a
+// service principal of a namespace. It is nil for each other subject.
+type subjectLabel struct {
+	name string
+	home namespace.Name
+}
+
+// WithSubjectName returns e with the short name and the namespace of a subject
+// that is a service principal of a namespace. The subject of such a principal
+// holds only its ID. A store calls it in the transaction of the append with
+// the values of the principal row, and for each entry that it reads. It
+// ignores the values that a caller of the append set.
+func (e Entry) WithSubjectName(name string, ns namespace.Name) Entry {
+	e.label = nil
+	if name != "" || ns != "" {
+		e.label = &subjectLabel{name: name, home: ns}
+	}
+
+	return e
+}
+
+// SubjectName returns the short name that the subject had at the time of the
+// action, or an empty text for a subject that is not a service principal of a
+// namespace. It is a label for people: Subject is the reference.
+func (e Entry) SubjectName() string {
+	if e.label == nil {
+		return ""
+	}
+
+	return e.label.name
+}
+
+// SubjectNamespace returns the namespace of SubjectName, by its name at the
+// time of the action.
+func (e Entry) SubjectNamespace() namespace.Name {
+	if e.label == nil {
+		return ""
+	}
+
+	return e.label.home
 }
 
 // AtMs returns the time of the entry in Unix milliseconds, as stored.
@@ -448,6 +504,10 @@ func (e Entry) AtMs() int64 {
 // Validate reports whether the entry holds usable values. It does not check
 // Sequence, PrevHash or Hash: the store assigns them on append.
 func (e Entry) Validate() error {
+	if err := e.validateLengths(); err != nil {
+		return err
+	}
+
 	if err := e.validateWho(); err != nil {
 		return err
 	}
@@ -463,6 +523,33 @@ func (e Entry) Validate() error {
 // is not nil. Only then does the hash hold the agent/1 block.
 func (e Entry) HasAgentBlock() bool {
 	return e.Origin != nil
+}
+
+// validateLengths checks the byte limit of each text field that has no
+// smaller limit of its own.
+func (e Entry) validateLengths() error {
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{name: "namespace", value: e.Namespace.String()},
+		{name: "subject", value: e.Subject},
+		{name: "identity provider subject", value: e.IDPSubject},
+		{name: "token ID", value: e.TokenID},
+		{name: "action", value: e.Action},
+		{name: "object", value: e.Object},
+		{name: "object ID", value: e.ObjectID},
+		{name: "version", value: e.Version},
+		{name: "value path", value: e.ValuePath},
+		{name: "source IP address", value: e.SourceIP},
+		{name: "request ID", value: e.RequestID},
+	} {
+		if len(field.value) > MaxFieldLen {
+			return fmt.Errorf("%w: %s longer than %d bytes", ErrInvalidEntry, field.name, MaxFieldLen)
+		}
+	}
+
+	return nil
 }
 
 // validateWho checks the namespace, subject and time of the entry.
@@ -665,7 +752,8 @@ const agentBlockVersion = "agent/1"
 // token ID, action, object, version, value path, time (Unix milliseconds),
 // source IP, user agent, channel, kind, outcome, request ID, previous hash,
 // value count, object ID, changes (the canonical JSON of EncodeChanges, empty
-// when e has no changes), fence version, principal kind, job ID and reason.
+// when e has no changes), fence version, principal kind, subject name, subject
+// namespace, job ID and reason.
 // Numeric fields use decimal text. The reason stays last. No tag shipped an
 // audit entry, so an entry from an earlier build does not keep its hash.
 // A value count that is not set writes one "-" in place of the field, so no
@@ -733,6 +821,8 @@ func hashWithChanges(e Entry, prevHash, changesText string) string {
 	write(changesText)
 	write(strconv.FormatInt(e.FenceVersion, 10))
 	write(e.PrincipalKind)
+	write(e.SubjectName())
+	write(e.SubjectNamespace().String())
 	write(e.JobID)
 	write(e.Reason)
 

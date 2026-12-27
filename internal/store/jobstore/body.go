@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -40,6 +41,8 @@ type locationBody struct {
 type outputBody struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
+	// Args is empty for an output with a path.
+	Args []string `json:"args,omitempty"`
 }
 
 type stepBody struct {
@@ -110,6 +113,28 @@ type stepRecordBody struct {
 	// RunAs is the user and the group that the step ran as. A step with none
 	// writes no key.
 	RunAs *runAsBody `json:"runAs,omitempty"`
+}
+
+// proxyLogBody is the stored form of job.ProxyLog.
+type proxyLogBody struct {
+	Token       int64     `json:"token"`
+	Owner       string    `json:"owner"`
+	Session     string    `json:"session"`
+	RulesDigest string    `json:"rulesDigest"`
+	OpenedAt    time.Time `json:"openedAt"`
+	EndedAt     time.Time `json:"endedAt"`
+	EndedPhase  bool      `json:"endedPhase,omitempty"`
+	Allowed     int64     `json:"allowed"`
+	Refused     int64     `json:"refused"`
+	Log         *logBody  `json:"log"`
+	// Mark is absent from a log with no end mark.
+	Mark *proxyMarkBody `json:"mark,omitempty"`
+}
+
+// proxyMarkBody is the stored form of job.ProxyLogMark.
+type proxyMarkBody struct {
+	Batches int   `json:"batches"`
+	Missing int64 `json:"missing"`
 }
 
 // runAsBody is the stored form of job.RunAs.
@@ -211,19 +236,29 @@ type approvalBody struct {
 	AuthAt  time.Time    `json:"authAt"`
 }
 
+type refusalBody struct {
+	Runner           string    `json:"runner"`
+	Reason           string    `json:"reason"`
+	At               time.Time `json:"at"`
+	OthersFirstUntil time.Time `json:"othersFirstUntil"`
+}
+
 type phaseBody struct {
-	Kind         string           `json:"kind"`
-	Operation    string           `json:"operation"`
-	Claims       int              `json:"claims"`
-	Refusals     int              `json:"refusals"`
-	Executor     string           `json:"executor"`
-	Steps        []stepRecordBody `json:"steps"`
-	StateVersion string           `json:"stateVersion"`
-	Plan         *planBody        `json:"plan"`
-	Gates        []gateBody       `json:"gates"`
-	Approvals    []approvalBody   `json:"approvals"`
-	StartedAt    time.Time        `json:"startedAt"`
-	FinishedAt   time.Time        `json:"finishedAt"`
+	Kind      string           `json:"kind"`
+	Operation string           `json:"operation"`
+	Claims    int              `json:"claims"`
+	Waits     int              `json:"waits"`
+	Refusals  []refusalBody    `json:"refusals"`
+	Executor  string           `json:"executor"`
+	Steps     []stepRecordBody `json:"steps"`
+	// ProxyLogs is absent from the body of a phase with no job proxy.
+	ProxyLogs    []proxyLogBody `json:"proxyLogs,omitempty"`
+	StateVersion string         `json:"stateVersion"`
+	Plan         *planBody      `json:"plan"`
+	Gates        []gateBody     `json:"gates"`
+	Approvals    []approvalBody `json:"approvals"`
+	StartedAt    time.Time      `json:"startedAt"`
+	FinishedAt   time.Time      `json:"finishedAt"`
 }
 
 type deliveryBody struct {
@@ -244,6 +279,11 @@ type cleanupBody struct {
 	State  string    `json:"state"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
+}
+
+type verificationNoteBody struct {
+	Rule   string `json:"rule"`
+	Reason string `json:"reason"`
 }
 
 type stateVersionBody struct {
@@ -267,23 +307,24 @@ type triggerBody struct {
 
 // jobBody is the part of a job that no column holds.
 type jobBody struct {
-	Spec         specBody          `json:"spec"`
-	Reason       string            `json:"reason"`
-	WaitsFor     string            `json:"waitsFor,omitempty"`
-	Phases       []phaseBody       `json:"phases"`
-	StartedBy    string            `json:"startedBy"`
-	StartedByID  string            `json:"startedByID,omitempty"`
-	Source       string            `json:"source"`
-	Agent        string            `json:"agent"`
-	AgentMode    string            `json:"agentMode"`
-	BreakGlass   *breakGlassBody   `json:"breakGlass"`
-	Trigger      *triggerBody      `json:"trigger,omitempty"`
-	Intent       *intentBody       `json:"intent,omitempty"`
-	Delivery     *deliveryBody     `json:"delivery"`
-	Cleanup      *cleanupBody      `json:"cleanup,omitempty"`
-	Closed       *stateVersionBody `json:"closed"`
-	Verification string            `json:"verification"`
-	RequestHash  string            `json:"requestHash"`
+	Spec             specBody              `json:"spec"`
+	Reason           string                `json:"reason"`
+	WaitsFor         string                `json:"waitsFor,omitempty"`
+	Phases           []phaseBody           `json:"phases"`
+	StartedBy        string                `json:"startedBy"`
+	StartedByID      string                `json:"startedByID,omitempty"`
+	Source           string                `json:"source"`
+	Agent            string                `json:"agent"`
+	AgentMode        string                `json:"agentMode"`
+	BreakGlass       *breakGlassBody       `json:"breakGlass"`
+	Trigger          *triggerBody          `json:"trigger,omitempty"`
+	Intent           *intentBody           `json:"intent,omitempty"`
+	Delivery         *deliveryBody         `json:"delivery"`
+	Cleanup          *cleanupBody          `json:"cleanup,omitempty"`
+	Closed           *stateVersionBody     `json:"closed"`
+	Verification     string                `json:"verification"`
+	VerificationNote *verificationNoteBody `json:"verificationNote,omitempty"`
+	RequestHash      string                `json:"requestHash"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -330,7 +371,7 @@ func encodeSpec(s *job.Spec) specBody {
 		}
 
 		for _, o := range st.Outputs {
-			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path})
+			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, sb)
@@ -378,7 +419,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, st)
@@ -413,6 +454,61 @@ func decodeLog(b *logBody) *job.LogRef {
 		Size: b.Size, CreatedAt: b.CreatedAt, ClosedAt: b.ClosedAt, ExpiresAt: b.ExpiresAt,
 		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches, Replaces: b.Replaces,
 	}
+}
+
+func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
+	// Keep a nil slice for a phase with no proxy log, so that the decoded job
+	// equals the original.
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]proxyLogBody, 0, len(in))
+
+	for i := range in {
+		l := &in[i]
+		out = append(out, proxyLogBody{
+			Token:       l.Token,
+			Owner:       l.Owner,
+			Session:     l.Session,
+			RulesDigest: l.RulesDigest,
+			OpenedAt:    l.OpenedAt,
+			EndedAt:     l.EndedAt,
+			EndedPhase:  l.EndedPhase,
+			Allowed:     l.Counts.Allowed,
+			Refused:     l.Counts.Refused,
+			Log:         encodeLog(l.Log),
+			Mark:        (*proxyMarkBody)(l.Mark),
+		})
+	}
+
+	return out
+}
+
+func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]job.ProxyLog, 0, len(in))
+
+	for i := range in {
+		b := &in[i]
+		out = append(out, job.ProxyLog{
+			Token:       b.Token,
+			Owner:       b.Owner,
+			Session:     b.Session,
+			RulesDigest: b.RulesDigest,
+			OpenedAt:    b.OpenedAt,
+			EndedAt:     b.EndedAt,
+			EndedPhase:  b.EndedPhase,
+			Counts:      proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			Log:         decodeLog(b.Log),
+			Mark:        (*job.ProxyLogMark)(b.Mark),
+		})
+	}
+
+	return out
 }
 
 func encodePlan(p *job.PlanRef) *planBody {
@@ -492,15 +588,23 @@ func encodePhase(p *job.Phase) phaseBody {
 		),
 		Operation:    p.Operation,
 		Claims:       p.Claims,
-		Refusals:     p.Refusals,
+		Waits:        p.Waits,
+		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
+		ProxyLogs:    encodeProxyLogs(p.ProxyLogs),
 		StateVersion: p.StateVersion,
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
 		Approvals:    nil,
 		StartedAt:    p.StartedAt,
 		FinishedAt:   p.FinishedAt,
+	}
+
+	for _, r := range p.Refusals {
+		out.Refusals = append(out.Refusals, refusalBody{
+			Runner: r.Runner, Reason: string(r.Reason), At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
 	}
 
 	for i := range p.Steps {
@@ -593,9 +697,29 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
+		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
-		Refusals:   b.Refusals,
+		Refusals:   nil,
+		Waits:      b.Waits,
+	}
+
+	for _, r := range b.Refusals {
+		// The API shows the reason, so a row holds only a known one.
+		reason := job.ReleaseReason(r.Reason)
+		if !reason.Counts() {
+			return job.Phase{}, fmt.Errorf("%w: %w: refusal reason", errBodyValue, ErrDamaged)
+		}
+
+		out.Refusals = append(out.Refusals, job.Refusal{
+			Runner: r.Runner, Reason: reason, At: r.At, OthersFirstUntil: r.OthersFirstUntil,
+		})
+	}
+
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&out); err != nil {
+		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
 	}
 
 	for i := range b.Steps {
@@ -679,35 +803,64 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+func encodeVerificationNote(n *job.VerificationNote) *verificationNoteBody {
+	if n == nil {
+		return nil
+	}
+
+	return &verificationNoteBody{Rule: string(n.Rule), Reason: n.Reason}
+}
+
+// encodePhases returns the stored form of the phases of j, and job.ErrInvalid
+// for a phase that decodePhase would refuse.
+func encodePhases(j *job.Job) ([]phaseBody, error) {
+	var out []phaseBody
+
+	for i := range j.Phases {
+		// Defense in depth: the open and the append check the values, and
+		// decodePhase checks them again. Never write a proxy log that does not
+		// decode.
+		if err := job.CheckStoredProxyLogs(&j.Phases[i]); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		phase := encodePhase(&j.Phases[i])
+		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		out = append(out, phase)
+	}
+
+	return out, nil
+}
+
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
-		Spec:         encodeSpec(&j.Spec),
-		Reason:       j.Reason,
-		WaitsFor:     j.WaitsFor,
-		Phases:       nil,
-		StartedBy:    j.StartedBy,
-		StartedByID:  j.StartedByID,
-		Source:       string(j.Source),
-		Agent:        j.Agent,
-		AgentMode:    string(j.AgentMode),
-		BreakGlass:   nil,
-		Trigger:      nil,
-		Intent:       nil,
-		Delivery:     nil,
-		Cleanup:      nil,
-		Closed:       encodeStateVersion(j.Closed),
-		Verification: string(j.Verification),
-		RequestHash:  j.RequestHash,
+		Spec:             encodeSpec(&j.Spec),
+		Reason:           j.Reason,
+		WaitsFor:         j.WaitsFor,
+		Phases:           nil,
+		StartedBy:        j.StartedBy,
+		StartedByID:      j.StartedByID,
+		Source:           string(j.Source),
+		Agent:            j.Agent,
+		AgentMode:        string(j.AgentMode),
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Intent:           nil,
+		Delivery:         nil,
+		Cleanup:          nil,
+		Closed:           encodeStateVersion(j.Closed),
+		Verification:     string(j.Verification),
+		VerificationNote: encodeVerificationNote(j.VerificationNote),
+		RequestHash:      j.RequestHash,
 	}
 
-	for i := range j.Phases {
-		phase := encodePhase(&j.Phases[i])
-		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
-			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
-		}
-
-		b.Phases = append(b.Phases, phase)
+	var err error
+	if b.Phases, err = encodePhases(j); err != nil {
+		return "", err
 	}
 
 	if j.BreakGlass != nil {
@@ -738,7 +891,7 @@ func encodeBody(j *job.Job) (string, error) {
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkEnums(&b, job.ErrInvalid); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -773,8 +926,8 @@ func checkStoredGates(stored []gateBody, phase *job.Phase, unit identity.Object)
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
-// agent mode, a verification result or a starter ID in b that this server
-// never writes.
+// agent mode, a verification result, a starter ID or a runner of a refusal in b that
+// this server never writes.
 // The error names the field and never the value. The decode wraps ErrDamaged,
 // because a stored row is untrusted: a restore or another version may have
 // written it. The encode wraps job.ErrInvalid, because there the value comes
@@ -808,7 +961,39 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("waitsFor: %w", sentinel)
 	}
 
+	// Defense in depth: the runner comes from the key of the poll. This check stays
+	// so that a restore, or another writer, cannot put text into the answer, or an
+	// empty name into the runners that leave the phase to another one.
+	for i := range b.Phases {
+		for _, r := range b.Phases[i].Refusals {
+			if !validRefusalRunner(r.Runner) {
+				return fmt.Errorf("refusal runner: %w", sentinel)
+			}
+		}
+	}
+
 	return nil
+}
+
+// maxRefusalRunnerLen is the maximum length of the ID of the runner of a refusal.
+const maxRefusalRunnerLen = 64
+
+// validRefusalRunner reports whether id has 1 to 64 letters, digits, "-" or "_". It is
+// an allowlist. A line break, markup or a long text does not pass.
+func validRefusalRunner(id string) bool {
+	if id == "" || len(id) > maxRefusalRunnerLen {
+		return false
+	}
+
+	for _, c := range id {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // The kinds of damage of a stored job row. DamageReason returns their text as
@@ -830,6 +1015,9 @@ var (
 	// errBodyCleanup reports a body that holds an intent or a cleanup that is
 	// not valid.
 	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
+	// errBodyVerification reports a body that holds a verification note that does
+	// not fit the verification.
+	errBodyVerification = errors.New("the body holds a verification note that is not valid")
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
 	errRowUnit = errors.New("the body names another namespace or unit than its row")
@@ -849,6 +1037,8 @@ func DamageReason(err error) string {
 		return errBodyTrigger.Error()
 	case errors.Is(err, errBodyCleanup):
 		return errBodyCleanup.Error()
+	case errors.Is(err, errBodyVerification):
+		return errBodyVerification.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
 	default:
@@ -925,7 +1115,27 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	return decodeCleanup(&b, j)
+	return errors.Join(decodeVerificationNote(&b, j), decodeCleanup(&b, j))
+}
+
+// decodeVerificationNote sets the note of the verification of j. A stored row is
+// untrusted: a restore or another version may have written it, and the API shows the
+// reason.
+func decodeVerificationNote(b *jobBody, j *job.Job) error {
+	if b.VerificationNote == nil {
+		return nil
+	}
+
+	r := job.VerificationResult{State: j.Verification, Note: job.VerificationNote{
+		Rule: job.VerificationRule(b.VerificationNote.Rule), Reason: b.VerificationNote.Reason,
+	}}
+	if err := r.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w", j.ID, errBodyVerification)
+	}
+
+	j.VerificationNote = &r.Note
+
+	return nil
 }
 
 // decodeCleanup sets the intent and the cleanup of j. A stored row is

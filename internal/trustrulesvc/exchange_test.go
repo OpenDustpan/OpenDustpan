@@ -375,8 +375,10 @@ func TestExchangeIssuesATokenAndWritesItsEntry(t *testing.T) {
 func checkExchangeEntry(t *testing.T, e audit.Entry, id trustrule.ID) {
 	t.Helper()
 
-	if e.Action != trustrulesvc.ActionExchange || e.Subject != "prn-worker" || e.TokenID != "tok-exchanged" ||
-		e.Outcome != audit.OutcomeSuccess || e.ObjectID != string(id) {
+	if e.Action != trustrulesvc.ActionExchange || e.Subject != principal.NamespaceSubjectPrefix+"prn-worker" ||
+		e.TokenID != "tok-exchanged" ||
+		e.Outcome != audit.OutcomeSuccess ||
+		e.ObjectID != string(id) {
 		t.Fatalf("entry = %+v", e)
 	}
 

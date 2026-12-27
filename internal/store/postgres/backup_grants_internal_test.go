@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
 // stagedGrantEntry returns a valid audit entry of the scope ns for the action
@@ -52,11 +53,11 @@ func seedNamespacePrincipalGrant(t *testing.T, s *Store) {
 		t.Fatalf("create namespace other: %v", err)
 	}
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ci-acme", Subject: "ci-acme",
 		DisplayName: "ci-acme", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: "acme", GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	entry := stagedGrantEntry("acme", "namespace:manage-principals", principal.Ref(p.ID))
 	if err := s.CreateNamespacePrincipal(ctx, p, acme.Fence(), entry); err != nil {

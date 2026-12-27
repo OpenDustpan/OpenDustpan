@@ -18,7 +18,7 @@ Set `SERVER` to the base URL of the server, `TOKEN` to an access token and
 `RECORD` to the record ID. Then send:
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/decision-records/$RECORD"
 ```
 
@@ -55,7 +55,7 @@ The caller needs these actions on the namespace:
 A record of an access limit on an installation object has its own route:
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/decision-records/$RECORD"
 ```
 

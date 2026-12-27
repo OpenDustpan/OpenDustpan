@@ -15,7 +15,7 @@
 // This file is derived from pkg/backend/journal.go (JournalReplayer.Add,
 // GenerateDeployment and the manifest of the deployment) and from
 // pkg/resource/deploy/manifest.go (NewMagic) of pulumi/pulumi at commit
-// 128d3f2ec94e147915a6a928fdf7449d561d560e (tag v3.268.0). The state migration
+// 7642fa4892ea3fea59d47b1d54c40b87c85d41e2 (tag v3.283.0). The state migration
 // entry is derived from pkg/backend/journal_state_migration.go
 // (applyStateMigration) at the same commit; see migration.go. OpenDustpan
 // changed the replayer in these ways, each marked in the code:
@@ -37,6 +37,10 @@
 //     copying the base metadata unchanged. It drops the integrity_error member when
 //     the check passes, and sets it with the schema version and the error text when
 //     the check fails. The server writes no command and no environment variables.
+//   - The replayer always drops the manual_edit member of the base metadata. It names
+//     the command that edited the state after the last update, so it is not true
+//     after the next update. Pulumi CLI v3.280.0 and later write and drop it. An
+//     older CLI that saves a checkpoint does not know it, so it is lost there too.
 
 package pulumijournal
 
@@ -86,13 +90,15 @@ type OpenBase = func(context.Context) (io.ReadCloser, error)
 type Replayer struct {
 	now        func() time.Time
 	cliVersion string
+	// baseByteString reports that the base has the byteString feature.
+	baseByteString bool
 }
 
 // NewReplayer returns a replayer. now gives the time of the manifest of each
 // deployment it writes. cliVersion is the CLI version of the update, which the
 // manifest records and whose SHA-256 is the manifest magic (as upstream writes it).
 func NewReplayer(now func() time.Time, cliVersion string) *Replayer {
-	return &Replayer{now: now, cliVersion: cliVersion}
+	return &Replayer{now: now, cliVersion: cliVersion, baseByteString: false}
 }
 
 // ErrCLIVersion reports a replayer whose CLI version is neither empty nor a
@@ -134,6 +140,19 @@ func validManifestCLIVersion(version string) bool {
 func (r *Replayer) WithCLIVersion(version string) *Replayer {
 	copied := *r
 	copied.cliVersion = version
+
+	return &copied
+}
+
+// WithBaseFeatures returns a copy of the replayer for a base with these
+// features. The replay computes each feature from the resources, except
+// byteString: a byte string inside a secret is encrypted, so only the list of
+// the base names it. The output keeps byteString while a resource or a pending
+// operation of the base stays that no entry replaced. The replayer of the CLI
+// does not do this. WithBaseFeatures does not change the receiver.
+func (r *Replayer) WithBaseFeatures(features []string) *Replayer {
+	copied := *r
+	copied.baseByteString = slices.Contains(features, byteStringFeature)
 
 	return &copied
 }
@@ -241,6 +260,9 @@ type replayState struct {
 	newRecords []stateRecord
 	hasRefresh bool
 	byteString bool
+	// baseByteString reports that base has the byteString feature. An entry that
+	// replaces the base sets it again.
+	baseByteString bool
 	// entryCount holds the entries applied so far. newStateBytes holds the
 	// bytes of the resource states they carry.
 	entryCount    int64
@@ -268,6 +290,7 @@ func newReplayState(base OpenBase, replayer *Replayer) *replayState {
 		newRecords:          nil,
 		hasRefresh:          false,
 		byteString:          false,
+		baseByteString:      replayer != nil && replayer.baseByteString,
 		entryCount:          0,
 		newStateBytes:       0,
 		secrets:             nil,
@@ -431,7 +454,7 @@ func (s *replayState) apply(ctx context.Context, entry JournalEntry) error {
 }
 
 // applyWrite applies a write entry (kind 5). The base becomes the snapshot, as
-// upstream does (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0,
+// upstream does (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0,
 // lines 295 to 298). The secrets and snippets that earlier entries set are part of
 // the base that the snapshot replaces, so they are dropped. The verifier refuses a
 // write that follows an entry that changes the records (ErrWriteOrder), so the
@@ -442,6 +465,8 @@ func (s *replayState) applyWrite(entry JournalEntry, name string) error {
 	}
 
 	s.base = snapshotOpener(entry.NewSnapshot)
+	// The entry names the byte strings of its snapshot itself.
+	s.baseByteString = false
 	s.secrets = nil
 	s.snippets = nil
 	s.snippetsSet = false
@@ -451,7 +476,7 @@ func (s *replayState) applyWrite(entry JournalEntry, name string) error {
 
 // applyRebuild applies a rebuilt base state entry (kind 7). The deployment of the
 // replay so far becomes the base, and the records are dropped, as upstream does in
-// backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 313
+// backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 313
 // to 329. The secrets and snippets stay, because the rebuilt
 // base holds them. The rebuilt deployment is held in memory until issue #456
 // adds a temporary blob for it.
@@ -474,6 +499,7 @@ func (s *replayState) applyRebuild(ctx context.Context, name string) error {
 	}
 
 	s.base = snapshotOpener(deployment)
+	s.baseByteString = scan.features[byteStringFeature]
 	s.clearRecords()
 	s.extensions = make(map[string]jsontext.Value)
 
@@ -482,7 +508,7 @@ func (s *replayState) applyRebuild(ctx context.Context, name string) error {
 
 // clearRecords drops the records that the base replaces: the resources to remove,
 // delete, replace or mark, the operation index, the incomplete operations and the
-// new resources (upstream backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 321 to 328).
+// new resources (upstream backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 321 to 328).
 func (s *replayState) clearRecords() {
 	s.toRemove = make(map[int64]struct{})
 	s.toDeleteInSnapshot = make(map[int64]struct{})
@@ -504,7 +530,7 @@ func snapshotOpener(doc []byte) OpenBase {
 // deploymentOf returns the deployment of a checkpoint document, which is the
 // document the replayer writes: the format version and the deployment. A resource
 // marked for deletion stays, with its delete mark, as upstream GenerateDeployment
-// keeps it (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.268.0, lines 437 to 441).
+// keeps it (backend/journal.go of github.com/pulumi/pulumi/pkg/v3 v3.283.0, lines 437 to 441).
 func deploymentOf(document []byte) ([]byte, error) {
 	var doc struct {
 		Deployment jsontext.Value `json:"deployment"`
@@ -884,6 +910,8 @@ func (s *replayState) scanBaseResource(scan *baseScan, i int, raw jsontext.Value
 	}
 	if repl, ok := s.toReplaceInSnapshot[idx]; ok {
 		rec = repl
+	} else if s.baseByteString {
+		markByteString(scan.features)
 	}
 	s.addFeatures(scan.features, rec.view)
 	scan.final[rec.links.URN] = true
@@ -933,6 +961,9 @@ func (s *replayState) addBasePending(scan *baseScan, raw jsontext.Value) error {
 			continue
 		}
 		scan.pending = append(scan.pending, op)
+		if s.baseByteString {
+			markByteString(scan.features)
+		}
 		s.addFeatures(scan.features, view.Resource)
 	}
 	return nil
@@ -1065,21 +1096,13 @@ func newManifest(now time.Time, version string) manifestJSON {
 //
 // The URN references are normalized before the first byte is written. Upstream
 // calls deployment.NormalizeURNReferences at the end of GenerateDeployment
-// (pkg/backend/journal.go, line 507). It needs the aliases of all resources, so
+// (pkg/backend/journal.go, line 509). It needs the aliases of all resources, so
 // the normalization runs over the link index of the first pass. A failure
 // therefore writes nothing.
 func (s *replayState) write(ctx context.Context, openBase OpenBase, out io.Writer, scan *baseScan, r *Replayer) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("pulumijournal: replay canceled: %w", err)
 	}
-	if s.hasRefresh {
-		rebuildIndex(scan.index, scan.final)
-	}
-	norm, err := normalizeIndex(scan.index)
-	if err != nil {
-		return err
-	}
-	scan.norm = norm
 	snap, err := s.integritySnapshot(scan, r)
 	if err != nil {
 		return err
@@ -1142,9 +1165,22 @@ func (s *replayState) writeDeployment(
 }
 
 // integritySnapshot builds the deployment that the integrity check reads from the
-// link index of the first pass, which already has the rebuild and the URN
-// normalization applied. The manifest is the manifest of the output.
+// link index of the first pass. The manifest is the manifest of the output.
+//
+// It first finishes the index as upstream GenerateDeployment does: after a refresh
+// it drops the links to the resources that the refresh removed, and then it
+// normalizes the URN references. Each integrity check gets its input here, so no
+// check can read links that the output does not have. Call it one time for each
+// scan.
 func (s *replayState) integritySnapshot(scan *baseScan, r *Replayer) (*IntegrityDeployment, error) {
+	if s.hasRefresh {
+		rebuildIndex(scan.index, scan.final)
+	}
+	norm, err := normalizeIndex(scan.index)
+	if err != nil {
+		return nil, err
+	}
+	scan.norm = norm
 	if len(scan.index) != len(scan.extras) {
 		return nil, errLinkIndex
 	}
@@ -1240,6 +1276,7 @@ func (s *replayState) writeTail(enc *jsontext.Encoder, scan *baseScan) error {
 // metadataOut returns the metadata member of the output. The other members of the
 // base metadata are kept. The integrity_error member is dropped when the integrity
 // check passed, and set with the schema version and the error text when it failed.
+// The manual_edit member is always dropped, because an update ends the manual edit.
 // An absent metadata gives an empty object, as the CLI writes it.
 func (s *replayState) metadataOut(scan *baseScan) (jsontext.Value, error) {
 	var members map[string]jsontext.Value
@@ -1248,6 +1285,9 @@ func (s *replayState) metadataOut(scan *baseScan) (jsontext.Value, error) {
 			return nil, fmt.Errorf("pulumijournal: read base metadata: %w", err)
 		}
 	}
+
+	delete(members, "manual_edit")
+
 	if scan.integrityErr == nil {
 		delete(members, "integrity_error")
 	} else {

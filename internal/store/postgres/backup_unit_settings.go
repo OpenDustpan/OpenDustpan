@@ -18,12 +18,24 @@ func pgCopyUnitSettingsTables() []pgCopyTable {
 			orderBy: []string{pgColUnitID},
 		},
 		{
-			table:   "unit_defaults",
-			columns: []string{pgColNamespaceID, "pool", pgColVersion, pgColUpdatedAtMs},
+			table: "unit_defaults",
+			columns: []string{
+				pgColNamespaceID, "pool", "apply_timing", "forbid_timing_override", pgColVersion, pgColUpdatedAtMs,
+			},
 			orderBy: []string{pgColNamespaceID},
+		},
+		{
+			table: "collection_defaults",
+			columns: []string{
+				pgColCollectionID, "apply_timing", "forbid_timing_override", pgColVersion, pgColUpdatedAtMs,
+			},
+			orderBy: []string{pgColCollectionID},
 		},
 	}
 }
+
+// pgColCollectionID is the column of the stable ID of a collection.
+const pgColCollectionID = "collection_id"
 
 // checkStagedUnitSettings checks each unit settings row and each unit defaults
 // row of a staged backup with the rules of a new write. A row that fails makes
@@ -77,8 +89,9 @@ func checkStagedUnitSettings(ctx context.Context, pool pgQuerier, staging string
 
 // checkStagedUnitDefaults checks each unit defaults row of a staged backup.
 func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, d.pool, d.version FROM " + stagingTable(staging, "unit_defaults") +
-		" AS d LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = d.namespace_id"
+	query := "SELECT n.name, d.pool, d.apply_timing, d.forbid_timing_override, d.version FROM " +
+		stagingTable(staging, "unit_defaults") + " AS d LEFT JOIN " + stagingTable(staging, "namespaces") +
+		" AS n ON n.id = d.namespace_id"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -91,10 +104,18 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 		var (
 			namespace *string
 			poolID    string
+			defaults  unitsettings.NamespaceDefaults
 			version   int64
 		)
 
-		if scanErr := rows.Scan(&namespace, &poolID, &version); scanErr != nil {
+		scanErr := rows.Scan(
+			&namespace,
+			&poolID,
+			&defaults.ApplyTiming,
+			&defaults.ForbidTimingOverride,
+			&version,
+		)
+		if scanErr != nil {
 			return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 		}
 
@@ -106,10 +127,58 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", *namespace, poolErr,
 				backup.ErrCorrupt)
 		}
+
+		if timingErr := defaults.CheckTiming(); timingErr != nil {
+			return fmt.Errorf("staged unit defaults of %q are not valid: %w: %w", *namespace, timingErr,
+				backup.ErrCorrupt)
+		}
 	}
 
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
+	}
+
+	return checkStagedCollectionDefaults(ctx, pool, staging)
+}
+
+// checkStagedCollectionDefaults checks each collection defaults row of a staged backup.
+func checkStagedCollectionDefaults(ctx context.Context, pool pgQuerier, staging string) error {
+	query := "SELECT d.collection_id, c.id, d.apply_timing, d.forbid_timing_override, d.version FROM " +
+		stagingTable(staging, "collection_defaults") + " AS d LEFT JOIN " + stagingTable(staging, "collections") +
+		" AS c ON c.id = d.collection_id"
+
+	rows, err := statementOf(query).query(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("read staged collection defaults: %w", backup.ErrExportRead)
+	}
+
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			id       string
+			known    *string
+			defaults unitsettings.CollectionDefaults
+		)
+
+		scanErr := rows.Scan(&id, &known, &defaults.ApplyTiming, &defaults.ForbidTimingOverride, &defaults.Version)
+		if scanErr != nil {
+			return fmt.Errorf("read staged collection defaults: %w", backup.ErrExportRead)
+		}
+
+		if known == nil || defaults.Version < 1 {
+			return fmt.Errorf("staged defaults of collection %q have no collection or a bad version: %w", id,
+				backup.ErrCorrupt)
+		}
+
+		if timingErr := defaults.CheckTiming(); timingErr != nil {
+			return fmt.Errorf("staged defaults of collection %q are not valid: %w: %w", id, timingErr,
+				backup.ErrCorrupt)
+		}
+	}
+
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("read staged collection defaults: %w", backup.ErrExportRead)
 	}
 
 	return nil

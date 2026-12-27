@@ -117,6 +117,7 @@ func reconcileWaiting(t *testing.T, store job.Store, policy gate.ApproverPolicy)
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: noDefaults, Store: store, Namespaces: acmeNamespaces{}, Principal: reconcilePrincipalOf(t),
 		Authorizer: allowAll{}, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: policy, Batch: 0, Now: time.Now, FreshGuard: freshOff(t), Log: nil,

@@ -80,7 +80,7 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - State-write enforce helper refuses writes that gates do not allow (`pkg/gate/statewrite.go:618 (func stateWriteRun.enforce)`)
 - Freshness hook test covers the fresh step path (`pkg/accesstoken/accesstoken_test.go:780 (func TestFreshnessHook)`)
-- Job service test covers planner refusal of apply and destroy (`pkg/dustpan/jobservice_internal_test.go:448 (func TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer)`)
+- Job service tests cover the planner and the refusal of an apply and a destroy (`TestJobPlannerStartsApplyAndDestroyOfOpenTofu` and `TestMissingParts` in `pkg/dustpan/jobservice_internal_test.go`)
 - Concurrent approvals test covers one entry and one operation (`pkg/dustpan/auditchain_approval_test.go:109 (func TestConcurrentApprovalsLeaveOneEntryAndOneOperation)`)
 - Policy bounds test covers token lifetime (`pkg/accesstoken/accesstoken_test.go:1161 (func TestPolicyBoundsLifetime)`)
 

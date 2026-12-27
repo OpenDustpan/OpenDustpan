@@ -21,6 +21,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/pgtest"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -390,7 +391,7 @@ func TestCheckConnectWriteRejectsHostileWrites(t *testing.T) {
 }
 
 // TestCheckGrantFenceRefusesAStaleFence reaches checkGrantFence and its
-// checkFenceForUpdate alone, inside a transaction, with a fence whose failover
+// auditlock.Fence alone, inside a transaction, with a fence whose failover
 // version is not the version of the namespace, and with a fence of a
 // namespace that does not exist. Each is refused with ErrConnectFenceStale.
 // The current fence passes, and a grant on the installation needs no fence.
@@ -438,18 +439,24 @@ func TestCheckGrantFenceRefusesAStaleFence(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		err := st.inTx(ctx, func(q *db.Queries) error { return checkGrantFence(ctx, q, tc.gw) })
+		err := st.inTx(ctx, func(q *db.Queries) error {
+			_, err := checkGrantFence(ctx, q, tc.gw)
+
+			return err
+		})
 		if !errors.Is(err, tc.want) {
 			t.Errorf("checkGrantFence of %s = %v, want %v", tc.name, err, tc.want)
 		}
 	}
 
-	// checkFenceForUpdate alone reports the namespace sentinels.
+	// auditlock.Fence alone reports the namespace sentinels.
 	err := st.inTx(ctx, func(q *db.Queries) error {
-		return checkFenceForUpdate(ctx, q, namespace.Fence{Namespace: name, FailoverVersion: 2})
+		_, err := auditlock.Fence(ctx, q, namespace.Fence{Namespace: name, FailoverVersion: 2})
+
+		return err
 	})
 	if !errors.Is(err, namespace.ErrFenced) {
-		t.Errorf("checkFenceForUpdate of a stale fence = %v, want ErrFenced", err)
+		t.Errorf("auditlock.Fence of a stale fence = %v, want ErrFenced", err)
 	}
 }
 

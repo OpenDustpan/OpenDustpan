@@ -2,6 +2,7 @@ package unitsettings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -21,7 +22,7 @@ const (
 // Validate returns an error that wraps ErrInvalid for settings that the
 // server must not store. It checks:
 //   - the unit: a unit reference with a stable unit ID,
-//   - the executor and the delivery: empty or a known value,
+//   - the executor, the delivery and the apply timing: empty or a known value,
 //   - the pool: empty or a runner pool ID,
 //   - the connection: empty or a Git host connection ID,
 //   - the repository, the ref and the directory with the rule of
@@ -54,6 +55,10 @@ func (s *Settings) validateFields() error {
 	}
 
 	if err := CheckPool(s.Pool); err != nil {
+		return err
+	}
+
+	if err := s.ApplyTiming.Check(); err != nil {
 		return err
 	}
 
@@ -167,6 +172,12 @@ func validateSteps(steps []job.Step) error {
 		if steps[i].ChangesResources {
 			return fmt.Errorf("%w: step %d sets changesResources: the server sets it", ErrInvalid, i)
 		}
+
+		// The stored form holds a kind and a path only, so it would drop the
+		// program without a message.
+		if slices.ContainsFunc(steps[i].Outputs, func(o job.Output) bool { return len(o.Args) != 0 }) {
+			return fmt.Errorf("%w: step %d has an output with a program: only a default step can", ErrInvalid, i)
+		}
 	}
 
 	if err := job.ValidateSteps(steps); err != nil {
@@ -179,7 +190,11 @@ func validateSteps(steps []job.Step) error {
 // Validate returns an error that wraps ErrInvalid for defaults that the server
 // must not store.
 func (d NamespaceDefaults) Validate() error {
-	return CheckPool(d.Pool)
+	if err := CheckPool(d.Pool); err != nil {
+		return err
+	}
+
+	return d.CheckTiming()
 }
 
 func orDefault(v, def string) string {

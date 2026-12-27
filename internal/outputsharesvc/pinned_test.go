@@ -34,7 +34,7 @@ func TestReaderPinsRunningOutputAndRechecksRule(t *testing.T) {
 		source := new(pinnedSource)
 		source.state.ID = latestID
 		source.after = func() { rig.rules.missing = remove; rig.states.state.ID = "newer" }
-		source.outputs = []outputshare.Output{{Name: "count", Secret: false, Value: []byte("1")}}
+		source.outputs = []outputshare.Output{{Name: "count", Secret: false, Value: []byte("1"), HoldsSecret: false}}
 		reader, err := outputsharesvc.NewReader(
 			outputsharesvc.ReaderConfig{
 				States:  rig.states,

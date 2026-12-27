@@ -166,12 +166,15 @@ func (h *Handler) commitPlan(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	req := protocol.PlanCommit{Parts: nil}
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.plan.commit.refused", c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.session.Runner, ignored)
 
 	parts, err := commitPartsOf(&req)
 	if err != nil {

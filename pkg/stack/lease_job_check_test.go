@@ -13,7 +13,7 @@ import (
 func (f updatesFixture) startByJob(t *testing.T) stack.Started {
 	t.Helper()
 
-	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.svc.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
 	if err != nil {
@@ -76,7 +76,7 @@ func TestLeaseRequestsRefuseWhenTheJobEnded(t *testing.T) {
 func checkJobEndRefusal(t *testing.T, r leaseRequest) {
 	t.Helper()
 
-	f := newUpdates(t)
+	f := newJobUpdates(t)
 	s := f.startByJob(t)
 
 	if err := r.do(f.svc, f, s); errors.Is(err, stack.ErrLeaseInvalid) {
@@ -112,7 +112,7 @@ func checkJobEndRefusal(t *testing.T, r leaseRequest) {
 func TestWrongLeaseLearnsNothingOfTheJob(t *testing.T) {
 	t.Parallel()
 
-	f := newUpdates(t)
+	f := newJobUpdates(t)
 	s := f.startByJob(t)
 	f.endJob()
 
@@ -161,7 +161,7 @@ func TestLeaseHolderSavesUnderTheLease(t *testing.T) {
 			return err
 		}},
 	} {
-		f := newUpdates(t)
+		f := newJobUpdates(t)
 		s := f.startByJob(t)
 
 		if err := tc.do(f, s); err != nil {
@@ -172,5 +172,30 @@ func TestLeaseHolderSavesUnderTheLease(t *testing.T) {
 			t.Errorf("%s made %d saves, %d of them under the lease; want 1 and %d",
 				tc.name, f.store.saves, f.store.leasedSaves, tc.leased)
 		}
+	}
+}
+
+// TestImportByAJobNamesTheJob imports state as a job. The start of the import has
+// only the job of the context, and the update keeps it, so that the store can check
+// its claim.
+func TestImportByAJobNamesTheJob(t *testing.T) {
+	t.Parallel()
+
+	f := newJobUpdates(t)
+
+	u, err := f.svc.Import(
+		stack.WithJob(t.Context(), "job-1"), f.ref, "alice", checkpoint(0, `{"imported":true}`),
+	)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	stored, err := f.svc.Get(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get the import: %v", err)
+	}
+
+	if stored.JobID != "job-1" {
+		t.Errorf("job of the import = %q, want job-1", stored.JobID)
 	}
 }

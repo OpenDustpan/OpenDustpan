@@ -30,10 +30,19 @@ const (
 	// JobGitHostUnavailable means that the Git host did not answer at the start
 	// of a write-back.
 	JobGitHostUnavailable = "job.git-host-unavailable"
+	// JobCheckUnavailable means that the server could not read the unit at the
+	// start of a job, so it refuses the start. A second try can pass.
+	JobCheckUnavailable = "job.check-unavailable"
 	// JobInvalid means that the request to start the job is not valid.
 	JobInvalid = "job.invalid"
 	// JobNoRequirement means that no requirement of the phase holds the approver.
 	JobNoRequirement = "job.no-requirement"
+	// JobNoResourceClaim means that the server cannot check the claim on the
+	// resources of the job when a runner takes the apply phase.
+	JobNoResourceClaim = "job.no-resource-claim"
+	// JobNoSource means that the server cannot give the code of the job to a
+	// runner.
+	JobNoSource = "job.no-source"
 	// JobNotAwaitingApproval means that the job waits for no approval.
 	JobNotAwaitingApproval = "job.not-awaiting-approval"
 	// JobNotFound means that the job does not exist, or that the caller cannot
@@ -64,6 +73,7 @@ func jobSpecs() []Spec {
 	meanings := [][2]string{
 		{JobAgentDenied, "the rules of the agent refuse the job"},
 		{JobAlreadyApproved, "the caller approved this phase already"},
+		{JobCheckUnavailable, "the server cannot read the unit at the start of the job, so it refuses the start"},
 		{JobConflict, "the job changed since the caller read it"},
 		{JobDamaged, "the stored job cannot be read, and only a cancel can clear it"},
 		{JobFinished, "the job ended already"},
@@ -77,6 +87,8 @@ func jobSpecs() []Spec {
 		{JobLimit, "the job is over a limit of the job service"},
 		{JobNotFound, "the job does not exist in the namespace, or the caller cannot read it"},
 		{JobNoRequirement, "no requirement of the phase holds the approver"},
+		{JobNoResourceClaim, "the server cannot check the claim on the resources of the job"},
+		{JobNoSource, "the server cannot give the code of the job to a runner"},
 		{JobNotAwaitingApproval, "the job waits for no approval"},
 		{JobPlanChanged, "the plan of the approval is not the stored plan"},
 		{JobPlanStale, "the stored plan is too old, or was redacted"},

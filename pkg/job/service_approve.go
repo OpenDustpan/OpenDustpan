@@ -594,6 +594,8 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		return Job{}, fmt.Errorf("record approval: %w", err)
 	}
 
+	e.Channel = audit.ChannelFrom(ctx)
+
 	fence, err := s.fences.Fence(ctx, j.Spec.Unit.Namespace())
 	if err != nil {
 		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
@@ -611,6 +613,8 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 	if err != nil {
 		return Job{}, fmt.Errorf("record approval: %w", err)
 	}
+
+	s.dispatchNow(ctx, c.Event, stored.ID)
 
 	return stored, nil
 }

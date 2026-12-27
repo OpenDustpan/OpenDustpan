@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,15 +25,10 @@ func registryEntries(sizes ...int64) []backup.RegistryFileEntry {
 	return out
 }
 
-// fullNamespace returns the sizes of files that fill one namespace to its
-// limit, then extra.
-func fullNamespace(extra ...int64) []int64 {
-	sizes := make([]int64, 0, 8)
-	for range backup.MaxRegistryFilesTotalBytes / backup.MaxRegistryFileBytes {
-		sizes = append(sizes, backup.MaxRegistryFileBytes)
-	}
-
-	return append(sizes, extra...)
+// largeNamespace returns the sizes of 8 files of the largest size: more bytes
+// than a server holds in memory for one namespace.
+func largeNamespace(extra ...int64) []int64 {
+	return append(slices.Repeat([]int64{backup.MaxRegistryFileBytes}, 8), extra...)
 }
 
 // TestCheckRegistryFileLimits sends the hostile sizes at the check of the
@@ -53,10 +49,9 @@ func TestCheckRegistryFileLimits(t *testing.T) {
 		{name: "one byte over the file limit", sizes: []int64{file + 1}, want: backup.ErrRegistryFilesTooLarge},
 		{name: "the largest int64", sizes: []int64{math.MaxInt64}, want: backup.ErrRegistryFilesTooLarge},
 		{name: "a negative size", sizes: []int64{-1}, want: backup.ErrCorrupt},
-		{name: "exactly the namespace limit", sizes: fullNamespace(), want: nil},
-		{name: "one byte over the namespace limit", sizes: fullNamespace(1), want: backup.ErrRegistryFilesTooLarge},
+		{name: "a large namespace", sizes: largeNamespace(1), want: nil},
 		{
-			name: "a size that overflows the total", sizes: fullNamespace(math.MaxInt64),
+			name: "the largest int64 after a large namespace", sizes: largeNamespace(math.MaxInt64),
 			want: backup.ErrRegistryFilesTooLarge,
 		},
 	}
@@ -75,70 +70,30 @@ func TestCheckRegistryFileLimits(t *testing.T) {
 	}
 }
 
-// TestCheckRegistryFileLimitsManySmallFilesAddUp sends many files that are
-// each far under the limit of one file and that add up over the limit of the
-// namespace. Each namespace has its own total.
-func TestCheckRegistryFileLimitsManySmallFilesAddUp(t *testing.T) {
-	t.Parallel()
-
-	const chunk = int64(1) << 20 // 1 MiB.
-
-	count := int(backup.MaxRegistryFilesTotalBytes / chunk)
-	sizes := make([]int64, 0, count+1)
-
-	for range count {
-		sizes = append(sizes, chunk)
-	}
-
-	atLimit := registryEntries(sizes...)
-
-	if err := backup.CheckRegistryFileLimits(map[string][]backup.RegistryFileEntry{"ns-a": atLimit}); err != nil {
-		t.Fatalf("files that sum to the limit = %v, want nil", err)
-	}
-
-	over := registryEntries(append(sizes, 1)...)
-
-	err := backup.CheckRegistryFileLimits(map[string][]backup.RegistryFileEntry{"ns-a": over})
-	if !errors.Is(err, backup.ErrRegistryFilesTooLarge) {
-		t.Fatalf("files that sum above the limit = %v, want ErrRegistryFilesTooLarge", err)
-	}
-
-	two := map[string][]backup.RegistryFileEntry{"ns-a": atLimit, "ns-b": atLimit}
-	if err := backup.CheckRegistryFileLimits(two); err != nil {
-		t.Fatalf("two namespaces at the limit = %v, want nil", err)
-	}
-}
-
 // TestRegistryFilesTooLargeErrorText checks the text of the refusal: strict
-// STE, the release, the version, the size, the limit and the action.
+// STE, the release, the version, the size and the limit. It names no action that no
+// route offers.
 func TestRegistryFilesTooLargeErrorText(t *testing.T) {
 	t.Parallel()
 
-	file := backup.CheckRegistryFile("net", "1.0.0", backup.MaxRegistryFileBytes+1, 0)
+	file := backup.CheckRegistryFile("net", "1.0.0", backup.MaxRegistryFileBytes+1)
 
 	var refused *backup.RegistryFilesTooLargeError
-	if file == nil || !errors.As(file, &refused) || refused.Limit != backup.RegistryFileLimitFile {
+	if file == nil || !errors.As(file, &refused) {
 		t.Fatalf("file refusal = %v, want a file limit error", file)
 	}
 
 	for _, want := range []string{
 		`release "net" version "1.0.0"`, strconv.FormatInt(backup.MaxRegistryFileBytes+1, 10),
-		strconv.FormatInt(backup.MaxRegistryFileBytes, 10), "wrote no manifest", "run the backup again",
+		strconv.FormatInt(backup.MaxRegistryFileBytes, 10), "wrote no manifest",
 	} {
 		if !strings.Contains(file.Error(), want) {
 			t.Fatalf("file refusal text = %q, want %q", file.Error(), want)
 		}
 	}
 
-	nsErr := backup.CheckRegistryFile("net", "1.0.0", 1, backup.MaxRegistryFilesTotalBytes)
-	if nsErr == nil || !errors.As(nsErr, &refused) || refused.Limit != backup.RegistryFileLimitNamespace {
-		t.Fatalf("namespace refusal = %v, want a namespace limit error", nsErr)
-	}
-
-	for _, want := range []string{strconv.FormatInt(backup.MaxRegistryFilesTotalBytes, 10), "wrote no manifest", "run the backup again"} {
-		if !strings.Contains(nsErr.Error(), want) {
-			t.Fatalf("namespace refusal text = %q, want %q", nsErr.Error(), want)
-		}
+	if strings.Contains(file.Error(), "Remove") {
+		t.Fatalf("file refusal text = %q, want no order to remove a release: no route removes one", file.Error())
 	}
 }
 
@@ -156,8 +111,11 @@ func TestBackupRefusesRegistryFilesAboveTheLimit(t *testing.T) {
 	}{
 		{name: "exactly the file limit", sizes: []int64{backup.MaxRegistryFileBytes}, refused: false},
 		{name: "one byte over the file limit", sizes: []int64{backup.MaxRegistryFileBytes + 1}, refused: true},
-		{name: "exactly the namespace limit", sizes: fullNamespace(), refused: false},
-		{name: "one byte over the namespace limit", sizes: fullNamespace(1), refused: true},
+		{name: "a large namespace", sizes: largeNamespace(), refused: false},
+		{
+			name:  "one byte over the file limit in a large namespace",
+			sizes: largeNamespace(backup.MaxRegistryFileBytes + 1), refused: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -205,7 +163,7 @@ func checkRegistryRefusal(t *testing.T, fix *unverifiedFixture, id backup.ID, ru
 	}
 
 	row := mustGetRecord(t, fix.registry, id)
-	for _, want := range []string{"above the limit", "wrote no manifest", "run the backup again"} {
+	for _, want := range []string{"above the limit", "wrote no manifest"} {
 		if !strings.Contains(row.Error, want) {
 			t.Fatalf("backup error = %q, want %q", row.Error, want)
 		}

@@ -86,6 +86,9 @@ for a token that names an unknown key.
    POST /api/server/namespaces/acme/grants        {"subject":"principal:<id>","role":"maintainer"}
    ```
 
+   The `subject` of the first request is the short name of the principal in its
+   namespace. The answer has the `id` for the grant.
+
    The grant needs a console session with a recent sign-in. An access token,
    also the bootstrap admin token, gets 403 with the error code
    `mfa.fresh-step-required`. Sign in to the console first, as a person who
@@ -132,9 +135,9 @@ permissions:
 steps:
   - name: Get an OpenDustpan token
     run: |
-      jwt=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+      jwt=$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" | curl -sS -H @- \
         "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://dustpan.example.com" | jq -r .value)
-      token=$(curl -sS -X POST -d "{\"token\":\"$jwt\"}" \
+      token=$(printf '{"token":"%s"}' "$jwt" | curl -sS -X POST -d @- \
         https://dustpan.example.com/api/dustpan/v1/namespaces/acme/trust-rules/exchange | jq -r .token)
       echo "::add-mask::$token"
       echo "PULUMI_ACCESS_TOKEN=$token" >> "$GITHUB_ENV"
@@ -152,7 +155,7 @@ deploy:
     DUSTPAN_JWT:
       aud: https://dustpan.example.com
   script:
-    - export TF_TOKEN_dustpan_example_com=$(curl -sS -X POST -d "{\"token\":\"$DUSTPAN_JWT\"}" https://dustpan.example.com/api/dustpan/v1/namespaces/acme/trust-rules/exchange | jq -r .token)
+    - export TF_TOKEN_dustpan_example_com=$(printf '{"token":"%s"}' "$DUSTPAN_JWT" | curl -sS -X POST -d @- https://dustpan.example.com/api/dustpan/v1/namespaces/acme/trust-rules/exchange | jq -r .token)
     - tofu apply -auto-approve
 ```
 
