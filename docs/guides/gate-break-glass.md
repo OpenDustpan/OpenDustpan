@@ -80,7 +80,7 @@ answer is `201`:
 The request takes the optional header
 [`Idempotency-Key`](../reference/gate-config-api.md#idempotency-key). If you send
 the same request with the same key again, you get the first pass and no second one.
-This answer needs no new fresh sign-in, and it does not make the 15 minutes longer.
+This answer needs a console session but no new fresh sign-in, and it does not make the 15 minutes longer.
 
 The pass is for one write or one lock, in 15 minutes, by the same person, of the same stack
 or workspace and with the same operation kind. The operation kind of `tofu plan`
