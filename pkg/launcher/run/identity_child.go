@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
 // helperBound is the longest wait of the launcher for the step child, and for
@@ -180,7 +181,7 @@ func (s stepIdentity) checkDir(parent *os.Root, name string) error {
 // remove removes the directory name in parent and what it holds.
 func (s stepIdentity) remove(parent *os.Root, name string) error {
 	if s.user == nil {
-		if err := parent.RemoveAll(name); err != nil {
+		if err := stepchild.RemoveAll(parent, name); err != nil {
 			return fmt.Errorf("%w: %w", ErrStepDirRemove, err)
 		}
 

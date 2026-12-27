@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,7 +19,6 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/internal/signinpath"
-	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -122,7 +122,7 @@ func (s testStored) plainClient(p *session.ProviderConfig, clientSecret string) 
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: signInBase + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 		Claims: oauth.Claims{
-			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
+			Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
 			Email: p.OAuth.EmailClaim,
 		},
 	})
@@ -225,10 +225,10 @@ func newProviderEnvLockout(
 			}
 
 			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
-				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
+				Store: configs, Secrets: secrets, Now: clock.Now, Static: static,
 				// A lockout env takes the providers of the configuration out of
 				// the sign-in, so its rule has none.
-				Guard: signinpath.New(lockout == nil, nil),
+				Guard: signinpath.New(lockout == nil, nil), Logger: slog.New(slog.DiscardHandler),
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)
@@ -284,7 +284,6 @@ type providerDoc struct {
 
 // claimsDoc is the claim mapping of a provider answer.
 type claimsDoc struct {
-	Subject  string `json:"subject"`
 	Name     string `json:"name"`
 	Username string `json:"username"`
 	Email    string `json:"email"`
@@ -414,7 +413,7 @@ func TestSignInProvidersRefusals(t *testing.T) {
 		{http.MethodGet, "/api/server/sign-in-providers/none", "", "not found", http.StatusNotFound},
 		{
 			http.MethodPost, "/api/server/sign-in-providers", strings.Replace(e.betaBody(), `"beta"`, `"dev"`, 1),
-			"reserved for the dev sign-in", http.StatusBadRequest,
+			"is reserved", http.StatusBadRequest,
 		},
 	} {
 		rec := e.adminDo(t, tc.method, tc.target, tc.body)
@@ -826,12 +825,12 @@ func TestSignInDisableBeforeTheCallback(t *testing.T) {
 	}
 }
 
-// hubBody is the body of the plain OAuth 2.0 provider hub, with only its
-// subject claim mapped.
+// hubBody is the body of the plain OAuth 2.0 provider hub, with no claim
+// mapped.
 func (e providerEnv) hubBody() string {
 	return `{"id":"hub","mode":"oauth","displayName":"Hub","clientID":"dustpan-hub","clientSecret":"` + hubSecret +
 		`","authorizationURL":"` + e.hub.AuthorizationEndpoint() + `","tokenURL":"` + e.hub.TokenEndpoint() +
-		`","userinfoURL":"` + e.hub.UserinfoEndpoint() + `","claims":{"subject":"sub"},"autoCreate":true}`
+		`","userinfoURL":"` + e.hub.UserinfoEndpoint() + `","autoCreate":true}`
 }
 
 // TestSignInPlainOAuthProvider proves a stored provider in the oauth mode:
@@ -850,7 +849,7 @@ func TestSignInPlainOAuthProvider(t *testing.T) {
 
 	got := decodeProvider(t, rec)
 	if got.Mode != "oauth" || got.Issuer != "" || got.UserinfoURL != e.hub.UserinfoEndpoint() || got.Claims == nil ||
-		got.Claims.Subject != "sub" || got.Claims.Name != "name" || got.Claims.Email != "email" {
+		got.Claims.Name != "name" || got.Claims.Email != "email" {
 		t.Fatalf("provider = %+v, want the oauth mode with the default claims", got)
 	}
 
@@ -876,16 +875,16 @@ func (e providerEnv) checkSource(t *testing.T, subject string, want principal.So
 	}
 }
 
-// checkHubChanges proves that a change of the mode, the user-info URL or
-// the subject claim of hub is refused, and that a change of its name claim
-// works.
+// checkHubChanges proves that a change of the mode or the user-info URL of hub
+// and a request for a subject claim are refused, and that a change of its name
+// claim works.
 func (e providerEnv) checkHubChanges(t *testing.T) {
 	t.Helper()
 
 	for body, want := range map[string]int{
 		`{"version":1,"mode":"oidc"}`:                                       http.StatusBadRequest,
 		`{"version":1,"userinfoURL":"` + e.hub.UserinfoEndpoint() + `/me"}`: http.StatusConflict,
-		`{"version":1,"claims":{"subject":"email"}}`:                        http.StatusConflict,
+		`{"version":1,"claims":{"subject":"email"}}`:                        http.StatusBadRequest,
 	} {
 		refused := e.adminDo(t, http.MethodPatch, "/api/server/sign-in-providers/hub", body)
 		if refused.Code != want {
@@ -960,49 +959,30 @@ func TestSignInPlainOAuthProviderNoAutoCreate(t *testing.T) {
 	}
 }
 
-// TestSignInRefusesAHousekeepingSubject proves that a sign-in provider with
-// the ID housekeeping cannot sign in a person: the subject that the server
-// composes starts with the reserved prefix "housekeeping:". The callback
-// answers 400, starts no session, makes no principal, and the audit entry is
-// a denied sign-in with the reason subject.
-func TestSignInRefusesAHousekeepingSubject(t *testing.T) {
+// TestReservedProviderIDsAreRefused proves that the API stores no provider
+// whose ID starts a subject of the server, and that the sign-in routes find
+// none.
+func TestReservedProviderIDsAreRefused(t *testing.T) {
 	t.Parallel()
 
 	e := newProviderEnv(t)
 
-	var noFaults oauthtest.Faults
+	for _, id := range []string{
+		session.DevProviderID, session.LocalProviderID, "housekeeping", "identity-provider", "scim-token", "sign-in",
+		"system", "token",
+	} {
+		body := `{"id":"` + id + `","mode":"oauth","displayName":"Reserved","clientID":"dustpan",` +
+			`"clientSecret":"` + hubSecret + `","authorizationURL":"` + e.hub.AuthorizationEndpoint() +
+			`","tokenURL":"` + e.hub.TokenEndpoint() + `","userinfoURL":"` + e.hub.UserinfoEndpoint() +
+			`","autoCreate":true}`
 
-	// A plain OAuth 2.0 provider on HTTP on a loopback host, so the HTTP
-	// client of beta reaches it too, as for hub.
-	idp := oauthtest.New(t, oauthtest.Config{
-		Now: e.clock.Now, ClientID: "dustpan-hk", ClientSecret: hubSecret,
-		RedirectURI: signInBase + "/api/server/sign-in/housekeeping/callback",
-		Algorithm:   oauthtest.RS256, User: alice(), Mode: oauthtest.ModeOAuth, Faults: noFaults, TLS: false,
-	})
+		rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "is reserved") {
+			t.Errorf("create %q = %d %s, want 400", id, rec.Code, rec.Body.String())
+		}
 
-	body := `{"id":"housekeeping","mode":"oauth","displayName":"Housekeeping","clientID":"dustpan-hk",` +
-		`"clientSecret":"` + hubSecret + `","authorizationURL":"` + idp.AuthorizationEndpoint() +
-		`","tokenURL":"` + idp.TokenEndpoint() + `","userinfoURL":"` + idp.UserinfoEndpoint() +
-		`","claims":{"subject":"sub"},"autoCreate":true}`
-
-	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
-	}
-
-	binding, back := e.authorizeWith(t, idp, "housekeeping")
-
-	cb := e.get(t, "/api/server/sign-in/housekeeping/callback?"+back.Encode(), binding)
-	if cb.Code != http.StatusForbidden || cookieOf(cb, apiserver.SessionCookie) != nil {
-		t.Fatalf("callback = %d %s, want 403 with no session", cb.Code, cb.Body.String())
-	}
-
-	subject := "housekeeping:" + alice().Subject
-	if _, err := e.store.GetPrincipalBySubject(t.Context(), subject); !errors.Is(err, principal.ErrNotFound) {
-		t.Fatalf("principal %s after the refusal: %v, want not found", subject, err)
-	}
-
-	if reason, outcome := e.refusedReason(t); reason != signinsvc.ReasonSubject || outcome != audit.OutcomeDenied {
-		t.Fatalf("audit = %q %s, want %q denied", reason, outcome, signinsvc.ReasonSubject)
+		if _, err := e.store.GetProviderConfig(t.Context(), id); !errors.Is(err, session.ErrProviderNotFound) {
+			t.Errorf("provider %q after the refusal: %v, want not found", id, err)
+		}
 	}
 }

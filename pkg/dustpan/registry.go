@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/refusal"
 	registryapi "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/registry/pluginurl"
@@ -28,7 +27,10 @@ import (
 // registry API under /api/dustpan/v1/namespaces/{namespace}/registry. With a
 // public URL too, it serves the provider registry protocol of OpenTofu under
 // /v1/providers/ and the module registry protocol under /v1/modules/, and
-// advertises them as providers.v1 and modules.v1 in service discovery.
+// advertises them as providers.v1 and modules.v1 in service discovery. These
+// protocols need the session key ring and the store of WithIssuerStore, which
+// finds the namespace of an address that holds a namespace ID. Without one of
+// them the server does not start.
 // Without them the server serves no registry route.
 func WithRegistry(releases registry.Store, keys registry.KeyStore) Option {
 	return func(o *settings) {
@@ -46,25 +48,35 @@ type registrySettings struct {
 	keys     registry.KeyStore
 }
 
-// newRegistryService builds the registry service, or returns nil when no
-// registry store is set. onFailure counts a refused publish whose audit entry
-// could not be written.
-func newRegistryService(
-	cfg *settings, grants refusal.GrantHolders, ring *sessionkeysvc.Ring, onFailure func(),
-) (*service.Service, error) {
+// checkPluginSpools refuses a negative bound of the plugin spools.
+func checkPluginSpools(cfg *settings) error {
 	// Defense in depth: the start check of the binary and service.New refuse a
 	// negative bound too. This check stays so that a program that embeds the
 	// server gets an error that names the option, also with no registry store.
 	if cfg.maxPluginSpools < 0 {
-		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
+		return fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
 	}
 
 	if cfg.maxPluginSpoolsPerPrincipal < 0 {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
 			ErrInvalidOption,
 			cfg.maxPluginSpoolsPerPrincipal,
 		)
+	}
+
+	return nil
+}
+
+// newRegistryService builds the registry service, or returns nil when no
+// registry store is set. onFailure counts a refused publish whose audit entry
+// could not be written. grants selects the log of a refusal and names the grants
+// in the entries of the signed plugin URLs.
+func newRegistryService(
+	cfg *settings, grants grantHolders, ring *sessionkeysvc.Ring, onFailure func(),
+) (*service.Service, error) {
+	if err := checkPluginSpools(cfg); err != nil {
+		return nil, err
 	}
 
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
@@ -97,6 +109,12 @@ func newRegistryService(
 		return nil, fmt.Errorf("namespace store keeps no installation audit entries: %w", ErrMissingOption)
 	}
 
+	// A nil *access.Authorizer must not become a non-nil interface.
+	var namer service.GrantNamer
+	if grants.access != nil {
+		namer = grants.access.Authorizer()
+	}
+
 	svc, err := service.New(service.Config{
 		Store:                       cfg.registry.releases,
 		Keys:                        cfg.registry.keys,
@@ -106,6 +124,7 @@ func newRegistryService(
 		Namespaces:                  cfg.namespaceStore,
 		Authorizer:                  cfg.authorizer,
 		Grants:                      grants,
+		GrantNames:                  namer,
 		Audit:                       entries,
 		ServerAudit:                 serverEntries,
 		DenialLimiter:               cfg.denialLimiter,
@@ -195,7 +214,7 @@ var errRegistryNoSessionKeys = errors.New("the registry protocol needs the sessi
 // without one every request would fail. The file URLs are signed with a
 // purpose key of ring, so each instance of the installation verifies them.
 func newRegistryProtocol(
-	cfg *settings, grants refusal.GrantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
+	cfg *settings, grants grantHolders, publicURL string, ring *sessionkeysvc.Ring, onFailure func(),
 ) (*tfe.RegistryConfig, error) {
 	regSvc, err := newRegistryService(cfg, grants, nil, onFailure)
 	if err != nil || regSvc == nil || publicURL == "" {
@@ -213,6 +232,15 @@ func newRegistryProtocol(
 		return nil, fmt.Errorf("%w: %w", errRegistryNoSessionKeys, ErrMissingOption)
 	}
 
+	// Fail closed: without the store that finds a namespace by its ID, an
+	// address with an ID cannot be served, so the server does not start.
+	if cfg.issuerStore == nil {
+		return nil, fmt.Errorf(
+			"the registry needs the issuer store to find a namespace by its ID: %w",
+			ErrMissingOption,
+		)
+	}
+
 	port := "443"
 	if u.Scheme == "http" {
 		port = "80"
@@ -220,6 +248,7 @@ func newRegistryProtocol(
 
 	return &tfe.RegistryConfig{
 		Service:     regSvc,
+		Namespaces:  cfg.issuerStore,
 		Grants:      grants,
 		Host:        strings.ToLower(u.Host),
 		DefaultPort: port,

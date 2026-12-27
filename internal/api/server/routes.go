@@ -10,6 +10,7 @@ import (
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -340,6 +341,19 @@ func withPrincipal(ctx context.Context, p identity.Principal) context.Context {
 	return context.WithValue(ctx, principalKey{}, p)
 }
 
+// withCaller returns ctx with the principal p and, for a request that the
+// session cookie signed in, its session caller. The session mark of the shared
+// packages goes in with it: the access limits read the age of the sign-in from
+// it, and a refusal takes the console channel of its audit entry from it.
+func withCaller(ctx context.Context, p identity.Principal, caller *sessionCaller) context.Context {
+	ctx = withPrincipal(ctx, p)
+	if caller == nil {
+		return ctx
+	}
+
+	return sessionauth.WithSession(context.WithValue(ctx, sessionKey{}, *caller), caller.SignIn())
+}
+
 // principalFromRequest returns the principal that enforce stored on r, and
 // false when r went around enforce.
 func principalFromRequest(r *http.Request) (identity.Principal, bool) {
@@ -361,9 +375,8 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
-		ctx = withPrincipal(ctx, p)
+		ctx = withCaller(ctx, p, caller)
 		if caller != nil {
-			ctx = context.WithValue(ctx, sessionKey{}, *caller)
 			h.reissueAccessCookie(ctx, w, caller)
 		}
 

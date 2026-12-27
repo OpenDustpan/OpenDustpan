@@ -34,7 +34,7 @@ Set the value in `DUSTPAN_KEY_ENCRYPTION_KEY`, or in a file that `DUSTPAN_KEY_EN
 
 Give each instance the same key. The server makes no key, so an instance with a different key file cannot read a secret that another instance encrypts.
 
-The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
+The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks in sync (see [Clocks](#clocks)).
 
 A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. For a new installation, start one instance first. Start the others when it is ready. Two first starts at the same time with different keys can each store a session key, and then neither key opens all of them.
 
@@ -49,6 +49,23 @@ A change to the list needs a restart of each instance.
 Console sessions live in the database. Each instance accepts a session that another instance made. No session setting exists.
 
 Give each instance the same sign-in providers and client secrets. The browser returns from the identity provider to the URL in `--public-url`. The load balancer can send that request to any instance.
+
+## Clocks
+
+Keep the clocks of all instances and of the database in sync, for example with NTP. Keep the difference between two of these clocks below 30 seconds. If you give a runner pool a lease shorter than 90 seconds, keep the difference below one third of that lease.
+
+The lease of a Pulumi update uses the clock of the database only. A wrong clock on one instance does not end the lease early and does not keep it.
+
+These decisions still use the clock of the instance that serves the request:
+
+| Decision | What a difference between the clocks does |
+| --- | --- |
+| Lease of the claim of an OpenTofu apply that no job runs | The client renews the lease of 90 seconds each 30 seconds. An instance that is 60 seconds ahead ends the claim of an apply that runs. After one missed renewal, 30 seconds are enough. Another apply can then get the claim. |
+| Job token | An instance that is 60 seconds ahead refuses the token of a job that runs. This is the value for a lease of 90 seconds. After one missed renewal, 30 seconds are enough. An instance that is behind accepts the token for longer. |
+| Proof of a runner | An instance refuses a proof with a time more than 60 seconds from its clock. With a difference of more than 60 seconds, two instances can accept the same proof. |
+| File address of the registry | One instance makes the address, and another one can serve the file. If the first one is more than 60 seconds ahead, the second one refuses the address. If the first one is behind, the address ends earlier. |
+| Access token, console session, code of a sign-in or a password reset, join token of a runner | The end moves by the difference. |
+| Grant with an expiry, break-glass pass, quota reservation, freeze window | The end moves by the difference. |
 
 ## The public URL
 
@@ -156,6 +173,20 @@ You can replace the instances of one installation one at a time. A release can s
 
 Each instance writes one row at start-up: its instance ID, the version of its binary and its start time. A clean stop deletes the row. The row is not a lease. Nothing renews it, and nothing reads it to decide that an instance is live. An instance that dies without a clean stop leaves its row.
 
+### A changed interval of a schedule
+
+A release can run a background job more or less often than the release before it. The interval is one value for the installation: the last start sets it for all instances. When a start changes the interval, the server logs this warning:
+
+```text
+level=WARN msg="this start changed the interval of a schedule for all instances" schedule=inactivity-disable old_interval=7h0m0s new_interval=1h0m0s instance_id=ins-...
+```
+
+The worker can write this line up to 1 minute after its start. The server also writes an entry to the installation log. See [Schedule interval entries](audit-log.md#schedule-interval-entries).
+
+One warning for each schedule after an update needs no action. If the warning comes back with the two intervals swapped, an instance of the other version started again. Finish the update, so that all instances have one version.
+
+A version without this warning changes the interval too, but its log has no line about it. So the same warning can come back, with the same two intervals, each time that an instance of this version starts after such an instance.
+
 ### Give each instance a stable name
 
 By default, each start makes a new instance ID. So an instance that stops after a crash, an out-of-memory kill or a container restart leaves its row. Set `--instance-name` (`DUSTPAN_INSTANCE_NAME`) to give an instance a stable name. The row of the instance then uses the name in place of the instance ID. When the instance starts again with the same name, it replaces its own row, so no old row stays.
@@ -246,7 +277,7 @@ A database failover that is longer than these times makes running CLI commands f
 
 Run the same command again after the database answers. The next `pulumi preview` and `tofu plan` show no changes.
 
-### A lost answer to an OpenTofu lock request
+### A lost answer to an OpenTofu request
 
 A write can commit while its answer does not get to the CLI. OpenTofu then sends the same request again. The server keeps a record of the last released lock of each workspace. The record holds the lock ID, the holder and the principal that released the lock. It also holds the time of the release and the kind of release: normal or forced. The server uses the record for 24 hours after the release.
 
@@ -259,11 +290,16 @@ These repeated requests succeed and change nothing:
 - An unlock through the TFE-compatible API (`actions/unlock`) from the holder of the record, after a normal release.
 - A force-unlock from the principal that forced the release of the record. For the HTTP backend, this is an `UNLOCK` with the lock ID of the record. For the TFE-compatible API, this is `actions/force-unlock`.
 
+A state write of the HTTP backend that OpenTofu sends again also succeeds and changes nothing. The server compares it with the current state, not with the record, so it has no time limit. The write must have the same bytes, and come from the same holder under the same lock. The state must still be the current one. If the server cannot read the current state, because the database does not answer, the request gets 503.
+
 A repeated request writes no audit entry, because nothing changes.
 
 After a forced release, an unlock from the original holder gets 409. The holder and the CLI see that another principal released the lock.
 
-One case stays 409. A lock through the TFE-compatible API (`actions/lock`) that OpenTofu sends again gets 409, because the workspace has a lock. That protocol sends no lock ID, so the server cannot tell a repeat from a second run. OpenTofu waits for the time of `-lock-timeout`, and then the command fails. The lock stays. The workspace shows the holder and the time of the lock. Make sure that no other run uses the workspace, and then run `tofu force-unlock <lock id>`.
+Two cases stay 409:
+
+- A state write with no lock (`-lock=false`) that OpenTofu sends again. The write names no lock, so the server cannot tell a repeat from the write of a second run. The first write is stored. Run `tofu plan` to see that the state is current.
+- A lock through the TFE-compatible API (`actions/lock`) that OpenTofu sends again gets 409, because the workspace has a lock. That protocol sends no lock ID, so the server cannot tell a repeat from a second run. OpenTofu waits for the time of `-lock-timeout`, and then the command fails. The lock stays. The workspace shows the holder and the time of the lock. Make sure that no other run uses the workspace, and then run `tofu force-unlock <lock id>`.
 
 ## Database settings for a failover
 

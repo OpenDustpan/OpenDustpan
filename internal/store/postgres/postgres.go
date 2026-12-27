@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
@@ -67,6 +68,10 @@ type Store struct {
 	queries *db.Queries
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
+	// signInFacts are the values of the configuration that decide who can sign
+	// in (see SetSignInFacts). No value is a configuration with no provider and
+	// no static value. Read them with facts.
+	signInFacts atomic.Pointer[signinpath.Facts]
 	// stagingMu guards stagingSchema: one staged restore at a time.
 	stagingMu     sync.Mutex
 	stagingSchema string
@@ -100,6 +105,9 @@ type Store struct {
 	// snapshotBegin is the statement that starts a snapshot read: BEGIN, then
 	// the lock that makes the read wait for a restore swap (see inSnapshotTx).
 	snapshotBegin string
+	// swapSharedBegin is the statement that starts a write that holds the swap
+	// lock in shared form: BEGIN, then the lock (see inSwapSharedTx).
+	swapSharedBegin string
 	// beforeLockDelete, when set, runs in the removal of a manual lock between
 	// the read of the lock and the delete, inside the transaction. Tests change
 	// the lock there to reach the changed-lock check. Nil in production.
@@ -159,9 +167,9 @@ func databaseAddress(host string, port uint16) string {
 	return net.JoinHostPort(strings.ToLower(host), strconv.Itoa(int(port)))
 }
 
-// WithLogger sets the logger that records the warning for a stored preference
-// that fails its check. The default is a discard logger, so the store stays
-// silent unless the caller passes a logger.
+// WithLogger sets the logger of the store. It records warnings and the causes of
+// failures that an error of the store hides. The default is a discard logger, so
+// the store stays silent unless the caller passes a logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(s *Store) {
 		if logger != nil {
@@ -223,6 +231,12 @@ func liveSchemaName(searchPath string) string {
 	return "public"
 }
 
+// maxSchemaName is the largest number of bytes of a name in PostgreSQL.
+const maxSchemaName = 63
+
+// errSchemaNameLong reports a live schema with a name that PostgreSQL would cut.
+var errSchemaNameLong = fmt.Errorf("the name is longer than %d bytes", maxSchemaName)
+
 // poolConfig parses the database URL into the pool configuration. It checks
 // the failover settings of the URL against their allowlist and sets the
 // default of each setting that the URL does not name (see
@@ -253,9 +267,21 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 		)
 	}
 
+	// PostgreSQL cuts a longer name. Two servers could then name one schema with
+	// two texts, and their locks would not have the same key.
+	if len(live) > maxSchemaName {
+		return nil, FailoverSettings{}, fmt.Errorf(
+			"open postgres store: schema %q of the search path: %w", live, errSchemaNameLong,
+		)
+	}
+
 	// The search path and the server timeouts are start-up parameters, not
 	// a SET after the connect: RESET ALL then goes back to them, so the reset
 	// of a released long-path connection keeps them.
+	//
+	// The key of the server audit lock is a hash of this text (see the query
+	// LockServerAuditScope). Another text for the same schema is another key, so
+	// servers with the two texts do not wait for each other.
 	ctl := live + "_control"
 	cfg.ConnConfig.RuntimeParams["search_path"] = pgIdent(live) + ", " + pgIdent(ctl)
 	maps.Copy(cfg.ConnConfig.RuntimeParams, serverTimeoutParams())
@@ -284,11 +310,13 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		swapBeforeLockHook:  nil,
 		betweenProfileReads: atomic.Pointer[func()]{},
 		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
+		swapSharedBegin:     swapSharedBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
 		beforeLockDelete:    nil,
 		afterSequenceCheck:  nil,
 		stateLockWait:       0,
 		binaryVersion:       "",
 		gate:                nil,
+		signInFacts:         atomic.Pointer[signinpath.Facts]{},
 		kind:                "",
 		noMigrate:           false,
 		logger:              slog.New(slog.DiscardHandler),
@@ -448,27 +476,73 @@ func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespac
 	return codec.FromNamespaceRow(codec.NamespaceRow(row)), nil
 }
 
-// SetOverrides implements namespace.Store. It replaces the override switches
-// of the namespace (ADR 44, decision 6).
-func (s *Store) SetOverrides(
-	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence,
+// SetOverridesRecording implements audit.NamespaceRecorder. It replaces the
+// override switches of the namespace and appends e with the old and the new
+// values in one fenced transaction. The row lock of the namespace orders
+// the writes, so no concurrent write can make the entry name a stale value.
+func (s *Store) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
-			AllowForcedWrites:   ov.Forced,
-			AllowUnlockedWrites: ov.Unlocked,
-			Name:                name.String(),
-		})
-		if err != nil {
-			return fmt.Errorf("update namespace overrides: %w", err)
-		}
+	if err := checkFencedEntry(fence, e); err != nil {
+		return err
+	}
 
-		if n == 0 {
-			return namespace.ErrNotFound
-		}
+	// Defense in depth: the caller takes the fence from the namespace that it
+	// names. This check stays so that a new caller cannot write the switches of
+	// one namespace under the fence of another: the fence check of the
+	// transaction compares the row of the fence only.
+	if err := settingFenceBinds(name, fence); err != nil {
+		return err
+	}
 
-		return nil
+	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		return setOverridesRecording(ctx, q, name, ov, e)
 	})
+}
+
+// setOverridesRecording writes ov to the row of the namespace called name and
+// appends e with the changes. It writes nothing when the row already holds ov.
+func setOverridesRecording(
+	ctx context.Context, q *db.Queries, name namespace.Name, ov namespace.Overrides, e audit.Entry,
+) error {
+	row, err := q.GetNamespace(ctx, name.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select namespace: %w", err)
+	}
+
+	old := codec.FromNamespaceRow(codec.NamespaceRow(row)).Overrides
+	if old == ov {
+		return nil
+	}
+
+	n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
+		AllowForcedWrites:   ov.Forced,
+		AllowUnlockedWrites: ov.Unlocked,
+		Name:                name.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("update namespace overrides: %w", err)
+	}
+
+	// Defense in depth: the read above found the row, and the transaction
+	// locks it. This check relies on neither, and stays so that a write that
+	// changed no row never gets an entry.
+	if n == 0 {
+		return namespace.ErrNotFound
+	}
+
+	// The entry is a copy, but its changes share the array of the caller.
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(old, ov)...)
+
+	if _, err := appendAuditEntry(ctx, q, e); err != nil {
+		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
 }
 
 // ListNamespaces implements namespace.Store.
@@ -1348,6 +1422,31 @@ func (s *Store) inMinimumTx(ctx context.Context, fn func(q *db.Queries) error) e
 	return s.runTx(ctx, fn, func(tx pgx.Tx) error { return s.checkTxMinimum(ctx, tx) })
 }
 
+// inSwapSharedTx is inMinimumTx with the swap lock in ACCESS SHARE mode as the
+// first lock of the transaction, as a snapshot read takes it. A control write
+// of a row that the swap of a restore copies uses it: the swap and the write
+// never overlap. A lock on the row or on its table is not enough, because a
+// write that waited for it can still name the table that the swap replaced.
+//
+// The lock goes in the message of BEGIN, so it costs no round trip.
+func (s *Store) inSwapSharedTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	opts := writeTxOptions()
+	opts.BeginQuery = s.swapSharedBegin
+
+	err := pgx.BeginTxFunc(ctx, s.txs, opts, func(tx pgx.Tx) error {
+		if err := s.checkTxMinimum(ctx, tx); err != nil {
+			return err
+		}
+
+		return fn(s.queries.WithTx(tx))
+	})
+	if err != nil {
+		return fmt.Errorf("transaction: %w", err)
+	}
+
+	return nil
+}
+
 // writeTxOptions returns the options of a write transaction: READ COMMITTED,
 // READ WRITE. The transaction pins the level, so a server default of REPEATABLE
 // READ does not change it. A write takes a lock first (the shared write lock,
@@ -1550,8 +1649,21 @@ func (s *Store) snapshotOptions() pgx.TxOptions {
 // statement fails (for example, the context ends while it waits for a swap),
 // pgx closes the connection and does not roll it back. The read fails closed.
 func snapshotBeginQuery(live string) string {
-	return "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; " +
-		"LOCK TABLE " + swapLockTable(live) + " IN ACCESS SHARE MODE"
+	return "BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ; " + swapShareLockQuery(live)
+}
+
+// swapSharedBeginQuery returns the statement that starts a write transaction
+// of the level of writeTxOptions on the live schema live: BEGIN, then the swap
+// lock in ACCESS SHARE mode, in one message as in snapshotBeginQuery. A failed
+// lock ends the connection, and the write fails.
+func swapSharedBeginQuery(live string) string {
+	return "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE NOT DEFERRABLE; " + swapShareLockQuery(live)
+}
+
+// swapShareLockQuery returns the statement that takes the swap lock of the live
+// schema live in ACCESS SHARE mode. It conflicts only with the lock of the swap.
+func swapShareLockQuery(live string) string {
+	return "LOCK TABLE " + swapLockTable(live) + " IN ACCESS SHARE MODE"
 }
 
 // SQLSTATE codes of a transaction that PostgreSQL ended to resolve a

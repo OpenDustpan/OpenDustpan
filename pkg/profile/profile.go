@@ -35,6 +35,9 @@ var (
 	ErrSchemaVersion = errors.New("profile document schema version is too high")
 	// ErrLimit reports a write above a limit. The message names the limit.
 	ErrLimit = errors.New("profile limit reached")
+	// ErrUnknownObject reports a stack or a workspace that does not exist, or
+	// that the caller cannot see.
+	ErrUnknownObject = errors.New("the stack or the workspace does not exist, or you cannot see it")
 	// ErrProvider reports a profile that holds a provider block: the open
 	// cannot run it yet. The message names the block.
 	ErrProvider = errors.New("profile needs a provider")
@@ -48,6 +51,10 @@ var (
 	// ErrReference reports an expression that reads a name other than
 	// values. The message names the profile and the path.
 	ErrReference = errors.New("profile expression reads an unknown name")
+	// ErrUnfinished reports an expression that did not finish: it reached the
+	// time limit, or the server had no free run. The expression can be correct,
+	// so a second open can succeed. The message names the profile and the path.
+	ErrUnfinished = errors.New("profile expression did not finish")
 	// ErrImportCycle reports imports that make a cycle. The message names
 	// the cycle.
 	ErrImportCycle = errors.New("profile imports make a cycle")
@@ -114,7 +121,7 @@ const (
 // Limits of an open.
 const (
 	// MaxOpenRevisions is the largest number of profile revisions that one
-	// open reads.
+	// open reads, and that a saved document names. The own one counts.
 	MaxOpenRevisions = 64
 	// MaxOpenPaths is the largest number of paths that the merged values of all
 	// profiles of one open store. It limits the memory of an open.
@@ -163,10 +170,25 @@ type Revision struct {
 	// names of the document at the save. The store keeps them as the
 	// referrer index (Store.Referrers).
 	Reads []ID
+	// Units holds the source of each key of each block that reads the outputs
+	// of units, in the order of the block and the key. A save resolves it from
+	// the text, and a rollback copies it: the text of a source never decides
+	// what an open reads. A purge of a source does not change it.
+	Units []UnitRead
 	// Retracted is set when a person retracted the revision: nobody opens
 	// it, imports it, rolls back to it or tags it. It is nil for a revision
 	// that is not retracted. A retraction never changes the document.
 	Retracted *Retraction
+}
+
+// UnitRead is one source of a block that reads the outputs of units.
+type UnitRead struct {
+	// Block is the name of the block, and Key is its key under with.units.
+	Block string
+	Key   string
+	// Unit carries the stable ID of the source. Its name is the name at the
+	// save. It is for people only, for example when the source is gone.
+	Unit identity.Object
 }
 
 // Referrer is a live profile whose newest revision imports a profile or

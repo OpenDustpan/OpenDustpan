@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
@@ -28,6 +29,7 @@ type dispatchProbe struct {
 // GetPrincipal changes the record between the check of the service and the
 // second read after its grants.
 func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	p.trace += " " + id
 	rec, err := p.followsRecord.GetPrincipal(ctx, id)
 	if p.calls < 2 {
 		return rec, err
@@ -37,6 +39,15 @@ func (p *dispatchProbe) GetPrincipal(ctx context.Context, id string) (principal.
 		rec.DisabledAt = time.UnixMilli(1)
 	case "service replaced late":
 		rec.ID = "prn-canary"
+	case "service subject changed late":
+		rec.Subject = "CI-plan"
+		if rec.Validate() != nil {
+			p.trace += " invalid service"
+		}
+	case "display name changed late":
+		rec.DisplayName = "Renamed CI"
+	case "service read failed late":
+		return rec, errGrantDown
 	case "service gone late":
 		return principal.Principal{}, principal.ErrNotFound
 	default:
@@ -85,6 +96,8 @@ func (p *dispatchProbe) Object(_ context.Context, u graph.Unit) (identity.Object
 		// Return the right unit too: the error alone must refuse.
 		obj, err := identity.UnitObject(u.Tool, u.Namespace, "same-name")
 		return obj.WithUnitID(u.ID), errors.Join(errGrantDown, err)
+	case "gone " + u.ID:
+		return identity.Object{}, errors.Join(trigger.ErrUnitGone, errGrantDown)
 	case "replacement " + u.ID:
 		u.ID = "c"
 	case "no ID " + u.ID:
@@ -122,7 +135,7 @@ func (p *dispatchProbe) Authorize(
 		return p.auth.Authorize(ctx, actor, a, o)
 	}
 	if p.mode == "deny "+o.UnitID() {
-		return identity.ErrDenied
+		return errors.Join(identity.ErrDenied, errGrantDown)
 	}
 	if p.mode == "grant failure "+o.UnitID() {
 		return errGrantDown
@@ -132,20 +145,24 @@ func (p *dispatchProbe) Authorize(
 
 func TestFollowsDispatchGrants(t *testing.T) {
 	t.Parallel()
-	const plan = " final b plan"
+	const initialTrace = " final"
+	const service = initialTrace + " prn-ci"
+	const plan = service + " b plan"
 	const read = plan + " a read"
 	for trace, modes := range map[string][]string{
-		" final": {
+		initialTrace: {
 			"read failure", "unbound", "replaced", "disabled", "foreign", "new target", "new source", "wrong trigger",
 			"new target tool", "new source tool", "new saver", "new saver ID", "no authorizer",
 		},
-		" final b":  {"lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
-		plan:        {"deny b", "grant failure b"},
-		plan + " a": {"lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
-		read: {
-			"deny a", "grant failure a", "service disabled late", "service replaced late", "service gone late",
+		service + " b": {"gone b", "lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
+		plan:           {"deny b", "grant failure b"},
+		plan + " a":    {"gone a", "lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
+		read:           {"deny a", "grant failure a"},
+		read + " prn-ci": {
+			"service disabled late", "service replaced late", "service gone late",
+			"service subject changed late", "service read failed late",
 		},
-		read + " final": {"service only"},
+		read + " prn-ci final": {"service only", "display name changed late"},
 	} {
 		for _, mode := range modes {
 			t.Run(mode, func(t *testing.T) {
@@ -191,19 +208,25 @@ func checkDispatch(t *testing.T, mode, want string, prime func(*dispatchProbe) c
 		ctx = prime(probe)
 	}
 	out, err := d.Upstream(ctx, trigger.Applied{Unit: row.Source, Version: "v-2"})
-	checkDispatchOutcome(t, row, out, err)
+	checkDispatchOutcome(t, row, out, err, mode)
 	if starter.started != 0 || savers.started != 0 {
 		t.Fatal("unexpected start or saver check")
 	}
 	checkDispatchTrace(t, probe, want, log, row)
 }
 
-func checkDispatchOutcome(t *testing.T, row trigger.Trigger, out []trigger.Outcome, err error) {
+func checkDispatchOutcome(t *testing.T, row trigger.Trigger, out []trigger.Outcome, err error, mode string) {
 	t.Helper()
 	if err != nil || len(out) != 1 || out[0].Trigger != row.ID || out[0].Job != "" ||
 		!errors.Is(out[0].Err, trigger.ErrRunAs) ||
 		out[0].Err.Error() != trigger.ErrRunAs.Error() {
 		t.Fatal("want only a run-as refusal without a start or saver check")
+	}
+	unavailable := mode == "read failure" || mode == "service read failed late" ||
+		strings.HasPrefix(mode, "lookup ") || strings.HasPrefix(mode, "grant failure ")
+	got := out[0].Err
+	if errors.Is(got, job.ErrCheckUnavailable) != unavailable || errors.Is(got, errGrantDown) {
+		t.Error("want an outage only for a failed trigger, service or grant check, without the store error")
 	}
 }
 

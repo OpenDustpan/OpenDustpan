@@ -49,7 +49,13 @@ func (s *Service) refuse(ctx context.Context, req *Request, r *refusal) error {
 // logged and counted, and never lets the sign-in through.
 func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	subject := "sign-in:" + req.Provider.ID
-	if r.idpSubject != "" && req.Provider.ID != session.LocalProviderID {
+
+	// Defense in depth: no configuration takes a reserved provider ID, and the
+	// principal service refuses a reserved subject. The two checks stay so that
+	// a refused sign-in never names a principal of the server. They do not rely
+	// on the configuration, and neither relies on the other.
+	if r.idpSubject != "" && !session.ReservedProviderID(req.Provider.ID) &&
+		!errors.Is(r.cause, principal.ErrReservedSubject) {
 		subject = session.SubjectPrefix(req.Provider.ID) + r.idpSubject
 	}
 
@@ -127,6 +133,9 @@ func methodReason(kind session.MethodKind, err error) string {
 // provider and the input of the method.
 func answerReason(kind session.MethodKind, err error) string {
 	switch {
+	case errors.Is(err, oauth.ErrSubjectMissing):
+		// It is also an ErrMethodAnswer, so the more specific class comes first.
+		return ReasonSubjectMissing
 	case errors.Is(err, session.ErrMethodAnswer):
 		// The ID token exists in OpenID Connect only. A plain OAuth 2.0
 		// provider has none, so its refusal never says that an ID token was
@@ -275,7 +284,8 @@ func (s *Service) disableRefusal(ctx context.Context, req *Request, err error) e
 	}
 
 	return s.refuse(ctx, req, &refusal{
-		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject, cause: req.MethodErr,
+		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject,
+		cause: errors.Join(req.MethodErr, err),
 	})
 }
 

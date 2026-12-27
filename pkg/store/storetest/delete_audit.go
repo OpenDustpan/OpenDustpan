@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // AuditBreaker is an optional capability of the stores of the update and
@@ -368,8 +369,8 @@ func testDeleteWorkspaceAppendsChangeEntry(t *testing.T, s WorkspaceStore) {
 	w := createTestWorkspace(t, s, ns, "network")
 	want := workspaceDeleteEntry(ns.Name)
 
-	err := s.DeleteWorkspace(
-		t.Context(),
+	err := workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: want, PurgeAfter: purgeAt()},
@@ -408,8 +409,8 @@ func testDeleteWorkspaceRefusedEntryChangesNothing(t *testing.T, s WorkspaceStor
 
 	refused := []audit.Entry{invalid, workspaceDeleteEntry("other")}
 	for i := range refused {
-		err := s.DeleteWorkspace(
-			t.Context(),
+		err := workspacetest.ForceDelete(
+			t.Context(), s,
 			w.Ref,
 			ns.Fence(),
 			inventory.Deletion{Entry: refused[i], PurgeAfter: purgeAt()},
@@ -441,8 +442,8 @@ func testDeleteWorkspaceFailedAppendChangesNothing(t *testing.T, s WorkspaceStor
 		t.Fatalf("break audit appends: %v", err)
 	}
 
-	err := s.DeleteWorkspace(
-		t.Context(),
+	err := workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -463,8 +464,8 @@ func testDeletedWorkspaceStoredNameFindsNothing(t *testing.T, s WorkspaceStore) 
 	ns := newWorkspaceNamespace(t, s, "acme")
 	w := createTestWorkspace(t, s, ns, "network")
 
-	err := s.DeleteWorkspace(
-		t.Context(),
+	err := workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -530,8 +531,8 @@ func testDeleteWorkspaceRefusesPendingState(t *testing.T, s WorkspaceStore) {
 
 	unlockTestWorkspace(t, s, ns, w.Ref)
 
-	err := s.DeleteWorkspace(
-		t.Context(),
+	err := workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -718,7 +719,7 @@ func seedPurgedWorkspace(t *testing.T, s PortableStore, acme namespace.Namespace
 	d := inventory.Deletion{Entry: workspaceDeleteEntry(acme.Name), PurgeAfter: purgeAt()}
 	d.Entry.Object = "opentofu:" + acme.Name.String() + "/doomed"
 
-	if err := s.DeleteWorkspace(ctx, w.Ref, acme.Fence(), d); err != nil {
+	if err := workspacetest.ForceDelete(ctx, s, w.Ref, acme.Fence(), d); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 

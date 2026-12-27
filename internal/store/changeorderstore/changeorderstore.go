@@ -136,6 +136,14 @@ func Create(ctx context.Context, tx Tx, o changeorder.Order, w changeorder.Fence
 		return fmt.Errorf("%w: the fence is not the fence of the namespace", changeorder.ErrInvalid)
 	}
 
+	// Defense in depth: the service makes each order with NewOrder, which sets
+	// these values. This check does not rely on that, because Restore accepts
+	// later states, revisions and versions.
+	current := o.Current()
+	if o.State() != changeorder.StatePlanning || current.Number() != 1 || o.Version() != 1 {
+		return fmt.Errorf("%w: create requires planning, revision 1 and version 1", changeorder.ErrInvalid)
+	}
+
 	nsID, err := tx.NamespaceID(ctx, f.Namespace)
 	if errors.Is(err, ErrNoRow) {
 		return namespace.ErrNotFound
@@ -145,7 +153,7 @@ func Create(ctx context.Context, tx Tx, o changeorder.Order, w changeorder.Fence
 		return fmt.Errorf("read namespace: %w", err)
 	}
 
-	units := o.Current().Units()
+	units := current.Units()
 
 	rows := make([]UnitRow, len(units))
 	for i := range units {

@@ -262,6 +262,7 @@ type operationView struct {
 	Public       bool
 	Idempotent   bool
 	IfMatch      string
+	CreateOnly   bool
 	ETag         bool
 	// Statuses are the success statuses as Go integer literals, joined with
 	// commas.

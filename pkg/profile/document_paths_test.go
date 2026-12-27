@@ -13,7 +13,8 @@ import (
 )
 
 // TestParseDocumentLimitsThePathOfAValue parses values whose joined path is at,
-// and one byte above, the limit. The error holds only the start of the long key.
+// and one byte above, the limit. The error holds at most the first 40 bytes of the
+// path.
 func TestParseDocumentLimitsThePathOfAValue(t *testing.T) {
 	t.Parallel()
 
@@ -43,7 +44,7 @@ func TestParseDocumentLimitsThePathOfAValue(t *testing.T) {
 			}
 
 			if err != nil && strings.Contains(err.Error(), key(41)) {
-				t.Errorf("error = %v, want at most 40 characters of the path", err)
+				t.Errorf("error = %v, want at most the start of the long key", err)
 			}
 		})
 	}
@@ -121,5 +122,44 @@ func TestParseDocumentDoesNotCopyALongKeyForEachChild(t *testing.T) {
 		if got := after.TotalAlloc - before.TotalAlloc; got > limit {
 			t.Errorf("%s: the parse asked for %d MiB, want at most %d", name, got>>20, limit>>20)
 		}
+	}
+}
+
+// TestParseDocumentCutsThePathOfAnEntryKey parses a long key that starts with "$"
+// under many maps, outside values. The memory must stay near the size of the
+// document, and the error must hold only the start of the path.
+func TestParseDocumentCutsThePathOfAnEntryKey(t *testing.T) {
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
+	const (
+		levels = 9000
+		limit  = 256 << 20
+	)
+
+	doc := "schemaVersion: 1\nproviders:\n  p:\n    use: x/y\n    with: " + strings.Repeat("{a: ", levels) +
+		"{? \"$" + strings.Repeat("k", 180_000) + "\" : 1}" + strings.Repeat("}", levels) + "\n"
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	_, err := profile.ParseDocument([]byte(doc))
+
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, profile.ErrInvalid) || !strings.Contains(err.Error(), "providers.p.with.a.a") {
+		t.Fatalf("error = %.300v, want ErrInvalid with the start of the path", err)
+	}
+
+	if n := len(err.Error()); n > 1000 {
+		t.Errorf("the error has %d bytes, want at most 1000", n)
+	}
+
+	if got := after.TotalAlloc - before.TotalAlloc; got > limit {
+		t.Errorf("the parse asked for %d MiB, want at most %d", got>>20, limit>>20)
 	}
 }

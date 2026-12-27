@@ -55,6 +55,17 @@ that the first release notes must hold.
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
 
+### The runner protocol ignores unknown fields
+
+- Each path of `/runner/v1` ignores a field of a request that the server does
+  not know. Earlier builds answered 400 `invalid`. A wrong name of a field now
+  reads as a missing field. A body can have at most 256 unknown fields,
+  with values of 64 KiB together.
+- `POST /runner/v1/session/steps/{step}/end` answers 400 `invalid` when the body
+  has no `exitCode`. Earlier builds read a missing `exitCode` as 0.
+- What to do: send `exitCode` in each step end. The launcher of this build
+  always sends it.
+
 ### The reason of a claim release is checked
 
 - `POST /runner/v1/claims/{operation}/release` checks a reason that is not
@@ -65,8 +76,11 @@ that the first release notes must hold.
   character, or a longer reason, now answers 400 `invalid`, and the claim
   stays.
 - A release with another reason writes the audit entry `claim-released`.
+- The reasons `image-pull-failed`, `sandbox-start-failed` and `work-refused`
+  are now refusals, as `step-user-refused` is. The third refusal of a phase
+  fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
-  the launcher of this build send only the two refusal reasons.
+  the launcher of this build send only `step-user-refused` and `launcher-exit`.
 
 ### A stored secret of a profile is bound to its entry
 
@@ -82,17 +96,3 @@ that the first release notes must hold.
   `profile.invalid`.
 - What to do: read the profile again before you edit it, and keep the `$id`
   lines. Give `profile:open` to a principal that moves tags to new secrets.
-
-### An import of a profile reads its revision and refuses `merge: false`
-
-- An import with `@<tag>`, `@<number>` or `at` now opens that revision. Earlier
-  builds always opened the newest revision.
-- A save with `merge: false` in an import answers 400. An open of a revision
-  that holds it answers 400 too. Earlier builds saved it and merged the import.
-- A `null` in a later import now removes the value of an earlier import. Earlier
-  builds kept the value.
-- A `null` for a part of a map that an expression computed now answers 400 at the
-  open. Earlier builds kept the value and gave no notice.
-- What to do: remove the key `merge` to merge the import, or remove the import.
-  Check each import that names a revision before you open the profile.
-

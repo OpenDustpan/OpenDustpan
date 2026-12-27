@@ -358,6 +358,7 @@ func TestNewRefusesAConfigurationThatIsNotValid(t *testing.T) {
 
 	add("no provider ID", base, func(c *headerauth.Config) { c.ProviderID = "" })
 	add("the local provider ID", base, func(c *headerauth.Config) { c.ProviderID = session.LocalProviderID })
+	add("a reserved provider ID", base, func(c *headerauth.Config) { c.ProviderID = "housekeeping" })
 	add("a /0 proxy range", base, func(c *headerauth.Config) {
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	})

@@ -139,7 +139,7 @@ func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef
 		ID: "trg-1", Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""}, Enabled: true,
 		Unit:      graph.Unit{Namespace: "acme", Tool: unit.Tool(), ID: unit.UnitID()},
 		Source:    graph.Unit{Namespace: "acme", Tool: "opentofu", ID: sourceID},
-		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID,
+		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID, Paths: trigger.StoredPaths(""),
 	}
 
 	p := principal.Principal{
@@ -200,22 +200,18 @@ func (e gateEnv) shareSource(t *testing.T) string {
 		t.Fatalf("producer: %v", err)
 	}
 
-	rules, ok := e.f.store.OutputSharingSettings().(outputshare.Store)
-	if !ok {
-		t.Fatal("the store has no sharing rules")
-	}
-
 	fence := e.fence(t)
 	rule := outputshare.Rule{
 		CreatedAt: e.now, ID: "osr-aaaaaaaaaaaaaaaaaaaa", CreatedBy: "prn-alice", Producer: producer.WithUnitID(id),
 		Consumer: outputshare.Consumer{
 			Kind: outputshare.ConsumerUnit, Namespace: "acme", ID: e.jobMatch(t).Token.Unit.UnitID(),
 		},
+		Shares: outputshare.AllPlain(), Version: 1,
 	}
 	entry := storetest.ServerChange(e.now, "unit:acme/"+id)
 	entry.Namespace, entry.Action = "acme", string(identity.ActionUnitManage)
 	entry.FenceVersion = fence.FailoverVersion
-	if err := rules.Put(t.Context(), rule, fence, entry); err != nil {
+	if err := e.f.store.OutputSharing().Put(t.Context(), rule, fence, entry); err != nil {
 		t.Fatalf("save the sharing rule: %v", err)
 	}
 

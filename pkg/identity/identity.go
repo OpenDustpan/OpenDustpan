@@ -129,6 +129,34 @@ func (p Principal) JobTokenID() string {
 	return p.JobID
 }
 
+// ClaimsJob reports whether p carries a mark of a job token: a job ID, or the
+// credential of a job token. A principal with only one of the two marks is no
+// valid job token, and it is no person either: a check that refuses jobs must
+// refuse it too, so such a check asks ClaimsJob and not JobTokenID.
+func (p Principal) ClaimsJob() bool {
+	return p.JobID != "" || p.Credential == CredentialJobToken
+}
+
+// invalidJobMark is the answer of JobMark for a principal that is no valid job
+// token. No job has this ID.
+const invalidJobMark = "invalid-job-token"
+
+// JobMark returns the job of the request for a service that checks the job
+// itself. It is empty only for a principal without any mark of a job token. For a
+// principal with only one of the two marks it returns an ID that no job has, so
+// the service finds no job and refuses.
+func (p Principal) JobMark() string {
+	if !p.ClaimsJob() {
+		return ""
+	}
+
+	if id := p.JobTokenID(); id != "" {
+		return id
+	}
+
+	return invalidJobMark
+}
+
 // ActsAsPerson reports whether a person acts through the request: the
 // credential is a session or an access token, and the kind is person or
 // unknown. An empty credential counts as an access token, and an unknown
@@ -176,9 +204,10 @@ const (
 	// (ADR 44, decisions 4 and 6).
 	ActionUnitWriteForced Action = "unit:write-forced"
 	// ActionUnitDeleteForced allows the delete of a unit that still manages
-	// resources, as pulumi stack rm --force asks for a stack. Its object is a
-	// unit. A delete of a unit with no resources needs unit:manage only. The
-	// delete of an OpenTofu workspace does not check it yet.
+	// resources, as pulumi stack rm --force asks for a stack and tofu workspace
+	// delete -force for a workspace. The delete of a workspace whose state the
+	// server cannot read needs it too. Its object is a unit. A delete of a unit
+	// with no resources needs unit:manage only.
 	ActionUnitDeleteForced Action = "unit:delete-forced"
 	// ActionUnitWriteUnlocked allows a write to an unlocked unit, as with
 	// apply -lock=false. Its object is a unit. The override switches must
@@ -529,7 +558,8 @@ const (
 	// the values that the tool marks as sensitive masked. The unmasked plan
 	// also needs ActionUnitReadSecrets. Its object is a unit.
 	ActionJobReadPlans Action = "job:read-plans"
-	// ActionJobCancel allows canceling a job. Its object is a unit.
+	// ActionJobCancel allows canceling a job. Its object is a unit, or the
+	// namespace for a damaged job whose unit is deleted.
 	ActionJobCancel Action = "job:cancel"
 	// ActionJobApprove allows approving or rejecting a job that waits for
 	// approval. Its object is a unit. The gate can also limit the approvers
@@ -538,6 +568,11 @@ const (
 	// ActionJobReconcile allows the reconcile of a job that a person
 	// started. Its object is a unit.
 	ActionJobReconcile Action = "job:reconcile"
+	// ActionJobCleanUp allows the cleanup of a write-back job that ended
+	// without success: the server closes its review request and deletes its
+	// branch. Only the housekeeping role of the cleanup holds it. Its object is
+	// a unit.
+	ActionJobCleanUp Action = "job:clean-up"
 	// ActionNamespaceManageFreezes allows creating and ending the change
 	// freezes of a namespace. Its object is a namespace.
 	ActionNamespaceManageFreezes Action = "namespace:manage-freezes"
@@ -632,6 +667,14 @@ const (
 	// ActionBlueprintSetContext allows setting and deleting the API context
 	// of a blueprint. Its object is the blueprint.
 	ActionBlueprintSetContext Action = "blueprint:set-context"
+	// ActionBlueprintPublish allows writing the draft of a blueprint and
+	// publishing it as a version. A publish that names a source principal
+	// also needs principal:manage-tokens on that principal. Its object is a
+	// blueprint, or the namespace for a new one.
+	ActionBlueprintPublish Action = "blueprint:publish"
+	// ActionBlueprintRetire allows retiring a version of a blueprint. Its
+	// object is a blueprint.
+	ActionBlueprintRetire Action = "blueprint:retire"
 	// ActionUnitRedact allows a redaction of an old history item of a unit:
 	// the server destroys its content and keeps its metadata. It cannot be
 	// undone. Its object is a unit.
@@ -771,6 +814,7 @@ func Actions() []Action {
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
+		ActionJobCleanUp,
 		ActionNamespaceManageFreezes, ActionNamespaceBreakFreeze, ActionNamespaceManageRunners,
 		ActionRunnerClaim, ActionAgentUse, ActionAgentStartRun, ActionNamespaceManageAgentRuns,
 		ActionNamespaceManageAgent, ActionServerManageAgent, ActionServerAcceptAgentSecretAccess,
@@ -778,7 +822,7 @@ func Actions() []Action {
 		ActionRunnerJoin, ActionNamespaceReadUnmanaged, ActionNamespaceTriageUnmanaged,
 		ActionNamespaceManageSweeps, ActionNamespaceStartSweep, ActionServerLinkNamespaces,
 		ActionUnitSetContext, ActionCollectionSetContext, ActionNamespaceSetContext,
-		ActionBlueprintRead, ActionBlueprintSetContext, ActionUnitRedact,
+		ActionBlueprintRead, ActionBlueprintPublish, ActionBlueprintRetire, ActionBlueprintSetContext, ActionUnitRedact,
 		ActionProfileRead, ActionProfileWrite, ActionProfileOpen, ActionProfileManage, ActionProfilePurge,
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
@@ -1038,8 +1082,7 @@ func ParseObject(s string) (Object, error) {
 const maxCollectionLength = 100
 
 // parseCollectionObject parses s as a collection reference of the form
-// <namespace>/<collection>. The name must not be empty, must hold no '/' or
-// ':' and no white space at either end.
+// <namespace>/<collection>. See validCollectionName for the name.
 func parseCollectionObject(s string) (Object, error) {
 	nsPart, name, _ := strings.Cut(s, "/")
 
@@ -1048,11 +1091,23 @@ func parseCollectionObject(s string) (Object, error) {
 		return Object{}, fmt.Errorf("%w: %q", ErrInvalidObject, s)
 	}
 
-	if !ident.Valid(name, maxCollectionLength) {
+	if !validCollectionName(name) {
 		return Object{}, fmt.Errorf("%w: %q", ErrInvalidObject, s)
 	}
 
 	return CollectionObject(ns, name), nil
+}
+
+// validCollectionName reports whether name has only the characters of an
+// identifier and inner spaces. The collection package allows an inner space,
+// so a grant on such a collection must have a reference that can be read back.
+// No other white space is valid.
+func validCollectionName(name string) bool {
+	if strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") {
+		return false
+	}
+
+	return ident.Valid(strings.ReplaceAll(name, " ", "-"), maxCollectionLength)
 }
 
 // parseUnitObject parses s as a unit reference of the form

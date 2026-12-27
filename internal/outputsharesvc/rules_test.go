@@ -3,6 +3,7 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -161,7 +162,7 @@ func TestRuleServiceBindsRemovalToTheProducer(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = svc.Remove(t.Context(), alice(), obj.WithUnitID("ws-2"), rule.ID, hostileEntry())
-	if !errors.Is(err, outputshare.ErrNotFound) || store.rule != rule {
+	if !errors.Is(err, outputshare.ErrNotFound) || !reflect.DeepEqual(store.rule, rule) {
 		t.Fatalf("remove on sibling: %v", err)
 	}
 
@@ -208,13 +209,13 @@ func TestRuleServiceFailsClosedOnAStoreError(t *testing.T) {
 	}
 	store.writeErr = fault
 	err = svc.Remove(t.Context(), alice(), obj, rule.ID, hostileEntry())
-	if !errors.Is(err, fault) || store.rule != rule {
+	if !errors.Is(err, fault) || !reflect.DeepEqual(store.rule, rule) {
 		t.Fatalf("delete: %v", err)
 	}
 	store.readErr = fault
 	store.writeErr = nil
 	err = svc.Remove(t.Context(), alice(), obj, rule.ID, hostileEntry())
-	if !errors.Is(err, fault) || store.rule != rule {
+	if !errors.Is(err, fault) || !reflect.DeepEqual(store.rule, rule) {
 		t.Fatalf("get: %v", err)
 	}
 	listed, listErr := svc.List(t.Context(), alice(), obj)
@@ -263,6 +264,8 @@ func TestRuleServiceRefusesABadRuleID(t *testing.T) {
 			CreatedBy: "",
 			Producer:  obj,
 			Consumer:  namespaceConsumer(),
+			Shares:    outputshare.AllPlain(),
+			Version:   1,
 		}
 		store := &ruleStore{
 			Store:    nil,

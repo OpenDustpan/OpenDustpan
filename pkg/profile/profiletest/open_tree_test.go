@@ -222,7 +222,7 @@ func TestOpenLimitsTheStoredPaths(t *testing.T) {
 	}
 }
 
-// TestOpenLimitsTheTextOfThePaths opens twenty imports whose leaves share one long
+// TestOpenLimitsTheTextOfThePaths opens many imports whose leaves share one long
 // key. Each path is within the limit of a document, but together they take more
 // memory than an open can have.
 func TestOpenLimitsTheTextOfThePaths(t *testing.T) {

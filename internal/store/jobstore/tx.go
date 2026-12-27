@@ -222,6 +222,14 @@ type Tx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// RestartOperation makes the succeeded operation id pending again, for the
+	// next run of its phase. The claim token stays, so the next claim gets a
+	// larger one and no earlier claim is live again. It removes the recorded
+	// steps of the operation, so that the next run skips none. It changes
+	// nothing for an operation that is pending or runs. It returns
+	// durable.ErrFinished for a failed or canceled operation, and
+	// durable.ErrNotFound for an unknown one.
+	RestartOperation(ctx context.Context, id durable.ID) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the
@@ -387,7 +395,7 @@ var _ job.RedactionStore = (*Store)(nil)
 
 // logSpot is the place of one log version in a job: the phase and the step
 // record that hold it, the version, and whether it is the current version of
-// the step.
+// the step. A proxy log has no step record: step is nil.
 type logSpot struct {
 	step    *job.StepRecord
 	ref     *job.LogRef
@@ -396,24 +404,48 @@ type logSpot struct {
 }
 
 // findLogSpot returns the place of the log version id in j, and false when no
-// step record of j holds it.
+// step record and no proxy log of j holds it.
 func findLogSpot(j *job.Job, id string) (logSpot, bool) {
 	for i := range j.Phases {
-		for k := range j.Phases[i].Steps {
-			s := &j.Phases[i].Steps[k]
-			if s.Log != nil && s.Log.ID == id {
-				return logSpot{step: s, ref: s.Log, phase: i, current: true}, true
-			}
+		if l := findProxyLog(&j.Phases[i], id); l != nil {
+			return logSpot{step: nil, ref: l, phase: i, current: true}, true
+		}
 
-			for e := range s.Earlier {
-				if s.Earlier[e].ID == id {
-					return logSpot{step: s, ref: &s.Earlier[e], phase: i, current: false}, true
-				}
+		for k := range j.Phases[i].Steps {
+			if spot, ok := findStepLog(&j.Phases[i].Steps[k], i, id); ok {
+				return spot, true
 			}
 		}
 	}
 
 	return logSpot{step: nil, ref: nil, phase: 0, current: false}, false
+}
+
+// findStepLog returns the place of the log version id in the step s of the
+// phase, and false when s does not hold it.
+func findStepLog(s *job.StepRecord, phase int, id string) (logSpot, bool) {
+	if s.Log != nil && s.Log.ID == id {
+		return logSpot{step: s, ref: s.Log, phase: phase, current: true}, true
+	}
+
+	for e := range s.Earlier {
+		if s.Earlier[e].ID == id {
+			return logSpot{step: s, ref: &s.Earlier[e], phase: phase, current: false}, true
+		}
+	}
+
+	return logSpot{step: nil, ref: nil, phase: 0, current: false}, false
+}
+
+// findProxyLog returns the log version id in the proxy logs of p, or nil.
+func findProxyLog(p *job.Phase, id string) *job.LogRef {
+	for i := range p.ProxyLogs {
+		if l := p.ProxyLogs[i].Log; l != nil && l.ID == id {
+			return l
+		}
+	}
+
+	return nil
 }
 
 // jobHistoryUnit returns the history reference of the unit of j.
@@ -515,7 +547,34 @@ func checkLogVersionCommit(c *job.LogVersionCommit) error {
 			c.Next.Chunks, len(c.Chunks))
 	}
 
-	return checkCommitChunks(c.Chunks)
+	if err := checkCommitChunks(c.Chunks); err != nil {
+		return err
+	}
+
+	return checkStoredChunks(len(c.Chunks), c.Stored)
+}
+
+// checkStoredChunks refuses a list that does not hold one entry for each of the
+// chunks of a commit, and an entry with no size or no MD5.
+//
+// Defense in depth: the artifact store measures the bytes that it writes. This
+// check stays so that a new caller of the port cannot record a chunk that each
+// later backup finds damaged.
+func checkStoredChunks(chunks int, stored []blob.Digest) error {
+	if len(stored) != chunks {
+		return fmt.Errorf("%w: the request has %d chunk rows and %d entries for their stored bytes", job.ErrInvalid,
+			chunks, len(stored))
+	}
+
+	var none blob.Digest
+
+	for i := range stored {
+		if stored[i].Size <= 0 || stored[i].MD5 == none.MD5 {
+			return fmt.Errorf("%w: chunk %d has no size or no MD5 of its stored bytes", job.ErrInvalid, i)
+		}
+	}
+
+	return nil
 }
 
 // checkCommitChunks refuses a chunk row that is not confirmed, has a negative
@@ -562,6 +621,11 @@ func reserveLogVersion(ctx context.Context, tx Tx, p *job.LogVersionReserve) (jo
 	spot, found := findLogSpot(&j, p.From)
 	if !found {
 		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, p.From)
+	}
+
+	if spot.step == nil {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is a proxy log, which has no later version", job.ErrInvalid,
+			p.From)
 	}
 
 	if !spot.current {
@@ -648,6 +712,11 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, c.From)
 	}
 
+	if spot.step == nil {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is a proxy log, which has no later version", job.ErrInvalid,
+			c.From)
+	}
+
 	// A second commit of the version that is current: nothing is written.
 	if cur := spot.step.Log; cur != nil && cur.ID == c.Next.ID {
 		return *cur, nil
@@ -666,7 +735,7 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 	}
 
 	next := c.Next
-	if chunkErr := insertConfirmedChunks(ctx, tx, c.Namespace, &next, c.Chunks); chunkErr != nil {
+	if chunkErr := insertConfirmedChunks(ctx, tx, c); chunkErr != nil {
 		return job.LogRef{}, chunkErr
 	}
 
@@ -732,18 +801,16 @@ func checkReplaceable(v *job.LogRef) error {
 	}
 }
 
-// insertConfirmedChunks stores one confirmed chunk row of the log version next
-// for each row of chunks.
-func insertConfirmedChunks(
-	ctx context.Context, tx Tx, ns namespace.Name, next *job.LogRef, chunks []job.ChunkRow,
-) error {
-	for i, c := range chunks {
-		if err := tx.InsertChunk(ctx, ns, next.ID, i, c); err != nil {
+// insertConfirmedChunks stores one confirmed chunk row of the log version of c
+// for each of its chunks, with the size and the MD5 of the stored bytes.
+func insertConfirmedChunks(ctx context.Context, tx Tx, c *job.LogVersionCommit) error {
+	for i, row := range c.Chunks {
+		if err := tx.InsertChunk(ctx, c.Namespace, c.Next.ID, i, row); err != nil {
 			return err
 		}
 
-		stored := StoredChunk{Digest: blob.Digest{Size: c.Size, MD5: [16]byte{}}, BlobKey: c.BlobKey}
-		if err := tx.ConfirmChunk(ctx, ns, next.ID, i, stored); err != nil {
+		stored := StoredChunk{Digest: c.Stored[i], BlobKey: row.BlobKey}
+		if err := tx.ConfirmChunk(ctx, c.Namespace, c.Next.ID, i, stored); err != nil {
 			return err
 		}
 	}

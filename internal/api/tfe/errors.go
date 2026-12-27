@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
@@ -138,12 +139,16 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	}
 
 	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
-		h.writeManualLock(ctx, w, manual, refusal.LockedText(manual))
+		h.writeManualLock(ctx, w, manual)
 
 		return
 	}
 
 	class := classify(err)
+	if text, ok := hiddenHolderText(ctx, err); ok {
+		class.detail = text
+	}
+
 	if class.status == http.StatusInternalServerError {
 		// The log names the status, a cause from the closed list and the
 		// request ID, never the error text: the text may hold driver detail,
@@ -165,11 +170,48 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.writeClassError(ctx, w, class)
 }
 
+// The details of the refusals of a workspace delete. They are constants: the
+// detail names no workspace, because OpenTofu looks for words in it.
+const (
+	deleteOverrideDetail = "The workspace was not deleted. Its state still lists resources, or the server cannot " +
+		"read the state. If the state lists resources, run tofu destroy first. If not, ask an administrator " +
+		"with the action unit:delete-forced to delete the workspace."
+	stateChangedDetail = "The state changed during the delete. Run the command again."
+)
+
+// hiddenHolderText returns the text of a refusal by a lock for a caller that may not
+// see its holder: the refusal with the job of the lock, or with another-principal.
+// The text of the domain names the holder. It returns false for a caller that may see
+// the holder, and for an error that names no holder.
+func hiddenHolderText(ctx context.Context, err error) (string, bool) {
+	lock, ok := workspace.RefusingLock(err)
+	if !ok || lock.Holder == "" || holdername.Shown(ctx) {
+		return "", false
+	}
+
+	text := "the lock of the workspace refuses the request"
+
+	// ErrLockTokenMismatch wraps ErrLockedByOther, so it comes first.
+	for _, sentinel := range []error{
+		workspace.ErrLockTokenMismatch, workspace.ErrLockedByOther, workspace.ErrLocked, workspace.ErrLockMismatch,
+	} {
+		if errors.Is(err, sentinel) {
+			text = sentinel.Error()
+
+			break
+		}
+	}
+
+	return text + ": held by " + holdername.Name(ctx, lock.Holder, lock.JobID), true
+}
+
 // writeManualLock answers 409 for a request that a manual lock refuses, with
-// the code lock.locked and its arguments. detail is the text of the refusal.
-func (h *Handler) writeManualLock(
-	ctx context.Context, w http.ResponseWriter, manual *manuallock.LockedError, detail string,
-) {
+// the code lock.locked and its arguments. The text and the arguments name the
+// holder only to a caller that may see it.
+func (h *Handler) writeManualLock(ctx context.Context, w http.ResponseWriter, manual *manuallock.LockedError) {
+	manual = holdername.Manual(ctx, manual)
+	detail := refusal.LockedText(manual)
+
 	answer, err := refusal.Locked(manual)
 	if err != nil {
 		faultlog.LogInternal(ctx, h.logger, "error code failed", faultlog.Cause(err), errcode.LockLocked)
@@ -392,6 +434,11 @@ func classifyConflict(err error) (errorClass, bool) {
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
 			code: errcode.WorkspacePendingStateVersion, args: nil,
 		}, true
+	case errors.Is(err, workspace.ErrStateChanged):
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: stateChangedDetail,
+			code: errcode.WorkspaceStateChanged, args: nil,
+		}, true
 	case errors.Is(err, workspace.ErrConcurrentModification):
 		return errorClass{
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
@@ -458,7 +505,12 @@ func classifyAccess(err error) (errorClass, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return errorClass{
 			status: http.StatusUnauthorized, title: titleUnauthorized, detail: "unauthenticated",
-			code: errcode.AuthUnauthenticated, args: nil,
+			code: errcode.Unauthenticated(err), args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrDeleteOverride):
+		return errorClass{
+			status: http.StatusForbidden, title: titleForbidden, detail: deleteOverrideDetail,
+			code: errcode.WorkspaceDeleteOverride, args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrOverrideRefused):
 		// The detail names the switch and the action that allow the override.
@@ -472,6 +524,12 @@ func classifyAccess(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusForbidden, title: titleForbidden, detail: err.Error(),
 			code: errcode.Forbidden(err), args: nil,
+		}, true
+	case identity.JobTokenRefusalText(err) != "":
+		return errorClass{
+			status: http.StatusForbidden, title: titleForbidden,
+			detail: titleForbidden + ": " + identity.JobTokenRefusalText(err),
+			code:   errcode.Forbidden(err), args: nil,
 		}, true
 	case errors.Is(err, identity.ErrDenied):
 		return errorClass{

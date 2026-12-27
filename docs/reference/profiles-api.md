@@ -96,13 +96,21 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
+A block of `providers` or `rotators` cannot have the key `neverStore` yet. A
+create or a save of a document with this key answers 400, also when its value is
+`false`. The key would mark each output of the block, and no open reads it. A
+rollback to a revision with this key answers 400 too. A save that takes the key
+from a stored block is a routing change, so it needs `profile:open`.
+
 A key under `values` is never empty. A map in a list or in
 a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
-`values` and read it with `${ values.<path> }`. The
+`values` and read it with `${ values.<path> }`. The `use` of a provider block
+is plain text: an expression there answers 400, also in a rollback to an older
+revision that has one. The
 server writes the document again from its tree when the document has a
 `$secret` or an entry with no ID. Each value and the order of keys stay. The
 spacing and the quotes can change, and a folded text (`>`) becomes a literal text
@@ -363,11 +371,6 @@ finds the reads in the syntax of the expression. An index that is not a string
 literal, for example `values.db[values.key]`, counts as a read of all of
 `values.db`.
 
-A value that an expression computes from a secret is a secret too. The server
-finds the reads in the syntax of the expression. An index that is not a string
-literal, for example `values.db[values.key]`, counts as a read of all of
-`values.db`.
-
 An open needs `profile:open` only, with no fresh sign-in. A personal token
 opens with no recent sign-in. A job token answers 403. This differs from the
 reveal, which needs a console session with a recent sign-in. An open writes
@@ -491,9 +494,9 @@ value.
 
 `POST /profiles/{profile}/rollback` saves the document of an earlier revision
 as a new revision. It is a save: it needs `If-Match` with the newest revision,
-`profile:write`, and `profile:open` for a routing change against the newest
-revision. The reads of the document must still resolve. The body names the
-revision, and can hold a reason:
+`profile:write`, `profile:open` for a routing change against the newest
+revision, and `profile:manage` for a change of a flag. The reads of the document
+must still resolve. The body names the revision, and can hold a reason:
 
 ```json
 {"revision": 2, "reason": "Back to the region of last week."}
@@ -502,10 +505,24 @@ revision, and can hold a reason:
 The answer is 201 with the profile and the new revision, as for a save. The
 audit entry holds the change `rollback to` with the revision.
 
+A caller with no `profile:read` on the profile gets 403 `access.denied` for each
+import or read of the document that the save checks refuse. The answer is the
+same for each cause. So it does not show if a profile exists that the caller
+cannot open.
+
+For a block with `use: outputs/opendustpan`, a rollback needs
+`unit:read-outputs` on each stack and workspace that the revision reads. This
+includes a deleted one, because a restore can bring it back. The rollback
+skips one that is purged. The new revision reads the same stacks and
+workspaces as the old one, also when another one has the name now.
+
 | Answer | When |
 | --- | --- |
-| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses. For such a document, fix it and save it as a new revision. The message names no part of it |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 400 `profile.invalid` | A block with `use: outputs/opendustpan` that has no stored stack or workspace. Save the text as a new revision |
+| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document. The audit entry has the outcome `denied` |
+| 403 `profile.flag-change-needs-manage` | A change of a flag, and the caller lacks `profile:manage`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
 
@@ -651,6 +668,14 @@ from the text of the document:
   cycle.
 - A chain of reads of more than 16 levels below the saved profile answers 422
   with the error code `profile.limit`, and the message names the chain.
+  The checks for a cycle and for the depth follow the newest revision of each
+  profile that a named profile reads.
+- A document names at most 64 revisions, and the saved one counts. Each
+  revision counts once, also when the document names it with a number and with
+  a tag. A save above the limit answers 422 with the error code
+  `profile.limit`. A stored document above the limit stays readable, and its
+  next save must name fewer. The revisions that the named profiles read do not
+  count here. An open counts them.
 
 Each refusal writes an audit entry with the outcome `failure`, or `denied`
 for a missing `profile:open`. The entry names the profile and never a value.
@@ -693,13 +718,13 @@ does the write one time.
 - **The scope.** The server keeps the first answer for the caller, the method,
   the path and the key. The same key from another caller, or on another path,
   is a new key. A caller never sees the answer of another caller.
-- **A replay.** A request with a known key and the same body, query and
-  `If-Match` header gets the first answer again, with its status and its headers, and the server
+- **A replay.** A request with a known key and the same body, query,
+  `If-Match` header and `If-None-Match` header gets the first answer again, with its status and its headers, and the server
   does not write again. The answer has the header `Idempotent-Replayed: true`.
   The server checks the permissions of the caller again before it sends the
   answer. A caller that lost the permission gets 403.
-- **Another request.** The server compares the body, the query and `If-Match`.
-  The same key with another body, query or `If-Match` answers 422 with
+- **Another request.** The server compares the body, the query, `If-Match` and
+  `If-None-Match`. The same key with another one of them answers 422 with
   the error code `request.idempotency-key-reused` and changes nothing.
 - **A request that runs.** A request with a key whose first request has not
   ended answers 409 with the error code `request.idempotency-key-in-progress`.
@@ -735,8 +760,9 @@ errors, `errorCode`.
 | --- | --- |
 | 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
-| 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
+| 403 | The caller lacks the action (`access.denied`). A save or a rollback of a block with `use: outputs/opendustpan` needs `unit:read-outputs` on each stack and workspace that the block reads. The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision, tag or session |
+| 404 | A save of a block with `use: outputs/opendustpan` that names a stack or a workspace that does not exist, or that the caller cannot see (`profile.object-not-found`) |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |
@@ -744,11 +770,12 @@ errors, `errorCode`.
 | 415 | A change of the settings that is not `application/merge-patch+json` or `application/json` |
 | 412 | `If-Match` does not match the newest revision |
 | 422 | A document above a limit, a `schemaVersion` above 1, or a key that a request with another body used |
-| 422 | A save whose chain of imports is deeper than 16 levels (`profile.limit`) |
+| 422 | A save whose chain of imports is deeper than 16 levels, or whose document names more than 64 revisions (`profile.limit`) |
 | 422 | A save whose imports or `profiles[...]` reads make a cycle (`profile.import-cycle`) |
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or an open above a limit, for example the limit of 60 seconds (`profile.limit`) |
 | 428 | A write with no `If-Match` |
+| 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 
 ## Backups and deletes
 

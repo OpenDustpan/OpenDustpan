@@ -360,6 +360,10 @@ type reader map[string]bool
 
 var errCheck = errors.New("check failed")
 
+func (reader) ScopeRefusal(context.Context, string, notify.Scope) (string, error) {
+	return "", nil
+}
+
 func (r reader) CanRead(_ context.Context, id string, _ notify.Notification) (bool, error) {
 	if id == "broken" {
 		return false, errCheck
@@ -1049,6 +1053,10 @@ func TestScopeActions(t *testing.T) {
 		{"a job notification", withType(notify.JobFailed, shopScope), "[namespace:read]"},
 		{"a cost estimate", withType(notify.CostEstimated, shopScope), "[namespace:read namespace:read-cost]"},
 		{"a budget threshold", withType(notify.BudgetThreshold, shopScope), "[namespace:read namespace:read-cost]"},
+		{
+			"a warning about a service token", withType(notify.ServiceTokenExpiryWarning, shopScope),
+			"[namespace:read namespace:manage-principal-tokens]",
+		},
 		{"a notification of the server", withType(notify.SubscriptionSuspended, serverScope), "[server:observe]"},
 		{
 			"a notice about the notifications of a namespace",
@@ -1074,6 +1082,32 @@ func TestScopeActions(t *testing.T) {
 				t.Fatalf("ScopeActions = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestUnitActions proves that each type of a job, and no other type, needs the
+// action to read the jobs of the unit.
+func TestUnitActions(t *testing.T) {
+	t.Parallel()
+
+	for typ, want := range map[notify.Type]string{
+		notify.JobStarted:          "[unit:read job:read]",
+		notify.JobAwaitingApproval: "[unit:read job:read]",
+		notify.JobSucceeded:        "[unit:read job:read]",
+		notify.JobFailed:           "[unit:read job:read]",
+		notify.JobCanceled:         "[unit:read job:read]",
+		notify.JobRejected:         "[unit:read job:read]",
+		notify.JobExpired:          "[unit:read job:read]",
+		notify.JobBlocked:          "[unit:read job:read]",
+		notify.LockHeldTooLong:     "[unit:read]",
+		notify.CostEstimated:       "[unit:read]",
+	} {
+		n := sample()
+		n.Type = typ
+
+		if got := fmt.Sprint(notify.UnitActions(n)); got != want {
+			t.Errorf("UnitActions of %s = %s, want %s", typ, got, want)
+		}
 	}
 }
 

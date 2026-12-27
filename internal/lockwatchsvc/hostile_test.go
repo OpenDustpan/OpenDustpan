@@ -107,8 +107,11 @@ func TestRowsOfAnotherNamespaceGiveNoNotification(t *testing.T) {
 
 	dev, prod := newNamespace(t, "dev", "ns-1"), newNamespace(t, "prod", "ns-2")
 	old := t0().Add(-2 * time.Hour)
+	noID := manual(manuallock.KindCollection, "dev/payments", old)
+	noID.ObjectID = ""
 
 	cases := map[string]inventory.Entry{
+		"a manual lock of a collection with no ID":   manualLocked(dev, "stk-9", "web/prod", noID),
 		"a tool lock of a unit of another namespace": toolLocked(prod, "wsp-9", "secret-net", old),
 		"a manual lock on a unit of another namespace": manualLocked(dev, "stk-9", "web/prod",
 			manual(manuallock.KindUnit, "pulumi:prod/web/prod", old)),
@@ -120,6 +123,14 @@ func TestRowsOfAnotherNamespaceGiveNoNotification(t *testing.T) {
 			manual(manuallock.Kind("everything"), "dev", old)),
 		"a manual lock with an object that does not parse": manualLocked(dev, "stk-9", "web/prod",
 			manual(manuallock.KindCollection, "dev/\r\nbad", old)),
+		"a manual lock of a collection that names a unit": manualLocked(dev, "stk-9", "web/prod",
+			manual(manuallock.KindCollection, "pulumi:dev/web/prod", old)),
+		"a manual lock of another unit than the row": manualLocked(dev, "stk-9", "web/prod",
+			manual(manuallock.KindUnit, "pulumi:dev/web/other", old)),
+		"a manual lock of a unit that names a collection": manualLocked(dev, "stk-9", "web/prod",
+			manual(manuallock.KindUnit, "dev/web", old)),
+		"a manual lock of a unit in a row with no ID": manualLocked(dev, "", "web/prod",
+			manual(manuallock.KindUnit, "pulumi:dev/web/prod", old)),
 		"a tool lock of a unit whose name does not parse": toolLocked(dev, "wsp-9", "bad\nname", old),
 	}
 

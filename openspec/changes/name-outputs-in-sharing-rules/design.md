@@ -42,11 +42,13 @@ type Selection struct{ /* unexported */ }
 func EachPlain(secret []string) (Selection, error)        // ErrInvalid
 func OnlyNamed(plain, secret []string) (Selection, error) // ErrInvalid, also for no name at all
 
+func AllPlain() Selection // each plain output, and no secret one
+
 func (s Selection) SharesEachPlain() bool
 func (s Selection) Plain() []string  // sorted
 func (s Selection) Secret() []string // sorted
 
-// Rule gets Shares Selection and Version int (1 or more).
+// Rule gets Shares Selection and Version int64 (1 or more).
 
 // OutputName is a loaded output with no value.
 type OutputName struct {
@@ -67,16 +69,31 @@ type OutputName struct {
 // principal and a read by a job of its own unit have no filter: it answers true for each name.
 func (d Decision) Shares(name string) bool
 
+// Unfiltered makes the decision of a read that no rule limits. SharedBy makes the decision of a
+// job read. The zero Decision shares nothing.
+func Unfiltered(kind ReadKind, secrets bool) Decision
+func SharedBy(kind ReadKind, rules []Rule, loaded []OutputName) Decision
+
+// Shared gives each shared name in order, with the rules that share it, for the audit entry.
+func (d Decision) Shared() iter.Seq2[string, []ID]
+
+// Change is a change of the outputs that a rule shares.
+type Change struct {
+	Producer identity.Object
+	ID       ID
+	Version  int64
+	Shares   Selection
+}
+
 type Store interface {
 	// Find returns each rule that covers the producer and names the consumer, ordered by
 	// ID. ErrNoRule when none matches, ErrInvalid as before. A stored rule that fails
 	// Rule.Validate never matches.
 	Find(ctx context.Context, producer, consumer Placement) ([]Rule, error)
-	// Replace sets the selection of the rule id of producer at version, and adds 1 to
+	// Replace sets the selection of the rule c.ID of c.Producer at c.Version, and adds 1 to
 	// the version. ErrNotFound, ErrConflict for another version, ErrInvalid,
 	// namespace.ErrFenced. On every error the store changes nothing.
-	Replace(ctx context.Context, producer identity.Object, id ID, version int, s Selection,
-		fence namespace.Fence, e audit.Entry) (Rule, error)
+	Replace(ctx context.Context, c Change, fence namespace.Fence, e audit.Entry) (Rule, error)
 	// The other methods stay.
 }
 
@@ -92,7 +109,8 @@ the output is enough.
 | Secret | Left out | Left out | Name and secret mark | Left out |
 
 On main, a job gets the name and the mark of each secret output. This change leaves out a secret
-output that no rule names, because ADR 393 decision 5 shares it only when the rule names it. A
+output that no rule names, and the type of a secret output that a rule names, because the type of an
+object names its keys. It leaves out the first because ADR 393 decision 5 shares it only when the rule names it. A
 plain output whose object holds a secret keeps the marker of the secret, as today.
 
 These reads do not change: a read by a principal, a read of an older state version, and a read
@@ -174,8 +192,10 @@ shares no output still says which rule allowed it.
 
 A name can come from the state, and `audit.Entry` refuses a hidden character. So the entry holds each
 name in the form of `strconv.QuoteToASCII`. A name of more than 256 bytes appears as its first 200
-bytes and its SHA-256. A list of more than 1 MiB continues in the next change. So no name of an
-output can make the append fail, and a read that works on main still works.
+bytes and its SHA-256. A list of more than 1 MiB continues in the next change, with the key `outputs-2`, because an entry refuses a key that it has two times. After four such changes, a
+change with the key `outputs-more` holds the number of the other outputs and the SHA-256 of their lines. An entry
+has at most 256 changes, and a state can hold more names than fit. So no name and no number of
+outputs can make the append fail, and a read that works on main still works.
 
 `Selection` refuses each character that `ident.IsHiddenRune` reports and text that is not valid
 UTF-8. An output with such a name is shared only by a rule that shares each plain output.

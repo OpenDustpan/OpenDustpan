@@ -228,9 +228,10 @@ type Config struct {
 	// is created. A nil value makes a create with a
 	// lock fail at use.
 	LockRecorder LockRecorder
-	// NamespaceRecorder creates a namespace and its lock entry in one
-	// transaction. A nil value makes a create with a
-	// lock and no access service fail at use.
+	// NamespaceRecorder creates a namespace with its lock entry, and changes
+	// the override switches of a namespace with their entry, each in one
+	// transaction. A nil value makes a create with a lock and no access
+	// service fail at use, and each change of the switches too.
 	NamespaceRecorder audit.NamespaceRecorder
 }
 
@@ -554,25 +555,9 @@ type notFoundWriter struct {
 	notFound bool
 }
 
-// FlushError sends the data written so far to the client, so a stream reaches it
-// before the handler ends. It does not expose the other optional methods of
-// the writer below, such as Hijack.
-func (c *notFoundWriter) FlushError() error {
-	if err := http.NewResponseController(c.ResponseWriter).Flush(); err != nil {
-		return fmt.Errorf("flush: %w", err)
-	}
-
-	return nil
-}
-
-// SetWriteDeadline limits the time of the next writes of a stream.
-func (c *notFoundWriter) SetWriteDeadline(t time.Time) error {
-	if err := http.NewResponseController(c.ResponseWriter).SetWriteDeadline(t); err != nil {
-		return fmt.Errorf("set write deadline: %w", err)
-	}
-
-	return nil
-}
+// Unwrap returns the writer below, so that http.ResponseController reaches
+// its flush and its deadlines.
+func (c *notFoundWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // WriteHeader swallows a 404 without the JSON media type and records it.
 // Every other status passes through.
@@ -697,7 +682,10 @@ func problemFor(err error) (problem.Problem, bool) {
 		// The catalog checks the code and the arguments. When it refuses, the
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
-		return problem.New(coded.status, coded.code, coded.message, coded.args...), true
+		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.NoSignIn = errors.Is(err, errNoFactorStep)
+
+		return p, true
 	}
 
 	f := classify(err)
@@ -759,8 +747,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
-		// when a grant of a move target gives more than the caller holds.
-		return keptForbidden(err, access.ErrEscalation.Error()), true
+		// when a grant of a move target gives more than the caller holds. The
+		// check of a member add wraps it too, and its text names the disabled
+		// principals that count.
+		return keptForbidden(err, access.RefusalText(err)), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
@@ -802,7 +792,7 @@ func classifyIdentity(err error) (failure, bool) {
 // part of the contract: the first function that maps the error decides.
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
-		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
+		classifyDisable, classifyStoreCheck, classifyChainChanged, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
 		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
 	} {
@@ -820,7 +810,7 @@ func classify(err error) failure {
 func classifyRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
@@ -979,6 +969,18 @@ func classifyMaintenance(err error) (failure, bool) {
 	}
 }
 
+// classifyChainChanged returns the failure of a change of the audit chain that
+// another change came before. It comes before classifyMaintenance: the error can
+// also hold the failure to leave maintenance mode, and the late change decides
+// the answer.
+func classifyChainChanged(err error) (failure, bool) {
+	if errors.Is(err, audit.ErrChainRecordChanged) {
+		return failCoded(http.StatusConflict, err.Error(), errcode.AuditChainChanged), true
+	}
+
+	return fail(0, ""), false
+}
+
 // belowMinimumText returns the text of the answer to a write that this binary
 // is too old to make, and the versions as the arguments of the code. The text
 // names both versions.
@@ -1011,8 +1013,8 @@ func activeWorkArgs(err error) []errcode.Value {
 }
 
 // registryFilesRefusal returns the text and the arguments of the answer to a
-// backup that the limits of the registry files refused: the size that passed
-// the limit, in bytes, and the limit. An error that carries no size gives zero
+// backup that the limit of a registry file refused: the size of the file, in
+// bytes, and the limit. An error that carries no size gives zero
 // for both.
 func registryFilesRefusal(err error) (string, []errcode.Value) {
 	refused, ok := errors.AsType[*backup.RegistryFilesTooLargeError](err)
@@ -1023,16 +1025,11 @@ func registryFilesRefusal(err error) (string, []errcode.Value) {
 		}
 	}
 
-	size := refused.Size
-	if refused.Limit == backup.RegistryFileLimitNamespace {
-		size = refused.Total
-	}
-
 	// Defense in depth: the refusal text holds names of a release and a
 	// version, which a publisher chose. Clean stays so that no control
 	// character reaches the answer, also when another layer lets one pass.
 	return denials.Clean(refused.Error(), maxCauseBytes), []errcode.Value{
-		errcode.Quantity("size", size),
+		errcode.Quantity("size", refused.Size),
 		errcode.Quantity("limit", refused.Max),
 	}
 }

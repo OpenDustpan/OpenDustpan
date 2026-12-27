@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -512,46 +513,52 @@ func checkNoEntryKeys(top map[string]*yaml.Node) error {
 	return nil
 }
 
+// maxKeyPathText is the longest path of an entry key in an error, in characters.
+const maxKeyPathText = 200
+
 func noEntryKeys(n *yaml.Node, path string) error {
 	under, found := entryKeyUnder(n)
 	if !found {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s%s: entry keys such as $secret are allowed only under values: "+
-		"put the secret in values and read it with ${ values.<path> }", ErrInvalid, path, under)
+	slices.Reverse(under)
+
+	return fmt.Errorf("%w: %.*s: entry keys such as $secret are allowed only under values: "+
+		"put the secret in values and read it with ${ values.<path> }",
+		ErrInvalid, maxKeyPathText, path+strings.Join(under, ""))
 }
 
-// entryKeyUnder returns the path from n to the first key that starts with "$".
-// It makes the text of the path only for a key that it found: a long key with
-// many keys under it would else be copied once for each of them.
-func entryKeyUnder(n *yaml.Node) (string, bool) {
+// entryKeyUnder returns the parts of the path from n to the first key that starts
+// with "$", the last part first. The caller joins them once: a join at each level
+// would copy a long key once for each map above it, or for each key under it.
+func entryKeyUnder(n *yaml.Node) ([]string, bool) {
 	if n.Kind == yaml.SequenceNode {
 		for i, c := range n.Content {
 			if under, found := entryKeyUnder(c); found {
-				return fmt.Sprintf("[%d]%s", i, under), true
+				return append(under, "["+strconv.Itoa(i)+"]"), true
 			}
 		}
 
-		return "", false
+		return nil, false
 	}
 
 	if n.Kind != yaml.MappingNode {
-		return "", false
+		return nil, false
 	}
 
 	for i := 0; i+1 < len(n.Content); i += pairSize {
 		k := n.Content[i].Value
 		if strings.HasPrefix(k, "$") {
-			return "." + k, true
+			return []string{"." + k}, true
 		}
 
 		if under, found := entryKeyUnder(n.Content[i+1]); found {
-			return "." + k + under, true
+			return append(under, "."+k), true
 		}
 	}
 
-	return "", false
+	return nil, false
 }
 
 // encode writes the document from its tree. It refuses a text that does not read

@@ -294,7 +294,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"list filters by unit and state, newest first", testList},
 	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
+		destroyResultCases())
 
 	runCases(t, newHarness, cases)
 
@@ -436,11 +437,11 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 	}
 
 	j := job.Job{
-		ID:             job.ID(ident.NewID(job.IDPrefix)),
-		NamespaceID:    "",
-		Spec:           spec(unit, op),
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
+		ID:          job.ID(ident.NewID(job.IDPrefix)),
+		NamespaceID: "",
+		Spec:        spec(unit, op),
+		State:       job.StateQueued,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Phases:         make([]job.Phase, len(phases)),
 		Current:        0,
@@ -452,6 +453,8 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: key,
 		RequestHash:    "",

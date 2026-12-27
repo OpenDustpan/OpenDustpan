@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/schema"
@@ -33,6 +34,10 @@ import (
 // answer refuses it.
 type Guard interface {
 	GuardStateWrite(ctx context.Context, w gate.StateWrite) (gate.Decision, error)
+	// GuardJobWrite checks a write under a lock that the caller holds against
+	// the job model only. A nil error lets the write go on. It returns nil for
+	// a principal with no job token.
+	GuardJobWrite(ctx context.Context, w gate.StateWrite) error
 }
 
 // ErrNoGuard means that an adapter got no guard. A server whose store keeps
@@ -84,12 +89,7 @@ const (
 	PathPulumiRename     WritePath = "pulumi.rename"
 	PathPulumiDelete     WritePath = "pulumi.delete"
 	PathPulumiCancel     WritePath = "pulumi.cancel"
-)
-
-// The write paths that write state and that no adapter checks at state.write
-// yet.
-const (
-	PathPulumiUpdate WritePath = "pulumi.update"
+	PathPulumiUpdate     WritePath = "pulumi.update"
 )
 
 // CheckedPaths returns the write paths that the adapters check at
@@ -101,16 +101,15 @@ func CheckedPaths() []WritePath {
 		PathHTTPLock, PathHTTPForceUnlock, PathHTTPUnlocked,
 		PathInventoryRestore, PathInventoryPurge,
 		PathPulumiImport, PathPulumiRestore, PathPulumiRename, PathPulumiDelete, PathPulumiCancel,
+		PathPulumiUpdate,
 	}
 }
 
 // UncheckedPaths returns the write paths that no adapter checks at
-// state.write yet. A change that adds the check of a path moves it to
-// CheckedPaths, and the effective value shows the move.
+// state.write yet. The list is empty now. A change that adds a write path with
+// no check adds it here, and the effective value shows it.
 func UncheckedPaths() []WritePath {
-	return []WritePath{
-		PathPulumiUpdate,
-	}
+	return []WritePath{}
 }
 
 // Effective is the effective value of the state.write gates: the mode, the
@@ -152,6 +151,16 @@ func (o *OffGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Decis
 	}
 
 	return gate.Decision{Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false}, nil
+}
+
+// GuardJobWrite implements Guard. With the gates off, this layer checks no
+// write. The workspace service still checks the job of a write by itself.
+func (o *OffGuard) GuardJobWrite(context.Context, gate.StateWrite) error {
+	if !o.valid() {
+		return errOffNoReason
+	}
+
+	return nil
 }
 
 // Reason returns the reason why the gates are off.
@@ -214,9 +223,12 @@ type Recorder func(ctx context.Context, reason string)
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
-//   - Unavailable is the error of a store that cannot take the decision
-//     record. It is not a decision of a gate: the adapter answers the 503 of
-//     every other write path for it, and the client may retry.
+//   - Unavailable is the error of a store that is lost or that cannot take the
+//     decision record. It is not a decision of a gate: the adapter answers the
+//     503 of every other write path for it, and the client may retry. The
+//     audit entry of a lost store has the reason StoreLostReason. When a gate
+//     refused the write and only its decision record is lost, the entry names
+//     the refusal and ends with UnrecordedText.
 //   - Refusal is the refusal that the client must keep. Code is its code of
 //     the catalog, and Detail is its text on one line.
 //
@@ -244,6 +256,12 @@ const (
 	UnknownResultText = "The gates gave a result that this server does not know, so the write is refused."
 	// NoGuardText is the message when the adapter has no guard.
 	NoGuardText = "The server has no state.write guard, so the write is refused."
+	// StoreLostReason is the reason in the audit entry of a write that the
+	// server could not decide, because the store was lost.
+	StoreLostReason = refusal.ReasonStoreLost
+	// UnrecordedText ends the reason in the audit entry of a write that the
+	// gates refused, when the store did not take the decision record.
+	UnrecordedText = "; the decision record was not stored"
 	// NoRecorderText is the message when the adapter cannot write the audit
 	// entry of a refusal.
 	NoRecorderText = "The server cannot record a refusal of this write, so the write is refused."
@@ -326,6 +344,34 @@ func (a *Admitter) Admit(ctx context.Context, w Write, record Recorder) Outcome 
 	return guardError(ctx, log, w, record, err)
 }
 
+// AdmitUnderLock asks the guard about w, a write of state under a lock that
+// the caller holds. The gates ran at that lock, so only the job model runs
+// here: a phase of a job that may take the lock of its plan may not write
+// state under it. A principal with no job token passes. The Outcome and the
+// audit entry of a refusal are the ones of Admit, and it fails closed in the
+// same way.
+func (a *Admitter) AdmitUnderLock(ctx context.Context, w Write, record Recorder) Outcome {
+	allowed := Outcome{Allowed: true, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}
+	if w.Principal.JobID == "" && w.Principal.Credential != identity.CredentialJobToken {
+		return allowed
+	}
+
+	log := slog.Default()
+	if a != nil && a.log != nil {
+		log = a.log
+	}
+
+	if out, refused := a.precheck(ctx, log, w, record); refused {
+		return out
+	}
+
+	if err := a.guard.GuardJobWrite(ctx, StateWrite(w)); err != nil {
+		return guardError(ctx, log, w, record, err)
+	}
+
+	return allowed
+}
+
 // precheck refuses the write before the guard is asked when a has no guard
 // or the adapter gives no recorder. It returns the refusal and true then.
 func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, record Recorder) (Outcome, bool) {
@@ -364,6 +410,12 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	// write is refused and no gate sees an empty fact. The refusal and the
 	// audit entry name the cause.
 	if w.StateErr != nil {
+		// A lost store is an outage and not a refusal: the client sends the
+		// write again. The write still does not go on.
+		if errors.Is(w.StateErr, namespace.ErrUnavailable) {
+			return storeLost(ctx, log, w, record, w.StateErr), true
+		}
+
 		faultlog.LogFault(
 			ctx,
 			log,
@@ -376,6 +428,18 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	}
 
 	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
+}
+
+// storeLost returns the Outcome of a write while the store is lost. The write
+// does not go on, so it writes an audit entry when the audit log can still take
+// one. The reason names the outage, because the server knows of no gate and no
+// rule that refused the write. See unrecordedRefusal for the other case.
+func storeLost(ctx context.Context, log *slog.Logger, w Write, record Recorder, err error) Outcome {
+	log.WarnContext(ctx, "state write not decided: the store is not available",
+		slog.String("object", w.Unit.String()), slog.Any("error", err))
+	record(ctx, StoreLostReason)
+
+	return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could
@@ -420,7 +484,30 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// another instance or run later. The check reads the chain of the error,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
-	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
+	lost, belowMinimum := errors.Is(err, namespace.ErrUnavailable), errors.Is(err, schema.ErrBinaryBelowMinimum)
+
+	// The gates did refuse this write, and only the record of it is lost. The
+	// client may still send the write again, so the answer is the same. The
+	// audit entry names the refusal.
+	if code, ok := unrecordedRefusal(err); ok {
+		log.WarnContext(ctx, "state write refused, but the store did not take the decision record",
+			slog.String("object", w.Unit.String()), slog.String("code", code), slog.Any("error", err))
+		record(ctx, refusedReason(code)+UnrecordedText)
+
+		if lost || belowMinimum {
+			return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
+		}
+
+		// Any other error of the store is no reason to send the write again.
+		// The entry is written, so refuse gets no recorder.
+		return refuse(ctx, log, w, nil, notDecided(ctx, log, err))
+	}
+
+	if lost {
+		return storeLost(ctx, log, w, record, err)
+	}
+
+	if belowMinimum {
 		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
 		record(ctx, "the store cannot take the decision record")
@@ -440,6 +527,25 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	}
 
 	return refuse(ctx, log, w, record, refused)
+}
+
+// unrecordedRefusal returns the code of the refusal of the gates whose decision
+// record is lost, and true. It returns false when the gates did not refuse the
+// write, and when they could not decide because the store was lost.
+func unrecordedRefusal(err error) (string, bool) {
+	unrecorded, ok := errors.AsType[*gate.UnrecordedRefusalError](err)
+	if !ok || unrecorded == nil || unrecorded.Refusal == nil ||
+		errors.Is(unrecorded.Refusal, namespace.ErrUnavailable) {
+		return "", false
+	}
+
+	return gate.Code(unrecorded.Refusal)
+}
+
+// refusedReason returns the reason in the audit entry of a write that is
+// refused with code.
+func refusedReason(code string) string {
+	return "state.write refused with " + code
 }
 
 // jobModelDenial reports whether refused is a refusal of the job model: it
@@ -525,7 +631,7 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		record(ctx, "state.write refused with "+code)
+		record(ctx, refusedReason(code))
 	}
 
 	return Outcome{

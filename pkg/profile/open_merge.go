@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -15,7 +16,7 @@ func (r *openResolver) computeTemplates(
 	ctx context.Context, p Profile, merged *profileTree, templates []templateLeaf,
 ) error {
 	for _, tmpl := range templates {
-		got, err := r.computeTemplate(ctx, p, merged, tmpl.source)
+		got, err := r.computeTemplate(ctx, p, merged, tmpl)
 		if err != nil {
 			return err
 		}
@@ -48,7 +49,7 @@ type templateResult struct {
 // computeTemplate computes one template against tree and answers the value
 // with the marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
-	ctx context.Context, p Profile, tree *profileTree, source string,
+	ctx context.Context, p Profile, tree *profileTree, tmpl templateLeaf,
 ) (templateResult, error) {
 	marks := noMarks()
 
@@ -76,10 +77,10 @@ func (r *openResolver) computeTemplate(
 
 		marks = marks.and(got.marks)
 
-		return r.evaluate(ctx, p, inner, got.values)
+		return r.evaluate(ctx, p, tmpl.leaf.key, inner, got.values)
 	}
 
-	value, err := renderTemplate(source, eval)
+	value, err := renderTemplate(tmpl.source, eval)
 	if err != nil {
 		return templateResult{}, err
 	}
@@ -87,18 +88,18 @@ func (r *openResolver) computeTemplate(
 	return templateResult{leafMarks: marks, value: value}, nil
 }
 
-// evaluate runs one expression of p over env, and takes the size of its value
-// from the budget of the open.
-func (r *openResolver) evaluate(ctx context.Context, p Profile, source string, env map[string]any) (any, error) {
+// evaluate runs one expression of p at the path key over env, and takes the
+// size of its value from the budget of the open.
+func (r *openResolver) evaluate(
+	ctx context.Context, p Profile, key, source string, env map[string]any,
+) (any, error) {
 	out, err := r.svc.evaluator.Eval(ctx, source, env)
 	if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
 		return nil, fmt.Errorf("compute the values of profile %q: %w", p.Name, ctxErr)
 	}
 
 	if err != nil {
-		// The error of the engine may quote a value of the environment, so the
-		// open never carries it: it names the profile only.
-		return nil, fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
+		return nil, evalError(err, p, key)
 	}
 
 	if err := r.spend(out.Value); err != nil {
@@ -106,6 +107,26 @@ func (r *openResolver) evaluate(ctx context.Context, p Profile, source string, e
 	}
 
 	return out.Value, nil
+}
+
+// evalError is the error of the open for the error err of an expression at the
+// path key of p. The error of the engine may quote a value of the environment,
+// so the open never carries it.
+func evalError(err error, p Profile, key string) error {
+	if errors.Is(err, ErrUnfinished) {
+		// The run gives no way to tell a slow server from an expression that
+		// needs too much work, so the text names both.
+		return fmt.Errorf(
+			"%w: the expression at path %q of profile %q reached the time limit, or the server had no free run. "+
+				"The server can be slow, or the expression can need too much work. "+
+				"Open the profile again. If the error stays, make the expression simpler",
+			ErrUnfinished,
+			key,
+			p.Name,
+		)
+	}
+
+	return fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
 }
 
 // spend takes the size of value from the budget of the open for computed

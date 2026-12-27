@@ -35,7 +35,7 @@ type CoverProofResultForTest struct {
 // NewCoverProofForTest exposes newCoverProof to the black-box tests of the
 // package.
 func NewCoverProofForTest(ctx context.Context, holder, target Reach) (CoverProofResultForTest, error) {
-	proof, missing, err := newCoverProof(ctx, holder, target)
+	proof, missing, err := newCoverProof(ctx, holder, targetOf(target))
 	if err != nil {
 		return CoverProofResultForTest{Approved: nil, HasProof: proof != nil, Missing: missing}, err
 	}
@@ -46,6 +46,13 @@ func NewCoverProofForTest(ctx context.Context, holder, target Reach) (CoverProof
 	}
 
 	return res, nil
+}
+
+// targetOf returns r as a target with no disabled principal.
+func targetOf(r Reach) Reach {
+	r.target = &targetWalk{root: "", disabled: nil}
+
+	return r
 }
 
 // RequireNoCoverProofForTest exposes the refusal of a missing proof to the
@@ -70,7 +77,12 @@ var ErrNoCoverProofForTest = errNoCoverProof
 func RefuseReachNoProofForTest(ctx context.Context, principalID string) error {
 	var holder Reach
 
-	return refuseReach(ctx, principalID, reachCheck{holder: holder, proof: nil, missing: nil}, nil)
+	return refuseReach(
+		ctx,
+		principalID,
+		reachCheck{holder: holder, target: emptyTarget(), proof: nil, missing: nil},
+		nil,
+	)
 }
 
 // RefuseReachWithProofForTest passes a compare that approved the reach of
@@ -78,7 +90,12 @@ func RefuseReachNoProofForTest(ctx context.Context, principalID string) error {
 func RefuseReachWithProofForTest(ctx context.Context, principalID string, target Reach) error {
 	var holder Reach
 
-	check := reachCheck{holder: holder, proof: &coverProof{reach: target.heldActions()}, missing: nil}
+	check := reachCheck{
+		holder:  holder,
+		target:  emptyTarget(),
+		proof:   &coverProof{reach: target.heldActions()},
+		missing: nil,
+	}
 
 	return refuseReach(ctx, principalID, check, nil)
 }
@@ -127,4 +144,13 @@ func (r *grantReference) ProofReachForTest() ([]HeldAction, bool) {
 	}
 
 	return r.proof.ApprovedReach(), true
+}
+
+// ReachForTest returns the actions of the ordinary reach walk.
+func (s *Service) ReachForTest(ctx context.Context, id string) ([]HeldAction, error) {
+	reach, err := ReachOf(ctx, s.reach, id)
+	if err != nil {
+		return nil, err
+	}
+	return reach.heldActions(), nil
 }

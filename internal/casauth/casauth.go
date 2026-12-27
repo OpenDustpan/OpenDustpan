@@ -183,7 +183,7 @@ func checkConfig(cfg Config) error {
 		return fmt.Errorf("%w: the switch of the provider is missing", ErrConfig)
 	case cfg.Tickets == nil:
 		return fmt.Errorf("%w: the store of used tickets is missing", ErrConfig)
-	case !session.ValidProviderID(cfg.ProviderID):
+	case !session.ValidProviderID(cfg.ProviderID) || session.ReservedProviderID(cfg.ProviderID):
 		return fmt.Errorf("%w: the provider ID is not valid", ErrConfig)
 	case cfg.Timeout < 0:
 		return fmt.Errorf("%w: the timeout is negative", ErrConfig)

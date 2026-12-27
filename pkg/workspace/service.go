@@ -89,11 +89,12 @@ type Store interface {
 	// nothing changes. It returns audit.ErrInvalidEntry if e fails validation or
 	// names another namespace.
 	ReleaseUnfenced(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
-	// SaveReleased saves a released unit like SaveWorkspace and appends the
-	// audit entry e in the same transaction; if the append fails, nothing
-	// changes. It returns audit.ErrInvalidEntry if e fails validation or names
+	// SaveWorkspaceRecording saves w like SaveWorkspace and appends the audit
+	// entry e in the same transaction; if the append fails, nothing changes. A
+	// release of a unit with no state and a change of the override switches use
+	// it. It returns audit.ErrInvalidEntry if e fails validation or names
 	// another namespace.
-	SaveReleased(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
+	SaveWorkspaceRecording(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
 	// DeleteWorkspace soft-deletes the workspace called ref at the time e.At,
 	// in one fenced transaction (ADR 47), and appends the audit entry e to the
 	// chain of the namespace in the same transaction. If the append fails,
@@ -107,7 +108,12 @@ type Store interface {
 	// if e fails validation or names another namespace. While a manual lock
 	// covers the workspace, its collection or its namespace, the error matches
 	// ErrLocked and manuallock.ErrLocked.
-	DeleteWorkspace(ctx context.Context, ref Ref, fence namespace.Fence, d inventory.Deletion) error
+	//
+	// The transaction calls guard.Allow with the action of the entry, and the ID
+	// and the current state version of the row, and returns its error. With
+	// DeleteSafe, it returns dependency.ErrHasDependents for a workspace with
+	// followers. With DeleteForced, it records their number on the entry.
+	DeleteWorkspace(ctx context.Context, ref Ref, guard DeleteGuard, fence namespace.Fence, d inventory.Deletion) error
 	DeletedStore
 }
 
@@ -357,6 +363,11 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a workspace or take its lock. Nil refuses each state write and each lock
+	// that names a job: the service fails closed. A request that names no job
+	// never asks it.
+	JobWrites jobWrites
 	// BlobSweep names the principal that the sweep of state blobs acts as,
 	// the authorizer that checks it, and the audit log that records its
 	// denials. The sweep deletes the content of expired pending versions and
@@ -364,6 +375,25 @@ type Config struct {
 	// authorizer or no audit log is a construction error, and the sweep has no
 	// default principal.
 	BlobSweep SweepAccess
+}
+
+// jobWrites is the job model of a state write and of a lock. The service asks it
+// before each state write that names a job with WithJob, also under a lock of that
+// job, and before each new lock for a job.
+type jobWrites interface {
+	// CheckStateWrite returns nil when the job jobID holds the workspace id
+	// and its current phase passed change.apply. It returns an error that
+	// wraps identity.ErrDenied for each other job, for a job that ended, for
+	// a job that does not exist and for an empty ID. Any other error means
+	// that the answer is not known, and it refuses the write too.
+	CheckStateWrite(ctx context.Context, jobID string, id ID) error
+	// CheckLock returns nil when the job jobID holds the workspace id and may
+	// take its lock, in any phase. It returns an error that wraps
+	// identity.ErrDenied for a job that is canceling, that ended, that does
+	// not exist or that holds another workspace, and for an empty ID. Any
+	// other error means that the answer is not known, and it refuses the lock
+	// too.
+	CheckLock(ctx context.Context, jobID string, id ID) error
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -415,6 +445,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
+	jobWrites    jobWrites
 	blobSweep    SweepAccess
 	claims       ClaimStore
 	registry     *ClaimRegistry
@@ -480,6 +511,7 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
+		jobWrites:    cfg.JobWrites,
 		blobSweep:    cfg.BlobSweep,
 		claims:       nil,
 		registry:     nil,
@@ -526,13 +558,14 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 	}
 
 	registry, err := NewClaimRegistry(ClaimRegistryConfig{
-		Workspaces: cfg.Workspaces,
-		Versions:   cfg.States,
-		Deleted:    nil,
-		Manual:     nil,
-		Store:      claims,
-		Now:        s.now,
-		Lease:      0,
+		Workspaces:    cfg.Workspaces,
+		Versions:      cfg.States,
+		Deleted:       nil,
+		Manual:        nil,
+		CheckApplyJob: nil,
+		Store:         claims,
+		Now:           s.now,
+		Lease:         0,
 	})
 	if err != nil {
 		return nil, err
@@ -628,62 +661,6 @@ func newWorkspaceOf(ref Ref) Workspace {
 		Origin:       identity.StateOrigin{Job: "", Commit: ""},
 		InCollection: false,
 	}
-}
-
-// Delete soft-deletes the workspace called ref (ADR 47): the workspace leaves
-// every lookup by name or ID and every list, and its name is free at once,
-// but its state versions and data key stay until the final delete. It first
-// sweeps the expired pending versions of the workspace with their attempted
-// content, as a declare does, so only a pending version that has not expired
-// blocks the delete. The sweep runs before the lock check, the pending check
-// and the not-found check, so a refused delete still removes expired pending
-// rows. It returns ErrLocked while the workspace is locked, ErrPendingState
-// while it has a pending state version, and ErrNotFound if no live workspace
-// has ref. The write is fenced on the namespace's failover version
-// and only allowed in its primary installation. The delete and the audit entry e,
-// stamped with the time of the delete, commit together or not at all (ADR 60,
-// fail closed).
-func (s *Service) Delete(ctx context.Context, ref Ref, e audit.Entry) error {
-	fence, err := s.fence(ctx, ref.Namespace)
-	if err != nil {
-		return err
-	}
-
-	// A manual lock stops the delete of the workspace. The workspace must exist
-	// to be covered: a missing one falls through to the not-found answer of the
-	// store. Any other read error refuses the delete (fail closed).
-	w, getErr := s.Get(ctx, ref)
-	if getErr != nil && !errors.Is(getErr, ErrNotFound) {
-		return fmt.Errorf("delete workspace %s: %w", ref, getErr)
-	}
-
-	if getErr == nil {
-		if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
-			return fmt.Errorf("delete workspace %s: %w", ref, lockErr)
-		}
-
-		if sweepErr := s.sweepExpiredRows(ctx, w); sweepErr != nil {
-			s.logger.WarnContext(
-				ctx,
-				"sweep expired state",
-				slog.String("workspace", w.ID.String()),
-				slog.String("error", sweepErr.Error()),
-			)
-		}
-	}
-
-	e.At = s.clock()
-	err = s.workspaces.DeleteWorkspace(
-		ctx,
-		ref,
-		fence,
-		inventory.Deletion{Entry: e, PurgeAfter: e.At.Add(s.retention)},
-	)
-	if err != nil {
-		return fmt.Errorf("delete workspace %s: %w", ref, err)
-	}
-
-	return nil
 }
 
 // RestoreDeleted brings back the deleted workspace id of ns under newName, or under
@@ -858,6 +835,10 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
 	}
 
+	if err := s.checkJobLock(ctx, id, jobID); err != nil {
+		return Workspace{}, err
+	}
+
 	// The store checks the manual lock again in the transaction of the save,
 	// with the start of the phase of the job that this check passes in ctx, so a
 	// manual lock that commits between the two stops the tool lock too.
@@ -897,6 +878,10 @@ func (s *Service) LockForJobInCollection(ctx context.Context, id ID, holder, rea
 	// service without the handler gets the same refusal.
 	if !w.InCollection {
 		return Workspace{}, fmt.Errorf("lock %s: %w", w.Ref, collection.ErrNoCollection)
+	}
+
+	if jobErr := s.checkJobLock(ctx, id, jobID); jobErr != nil {
+		return Workspace{}, jobErr
 	}
 
 	if lockErr := s.refuseManualLock(ctx, w, jobID); lockErr != nil {
@@ -940,7 +925,8 @@ type LockRequest struct {
 }
 
 // LockWithIDForJob is LockWithID for a request that can carry the job token of
-// a job. A job whose phase started before a manual lock passes that lock.
+// a job. A job whose phase started before a manual lock passes that lock. The
+// lock records the job.
 func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) (Workspace, error) {
 	holder, reason, lockID, jobID := req.Holder, req.Reason, req.LockID, req.JobID
 
@@ -953,9 +939,13 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	// is lost. The check comes before the manual lock check, because a manual
 	// lock never stops the holder of the tool lock. The check in the change
 	// below stays for a lock that another request takes after this read.
-	repeated, isRepeat, err := s.repeatedLock(ctx, id, holder, lockID)
+	repeated, isRepeat, err := s.repeatedLock(ctx, id, req)
 	if err != nil || isRepeat {
 		return repeated, err
+	}
+
+	if jobErr := s.checkJobLock(ctx, id, jobID); jobErr != nil {
+		return Workspace{}, jobErr
 	}
 
 	// The store checks the manual lock again in the transaction of the save,
@@ -966,11 +956,20 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		if w.RepeatsLock(holder, lockID) {
+		if w.RepeatsLock(holder, jobID, lockID) {
 			return w, errRepeated
 		}
 
-		return w.lockAs(now, holder, reason, lockID)
+		next, err := w.lockAs(now, holder, reason, lockID)
+		if err != nil {
+			return Workspace{}, err
+		}
+
+		// The lock keeps the job, so only this job writes under the lock with a
+		// job token and releases it.
+		next.Lock.JobID = jobID
+
+		return next, nil
 	})
 }
 
@@ -1051,7 +1050,8 @@ func (s *Service) Unlock(ctx context.Context, id ID, holder string) (Workspace, 
 // UnlockLock releases holder's lock when the lock is lockID. An empty lockID
 // releases any lock holder holds. A request that names its token with
 // WithLockToken releases the lock only when that token, or the job of the
-// request, took it (ErrLockTokenMismatch otherwise). The check and the release read and save the
+// request, took it (ErrLockTokenMismatch otherwise). A request that names only
+// its job with WithJob releases only a lock that this job took. The check and the release read and save the
 // same revision, so a lock that another caller took after this one read the
 // unit is refused with ErrLockMismatch, and it is not released (ADR 49,
 // decision 6).
@@ -1079,6 +1079,13 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 		// not rely on the subject match above.
 		if tokenID, bound := lockCallerFrom(ctx); bound {
 			return w.unlockBound(now, holder, tokenID, JobFrom(ctx))
+		}
+
+		// Defense in depth: the HTTP backend serves such an unlock as a
+		// force-unlock. This check stays so that a job never releases the lock of
+		// its starter or of another job, and it does not rely on the handler.
+		if jobID := JobFrom(ctx); jobID != "" {
+			return w.unlockBound(now, holder, "", jobID)
 		}
 
 		return w.unlock(now, holder)
@@ -1174,6 +1181,11 @@ func (s *Service) ForceUnlockLock(
 		return Workspace{}, false, lockErr
 	}
 
+	// A force-unlock can write a state version, so a job meets the job model.
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", w.Ref, jobErr)
+	}
+
 	cur, err := s.states.CurrentStateVersion(ctx, id)
 
 	switch {
@@ -1233,13 +1245,45 @@ func releasedLockChange(key, old string) audit.Change {
 	return audit.Change{Key: key, Old: &old, New: "", Layer: "", TakesEffect: ""}
 }
 
-// SetOverrides replaces the override switch of the unit.
-func (s *Service) SetOverrides(ctx context.Context, id ID, ov namespace.Overrides) (Workspace, error) {
-	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		w.Overrides = ov
+// SetOverrides replaces the override switches of the unit. The store appends
+// the audit entry e, with the time of the change and the old and the new
+// values of the switches, in the transaction of the change: both commit, or
+// neither does. A request that changes no switch saves nothing and appends no
+// entry.
+func (s *Service) SetOverrides(
+	ctx context.Context, id ID, ov namespace.Overrides, e audit.Entry,
+) (Workspace, error) {
+	w, err := s.GetByID(ctx, id)
+	if err != nil {
+		return Workspace{}, err
+	}
 
-		return w.bump(now), nil
-	})
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return Workspace{}, err
+	}
+
+	if w.Overrides == ov {
+		return w, nil
+	}
+
+	// The save compares the revision, so the old values of the entry are the
+	// values that the write replaces.
+	now := s.clock()
+	e.At = now
+	e.Namespace = w.Ref.Namespace
+	e.ObjectID = w.ID.String()
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(w.Overrides, ov)...)
+
+	w.Overrides = ov
+	w = w.bump(now)
+	w.Origin = originFrom(ctx)
+
+	if err := s.workspaces.SaveWorkspaceRecording(ctx, w, fence, e); err != nil {
+		return Workspace{}, fmt.Errorf("save workspace %s: %w", id, err)
+	}
+
+	return w, nil
 }
 
 // PendingState is a state version waiting for its content, and the
@@ -1498,67 +1542,74 @@ type uploadVersionReader interface {
 	GetUploadVersion(ctx context.Context, id StateVersionID) (StateVersion, namespace.Name, error)
 }
 
+// UploadOwner says whose upload a capability is for.
+type UploadOwner struct {
+	// Namespace is the namespace of the workspace of the version.
+	Namespace namespace.Name
+	// Holder is the subject that declared the version.
+	Holder string
+}
+
 // CheckUpload reports whether the capability tok may upload state version id
 // now. It reads no content. It returns the same errors as Upload returns for
 // a bad capability: ErrStateVersionNotFound for an unknown version,
 // ErrUploadDenied for a wrong or expired capability or a version that is not
 // pending. A retry with the capability that finalized the version passes, as
-// in Upload. On success it also returns the namespace of the workspace of
-// the version, after the capability check passed, so a caller with a bad
+// in Upload. On success it returns the owner of the upload, after the capability check passed, so a caller with a bad
 // token learns nothing about an allowlist.
 func (s *Service) CheckUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (UploadOwner, error) {
 	if reader, ok := s.states.(uploadVersionReader); ok {
 		sv, ns, err := reader.GetUploadVersion(ctx, id)
 		if err != nil {
-			return "", fmt.Errorf("upload state %s: %w", id, err)
+			return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 		}
 		if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
-			return "", capErr
+			return UploadOwner{}, capErr
 		}
-		return ns, nil
+		return UploadOwner{Namespace: ns, Holder: sv.Holder}, nil
 	}
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("upload state %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 	}
 
 	if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
-		return "", capErr
+		return UploadOwner{}, capErr
 	}
 
 	w, err := s.workspaces.GetWorkspaceByID(ctx, sv.Workspace)
 	if err != nil {
-		return "", fmt.Errorf("upload state %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 	}
 
-	return w.Ref.Namespace, nil
+	return UploadOwner{Namespace: w.Ref.Namespace, Holder: sv.Holder}, nil
 }
 
 // CheckJSONRenderingUpload does the same for the JSON rendering upload (the
 // rules of DiscardJSONRendering: wrong capability or expired capability fail;
 // a finalized version with the same capability still passes). On success it
-// also returns the namespace of the workspace of the version, after the
+// returns the owner of the upload, after the
 // capability check passed.
 func (s *Service) CheckJSONRenderingUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (UploadOwner, error) {
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("upload JSON rendering of %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload JSON rendering of %s: %w", id, err)
 	}
 
 	if capErr := sv.checkRenderingCapability(tok, s.clock()); capErr != nil {
-		return "", capErr
+		return UploadOwner{}, capErr
 	}
 
 	w, err := s.workspaces.GetWorkspaceByID(ctx, sv.Workspace)
 	if err != nil {
-		return "", fmt.Errorf("upload JSON rendering of %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload JSON rendering of %s: %w", id, err)
 	}
 
-	return w.Ref.Namespace, nil
+	return UploadOwner{Namespace: w.Ref.Namespace, Holder: sv.Holder}, nil
 }
 
 // uploadedBody is what a state upload stores: the size of its bytes, the
@@ -1909,13 +1960,31 @@ func (s *Service) Restore(
 	return s.restoreChecked(ctx, id, from, holder, restoreWrite{expect: nil, entry: e})
 }
 
+// checkRestoreCaller refuses a restore without a holder, and each restore of a job.
+// A job writes the state that its own run made, so it never makes an older version
+// current, in any phase.
+//
+// Defense in depth: the TFE API refuses a job too. This check stays so that a new
+// caller cannot skip it.
+func checkRestoreCaller(ctx context.Context, holder string) error {
+	if holder == "" {
+		return fmt.Errorf("%w: restore without a holder", ErrNotLocked)
+	}
+
+	if JobFrom(ctx) != "" {
+		return fmt.Errorf("%w: a job restores no older state version", ErrJobWrite)
+	}
+
+	return nil
+}
+
 // restoreChecked is Restore with an optional expected current version in rw.
 // A nil expect skips the check.
 func (s *Service) restoreChecked(
 	ctx context.Context, id ID, from StateVersionID, holder string, rw restoreWrite,
 ) (StateVersion, error) {
-	if holder == "" {
-		return StateVersion{}, fmt.Errorf("%w: restore without a holder", ErrNotLocked)
+	if err := checkRestoreCaller(ctx, holder); err != nil {
+		return StateVersion{}, err
 	}
 
 	src, err := s.states.GetStateVersion(ctx, from)
@@ -2000,7 +2069,7 @@ func (s *Service) releaseWithoutState(
 
 	released.Origin = originFrom(ctx)
 
-	err = s.workspaces.SaveReleased(ctx, released, fence, forceUnlockEntry(entry, current, by, now))
+	err = s.workspaces.SaveWorkspaceRecording(ctx, released, fence, forceUnlockEntry(entry, current, by, now))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("save workspace %s: %w", w.ID, err)
 	}
@@ -2207,9 +2276,14 @@ func (s *Service) predecessorIn(
 	return none, false, nil
 }
 
-// takeRestoreLock holds w for holder: it takes the lock when w is free and
-// reports whether the caller must release it afterwards.
+// takeRestoreLock holds w for holder, after the check of the job of ctx. It
+// takes the lock when w is free and reports whether the caller must release it
+// afterwards.
 func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder string) (Workspace, bool, error) {
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, jobErr)
+	}
+
 	switch {
 	case !w.Lock.Locked():
 		locked, err := s.Lock(ctx, w.ID, holder, "restore")
@@ -2807,6 +2881,7 @@ func rejected(err error) bool {
 		ErrUploadDenied,
 		ErrAlreadyRestored,
 		ErrNotLocked,
+		ErrLocked,
 		ErrLockedByOther,
 		ErrLineageMismatch,
 		ErrStaleSerial,
@@ -3368,16 +3443,16 @@ func (s *Service) refuseUnderNamespaceLock(ctx context.Context, ns namespace.Nam
 	})
 }
 
-// repeatedLock returns the workspace id and true when a lock of holder under
-// lockID repeats the lock that it holds, after the fence check of its
+// repeatedLock returns the workspace id and true when the lock request req
+// repeats the lock that it holds, after the fence check of its
 // namespace. It returns false when the request is not a repeat.
-func (s *Service) repeatedLock(ctx context.Context, id ID, holder, lockID string) (Workspace, bool, error) {
+func (s *Service) repeatedLock(ctx context.Context, id ID, req LockRequest) (Workspace, bool, error) {
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
 	}
 
-	if !w.RepeatsLock(holder, lockID) {
+	if !w.RepeatsLock(req.Holder, req.JobID, req.LockID) {
 		return w, false, nil
 	}
 
@@ -3443,6 +3518,10 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, jobErr)
+	}
+
 	current, hasState, err := s.followedState(ctx, w, in)
 	if err != nil {
 		return PendingState{}, err
@@ -3460,7 +3539,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 
 	// A write that holds no lock is not the write of a tool that holds its own
 	// lock, so a manual lock stops it. The check runs before the override is
-	// recorded: a refused write leaves no override entry. A write under the lock
+	// recorded, so a write that it refuses leaves no override entry. The store
+	// checks the lock again in its transaction, after that entry. A write under the lock
 	// of the caller is never refused here.
 	if unlocked {
 		if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
@@ -3486,6 +3566,62 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
 	})
+}
+
+// checkJobWrite refuses a state write of the job that ctx names when that job
+// may not write the state of w. A context with no job passes.
+//
+// Defense in depth: the adapters ask the state.write guard about the job too.
+// This check does not rely on the guard, on the lock of the workspace or on a
+// server that keeps gates, so an adapter that skips the guard cannot let a
+// plan phase write state.
+func (s *Service) checkJobWrite(ctx context.Context, w Workspace) error {
+	jobID := JobFrom(ctx)
+	if jobID == "" {
+		return nil
+	}
+
+	if s.jobWrites == nil {
+		return fmt.Errorf("%w: the service cannot read the job", ErrJobWrite)
+	}
+
+	err := s.jobWrites.CheckStateWrite(ctx, jobID, w.ID)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, identity.ErrDenied):
+		return fmt.Errorf("%w: %w", ErrJobWrite, err)
+	default:
+		return fmt.Errorf("read the job of the state write: %w", err)
+	}
+}
+
+// checkJobLock refuses a new lock of the workspace id for the job jobID when that
+// job may not take one. An empty jobID passes.
+//
+// Defense in depth: the authorizer refuses a lock request of a canceling job too.
+// This check does not rely on it, so an adapter that marks a lock route as the
+// last write of a job cannot give a canceling job a new lock.
+func (s *Service) checkJobLock(ctx context.Context, id ID, jobID string) error {
+	if jobID == "" {
+		return nil
+	}
+
+	if s.jobWrites == nil {
+		return fmt.Errorf("lock %s: %w: the service cannot read the job", id, ErrJobLock)
+	}
+
+	err := s.jobWrites.CheckLock(ctx, jobID, id)
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, identity.ErrDenied):
+		return fmt.Errorf("lock %s: %w: %w", id, ErrJobLock, err)
+	default:
+		return fmt.Errorf("lock %s: read the job of the lock: %w", id, err)
+	}
 }
 
 // checkDeclareScope refuses a declare into a workspace that no collection
@@ -3576,6 +3712,12 @@ func (s *Service) uploadHeld(
 		return StateVersion{}, err
 	}
 
+	// The upload URL names no job token. The version names the job that declared it.
+	ctx = WithJob(ctx, sv.Origin.Job)
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, jobErr)
+	}
+
 	fence, err := s.fence(ctx, w.Ref.Namespace)
 	if err != nil {
 		return StateVersion{}, err
@@ -3608,6 +3750,13 @@ func (s *Service) uploadHeld(
 	// The bit is read from the streamed document, so Latest answers from the
 	// row and never streams the blob again.
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
+
+	// The body can take longer than the job may write, as in finalizeStream.
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return StateVersion{}, errors.Join(
+			fmt.Errorf("finalize state %s: %w", id, jobErr), s.deleteOnCleanup(ctx, w, key),
+		)
+	}
 
 	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
 		err = fmt.Errorf("finalize state %s: %w", id, err)
