@@ -1,8 +1,13 @@
-## ADDED Requirements
+# profile-sessions Specification
+
+## Purpose
+The principal that opened a profile reads the values of its session until the session ends. This spec covers the read of all values or of one path, the sweep of ended sessions, and the rule that no backup holds a session. It does not cover the open of a profile, which `profile-open` covers.
+
+## Requirements
 
 ### Requirement: Read a session
 
-When the principal that opened a live session reads it, the server SHALL check profile:open again and answer the values of the open, or one path.
+When the principal that opened a live session reads it, the server SHALL check profile:open again on each profile that the open read, and answer the values of the open, or one path.
 
 #### Scenario: Live session
 - **WHEN** the same principal reads a live session
@@ -13,15 +18,19 @@ When the principal that opened a live session reads it, the server SHALL check p
 - **THEN** the server answers that value only, and answers 404 for a path that the session does not hold
 
 #### Scenario: Other principal
-- **WHEN** another principal reads the session ID
+- **WHEN** another principal with profile:open on the namespace reads the session ID
 - **THEN** the server answers 404 with no value and the session stays
 
 #### Scenario: Ended session
-- **WHEN** a principal reads a session after its end time
+- **WHEN** a principal with profile:open on the namespace reads a session after its end time
 - **THEN** the server answers 404 with no value
 
+#### Scenario: No session and no grant on the namespace
+- **WHEN** a principal without profile:open on the namespace reads an ended session, an unknown session or a session of another principal
+- **THEN** the server answers 403 with no value, so the answer does not tell whether the session exists
+
 #### Scenario: After revoke
-- **WHEN** the principal lost profile:open and reads its session
+- **WHEN** the principal lost profile:open on the profile, or on one profile that the open read, and reads its session
 - **THEN** the server answers 403 and deletes the session
 
 #### Scenario: Store error
