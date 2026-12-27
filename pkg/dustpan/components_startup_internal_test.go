@@ -93,7 +93,7 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 						UserinfoURL:         "",
 						DirectoryURL:        "",
 						CASServerURL:        "",
-						CASSubjectAttribute: "",
+						CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 					},
 				},
 			}

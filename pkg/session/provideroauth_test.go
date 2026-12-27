@@ -111,7 +111,7 @@ func TestBindProvidersOAuth(t *testing.T) {
 		ID:           "hub",
 		Issuer:       "",
 		UserinfoURL:  "https://api.hub.example/user",
-		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "",
+		DirectoryURL: "", CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
 	}
 
 	if err := session.BindProviders(ctx, store, []session.Provider{hub}, time.Now()); err != nil {
@@ -174,8 +174,10 @@ func hubInput() session.ProviderInput {
 		OAuth:               oauth,
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
-		AutoCreate:          true,
-		Enabled:             true,
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -283,9 +285,11 @@ func oauthChange(version int64, set func(*session.ProviderChange)) session.Provi
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             nil,
-		Version:             version,
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    nil,
+		Version:    version,
 	}
 	set(&c)
 

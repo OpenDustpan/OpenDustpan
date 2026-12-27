@@ -53,6 +53,8 @@ func waitingServer(mode time.Duration) (*Server, *int) {
 				DirectoryURL:        "",
 				CASServerURL:        "",
 				CASSubjectAttribute: "",
+				HeaderIssuer:        "",
+				HeaderKeySource:     "",
 			},
 		},
 	}

@@ -229,8 +229,10 @@ func corpInput() session.ProviderInput {
 		OAuth:               noOAuth(),
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
-		AutoCreate:          true,
-		Enabled:             true,
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		AutoCreate: true,
+		Enabled:    true,
 	}
 }
 
@@ -360,9 +362,11 @@ func TestProviderAdminUpdate(t *testing.T) {
 		OAuth:               noOAuthChange(),
 		CASServerURL:        nil,
 		CASSubjectAttribute: nil,
-		AutoCreate:          nil,
-		Enabled:             &disabled,
-		Version:             1,
+		HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+		AutoCreate: nil,
+		Enabled:    &disabled,
+		Version:    1,
 	})
 	if err != nil || p.Version != 2 || p.DisplayName != name || p.Enabled {
 		t.Fatalf("update = %+v, %v; want version 2, the new name, disabled", p, err)
@@ -375,8 +379,26 @@ func TestProviderAdminUpdate(t *testing.T) {
 	checkUpdateEntry(t, f.store.entries[1], name)
 
 	stale := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: nil, Version: 1,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          &name,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              1,
 	}
 	if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", stale); !errors.Is(err, session.ErrProviderChanged) {
 		t.Fatalf("update of version 1 = %v, want ErrProviderChanged", err)
@@ -399,9 +421,11 @@ func TestProviderAdminUpdate(t *testing.T) {
 			OAuth:               noOAuthChange(),
 			CASServerURL:        nil,
 			CASSubjectAttribute: nil,
-			AutoCreate:          nil,
-			Enabled:             nil,
-			Version:             current,
+			HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+			AutoCreate: nil,
+			Enabled:    nil,
+			Version:    current,
 		}
 
 		if _, err := f.admin.Update(ctx, sessionCallerEntry(), "corp", c); !errors.Is(err, tc.want) {
@@ -540,9 +564,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &off,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: true,
 		},
@@ -558,9 +584,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &off,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -576,9 +604,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &off,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &off,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -594,9 +624,11 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 				OAuth:               noOAuthChange(),
 				CASServerURL:        nil,
 				CASSubjectAttribute: nil,
-				AutoCreate:          nil,
-				Enabled:             &on,
-				Version:             0,
+				HeaderPreset:        nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+				HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
+				AutoCreate: nil,
+				Enabled:    &on,
+				Version:    0,
 			},
 			wantNarrowed: false,
 		},
@@ -652,11 +684,15 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 	for _, c := range []session.ProviderChange{
 		{
 			Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: nil, Version: 1,
+			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: nil, Version: 1,
 		},
 		{
 			Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: &off, Version: 2,
+			OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil,
+			HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+			HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil, AutoCreate: nil, Enabled: &off, Version: 2,
 		},
 	} {
 		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c); err != nil {
@@ -849,8 +885,26 @@ func (f alertFixture) checkChangeAlerts(t *testing.T) {
 
 	name, secret, off := "Corp SSO", "new-secret", false
 	none := session.ProviderChange{
-		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
-		OAuth: noOAuthChange(), CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: nil, Version: 0,
+		Mode:                 nil,
+		Issuer:               nil,
+		DisplayName:          nil,
+		ClientID:             nil,
+		ClientSecret:         nil,
+		Scopes:               nil,
+		OAuth:                noOAuthChange(),
+		CASServerURL:         nil,
+		CASSubjectAttribute:  nil,
+		HeaderPreset:         nil,
+		HeaderName:           nil,
+		HeaderIssuer:         nil,
+		HeaderAudience:       nil,
+		HeaderKeyURL:         nil,
+		HeaderSignerARN:      nil,
+		HeaderClientID:       nil,
+		HeaderTrustedProxies: nil,
+		AutoCreate:           nil,
+		Enabled:              nil,
+		Version:              0,
 	}
 
 	rename := none

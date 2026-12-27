@@ -85,10 +85,12 @@ func (s *Server) bindSignInProviders(ctx context.Context) error {
 
 	b := s.signInProviders
 
-	for _, p := range b.providers {
+	for i := range b.providers {
+		p := &b.providers[i]
+
 		// The refusal of a changed issuer is one sentence, so it goes to the
 		// operator as it is.
-		err := session.BindProviders(ctx, b.store, []session.Provider{p}, s.now().UTC())
+		err := session.BindProviders(ctx, b.store, []session.Provider{*p}, s.now().UTC())
 
 		switch {
 		case errors.Is(err, maintenance.ErrInMaintenance):
@@ -135,8 +137,10 @@ func (s *Server) bindWaitingProviders(ctx context.Context) {
 func (s *Server) bindWaitingProvidersOnce(ctx context.Context) {
 	b := s.signInProviders
 
-	for _, p := range b.waiting() {
-		err := session.BindProviders(ctx, b.store, []session.Provider{p}, s.now().UTC())
+	waiting := b.waiting()
+	for i := range waiting {
+		p := &waiting[i]
+		err := session.BindProviders(ctx, b.store, []session.Provider{*p}, s.now().UTC())
 
 		switch {
 		case err == nil:
