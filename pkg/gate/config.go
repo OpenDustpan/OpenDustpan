@@ -91,8 +91,10 @@ type ConfigService struct {
 	users  UserResolver
 	engine Engine
 	reach  func(ctx context.Context, caller identity.Principal, text string) error
-	fresh  func(ctx context.Context) error
-	now    func() time.Time
+	// managers gives the persons who can remove an access limit.
+	managers managerSource
+	fresh    func(ctx context.Context) error
+	now      func() time.Time
 }
 
 // ConfigServiceConfig holds the ports of a ConfigService.
@@ -118,6 +120,11 @@ type ConfigServiceConfig struct {
 	// LimitGroups, a save of an access limit fails with ErrUnavailable: the
 	// service never stores a limit whose groups it did not check.
 	LimitGroups func(ctx context.Context, caller identity.Principal, text string) error
+	// Managers gives the persons who can manage the gates, so that a save of
+	// an access limit leaves one of them. With a nil Managers, a save of an
+	// access limit of the installation or of a namespace fails with
+	// ErrUnavailable.
+	Managers managerSource
 	// Fresh returns nil when the installation asks for no fresh authentication,
 	// and when the session in ctx has one. The service asks it for each write of
 	// an ownership rule that needs the step. With a nil Fresh, such a write fails
@@ -143,7 +150,7 @@ func NewConfigService(cfg ConfigServiceConfig) (*ConfigService, error) {
 
 	return &ConfigService{
 		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, users: cfg.Users, engine: cfg.Engine,
-		reach: cfg.LimitGroups, fresh: cfg.Fresh, now: now,
+		reach: cfg.LimitGroups, managers: cfg.Managers, fresh: cfg.Fresh, now: now,
 	}, nil
 }
 

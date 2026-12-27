@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5" //nolint:gosec // The TFE protocol names state by MD5 for integrity, not security.
 	"encoding/hex"
@@ -75,7 +76,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 func batchReadCases() []workspaceCase {
 	return []workspaceCase{
 		{name: "the read of many state versions returns the versions that exist", test: testGetStateVersions},
-		{name: "the read of many workspaces returns the live workspaces", test: testGetWorkspacesByID},
+		{name: "the state owners of a backup hold the deleted workspaces", test: testListStateOwners},
 	}
 }
 
@@ -4390,63 +4391,64 @@ func testGetStateVersions(t *testing.T, s WorkspaceStore) {
 	}
 }
 
-// testGetWorkspacesByID proves GetWorkspacesByID returns each named live
-// workspace once with the fields of GetWorkspaceByID, skips a missing ID and a
-// deleted workspace, and returns no workspace that the caller did not name.
-func testGetWorkspacesByID(t *testing.T, s WorkspaceStore) {
+// testListStateOwners proves that ListStateOwners returns each named live and
+// deleted workspace once, a deleted one with its name before the delete, skips a
+// missing and a purged workspace, and returns no workspace that the caller did
+// not name. The same workspaces stay hidden from the reads of workspace.Store.
+func testListStateOwners(t *testing.T, s WorkspaceStore) {
 	t.Helper()
 
-	ns := newWorkspaceNamespace(t, s, "acme")
-	first := createTestWorkspace(t, s, ns, "first")
-	second := createTestWorkspace(t, s, ns, "second")
-	_ = createTestWorkspace(t, s, ns, "unnamed")
-	gone := createTestWorkspace(t, s, ns, "gone")
-
-	deleteErr := workspacetest.ForceDelete(
-		t.Context(), s, gone.Ref, ns.Fence(),
-		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
-	)
-	if deleteErr != nil {
-		t.Fatalf("delete workspace %s: %v", gone.Ref, deleteErr)
+	owners, ok := s.(workspace.StateOwners)
+	if !ok {
+		t.Fatalf("store %T does not implement workspace.StateOwners", s)
 	}
 
-	if got, err := s.GetWorkspacesByID(t.Context(), nil); err != nil || len(got) != 0 {
-		t.Fatalf("get no workspaces = %v, %v; want none", got, err)
+	ctx := t.Context()
+	ns := newWorkspaceNamespace(t, s, "acme")
+	live := createTestWorkspace(t, s, ns, "live")
+	gone := createTestWorkspace(t, s, ns, "gone")
+	purged := createTestWorkspace(t, s, ns, "purged")
+	_ = createTestWorkspace(t, s, ns, "unnamed")
+
+	for _, ref := range []workspace.Ref{gone.Ref, purged.Ref} {
+		err := workspacetest.ForceDelete(ctx, s, ref, ns.Fence(),
+			inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()})
+		if err != nil {
+			t.Fatalf("delete workspace %s: %v", ref, err)
+		}
+	}
+
+	if err := s.PurgeWorkspace(ctx, purged.ID, ns.Fence(), time.Time{}, workspaceDeleteEntry(ns.Name)); err != nil {
+		t.Fatalf("purge workspace %s: %v", purged.Ref, err)
+	}
+
+	if got, err := owners.ListStateOwners(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("owners of no IDs = %v, %v; want none", got, err)
 	}
 
 	missing := workspace.ID(ident.NewID("ws-"))
 
-	got, err := s.GetWorkspacesByID(t.Context(), []workspace.ID{first.ID, second.ID, missing, gone.ID, first.ID})
+	got, err := owners.ListStateOwners(ctx, []workspace.ID{live.ID, gone.ID, purged.ID, missing, gone.ID})
 	if err != nil {
-		t.Fatalf("get workspaces: %v", err)
+		t.Fatalf("list the state owners: %v", err)
 	}
 
-	if len(got) != 2 {
-		t.Fatalf("get workspaces returned %d rows, want 2: %+v", len(got), got)
+	slices.SortFunc(got, func(a, b workspace.StateOwner) int { return cmp.Compare(a.Name, b.Name) })
+
+	want := []workspace.StateOwner{
+		{ID: gone.ID, Namespace: ns.Name, NamespaceID: ns.ID, Name: gone.Ref.Name, Deleted: true},
+		{ID: live.ID, Namespace: ns.Name, NamespaceID: ns.ID, Name: live.Ref.Name, Deleted: false},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("state owners = %+v, want %+v", got, want)
 	}
 
-	for i := range got {
-		assertSameWorkspaceRow(t, s, got[i], first.ID, second.ID)
-	}
-}
-
-// assertSameWorkspaceRow checks that w is one of the named workspaces, and
-// that it has the fields that GetWorkspaceByID returns for it.
-func assertSameWorkspaceRow(t *testing.T, s WorkspaceStore, w workspace.Workspace, named ...workspace.ID) {
-	t.Helper()
-
-	if !slices.Contains(named, w.ID) {
-		t.Fatalf("get workspaces returned %s, which the caller did not name", w.ID)
+	if _, err := s.GetWorkspaceByID(ctx, gone.ID); !errors.Is(err, workspace.ErrNotFound) {
+		t.Errorf("read the deleted workspace by its ID: err = %v, want ErrNotFound", err)
 	}
 
-	single, err := s.GetWorkspaceByID(t.Context(), w.ID)
-	if err != nil {
-		t.Fatalf("get workspace %s: %v", w.ID, err)
-	}
-
-	if w.NamespaceID != single.NamespaceID || w.Ref != single.Ref || w.Revision != single.Revision ||
-		w.InCollection != single.InCollection {
-		t.Errorf("workspace %s = %+v, want the row that GetWorkspaceByID returns: %+v", w.ID, w, single)
+	if _, err := s.GetWorkspace(ctx, gone.Ref); !errors.Is(err, workspace.ErrNotFound) {
+		t.Errorf("read the deleted workspace by its name: err = %v, want ErrNotFound", err)
 	}
 }
 

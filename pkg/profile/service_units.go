@@ -15,7 +15,8 @@ import (
 
 // SourceError reports a write of a profile whose caller lacks
 // unit:read-outputs on a stack or a workspace that a block reads. Path is the
-// place in the document. It wraps identity.ErrDenied.
+// place in the document. It is empty for a caller with no profile:read, who does not
+// get the names of a stored document. It wraps identity.ErrDenied.
 type SourceError struct {
 	Path string
 
@@ -23,7 +24,13 @@ type SourceError struct {
 }
 
 // Error implements error.
-func (e *SourceError) Error() string { return e.err.Error() }
+func (e *SourceError) Error() string {
+	if e.Path == "" {
+		return "a source of the document needs unit:read-outputs: " + namesLeftOut
+	}
+
+	return e.err.Error()
+}
 
 // Unwrap returns the error of the check.
 func (e *SourceError) Unwrap() error { return e.err }
@@ -181,7 +188,7 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 		}
 
 		if err != nil {
-			return s.refuseUnit(ctx, a, job, u, err)
+			return s.hideNames(ctx, a, job.ns, job.id, s.refuseUnit(ctx, a, job, u, err))
 		}
 	}
 

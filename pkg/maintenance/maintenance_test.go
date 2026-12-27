@@ -412,18 +412,6 @@ func (f *fakeWorkspaces) GetWorkspaceByID(_ context.Context, id workspace.ID) (w
 	return w, nil
 }
 
-func (f *fakeWorkspaces) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, 0, len(ids))
-
-	for _, id := range ids {
-		if w, ok := f.workspaces[id]; ok {
-			out = append(out, w)
-		}
-	}
-
-	return out, nil
-}
-
 func (f *fakeWorkspaces) ListWorkspaces(_ context.Context, _ namespace.Name) ([]workspace.Workspace, error) {
 	out := make([]workspace.Workspace, 0, len(f.workspaces))
 	for id := range f.workspaces {

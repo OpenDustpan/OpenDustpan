@@ -171,6 +171,7 @@ func objectIDAnswers() []string {
 		"createNotificationSink",
 		"createOwnToken",
 		"createView",
+		"issueBreakGlassPass",
 		"openProfile",
 		"rotateOwnToken",
 	}
