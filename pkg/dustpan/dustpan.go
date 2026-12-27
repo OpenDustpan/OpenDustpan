@@ -36,10 +36,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -64,6 +66,7 @@ import (
 	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/consolesignin"
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -197,6 +200,10 @@ type settings struct {
 	// limiter: its one key is the fault of the installation, and its entries
 	// have their own label.
 	breakGlassLimitLimiter *denylimit.Limiter
+	// breakGlassRequestLimiter is the limiter of the audit entries of the
+	// refused requests of the break-glass sessions. It is not the shared
+	// limiter: its entries have their own label.
+	breakGlassRequestLimiter *denylimit.Limiter
 	// tokenRefusals is the queue of the audit entries of refused access tokens,
 	// with its limiter. It is not the shared limiter: a caller without a valid credential
 	// makes these refusals, so they must not fill the table of the denials of
@@ -355,6 +362,13 @@ type settings struct {
 	devSignIn        *devsignin.Config
 	// instanceStore keeps the instance version rows. See WithInstanceStore.
 	instanceStore installation.InstanceStore
+	// agreementStore keeps the record of the signing keys and the admin
+	// tokens. See WithAgreementStore.
+	agreementStore installation.AgreementStore
+	// bootstrapTokens is the list of bootstrap admin tokens of the
+	// configured authenticator, or nil. NewServer reads it before the chain
+	// replaces the authenticator, because the chain hides the list.
+	bootstrapTokens tokenVerifiers
 	// builtinStore is the built-in SQLite or PostgreSQL store. See WithSQLite,
 	// WithPostgreSQL and WithBuiltinStore.
 	builtinStore builtinStoreSettings
@@ -534,6 +548,11 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithListenAddr sets the address Run listens on. Defaults to ":8080".
 // It is ignored when WithListener is set: the passed listener wins.
+//
+// Run binds this address after the start steps. When the address is in use, Run
+// fails, but the record of the installation already has the audit signing key
+// and the admin tokens of this start. To bind before the start steps, pass a
+// listener with WithListener.
 func WithListenAddr(addr string) Option {
 	return func(o *settings) { o.listenAddr = addr }
 }
@@ -810,6 +829,9 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// agreement is what the start needs to compare the signing key and the
+	// admin tokens with the record of the installation.
+	agreement agreementStart
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
@@ -880,47 +902,48 @@ type services struct {
 //nolint:funlen // One literal that names every field of settings (exhaustruct); its length is the field count.
 func defaultSettings() *settings {
 	return &settings{
-		denialLimiter:           defaultDenialLimiter(),
-		giveBackCounter:         claimdenial.New(nil),
-		allowlistLimiter:        defaultDenialLimiter(),
-		breakGlassLimitLimiter:  defaultDenialLimiter(),
-		tokenRefusals:           newRefusalQueue(defaultDenialLimiter()),
-		devRefusal:              new(devRefusalState),
-		stackRefusals:           nil,
-		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
-		blobGuard:               nil,
-		disablePulumiJournaling: false,
-		namespaceStore:          nil,
-		stackStore:              nil,
-		updateStore:             nil,
-		checkpointStore:         nil,
-		eventStore:              nil,
-		secretKeys:              nil,
-		secretWrapper:           nil,
-		streamStop:              &streamStop{stopped: atomic.Bool{}},
-		pollStop:                newPollStop(),
-		workspaceStore:          nil,
-		stateStore:              nil,
-		blobStore:               nil,
-		blobCacheBytes:          0,
-		passwordHashBudgetKiB:   localuser.DefaultHashMemoryBudgetKiB,
-		scanStore:               nil,
-		workspaceBlobs:          nil,
-		inventoryReader:         nil,
-		profiles:                defaultProfileSettings(),
-		issuerStore:             nil,
-		sourceSnapshots:         sourceSnapshotSettings{store: nil},
-		issuerBaseURL:           "",
-		issuerOutbox:            nil,
-		sinks:                   defaultSinkSettings(),
-		jobStore:                nil,
-		jobTokenStore:           nil,
-		triggerStore:            nil,
-		triggerLimits:           nil,
-		unitSettingsStore:       nil,
-		driftStore:              nil,
-		changeOrderStore:        nil,
-		savedViewStore:          nil,
+		denialLimiter:            defaultDenialLimiter(),
+		giveBackCounter:          claimdenial.New(nil),
+		allowlistLimiter:         defaultDenialLimiter(),
+		breakGlassLimitLimiter:   defaultDenialLimiter(),
+		breakGlassRequestLimiter: defaultDenialLimiter(),
+		tokenRefusals:            newRefusalQueue(defaultDenialLimiter()),
+		devRefusal:               new(devRefusalState),
+		stackRefusals:            nil,
+		settingsConfig:           settingsConfig{store: nil, declarations: nil, static: nil},
+		blobGuard:                nil,
+		disablePulumiJournaling:  false,
+		namespaceStore:           nil,
+		stackStore:               nil,
+		updateStore:              nil,
+		checkpointStore:          nil,
+		eventStore:               nil,
+		secretKeys:               nil,
+		secretWrapper:            nil,
+		streamStop:               &streamStop{stopped: atomic.Bool{}},
+		pollStop:                 newPollStop(),
+		workspaceStore:           nil,
+		stateStore:               nil,
+		blobStore:                nil,
+		blobCacheBytes:           0,
+		passwordHashBudgetKiB:    localuser.DefaultHashMemoryBudgetKiB,
+		scanStore:                nil,
+		workspaceBlobs:           nil,
+		inventoryReader:          nil,
+		profiles:                 defaultProfileSettings(),
+		issuerStore:              nil,
+		sourceSnapshots:          sourceSnapshotSettings{store: nil},
+		issuerBaseURL:            "",
+		issuerOutbox:             nil,
+		sinks:                    defaultSinkSettings(),
+		jobStore:                 nil,
+		jobTokenStore:            nil,
+		triggerStore:             nil,
+		triggerLimits:            nil,
+		unitSettingsStore:        nil,
+		driftStore:               nil,
+		changeOrderStore:         nil,
+		savedViewStore:           nil,
 		gitHost: gitHostSettings{
 			store:       nil,
 			allow:       nil,
@@ -966,6 +989,8 @@ func defaultSettings() *settings {
 		installationKind:            "",
 		kindStore:                   nil,
 		instanceStore:               nil,
+		agreementStore:              nil,
+		bootstrapTokens:             nil,
 		devSignIn:                   nil,
 		checkpointDeltaCutoff:       pulumi.DefaultCheckpointDeltaCutoff,
 		auditChain:                  audit.ChainOn,
@@ -1051,8 +1076,6 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
-	setSignInFacts(cfg)
-
 	if cacheErr := wrapBlobCache(cfg); cacheErr != nil {
 		return nil, cacheErr
 	}
@@ -1076,6 +1099,8 @@ func buildServer(cfg *settings) (*Server, error) {
 	// cfg: an area constructor takes the ports as arguments instead, and
 	// newServices gets the authorizer as an argument for the manual lock
 	// service.
+	cfg.keepBootstrapTokens()
+
 	ports, err := newAuthPorts(cfg, tokens)
 	if err != nil {
 		return nil, err
@@ -1116,7 +1141,16 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
-	return assemble(cfg, base, svc, earlyParts{backups: backups, gates: ports.gates})
+	srv, err := assemble(cfg, base, svc, earlyParts{backups: backups, gates: ports.gates})
+	if err != nil {
+		return nil, err
+	}
+
+	// This write changes the store, which another server can use too. So it
+	// comes last: a server that is refused changes nothing.
+	setSignInFacts(cfg)
+
+	return srv, nil
 }
 
 // earlyParts holds what NewServer builds before assemble: the installation
@@ -1358,9 +1392,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		registry:    observed.Registry(),
 		tlsCertFile: cfg.tlsCertFile,
 		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
-		observed: observed,
-		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
+		observed: observed, agreement: newAgreementStart(cfg),
+		chain: mount.chain,
+		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
@@ -2628,10 +2662,11 @@ func (s *Server) Metrics() *metrics.ServerMetrics {
 // the passed listener, which wins over WithListenAddr. Without it, Run binds
 // WithListenAddr itself. Either way it logs the bound address in the
 // listening line, so a server on :0 reports the port it holds. Run first
-// runs the start-up check that refuses a key-encryption key that opens less
-// than every wrapped key in the database, so a program that embeds
-// the server cannot start with the wrong key. It then marks every running
-// backup and every running restore failed: the server stopped during them.
+// loads the certificate of WithTLS. It then runs the start-up check that
+// refuses a key-encryption key that opens less than every wrapped key in the
+// database, so a program that embeds the server cannot start with the wrong
+// key. It then marks every running backup and every running restore failed:
+// the server stopped during them.
 // These are the steps of Start. Run calls Start, and does not repeat the steps
 // when Start has succeeded before. When ctx
 // is done before these start-up steps end, Run returns nil: the caller asked
@@ -2641,13 +2676,16 @@ func (s *Server) Run(ctx context.Context) error {
 	// stopped, also when a start-up step failed after it wrote the row.
 	defer s.unregisterInstance(ctx)
 
-	if err := s.Start(ctx); err != nil {
-		return startUpResult(ctx, err)
-	}
-
+	// The files of the certificate come before Start: Start records the signing
+	// key and the tokens of this process, and a process that cannot serve must
+	// not leave them in the record.
 	tlsCfg, err := s.tlsConfig()
 	if err != nil {
 		return err
+	}
+
+	if startErr := s.Start(ctx); startErr != nil {
+		return startUpResult(ctx, startErr)
 	}
 
 	ln, err := s.listen(ctx)
@@ -2725,6 +2763,9 @@ func (s *Server) newHTTPServer(ln net.Listener, tlsCfg *tls.Config) *http.Server
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		TLSConfig:         tlsCfg,
+		// net/http can quote a peer in a line of this log, so a line becomes a
+		// record of the server with no text of it.
+		ErrorLog: log.New(defaultlog.NewWriter(s.logger, time.Now), "", 0),
 	}
 
 	if s.polls != nil {
@@ -2802,6 +2843,11 @@ func denialFlusher(
 		onAuditFailure: func() { observed.IncAuditAppendFailure() },
 	}
 
+	requests := breakGlassRequestAudit{
+		entries: serverAudit, limiter: cfg.breakGlassRequestLimiter, logger: cfg.logger, now: cfg.now,
+		onAuditFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	tokens := tokenRefusalAudit{
 		next: nil, store: serverAudit, queue: cfg.tokenRefusals, logger: cfg.logger, now: cfg.now,
 		onFailure: func() { observed.IncAuditAppendFailure() },
@@ -2811,6 +2857,7 @@ func denialFlusher(
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
 		breakGlass.flush(ctx)
+		requests.flush(ctx)
 		tokens.flush(ctx)
 	}, nil
 }
@@ -3709,6 +3756,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
+		agreement:        agreementRecord(cfg),
 		installationKind: cfg.installationKind, denialLimiter: cfg.denialLimiter,
 		version: cfg.version, logger: cfg.logger, now: cfg.now,
 	})
@@ -4450,28 +4498,23 @@ func withRequestLog(
 	metered requestMetrics,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resolved := addr.resolver.Resolve(r)
-		ctx := clientip.WithAddr(r.Context(), resolved)
-
-		if addr.warns != nil {
-			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
-		}
-
 		id := newRequestID()
 		// A direct assignment keeps the header name of ADR 32. The key is already
 		// in canonical form, so http.Header reads it with Get.
 		w.Header()[requestIDHeader] = []string{id}
 
-		ctx = requestid.WithContext(ctx, id)
-		ctx = authgate.WithRequest(ctx, gateSource(resolved))
-		// The gate answers the adapter from memory, so the check of the durable
-		// claim must have its place before this first authentication.
-		ctx = jobclaim.WithRequest(ctx)
-		// The request log and the adapter resolve the token separately. The
-		// scope keeps one sign-in entry of a temporary administrator for
-		// the request.
-		ctx = tempadmin.WithSignInScope(ctx)
+		ctx := requestid.WithContext(r.Context(), id)
+		// Each step below can panic, for example the authenticator.
+		defer func() { stopPanic(ctx, logger, recover()) }()
 
+		resolved := addr.resolver.Resolve(r)
+		ctx = clientip.WithAddr(ctx, resolved)
+
+		if addr.warns != nil {
+			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
+		}
+
+		ctx = withSignInState(ctx, resolved)
 		r = r.WithContext(ctx)
 
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK, bytes: 0}
@@ -4525,6 +4568,38 @@ func withRequestLog(
 
 		logger.LogAttrs(ctx, level, "request", attrs...)
 	})
+}
+
+// withSignInState returns ctx with the state that the authentications of one request
+// from addr share.
+func withSignInState(ctx context.Context, addr netip.Addr) context.Context {
+	ctx = authgate.WithRequest(ctx, gateSource(addr))
+	// The gate answers the adapter from memory, so the check of the durable
+	// claim must have its place before the first authentication.
+	ctx = jobclaim.WithRequest(ctx)
+
+	// The request log and the adapter resolve the token separately. The scope
+	// keeps one sign-in entry of a temporary administrator for the request.
+	return tempadmin.WithSignInScope(ctx)
+}
+
+// stopPanic logs v, the recovered value of a panic of the request of ctx, with the
+// stack and the type of the value: the log of net/http shows no text, and the value
+// can hold a part of the request. Then it stops the request as net/http does after a
+// panic. It does nothing for nil. As in net/http, only http.ErrAbortHandler itself
+// has no record: an error that wraps it has one.
+func stopPanic(ctx context.Context, logger *slog.Logger, v any) {
+	if v == nil {
+		return
+	}
+
+	if v != any(http.ErrAbortHandler) {
+		logger.ErrorContext(ctx, "a request handler panicked",
+			slog.String("request_id", requestid.FromContext(ctx)),
+			slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
+	}
+
+	panic(http.ErrAbortHandler)
 }
 
 // logRoute answers the route label of the request log line: the matched

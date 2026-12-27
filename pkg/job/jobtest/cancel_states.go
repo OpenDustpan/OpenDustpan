@@ -24,7 +24,7 @@ func queuedAfterPlan(t *testing.T, h Harness, f fixture) job.Job {
 
 	endSteps(t, h, &a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish of the plan phase = %v", err)
 	}
 

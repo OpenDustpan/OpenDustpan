@@ -88,6 +88,12 @@ The optional body has `reason` (at most 200 characters) and `location`
 The answer is `{"job": {"id": "job-..."}}` and a `Location` header with the path
 of the job.
 
+The server writes a denied audit entry for each fire that a permission, a
+policy, a gate, a freeze, the job limit or a missing runner pool refuses. It writes one also for a
+`repository` that is not valid, such as a URL with credentials. The entry has the
+same reason as the entry of a refused [job start](jobs-api.md), and never the
+repository. Repeated refusals can share one entry.
+
 ## Errors
 
 The error body has `message`, `code` (the status) and `errorCode`, the stable
@@ -118,7 +124,7 @@ last unit of a loop are the same unit.
 | 409 | `trigger.disabled` | A fire of a trigger that is off |
 | 409 | `trigger.fire-conflict` | A second fire with the same key, or without a key in the same minute, with another reason or location |
 | 409 | `namespace.fenced` | The namespace moved to another installation during the call. Try again. |
-| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save or fire any trigger. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
+| 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save a trigger that is on, and to fire any trigger. A save with `"enabled": false` needs no pool. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409, 422, 429 | `job.frozen`, `job.unsupported`, `job.limit` | The refusal of the job service |
 | 503 | `job.check-unavailable` | The server cannot read the unit at a fire. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | The refusal of the job service |
