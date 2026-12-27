@@ -591,7 +591,7 @@ func (r *run) end(ctx context.Context, err error) error {
 
 	switch {
 	case err == nil:
-		return r.finish(ctx, job.Outcome{Succeeded: true, Message: ""})
+		return r.finish(ctx, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	case lost(err):
 		// Another holder has the phase, or nobody can write to it.
 		return fmt.Errorf("write-back of the job %s: %w", r.job.ID, err)
@@ -614,7 +614,7 @@ func (r *run) end(ctx context.Context, err error) error {
 	r.s.cfg.Logger.InfoContext(ctx, "write-back failed",
 		slog.String("job", string(r.job.ID)), slog.String("reason", reason))
 
-	return r.finish(ctx, job.Outcome{Succeeded: false, Message: reason})
+	return r.finish(ctx, job.Outcome{Succeeded: false, Message: reason, ResourcesLeft: nil})
 }
 
 // exhausted reports whether the phase had too many claims to try again after
