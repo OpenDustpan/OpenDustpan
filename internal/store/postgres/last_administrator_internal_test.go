@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/signinpath"
 )
 
 // TestLastAdministratorRules sends each row state straight to the database, as
@@ -28,7 +30,7 @@ func TestLastAdministratorRules(t *testing.T) {
 		"INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)" +
 			" VALUES ('acme', 'eu-west', 1, 0, 'ns-acme')",
 		principal + "('prn-alice', 'alice', '', 'person', 'local', 1, 1)",
-		principal + "('prn-bob', 'bob', '', 'person', 'local', 1, 1)",
+		principal + "('prn-bob', 'corp:bob', '', 'person', 'local', 1, 1)",
 		"INSERT INTO principal_groups (id, name, name_key, created_at_ms, updated_at_ms)" +
 			" VALUES ('grp-admins', 'admins', 'admins', 1, 1)",
 		"INSERT INTO group_members (group_id, principal_id, added_at_ms) VALUES ('grp-admins', 'prn-bob', 1)",
@@ -45,6 +47,10 @@ func TestLastAdministratorRules(t *testing.T) {
 		want   int
 	}{
 		{name: "bob counts", change: nil, want: 0},
+		{
+			name: "bob cannot sign in", want: 1,
+			change: []string{"UPDATE principals SET subject = 'gone:bob' WHERE id = 'prn-bob'"},
+		},
 		{name: "the membership is suspended", change: []string{suspend}, want: 1},
 		{
 			name: "the membership ended", want: 1,
@@ -54,6 +60,17 @@ func TestLastAdministratorRules(t *testing.T) {
 		{
 			name: "the grant is revoked", want: 1,
 			change: []string{"UPDATE grants SET revoked_at_ms = 5 WHERE id = 'grt-admins'"},
+		},
+		{
+			name: "bob is a temporary administrator with no sign-in", want: 0,
+			change: []string{
+				"UPDATE principals SET subject = 'gone:bob' WHERE id = 'prn-bob'",
+				record + "('prn-bob', 'gone:bob', 1000, 1, 'host', 'test', NULL)",
+			},
+		},
+		{
+			name: "bob is deleted", want: 1,
+			change: []string{"UPDATE principals SET deleted_at_ms = 5 WHERE id = 'prn-bob'"},
 		},
 		{
 			name: "bob is of a namespace", want: 1,
@@ -69,7 +86,7 @@ func TestLastAdministratorRules(t *testing.T) {
 		},
 		{
 			name: "the record of bob ended early", want: 1,
-			change: []string{record + "('prn-bob', 'bob', 1000, 1, 'host', 'test', 5)"},
+			change: []string{record + "('prn-bob', 'corp:bob', 1000, 1, 'host', 'test', 5)"},
 		},
 		{
 			name: "the record of alice ended early", want: 0,
@@ -86,6 +103,8 @@ func TestLastAdministratorRules(t *testing.T) {
 					t.Fatalf("exec %q: %v", query, err)
 				}
 			}
+
+			s.SetSignInFacts(signinpath.NewFacts([]string{"corp"}, nil))
 
 			records, err := s.ListLastSiteAdministratorExpiries(t.Context(), time.UnixMilli(10), time.UnixMilli(200))
 			if err != nil || len(records) != tc.want {
