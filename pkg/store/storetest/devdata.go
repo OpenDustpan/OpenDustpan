@@ -418,7 +418,8 @@ func ruleBody(groups, users string, owners bool) string {
 
 func previewExemptionStripCase() devStripCase {
 	return devStripCase{
-		name: "preview exemptions for dev creators and recipients",
+		name:      "preview exemptions for dev creators and recipients",
+		approvers: nil, noDev: false, bodies: nil, after: nil,
 		add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
 
