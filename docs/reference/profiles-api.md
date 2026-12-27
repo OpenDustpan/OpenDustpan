@@ -784,7 +784,8 @@ from the text of the document:
 
 Each of these refusals writes an audit entry with the outcome `failure`, or
 `denied` for a missing `profile:open`. The entry names the profile and never a
-value. The refusal of a computed name writes no entry: it is an error in the text
+value. [Refused writes of a profile](../guides/audit-log.md#refused-writes-of-a-profile)
+says what each `reason` of an entry means. The refusal of a computed name writes no entry: it is an error in the text
 of the document, as an unknown key is.
 An open checks cycles and the depth again, because a later revision of an
 imported profile can make a cycle.

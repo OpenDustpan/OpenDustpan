@@ -18,6 +18,9 @@ type documentChange struct {
 	// stored reports that after is a stored revision, and not a text that the
 	// caller sent.
 	stored bool
+	// rev is the stored revision that the audit entry of a refusal names: after, or the
+	// revision that the sent text replaces. It is 0 for a create.
+	rev int
 }
 
 // authorizeChange checks the right to make the change c, and returns the flags that
@@ -41,8 +44,8 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 	if len(missing) == 0 {
 		if err := c.after.checkFlaggedInputs(reads); err != nil {
 			e := s.entry(a, record{
-				ns: c.p.Namespace, action: identity.ActionProfileWrite, id: c.p.ID, name: c.p.Name, rev: 0,
-				kind: audit.KindChange, reason: "",
+				ns: c.p.Namespace, action: identity.ActionProfileWrite, id: c.p.ID, name: c.p.Name, rev: c.rev,
+				kind: audit.KindChange, reason: refusalReason(err),
 			})
 			e.Outcome = audit.OutcomeFailure
 			s.recordRefusal(ctx, e)
@@ -67,7 +70,7 @@ func (s *Service) authorizeChange(ctx context.Context, a *Actor, c documentChang
 		refusal = s.hideNames(ctx, a, c.p.Namespace, c.p.ID, refusal)
 	}
 
-	return nil, s.refuse(ctx, a, c.p, missing, refusal)
+	return nil, s.refuse(ctx, a, c, missing, refusal)
 }
 
 // missingActions returns the actions that the caller lacks for a change of p:
