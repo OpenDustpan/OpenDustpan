@@ -90,6 +90,8 @@ const (
 	AnswerInternalError
 	// AnswerUnknownCode is a failure answer with the code UnknownCode.
 	AnswerUnknownCode
+	// AnswerHangUp ends the connection with no answer.
+	AnswerHangUp
 )
 
 // UnknownCode is a failure code that the CAS protocol does not define. A hostile
@@ -336,6 +338,8 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request, tk ticket) {
 		}
 
 		write(w, s.successXML(tk))
+	case AnswerHangUp:
+		panic(http.ErrAbortHandler)
 	case AnswerRedirect:
 		w.Header().Set("Location", s.redirectTo)
 		w.WriteHeader(http.StatusFound)
@@ -424,7 +428,7 @@ func userXML(tk ticket) userParts {
 		return userParts{prolog: "", user: plain + "<cas:user>mallory</cas:user>"}
 	case AnswerSuccess, AnswerNoAuthenticationDate, AnswerNotFromNewLogin, AnswerDeep, AnswerOversized,
 		AnswerProxy, AnswerSlow, AnswerBroken, AnswerEmpty, AnswerRedirect, AnswerInternalError,
-		AnswerUnknownCode:
+		AnswerUnknownCode, AnswerHangUp:
 		return userParts{prolog: "", user: plain}
 	default:
 		return userParts{prolog: "", user: ""}
