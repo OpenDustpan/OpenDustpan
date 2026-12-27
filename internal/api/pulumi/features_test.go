@@ -168,18 +168,9 @@ func TestSavesRefuseABadListOfFeatures(t *testing.T) {
 					`{"version":4,"untypedDeployment":`+envelope+`,"sequenceNumber":1}`),
 				accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/import", envelope),
 			} {
-				if status, body := f.doUpdate(
-					t,
-					req,
-				); status != http.StatusBadRequest ||
-					!strings.Contains(body, "feature") {
-					t.Errorf(
-						"%s answers %d, want %d with the reason (%s)",
-						req.Target,
-						status,
-						http.StatusBadRequest,
-						body,
-					)
+				status, body := f.doUpdate(t, req)
+				if status != http.StatusBadRequest || !strings.Contains(body, "feature") {
+					t.Errorf("%s answers %d, want 400 with the reason (%s)", req.Target, status, body)
 				}
 			}
 

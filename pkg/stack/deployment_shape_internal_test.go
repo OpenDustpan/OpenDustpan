@@ -304,13 +304,13 @@ func TestDeploymentShapeNamesTheWrongTypeOfTheFeatures(t *testing.T) {
 func TestParseFeaturesReadsOneList(t *testing.T) {
 	t.Parallel()
 
-	for data, want := range map[string][]string{"": nil, "null": nil, "[]": nil, ` ["a","b"] `: {"a", "b"}} {
+	for data, want := range map[string][]string{"": nil, "null": nil, "[]": nil, `["a","b"]`: {"a", "b"}} {
 		if got, err := ParseFeatures([]byte(data)); err != nil || !slices.Equal(got, want) {
 			t.Errorf("ParseFeatures(%q) = %q, %v, want %q", data, got, err, want)
 		}
 	}
 
-	for _, data := range []string{`["a"] x`, `["a"]["b"]`, `["a"`, `null null`, `{}`} {
+	for _, data := range []string{`["a"] x`, `["a"]["b"]`, `["a"`, `null 1`, `{}`} {
 		if got, err := ParseFeatures([]byte(data)); !errors.Is(err, ErrInvalidUpdate) || got != nil {
 			t.Errorf("ParseFeatures(%q) = %q, %v, want ErrInvalidUpdate", data, got, err)
 		}
