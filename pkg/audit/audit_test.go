@@ -133,6 +133,8 @@ type hashTail struct {
 	principal    string
 	jobID        string
 	reason       string
+	name         string
+	home         string
 }
 
 // encodedHash answers the hex SHA-256 of the documented encoding of
@@ -170,6 +172,8 @@ func encodedHash(prevHash string, tail hashTail) string {
 	frame(tail.changes)
 	frame(tail.fenceVersion)
 	frame(tail.principal)
+	frame(tail.name)
+	frame(tail.home)
 	frame(tail.jobID)
 	frame(tail.reason)
 
@@ -229,6 +233,7 @@ func TestComputeHashEncodesEveryField(t *testing.T) {
 				e.PrincipalKind = audit.PrincipalKindService
 				e.JobID = "job-7"
 				e.Reason = "lock released after the run crashed"
+				*e = e.WithSubjectName("ci-deploy", "team-a")
 			}, "prev", "2", "stk-1", `[{"key":"region","new":"eu-west","layer":"file"}]`, "3", "service", "job-7",
 			"lock released after the run crashed",
 		},
@@ -242,7 +247,20 @@ func TestComputeHashEncodesEveryField(t *testing.T) {
 			e := testEntry()
 			tc.edit(&e)
 
-			want := encodedHash(tc.prev, hashTail{tc.count, tc.id, tc.chg, tc.fence, tc.kind, tc.job, tc.why})
+			want := encodedHash(
+				tc.prev,
+				hashTail{
+					tc.count,
+					tc.id,
+					tc.chg,
+					tc.fence,
+					tc.kind,
+					tc.job,
+					tc.why,
+					e.SubjectName(),
+					e.SubjectNamespace().String(),
+				},
+			)
 			if got := audit.ComputeHash(e, tc.prev); got != want {
 				t.Fatalf("hash = %s, want %s", got, want)
 			}
@@ -256,7 +274,7 @@ func TestComputeHashEncodesEveryField(t *testing.T) {
 func TestComputeHashGoldenVector(t *testing.T) {
 	t.Parallel()
 
-	const want = "0b3f939fc0affde21025d9b2d0c9bcb1904d2b17a7eacdb164790d8d17148c4c"
+	const want = "7a27af3fd11a1ddab56d197b7f490560700ccf062cb5e40475ca7df7c15e660a"
 
 	count := int64(4)
 	e := testEntry()
@@ -273,6 +291,7 @@ func TestComputeHashGoldenVector(t *testing.T) {
 	e.PrincipalKind = audit.PrincipalKindPerson
 	e.JobID = "job-7"
 	e.Reason = "lock released after the run crashed"
+	e = e.WithSubjectName("ci-deploy", "team-a")
 
 	if got := audit.ComputeHash(e, "prev-hash-6"); got != want {
 		t.Fatalf("hash = %s, want %s", got, want)
@@ -326,6 +345,12 @@ var hashSlots = []struct {
 	{hashSlot{func(e *audit.Entry, _, _ *string, v string) { e.ObjectID = v }, "object ID"}, true},
 	{hashSlot{func(_ *audit.Entry, _, changes *string, v string) { *changes = v }, "changes"}, false},
 	{hashSlot{func(e *audit.Entry, _, _ *string, v string) { e.PrincipalKind = v }, "principal kind"}, true},
+	{hashSlot{func(e *audit.Entry, _, _ *string, v string) {
+		*e = e.WithSubjectName(v, e.SubjectNamespace())
+	}, "subject name"}, true},
+	{hashSlot{func(e *audit.Entry, _, _ *string, v string) {
+		*e = e.WithSubjectName(e.SubjectName(), namespace.Name(v))
+	}, "subject namespace"}, true},
 	{hashSlot{func(e *audit.Entry, _, _ *string, v string) { e.JobID = v }, "job ID"}, true},
 	{hashSlot{func(e *audit.Entry, _, _ *string, v string) { e.Reason = v }, "reason"}, false},
 }

@@ -402,6 +402,8 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"principal_kind",
 				backupColJobID,
 				backupColReason,
+				"subject_name",
+				"subject_namespace",
 			},
 		},
 	}

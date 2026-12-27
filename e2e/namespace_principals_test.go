@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // TestNamespacePrincipals drives the routes of the service principals of a
@@ -287,8 +288,44 @@ func checkNamespacePrincipalTokens(ctx context.Context, t *testing.T, env *e2e.E
 		t.Fatalf("GET principals with the bot token = %d, %v (%s); want 200", status, err, body)
 	}
 
+	tokenCall(ctx, t, env, rot.Token.Secret, principalStep{
+		http.MethodPatch, "/api/server/namespaces/teamns/principals/" + fx.bot.ID, `{"displayName":"Bot"}`,
+		http.StatusOK,
+	})
+	checkNamespacePrincipalAudit(ctx, t, env, fx.bot)
+
 	tokenCall(ctx, t, env, fx.lead.Secret,
 		principalStep{http.MethodDelete, botTokens + "/" + rot.Token.ID, "", http.StatusNoContent})
+}
+
+// checkNamespacePrincipalAudit proves that the entries of the bot in the audit
+// log hold its name and its namespace, and that the hash covers them: the
+// exported lines verify offline, and a line with another name does not.
+func checkNamespacePrincipalAudit(ctx context.Context, t *testing.T, env *e2e.Env, bot e2ePrincipal) {
+	t.Helper()
+
+	lines := readAuditExport(ctx, t, env, "/api/audit/export?organization=teamns")
+	verifyExportRange(t, lines)
+
+	for i := range lines {
+		line := lines[i]
+		if line.Subject != bot.Subject || line.Hash == "" {
+			continue
+		}
+
+		if line.SubjectName != bot.Name || line.SubjectHome != "teamns" {
+			t.Fatalf("entry of the bot = %+v, want its name and its namespace", line)
+		}
+
+		line.SubjectName = "ci-other"
+		if audit.ComputeHash(line.entry(), line.PrevHash) == line.Hash {
+			t.Fatal("the hash does not cover the name of the subject")
+		}
+
+		return
+	}
+
+	t.Fatalf("the audit log of teamns holds no entry of %q", bot.Subject)
 }
 
 // createSameNameBot proves that the name of bot is free in another namespace.
