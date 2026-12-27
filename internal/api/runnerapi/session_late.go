@@ -199,17 +199,17 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 // not answer.
 func (h *Handler) provenSession(r *http.Request, in lateProof) (runner.EndedSession, bool, error) {
 	ended, err := h.handoffs.EndedSession(r.Context(), in.proof.Subject)
+	if err == nil && ended.Kind == runner.SessionKindLauncher {
+		signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: in.sum}
+
+		return ended, runner.CheckProof(ended.Key, in.proof, signed, h.now()) == nil, nil
+	}
+
 	if errors.Is(err, namespace.ErrUnavailable) {
 		return ended, false, fmt.Errorf("select ended session: %w", err)
 	}
 
-	if err != nil || ended.Kind != runner.SessionKindLauncher {
-		return ended, false, nil
-	}
-
-	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: in.sum}
-
-	return ended, runner.CheckProof(ended.Key, in.proof, signed, h.now()) == nil, nil
+	return ended, false, nil
 }
 
 // readLateReport reads the report from the body of a step end or a finish, with
