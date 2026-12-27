@@ -81,6 +81,9 @@ func TestOpenRoutes(t *testing.T) {
 	t.Run("unknown profile is not found", testOpenUnknownProfile)
 	t.Run("denied open stores nothing and names no value", testOpenDeniedStoresNothing)
 	t.Run("key replay answers 409 with the session and no value", testOpenKeyReplay)
+	t.Run("key with another body is refused", testOpenKeyConflict)
+	t.Run("key replay after a revoke is denied", testOpenKeyReplayAfterRevoke)
+	t.Run("a fault of the store answers 500 and keeps the session", testOpenStoreFault)
 	t.Run("forged sessions are not found", testOpenForgedSessions)
 	t.Run("hostile read paths are refused", testOpenHostileReadPaths)
 	t.Run("key on a read is refused", testOpenKeyOnRead)
@@ -183,6 +186,18 @@ func openRefusalRows() []openRefusalRow {
 			"never-store path",
 			"schemaVersion: 1\nvalues:\n  token: { $secret: hunter2, $neverStore: true }\n",
 			`{"consumer":"api","paths":["token"]}`,
+			http.StatusUnprocessableEntity, errcode.ProfileNeverStore,
+		},
+		{
+			"never-store value and no paths, api",
+			"schemaVersion: 1\nvalues:\n  token: { $secret: hunter2, $neverStore: true }\n",
+			`{"consumer":"api"}`,
+			http.StatusUnprocessableEntity, errcode.ProfileNeverStore,
+		},
+		{
+			"never-store value and no paths, console",
+			"schemaVersion: 1\nvalues:\n  token: { $secret: hunter2, $neverStore: true }\n",
+			`{"consumer":"console"}`,
 			http.StatusUnprocessableEntity, errcode.ProfileNeverStore,
 		},
 		{
@@ -416,6 +431,86 @@ func testOpenKeyReplay(t *testing.T) {
 			Args:        map[string]any{"objectID": wire.SessionID},
 			RequestBody: nil,
 		})
+
+	wantSessions(t, f, 1)
+}
+
+// openWithKey opens the profile root with the key open-key-1.
+func openWithKey(t *testing.T, f fixture, body string) response {
+	t.Helper()
+
+	return f.do(t, send("admin", http.MethodPost, base+"/root/open", body).withHeader("Idempotency-Key", "open-key-1"))
+}
+
+// wantSessions checks the number of the sessions in the store. It ends them all.
+func wantSessions(t *testing.T, f fixture, want int) {
+	t.Helper()
+
+	afterAll := time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	n, err := f.store.ProfileSessions().Sweep(t.Context(), afterAll, 100)
+	if err != nil || n != want {
+		t.Errorf("sessions in the store = %d, %v, want %d", n, err, want)
+	}
+}
+
+// testOpenKeyConflict sends a key again with another body.
+func testOpenKeyConflict(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.create(t, "root", secretDoc)
+
+	wantCode(t, "first open", openWithKey(t, f, openBody(t)), http.StatusCreated)
+
+	got := openWithKey(t, f, `{"consumer":"console"}`)
+	wantCode(t, "another body", got, http.StatusUnprocessableEntity)
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, http.StatusUnprocessableEntity, []byte(got.body),
+		errcodetest.Want{Code: errcode.RequestIdempotencyKeyReused, Args: nil, RequestBody: nil})
+
+	wantSessions(t, f, 1)
+}
+
+// testOpenKeyReplayAfterRevoke sends a key again after the caller lost the action.
+func testOpenKeyReplayAfterRevoke(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.create(t, "root", secretDoc)
+
+	wantCode(t, "first open", openWithKey(t, f, openBody(t)), http.StatusCreated)
+
+	f.denied[open] = true
+
+	got := openWithKey(t, f, openBody(t))
+	wantCode(t, "replay after a revoke", got, http.StatusForbidden)
+
+	if strings.Contains(got.body, "pos-") {
+		t.Errorf("the denial names the session: %s", got.body)
+	}
+}
+
+// testOpenStoreFault reads a session while its store fails.
+func testOpenStoreFault(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.create(t, "root", secretDoc)
+
+	id := openSession(t, f, openBody(t))
+
+	f.sessionsBroken.Store(true)
+
+	got := readSession(t, f, id, "")
+	wantCode(t, "read with a fault", got, http.StatusInternalServerError)
+
+	if strings.Contains(got.body, "hunter2") {
+		t.Errorf("the answer holds the text of the fault: %s", got.body)
+	}
+
+	f.sessionsBroken.Store(false)
+
+	wantCode(t, "read after the fault", readSession(t, f, id, ""), http.StatusOK)
 }
 
 // testOpenForgedSessions checks that forged sessions are not found.

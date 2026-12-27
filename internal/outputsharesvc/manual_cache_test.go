@@ -71,7 +71,9 @@ func TestManualOutputRequestCache(t *testing.T) {
 			f, members := manualFixture(ctx, t, tc.before)
 			source := new(pinnedSource)
 			source.state.ID = latestID
-			source.outputs = []outputshare.Output{{Name: "canary", Secret: false, Value: []byte("731")}}
+			source.outputs = []outputshare.Output{
+				{Name: "canary", Secret: false, HoldsSecret: false, Value: []byte("731")},
+			}
 			source.after = func() { members.removed, members.failure = tc.during, tc.failure }
 			reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 				States: f.states, Checker: f.checker, Sources: map[string]outputshare.Outputs{"opentofu": source},
