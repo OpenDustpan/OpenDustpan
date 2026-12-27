@@ -23064,9 +23064,25 @@ func (q *Queries) ListJournalSequences(ctx context.Context, arg ListJournalSeque
 
 const listLastSiteAdministratorExpiries = `-- name: ListLastSiteAdministratorExpiries :many
 WITH admins AS (
-  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms
+  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms, g.condition IS NOT NULL AS conditional,
+    (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.demo = 0)))
+      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+        AND CAST(?3 AS TEXT) = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
+        AND CASE WHEN CAST(?4 AS TEXT) <> '' THEN CAST(?4 AS TEXT) <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?5 AS TEXT) AND st.key = CAST(?6 AS TEXT) AND st.value = 'false') END)
+      OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND instr(p.subject, ':') > 1
+        AND (instr(CAST(?3 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    ) AS can_sign_in
   FROM principals p
-  JOIN grants g ON g.role = ?3 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+  JOIN grants g ON g.role = ?7 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
     AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
       OR (g.subject_kind = 'group' AND EXISTS (
         SELECT 1 FROM group_members m
@@ -23086,6 +23102,8 @@ WHERE t.ended_at_ms IS NULL AND t.expires_at_ms > ?1 AND t.expires_at_ms <= ?2
   AND NOT EXISTS (
     SELECT 1 FROM admins a
     WHERE (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > t.expires_at_ms)
+      AND NOT a.conditional
+      AND (a.can_sign_in OR EXISTS (SELECT 1 FROM temp_admins own WHERE own.principal_id = a.principal_id))
       AND NOT EXISTS (
         SELECT 1 FROM temp_admins o
         WHERE o.principal_id = a.principal_id
@@ -23094,20 +23112,36 @@ ORDER BY t.expires_at_ms, t.principal_id
 `
 
 type ListLastSiteAdministratorExpiriesParams struct {
-	NowMs   int64
-	UntilMs int64
-	Role    string
+	NowMs               int64
+	UntilMs             int64
+	ConfiguredProviders string
+	StaticPassword      string
+	ServerScope         string
+	PasswordSetting     string
+	Role                string
 }
 
 // The records of temporary administrators that end after now and at or before
 // until, whose person is a site administrator now, and after whose expiry no
 // other person is one. The holders of CountSiteAdministrators have the same
-// rule for who is a site administrator. It does not ask whether the person can
-// sign in. A person does not count after the expiry of the record
-// when the own temporary record of the person ended or ends by then, or when
-// the grant of the person ends by then.
+// rule for who is a site administrator. A person does not count after the
+// expiry of the record when the own temporary record of the person ended or ends
+// by then, when the grant of the person ends by then or has a condition, or when
+// the person cannot sign in. can_sign_in is the sign-in part of lasting in
+// CountSiteAdministrators: change both together. A temporary administrator needs
+// no sign-in, because the host command gives it a token. The query does not read
+// the token: a temporary administrator with a revoked token still counts, and its
+// own expiry gives a warning later.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
-	rows, err := q.db.QueryContext(ctx, listLastSiteAdministratorExpiries, arg.NowMs, arg.UntilMs, arg.Role)
+	rows, err := q.db.QueryContext(ctx, listLastSiteAdministratorExpiries,
+		arg.NowMs,
+		arg.UntilMs,
+		arg.ConfiguredProviders,
+		arg.StaticPassword,
+		arg.ServerScope,
+		arg.PasswordSetting,
+		arg.Role,
+	)
 	if err != nil {
 		return nil, err
 	}
