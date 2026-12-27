@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
@@ -163,11 +164,11 @@ func mustCreateService(t *testing.T, s reachStore, id, subject string) {
 func mustCreateBot(t *testing.T, s reachStore, id, subject string, ns namespace.Name) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at(0), UpdatedAt: at(0), ID: id, Subject: subject, DisplayName: "",
 		Kind: principal.KindService, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0,
 		DisabledAt: time.Time{}, BreakGlass: false,
-	}
+	})
 
 	fence := fenceOf(t, s, ns)
 	if err := s.CreateNamespacePrincipal(t.Context(), p, fence, scoped(entry(), ns)); err != nil {
@@ -1237,6 +1238,7 @@ func dataActionProtects() map[identity.Action]bool {
 		identity.ActionCollectionRead:                    false,
 		identity.ActionCollectionReadAccess:              false,
 		identity.ActionCollectionSetContext:              true,
+		identity.ActionCollectionSetUnitDefaults:         true,
 		identity.ActionCollectionUpdate:                  true,
 		identity.ActionJobApprove:                        true,
 		identity.ActionJobCancel:                         true,
@@ -1246,6 +1248,7 @@ func dataActionProtects() map[identity.Action]bool {
 		identity.ActionJobReadPlans:                      true,
 		identity.ActionJobReconcile:                      true,
 		identity.ActionNamespaceAdmin:                    true,
+		identity.ActionNamespaceBreakGateError:           true,
 		identity.ActionNamespaceManageAccess:             true,
 		identity.ActionNamespaceManageAgentRuns:          true,
 		identity.ActionNamespaceManageFreezes:            true,

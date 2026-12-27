@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user journal-corpus upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user e2e-clis journal-corpus upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint sdk-surface subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
@@ -68,7 +68,7 @@ nolint-check: ## Fail when the lines added since BASE (default origin/main) carr
 ANALYSIS_TAGS := e2e,upgrade,soak,launcherpid1
 # A version before 2026-12-02 can drop an internal crash of nilaway without a
 # report, and the run then passes. Do not go back to one.
-NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261207123437-be94db5d41cc
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261213012403-661e0dd3a60c
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to
@@ -84,9 +84,13 @@ NILAWAY_MEM_INTERVAL ?= 30
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
 # With the default ./..., the target runs nilaway in NILAWAY_SHARDS groups, one
-# after the other, so that one run holds fewer packages in memory. The groups
-# are contiguous parts of the dependency order of the module (go list -deps):
-# each group imports only packages in its own group or in an earlier group.
+# after the other, so that one run holds fewer packages in memory. The memory
+# follows the test variants: for the external tests of a package, the go command
+# builds each package between the test and the package one more time. The weight
+# of a package is thus the number of the Go files of the package and of all its
+# test variants, and scripts/go-test-shard.py gives each group about the same
+# weight. A split by the dependency order put almost all of the variants into
+# the first group, and this group used all the memory of the CI runner.
 # The target prints each group before it runs it. The split should lose no
 # finding: nilaway passes its inference to the next package as an analysis
 # fact, so a run analyzes each dependency of its group from source too and
@@ -120,16 +124,19 @@ nilaway: ## Nil-panic analysis of our packages; dependencies are read but not re
 	fi; \
 	shards=$(NILAWAY_SHARDS); pkgs="$(NILAWAY_PKGS)"; \
 	if [ "$(NILAWAY_PKGS)" = "./..." ] && [ "$$shards" -gt 1 ]; then \
-		pkgs=$$(go list -tags $(ANALYSIS_TAGS) -deps -f '{{with .Module}}{{if eq .Path "opendustpan.org/opendustpan"}}{{$$.ImportPath}}{{end}}{{end}}' ./... | grep .) || exit 1; \
+		pkgs=$$(go list -tags $(ANALYSIS_TAGS) ./...) || exit 1; \
+		files=$$(go list -tags $(ANALYSIS_TAGS) -test -deps -f '{{with .Module}}{{if .Main}}{{or $$.ForTest $$.ImportPath}} {{len $$.GoFiles}}{{end}}{{end}}' ./...) || exit 1; \
+		weights="$(NILAWAY_BIN_DIR)/nilaway-weights.txt"; \
+		printf '%s\n' "$$files" | awk 'NF == 2 {w[$$1] += $$2} END {for (p in w) print p, w[p]}' > "$$weights" || exit 1; \
 	else \
 		shards=1; \
 	fi; \
-	n=$$(printf '%s\n' $$pkgs | wc -l); \
 	for i in $$(seq 1 $$shards); do \
-		first=$$(( (i - 1) * n / shards + 1 )); last=$$(( i * n / shards )); \
-		group=$$(printf '%s\n' $$pkgs | sed -n "$${first},$${last}p"); \
-		[ -n "$$group" ] || continue; \
-		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(( last - first + 1 )) entries:"; \
+		group="$$pkgs"; \
+		if [ "$$shards" -gt 1 ]; then \
+			group=$$(printf '%s\n' $$pkgs | python3 -I scripts/go-test-shard.py --times "$$weights" "$$i/$$shards") || exit 1; \
+		fi; \
+		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(printf '%s\n' $$group | wc -l) entries:"; \
 		printf '  %s\n' $$group; \
 		GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $$group || exit 1; \
 	done; \
@@ -369,7 +376,7 @@ RACE_TEST_FLAGS := -race
 test: ## Go tests; the PostgreSQL suite is skipped unless DUSTPAN_TEST_POSTGRES_URL is set. A package whose code, files and environment did not change gives its cached result.
 	go test $(RACE_TEST_FLAGS) -timeout $(TEST_TIMEOUT) ./...
 
-test-changed: ## Quick local check, not complete; CI runs all checks. go build ./..., the fast repository checks, golangci-lint and nilaway on the packages changed since the merge base with BASE (default origin/main), go vet of the packages with a build tag (such as e2e) that import a changed package, and go test without -race on them and on the packages whose tests import them. The store suites run only when pkg/store/ or internal/store/ changes.
+test-changed: ## Quick local check, not complete; CI runs all checks. go build ./..., the fast repository checks, golangci-lint and nilaway on the packages changed since the merge base with BASE (default origin/main), exhaustruct on the packages that import a package with a changed exported struct, go vet of the packages with a build tag (such as e2e) that import a changed package, the tests that read the Go files of other packages, the rules in .semgrep on the changed files, and go test without -race on them and on the packages whose tests import them. The store suites run only when pkg/store/ or internal/store/ changes.
 	python3 -I scripts/test-changed.py --base '$(BASE)' --timeout $(GO_TEST_TIMEOUT)
 
 test-nocache: ## Go tests as in test, but every package runs again. CI does the same on main every 2 hours, with test-ci-other and test-ci-store, to find flaky tests.
@@ -426,8 +433,8 @@ cover: ## Fast coverage pass for the packages of test-ci-other, without -race: w
 # with a Go file that names a path under docs/ must be in DOCS_TEST_PKGS, and
 # each name in DOCS_TEST_RUN must be a test of one of these packages
 # (TestDocsReadersRunInTestDocs in cmd/opendustpan checks both).
-DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/agent/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/access/ ./pkg/accesstoken/ ./pkg/gate/
-DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide|TestModelFormatsGuide_ExamplesParse|TestGuideListsEachSensitiveAction|TestPathSetGlobSamples)$$
+DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/agent/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/access/ ./pkg/accesstoken/ ./pkg/gate/ ./pkg/profile/profiletest/ ./pkg/profile/
+DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide|TestModelFormatsGuide_ExamplesParse|TestGuideListsEachSensitiveAction|TestGuideHasTheRepairStatements|TestPathSetGlobSamples|TestOpenAcceptsEachDocument|TestRefusalReasonsAreInTheGuide)$$
 
 test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
 	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
@@ -548,7 +555,7 @@ docs-commands-check: ## Run each shell block of README, docs/guides and docs/ref
 	E2E_DOCS_COMMANDS=1 go test -tags e2e -count=1 -timeout 60m -run 'TestDocsCommands|TestDocsCommandRunsAsWritten' ./e2e/
 
 e2e-ha: ## Drive three server binaries of one installation behind a round-robin proxy on PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL; E2E_HA_BACKUP_MB sets the backup size; see e2e/doc.go). The takeover during a paused S3 upload also needs E2E_BLOBS=s3 and an S3 endpoint, and skips without them. Not part of check; the e2e-ha-nightly workflow (e2e/e2e-ha-nightly.workflow.yml) runs it.
-	E2E_INSTANCES=3 go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m -run '^(TestHighAvailability|TestHaKillBackupTakeover)$$' ./e2e/
+	E2E_INSTANCES=3 go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m -run '^(TestHighAvailability|TestHaKillBackupTakeover|TestRestartAfterRestoreInMaintenance)$$' ./e2e/
 
 CLIENTGEN := go run ./cmd/clientgen -target typescript -description internal/api/apidesc/openapi.json -out clients/typescript
 
@@ -572,6 +579,9 @@ checks-agent: ## Sync the branch with main, then run generate, check, e2e and a 
 faults: ## Run Toxiproxy network fault tests against a self-started server (downloads toxiproxy-server unless TOXIPROXY_URL is set; test-only, never ships). Not part of check.
 	if [ -z "$$TOXIPROXY_URL" ]; then TOXIPROXY_BIN="$$(./scripts/toxiproxy.sh)" && export TOXIPROXY_BIN; fi && \
 	go test -tags faults $(RACE_TEST_FLAGS) -count=1 -timeout 20m ./e2e/faults/...
+
+e2e-clis: ## Download each pinned CLI, provider and plugin archive of the e2e suite into its cache (E2E_CACHE_DIR). Not part of check.
+	E2E_FETCH_PINNED=1 go test -tags e2e -count=1 -timeout 30m -run '^TestFetchPinnedCLIs$$' ./e2e/
 
 e2e-journal: ## Drive each verified Pulumi CLI through the journal route, with journaling on and off. Not part of check.
 	E2E_PULUMI_VERSIONS=journal go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -run 'TestPulumiJournalingBothModes|TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalStateMigration' -timeout 60m ./e2e/...

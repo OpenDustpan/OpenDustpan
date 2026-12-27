@@ -2,8 +2,8 @@
 
 ### Requirement: plain-versus-claim-queue-order
 
-When a plain lock request races a held whole-unit lock, the server SHALL serialize the two holders in FIFO order of the whole-unit lock queue.
+When a plain lock request races a held whole-unit lock, the server SHALL refuse the plain request immediately and preserve FIFO order for waiting runners.
 
 #### Scenario: Plain races held whole-unit lock
 - **WHEN** plain run requests the lock while a runner job holds the whole-unit lock
-- **THEN** server refuses the second locker or queues it in FIFO order behind the holder with no lost update
+- **THEN** server returns 409 without a write or a queue entry for the plain caller

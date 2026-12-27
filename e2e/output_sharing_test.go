@@ -16,9 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -98,7 +96,7 @@ func TestOutputReadPaths(t *testing.T) {
 		})
 	}
 
-	plugins := sharePlugins(t.Context(), fetcher.CacheDir)
+	plugins := sharePlugins(t.Context(), fetcher)
 
 	for _, label := range e2e.OpenTofu().Versions() {
 		t.Run("opentofu/"+label, func(t *testing.T) {
@@ -130,35 +128,21 @@ type crossToolPlugins struct {
 	yaml      string
 }
 
-// sharePlugins fetches the plugins once, only on the shard with a cross-tool
-// case. Each CLI runs in its own project, so --file needs an absolute path.
-func sharePlugins(parent context.Context, cache string) func(*testing.T, e2e.Install) crossToolPlugins {
-	fetcher := sync.OnceValues(func() (*e2e.Fetcher, error) {
-		dir, err := filepath.Abs(filepath.Join(cache, "pulumi-plugins"))
-		if err != nil {
-			return nil, fmt.Errorf("resolve plugin cache: %w", err)
-		}
-
-		return &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}, nil
-	})
-
+// sharePlugins returns a function that fetches the plugins, only on the shard
+// with a cross-tool case.
+func sharePlugins(parent context.Context, fetcher *e2e.Fetcher) func(*testing.T, e2e.Install) crossToolPlugins {
 	return func(t *testing.T, cli e2e.Install) crossToolPlugins {
 		t.Helper()
 
-		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, installLimit)
 		defer cancel()
 
-		f, err := fetcher()
-		if err != nil {
-			t.Fatalf("prepare the plugins before cross-tool read: %v", err)
-		}
-
-		terraform, err := f.TerraformPlugin(ctx)
+		terraform, err := fetcher.TerraformPlugin(ctx)
 		if err != nil {
 			t.Fatalf("prepare Pulumi terraform plugin %s before cross-tool read: %v", e2e.TerraformPluginVersion, err)
 		}
 
-		yaml, err := f.YAMLPlugin(ctx, cli)
+		yaml, err := fetcher.YAMLPlugin(ctx, cli)
 		if err != nil {
 			t.Fatalf("prepare Pulumi YAML plugin %s before cross-tool read: %v", e2e.YAMLPluginVersion, err)
 		}
@@ -749,23 +733,8 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 		t.Fatalf("private stack ID: %v", err)
 	}
 
-	var token, consumer string
-	var want neutralWant
-
-	if producer == "pulumi" {
-		want = seedSharedStack(t, env)
-		_, issued := jobTokenOfAJob(t, env)
-		token = issued.Token
-		consumer = "opentofu:" + e2e.Namespace + "/" + jobsUnit
-	} else {
-		want = seedSharedWorkspace(t, env)
-		token = stackConsumerToken(t, env)
-		consumer = "pulumi:" + e2e.Namespace + "/" + exportProject + "/" + exportOwn
-	}
-
-	if token == "" {
-		t.Fatal("the launcher got no job token")
-	}
+	seeded := seedSharedJob(t, env, producer)
+	want, consumer, token := seeded.want, seeded.consumer, seeded.token
 
 	unit := sharingAPI + e2e.Namespace + "/units/" + want.unitID
 	refusal, err := env.ServerAPIHeadersAs(ctx, token, unit+"/outputs")
@@ -800,6 +769,40 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 		{prefix + hidden + "/outputs", prefix + "stk-nosuchstack0000/outputs"},
 	})
 	checkOutputDenialAudit(t, env, refusal.Header.Get("X-Request-ID"))
+}
+
+// sharedJob is a producer with outputs and a running job that reads them.
+type sharedJob struct {
+	want neutralWant
+	// consumer is the reference of the unit of the job.
+	consumer string
+	// token is the token of the job.
+	token string
+}
+
+// seedSharedJob makes a producer of the tool with outputs, and a running job of
+// the other tool.
+func seedSharedJob(t *testing.T, env *e2e.Env, producer string) sharedJob {
+	t.Helper()
+
+	var job sharedJob
+
+	if producer == "pulumi" {
+		job.want = seedSharedStack(t, env)
+		_, issued := jobTokenOfAJob(t, env)
+		job.token = issued.Token
+		job.consumer = "opentofu:" + e2e.Namespace + "/" + jobsUnit
+	} else {
+		job.want = seedSharedWorkspace(t, env)
+		job.token = stackConsumerToken(t, env)
+		job.consumer = "pulumi:" + e2e.Namespace + "/" + exportProject + "/" + exportOwn
+	}
+
+	if job.token == "" {
+		t.Fatal("the launcher got no job token")
+	}
+
+	return job
 }
 
 // checkJobReadHidesSecret reads path with the job token. The headers of the
@@ -931,20 +934,30 @@ func checkOutputDenialAudit(t *testing.T, env *e2e.Env, requestID string) {
 func seedSharedStack(t *testing.T, env *e2e.Env) neutralWant {
 	t.Helper()
 
-	ctx := t.Context()
 	id := makeSharingStack(t, env, shareProducer)
-	held := env.StartHeldUpdate(ctx, t, e2e.Namespace, e2e.Project, shareProducer)
-
-	const deployment = `{"version":3,"deployment":{"manifest":{},"resources":[` +
-		`{"urn":"urn:pulumi:producer::e2e-project::pulumi:pulumi:Stack::e2e-project-producer",` +
-		`"type":"pulumi:pulumi:Stack","outputs":{"greeting":"hello","secret":{` +
-		`"4dabf18193072939515e22adb298388d":"1b47061264138c4ac30d75fd1eb44270","ciphertext":"c2VjcmV0"}}}]}}`
-	env.SaveHeldPaddedCheckpoint(ctx, t, held, deployment, nil)
-	env.EndHeldUpdate(ctx, t, held, "succeeded")
+	saveStackOutputs(t, env, `"greeting":"hello","secret":`+maskedOutput)
 
 	return neutralWant{
 		tool: "pulumi", unitID: id, plain: map[string]string{"greeting": `"hello"`}, secrets: []string{"secret"},
 	}
+}
+
+// maskedOutput is a secret output as the checkpoint of the Pulumi CLI holds it.
+const maskedOutput = `{"4dabf18193072939515e22adb298388d":"1b47061264138c4ac30d75fd1eb44270","ciphertext":"c2VjcmV0"}`
+
+// saveStackOutputs gives the producer stack a new checkpoint with outputs, the
+// members of the JSON object of the outputs.
+func saveStackOutputs(t *testing.T, env *e2e.Env, outputs string) {
+	t.Helper()
+
+	ctx := t.Context()
+	held := env.StartHeldUpdate(ctx, t, e2e.Namespace, e2e.Project, shareProducer)
+
+	deployment := `{"version":3,"deployment":{"manifest":{},"resources":[` +
+		`{"urn":"urn:pulumi:producer::e2e-project::pulumi:pulumi:Stack::e2e-project-producer",` +
+		`"type":"pulumi:pulumi:Stack","outputs":{` + outputs + `}}]}}`
+	env.SaveHeldPaddedCheckpoint(ctx, t, held, deployment, nil)
+	env.EndHeldUpdate(ctx, t, held, "succeeded")
 }
 
 func seedSharedWorkspace(t *testing.T, env *e2e.Env) neutralWant {
@@ -1019,6 +1032,12 @@ func checkRuleRoutes(t *testing.T, env *e2e.Env) {
 		if id := listedNamespaceRule(t, env, path); id != saved.ID {
 			t.Fatalf("%s lists %q, want %q", path, id, saved.ID)
 		}
+
+		one := path + "/" + saved.ID
+		shareAPI(ctx, t, env, shareCall{"read a rule", "", http.MethodGet, one, "", http.StatusOK})
+		changeRule(t, env, ruleChange{
+			path: one, version: `"1"`, body: `{"outputs":["zone"]}`, want: http.StatusOK, key: "",
+		})
 
 		shareAPI(ctx, t, env, shareCall{
 			"remove a rule", "", http.MethodDelete, path + "/" + saved.ID, "", http.StatusNoContent,

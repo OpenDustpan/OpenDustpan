@@ -45,7 +45,7 @@ the new principal.
 | `displayName` | no | At most 255 bytes. Without a value, the subject is the name that people see. |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"subject":"alex@example.com","kind":"person","displayName":"Alex"}' \
   https://dustpan.example.com/api/server/principals
@@ -56,6 +56,7 @@ The server refuses some subjects, and it answers `400` with the code
 
 - a subject that starts with `dev:`,
 - a subject that starts with `system:namespace-service:`,
+- a subject that starts with `namespace-principal:`, in any letter case,
 - the bootstrap administrator subject `admin`, and a subject that starts with
   `admin` followed by a character that is not a letter.
 
@@ -71,16 +72,46 @@ A namespace principal belongs to one namespace. It is always a `service`
 principal.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"subject":"deploy-bot","displayName":"Deploy bot"}' \
   https://dustpan.example.com/api/server/namespaces/acme/principals
 ```
 
+In this request, `subject` is the short name of the principal: 1 to 128
+characters. The first character is a letter or a digit. The other characters are
+letters, digits, `.`, `_`, `@`, `+` or `-`. Without a `displayName`, the short
+name is the name that people see.
+
+The answer holds the short name in `name`. The server makes the `subject` from
+the ID:
+
+```json
+{
+  "id": "prn-4sc2fzaafdx7rwmffhyg",
+  "subject": "namespace-principal:prn-4sc2fzaafdx7rwmffhyg",
+  "name": "deploy-bot",
+  "namespace": "acme",
+  "kind": "service"
+}
+```
+
+A short name is unique in its namespace only. Another namespace can have a
+principal with the same name, and the create does not tell you about it. A name
+that a principal of the same namespace already uses gets `409` with the code
+`principal.already-exists`. To find that principal, send the list request with
+`prefix` and the name.
+
+A lock, an approval and an audit entry keep the `subject`, which holds the ID. So
+they never apply to another principal with the same name. This includes a
+principal that you delete and make again: give the new one its own grants. To name
+the principal in the `users` of an approval rule, use its `subject`.
+
 The caller needs `namespace:manage-principals` on the namespace. The other
 namespace routes for these principals are the list, the read, the change and
 the delete, with the same path under `/api/server/namespaces/{namespace}/principals`.
-The read routes need `namespace:read-access`. A principal of another namespace
+The read routes need `namespace:read-access`. The list is in the order of the
+names, and its `prefix` matches the start of the name. A principal of another namespace
 gets `404` on these paths.
 
 ## Read principals
@@ -109,7 +140,8 @@ A principal has these fields:
 | Field | Meaning |
 | --- | --- |
 | `id` | The ID, with the prefix `prn-`. |
-| `subject` | The subject. |
+| `subject` | The subject. For a service principal of a namespace, it is `namespace-principal:` and the ID. |
+| `name` | The short name of a service principal of a namespace. Empty for each other principal. |
 | `displayName` | The name that people see. |
 | `kind` | `person`, `service` or `workload`. |
 | `source` | Where the principal came from, for example `local`. The server makes the housekeeping principals with the source `builtin`. |
@@ -201,7 +233,7 @@ To read the installation audit log, send `GET /api/audit/entries` with
 Look for entries with the reason `housekeeping grants of the install`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
@@ -212,13 +244,14 @@ hold a `displayName`. An empty body gets `400`. The caller needs
 `server:manage-principals`.
 
 ```sh
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/json" \
   -d '{"displayName":"Alex A."}' \
   https://dustpan.example.com/api/server/principals/prn-...
 ```
 
-An empty `displayName` in a change sets the name back to the subject.
+An empty `displayName` in a change sets the name back to the subject, or to the
+short name of a service principal of a namespace.
 
 ## Disable and enable
 
@@ -226,10 +259,10 @@ A disabled principal cannot sign in and cannot use its tokens. Its grants stay
 in place, but they do not work until the principal is enabled again.
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/principals/prn-.../disable
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   https://dustpan.example.com/api/server/principals/prn-.../enable
 ```
 
@@ -278,7 +311,7 @@ A group has a `name` and an optional `description`.
 | `description` | Optional. At most 1000 bytes. |
 
 ```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X POST -H @- \
   -H "Content-Type: application/json" \
   -d '{"name":"payments-operators","description":"Runs the payments stacks"}' \
   https://dustpan.example.com/api/server/groups
@@ -350,6 +383,7 @@ These actions are sensitive:
 
 | Action | Why it is sensitive |
 | --- | --- |
+| `installation:break-gate-error` | Gets a break-glass pass for a final gate of the installation in error. |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
 | `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
@@ -536,7 +570,7 @@ value `false` needs a fresh sign-in, so make it in the console. To close a group
 a JSON boolean:
 
 ```sh
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H "Content-Type: application/json" \
   -d '{"closedToIdentityProvider":true}' \
   https://dustpan.example.com/api/server/groups/grp-...

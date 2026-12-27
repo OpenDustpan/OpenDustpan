@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -18,12 +19,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Config holds the dependencies of a Handler.
 type Config struct {
-	Namespaces    *namespace.Service
-	Records       Records
+	Namespaces *namespace.Service
+	Records    Records
+	// Passes issues the break-glass passes. Required.
+	Passes        Passes
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// AddressGate checks the client address against the IP allowlist of
@@ -43,23 +47,28 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	Logger   *slog.Logger
+	// Idempotency serves the Idempotency-Key header of the issue of a pass. Nil
+	// makes a request with the header answer 400.
+	Idempotency *idempotent.Middleware
+	Logger      *slog.Logger
 }
 
-// Handler serves the decision record read API under /api/dustpan/v1/.
+// Handler serves the decision record API under /api/dustpan/v1/.
 type Handler struct {
 	addresses  route.AddressChecker
 	namespaces *namespace.Service
 	svc        *Service
+	passes     Passes
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
+	idem       *idempotent.Middleware
 	logger     *slog.Logger
 	mux        *route.Mux
 	routes     []Route
 }
 
-// NewHandler returns a Handler. Every Config field except Sessions,
+// NewHandler returns a Handler. Every Config field except Sessions, Idempotency,
 // OnAuditFailure and DenialLimiter is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
@@ -69,6 +78,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: namespace service", ErrMissingDependency)
 	case cfg.Records == nil:
 		return nil, fmt.Errorf("%w: records", ErrMissingDependency)
+	case cfg.Passes == nil:
+		return nil, fmt.Errorf("%w: break-glass passes", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -90,9 +101,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		namespaces: cfg.Namespaces,
 		svc:        svc,
+		passes:     cfg.Passes,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("decision-records"),
+		idem:       cfg.Idempotency,
 		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		mux:        route.NewMux(),
@@ -126,13 +139,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // caller without the read action. The answer never tells that a record exists.
 var errNotFound = errors.New("no decision record that you can read has this ID")
 
-// writeError answers err. A store that does not answer gives 503 with the
+// writeError answers err. A request of a break-glass session with no audit entry
+// gives the same 503 as on every route: it tells nothing about a record. A
+// store that does not answer gives 503 with the
 // code gate.unavailable and no record content. Every other error gives the
 // one 404 with the code gate.not-found and the same body, so a caller learns
 // nothing about a record that the caller may not read: a denied read, an
 // unauthenticated caller, a malformed ID and a foreign or missing record all
 // answer alike.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrRequestUnrecorded) {
+		p := problem.RequestUnrecorded()
+		problem.SetStoreRetryAfter(w)
+		problem.WriteJSON(ctx, h.logger, w, p.Status, problem.Body{
+			Message: p.Message, Code: p.Status, ErrorCode: p.Code, ErrorArgs: nil, Reauthenticate: "", Units: nil,
+			HeldLocks: nil, Positions: nil,
+		})
+
+		return
+	}
+
 	if errors.Is(err, gate.ErrUnavailable) || errors.Is(err, namespace.ErrUnavailable) {
 		problem.WriteJSON(ctx, h.logger, w, http.StatusServiceUnavailable, problem.Body{
 			Message:        "the decision record store is not available",

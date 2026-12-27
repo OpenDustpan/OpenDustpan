@@ -68,7 +68,7 @@ A rule of a namespace that matches a Pulumi project pattern and a stack-name pat
 _Avoid_: Routing rule, assignment rule
 
 **Sharing rule**:
-A rule of the producer namespace that lets the jobs of named units read the root outputs of a producer (ADR 273). Its producer is a unit, a collection or a namespace. Its consumer is a unit, a collection, or the namespace of the producer. It can name a unit or a collection of another namespace, never a whole other namespace, and never a principal. The rule keeps each unit and each collection by its stable ID, never by its name. A rename keeps the rule. A unit or collection that someone deletes and makes again does not match. A job token reads the outputs of another unit only when two checks pass. A sharing rule names the unit of the job, and the principal whose grants decide holds `unit:read-outputs` on the producer. That principal is one of three (ADR 273 decision 5). It is the principal that started the job, or the last saver of the trigger that started the job. For an open of the profile block `outputs/opendustpan`, it is the attachment authority. A sharing rule gives a person nothing: a person reads outputs with a grant of `unit:read-outputs`.
+A rule of the producer namespace that lets the jobs of named units read the root outputs of a producer (ADR 273). It shares each plain output, or only the outputs that it names (ADR 393). Its producer is a unit, a collection or a namespace. Its consumer is a unit, a collection, or the namespace of the producer. It can name a unit or a collection of another namespace, never a whole other namespace, and never a principal. The rule keeps each unit and each collection by its stable ID, never by its name. A rename keeps the rule. A unit or collection that someone deletes and makes again does not match. A job token reads the outputs of another unit only when two checks pass. A sharing rule names the unit of the job, and the principal whose grants decide holds `unit:read-outputs` on the producer. That principal is one of three (ADR 273 decision 5). It is the principal that started the job, or the last saver of the trigger that started the job. For an open of the profile block `outputs/opendustpan`, it is the attachment authority. A sharing rule gives a person nothing: a person reads outputs with a grant of `unit:read-outputs`.
 _Avoid_: Remote state sharing (except when naming the HCP Terraform feature), output grant, share, output-sharing rule (in new text)
 _Copy says_: "sharing rule", with "who can read the outputs" where it helps. The `unit:read-outputs` and `unit:manage-sharing` action names stay in the API.
 
@@ -274,7 +274,7 @@ _Avoid_: Pull request, merge request (except when naming the feature of one forg
 _Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
 **Apply timing**:
-The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace and a collection can set it for their units and forbid another value. In code: `unitsettings.ApplyTiming`.
 _Avoid_: Apply mode, merge mode, deploy strategy
 
 **Merge state**:
@@ -511,7 +511,7 @@ A stored rule that makes each matching external principal a principal of the kin
 _Avoid_: Bot rule, mapping rule, auto-assignment
 
 **Principal of a namespace**:
-A principal whose home is one namespace. It can only hold grants on its namespace or on an object inside it. It can be a member of a group of its namespace only. A service principal of a namespace is made by a holder of `namespace:manage-principals` (ADR 67). With `identity.principalHome: namespace`, a person who signs in through the identity provider of a namespace is a principal of that namespace (ADR 215). A holder of `namespace:manage-principal-tokens` on the namespace makes the tokens of its service principals.
+A principal whose home is one namespace. It can only hold grants on its namespace or on an object inside it. It can be a member of a group of its namespace only. A service principal of a namespace is made by a holder of `namespace:manage-principals` (ADR 67). With `identity.principalHome: namespace`, a person who signs in through the identity provider of a namespace is a principal of that namespace (ADR 215). A holder of `namespace:manage-principal-tokens` on the namespace makes the tokens of its service principals. The server makes the subject of such a service principal from its ID. Its short name is unique in the namespace only, and is a label for people (ADR 449).
 _Avoid_: Namespace service account, local principal
 
 **Principal home**:
@@ -519,10 +519,10 @@ The place where a principal, a group or a custom role belongs: the installation 
 _Avoid_: Principal scope, tenant, realm
 
 **Principal source**:
-Where a principal comes from. The API makes a `local` principal. The first sign-in of a person through an OpenID Connect provider makes an `oidc` principal, and through a plain OAuth 2.0 provider an `oauth` principal. A directory sync keeps an `ldap` or `scim` principal. The subject of an `oidc` principal is the provider ID and the subject of the identity provider, separated by a colon. So a provider ID must never change after its first sign-in.
+Where a principal comes from. The API makes a `local` principal. The first sign-in of a person through an OpenID Connect provider makes an `oidc` principal, and through a plain OAuth 2.0 provider an `oauth` principal. A first sign-in through a CAS server makes a `cas` principal, and through the trusted header of a proxy a `header` principal. A directory sync keeps an `ldap` or `scim` principal. The subject of an `oidc` principal is the provider ID and the subject of the identity provider, separated by a colon. So a provider ID must never change after its first sign-in.
 
 **Sign-in provider**:
-A configured identity provider through which persons sign in to the console. Its mode is `oidc` or `oauth`, and the adapters of ADR 321 add `saml`, `cas`, `ldap` and `header`. A plain OAuth 2.0 provider identifies a person by a claim of its user-info answer. A provider of the flags or the configuration file has the source `static`, and the API cannot change it. A provider that the API creates has the source `api`. Each provider has an ID that is part of the subject of each person who signs in through it.
+A configured identity provider through which persons sign in to the console. Its mode is `oidc`, `oauth`, `cas` or `header`, and the adapters of ADR 321 add `saml` and `ldap`. A plain OAuth 2.0 provider identifies a person by the `sub` claim of its user-info answer. A CAS server identifies a person by the attribute that the provider names. A header provider identifies a person by the `sub` claim of the signed token that a proxy sends. A provider of the flags or the configuration file has the source `static`, and the API cannot change it. A provider that the API creates has the source `api`. Each provider has an ID that is part of the subject of each person who signs in through it.
 _Avoid_: Identity source, IdP connection
 
 **Installation scope**:
@@ -626,7 +626,7 @@ A WebAuthn credential of a person. For a local user it is a sign-in of its own, 
 _Avoid_: Security key (a security key is one kind of authenticator that holds a passkey), FIDO key
 
 **Pending sign-in**:
-The state after a first method, such as a password, and before the second factor. It holds no rights, lives 300 seconds, and becomes void after 5 wrong factors.
+The state after a first method, such as a password, and before the second factor. It holds no rights and lives 300 seconds. Only a sealed cookie keeps it (ADR 297). The factor lockout limits the wrong factors.
 _Avoid_: Half session, partial login
 
 **Factor lockout**:
@@ -880,6 +880,10 @@ The reservation of the resource instances that one saved plan changes and reads.
 _Avoid_: Claim (alone: a claim is also the durable claim of a phase, the claim of a runner and the job-ID claim), resource lock, reservation
 _Copy says_: "claim" on a page that is only about applies.
 
+**Strict claim**:
+An apply claim that takes turns with every other apply claim of its workspace, whatever its addresses are. The claim names its case: the plan reads a data source, or the server cannot read the plan. Its base is the current state version.
+_Avoid_: Exclusive claim, full lock, workspace lock (a lock holds the workspace against each write)
+
 **Lineage**:
 The identifier that all state versions of one state history share.
 _Avoid_: History ID
@@ -968,7 +972,7 @@ _Avoid_: Notification target, notification channel
 _Copy says_: "notification destination", and for a chat webhook "Slack channel" or the same pattern for another platform. Never write "sink" in copy.
 
 **Signing key**:
-The secret of a webhook sink. The server makes it when a person creates the sink: 32 random bytes, written as 64 hex digits. The server answers it once, in the answer of the create. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
+The secret of a webhook sink. The server makes it when a person creates the sink or adds a second key: 32 random bytes, written as 64 hex digits. The server answers it once, in that answer. A sink has one or two keys, and with two keys each request has one signature of each key. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
 _Avoid_: Webhook secret, signing secret (the code uses "signing secret" for the value of a key)
 
 **Test message**:
@@ -1394,6 +1398,14 @@ _Avoid_: Gate, policy
 **Final gate**:
 A gate with `final: true` (ADR 224 decision 12). A narrower scope cannot save a gate with its ID or an approval rule with the ID that it names. It cannot pass the gate with a break-glass. Each of these fails with `gate.ErrFinal`. The owner of the gate's own scope can make it weaker only with a reason, a fresh authentication and an audit entry. No gate, final or not, can be changed from a narrower scope.
 _Avoid_: Locked gate, mandatory gate
+
+**Gate in error**:
+A gate in `enforce` mode with `onError` `fail` whose condition gave an error at an evaluation. The server does not know its answer, so it refuses the change with `gate.rule-failed`. A break-glass pass can pass it. A gate that matched is not in error, also when its message does not render.
+_Avoid_: Broken gate, failed gate, errored gate
+
+**Break-glass pass**:
+A stored permission for one write of state through a gate in error (ADR 224 decision 13, ADR 373). It has an ID that starts with `bgp-`. It is for one person, one unit and one operation kind, works one time, and expires after 15 minutes. A person gets it with `namespace:break-gate-error`, a reason and a fresh authentication. The write names it in the header `X-Dustpan-Break-Glass-Pass`.
+_Avoid_: Override token, bypass, break-glass token
 
 **Path set**:
 A stored set of glob patterns of a scope, with an ID (ADR 226 decision 13). Go matches the globs against the changed paths, and gives the facts `paths.touches["<set>"]` (at least one changed path matches) and `paths.only["<set>"]` (each changed path matches). Cedar reads the booleans.

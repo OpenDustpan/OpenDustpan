@@ -86,6 +86,7 @@ func readFailStart(
 	t.Helper()
 
 	svc, err := job.NewService(job.ServiceConfig{
+		Reviews:       nil,
 		DeletedLimits: nil,
 		Store:         fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
 		Executors:    []job.Executor{readFailExecutor{}},
@@ -208,6 +209,8 @@ type readFailGates struct{}
 func (readFailGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, error) {
 	return nil, nil
 }
+
+func (readFailGates) MissingParts() error { return nil }
 
 // readFailFences gives the fence of the case.
 type readFailFences struct{ fence namespace.Fence }

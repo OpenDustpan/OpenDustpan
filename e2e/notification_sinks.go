@@ -96,7 +96,12 @@ func (e *Env) storeDelivery(
 		Version:      0,
 	}
 
-	if err = store.Enqueue(ctx, n.Fence(), []notify.Delivery{d}); err != nil {
+	routed, err := store.Subscriptions(ctx, d.Scope)
+	if err != nil {
+		tb.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err = store.Enqueue(ctx, n.Fence(), []notify.Delivery{d}, routed); err != nil {
 		tb.Fatalf("enqueue the delivery: %v", err)
 	}
 
@@ -159,10 +164,11 @@ func stopDelivery(ctx context.Context, tb testing.TB, store notificationDeliveri
 	tb.Fatalf("the claim did not return the delivery %s", id)
 }
 
-// notificationDeliveries is the part of notify.Deliveries that SeedDelivery
-// uses.
+// notificationDeliveries is the part of notify.Subscriptions and
+// notify.Deliveries that SeedDelivery uses.
 type notificationDeliveries interface {
-	Enqueue(ctx context.Context, fence namespace.Fence, ds []notify.Delivery) error
+	Subscriptions(ctx context.Context, scope notify.Scope) ([]notify.Subscription, error)
+	Enqueue(ctx context.Context, fence namespace.Fence, ds []notify.Delivery, routed []notify.Subscription) error
 	Claim(ctx context.Context, fence namespace.Fence, req notify.ClaimRequest) ([]notify.Delivery, error)
 	Record(ctx context.Context, fence namespace.Fence, a notify.Attempt) error
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,11 +119,17 @@ func (r *phaseRun) stepEnv(step *protocol.Step, tool *toolEnv) ([]string, error)
 		launcher.EnvNamespace: a.Namespace, launcher.EnvServer: a.ServerURL,
 	}
 
-	var files map[string]string
+	files := map[string]string{}
 
 	if tool != nil {
 		dustpan[launcher.EnvHelperSocket] = tool.socket
-		files = tool.files
+		maps.Copy(files, tool.files)
+	}
+
+	if launcher.Tool(a.Tool) == launcher.ToolOpenTofu {
+		if err := addToolVar(files, launcher.EnvOpenTofuLocal, "1"); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrStepRefused, err)
+		}
 	}
 
 	env, err := launcher.BuildEnv(launcher.EnvInput{
@@ -198,18 +205,25 @@ func lookPath(name, path string) (string, error) {
 	return "", fmt.Errorf("%w: the program %s is not on the PATH of the image", ErrStepRefused, name)
 }
 
-// stepDir returns the working directory of the step: dir in the checkout.
-// It refuses a directory outside the checkout, also through a link.
+// stepDir returns the working directory of the step: dir in the directory of
+// the code location. It refuses a directory outside the checkout, also through
+// a link.
 func (r *phaseRun) stepDir(dir string) (string, error) {
-	if dir == "" {
+	if dir == "" && r.codeDir == "" {
 		return r.checkout, nil
 	}
 
 	// Defense in depth: with a step user the step child refuses a directory
 	// outside the checkout, and with none os.OpenRoot does; this check stays so
 	// that a path out of the checkout never reaches the child or the root.
-	if !filepath.IsLocal(dir) {
+	// It reads dir before the join, so that dir cannot leave the directory of the
+	// code location with "..".
+	if dir != "" && !filepath.IsLocal(dir) {
 		return "", fmt.Errorf("%w: the directory of the step is not inside the checkout", ErrStepRefused)
+	}
+
+	if r.codeDir != "" {
+		dir = filepath.Join(r.codeDir, dir)
 	}
 
 	// With a step user, the checkout has mode 0700 and the step user owns it,

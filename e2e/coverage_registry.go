@@ -94,6 +94,8 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		PluginURLs:                  nil,
 		Grants:                      nil,
 		GrantNames:                  nil,
+		Principals:                  nil,
+		TempAdmins:                  nil,
 	})
 	if err != nil {
 		tb.Fatalf("registry service: %v", err)
@@ -106,6 +108,7 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},
 		Namespaces:     coverageRegistryNamespaces{},
+		NamespaceIDs:   coverageRegistryNamespaces{},
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,

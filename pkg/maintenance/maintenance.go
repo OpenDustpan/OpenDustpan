@@ -64,7 +64,7 @@ var (
 	// at once, at installation scope too, and without a wait for a cache.
 	// A store that cannot read the state refuses the write with
 	// ErrUnavailable: it never admits the write.
-	ErrInMaintenance = errors.New("the installation is in maintenance mode")
+	ErrInMaintenance = namespace.ErrInMaintenance
 	// ErrStateChanged reports that a conditional write found another state
 	// than expected: another instance entered or left first. The caller
 	// re-reads the state instead of overwriting it.

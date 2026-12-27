@@ -236,7 +236,7 @@ func permanentRestoreError(err error) bool {
 
 	for _, sentinel := range []error{
 		ErrCorrupt, ErrSchemaMismatch, ErrSchemaBeforeBaseline, ErrNotFound, ErrInvalidID, ErrFailed,
-		ErrCleanupDeferralLimit, ErrSwapRollbackLimit,
+		ErrCleanupDeferralLimit, ErrSwapRollbackLimit, ErrLiveDatabaseWide, ErrLiveDatabaseLinked,
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
 		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, ErrPreBackupNotRun, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,

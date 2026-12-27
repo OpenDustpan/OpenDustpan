@@ -37,7 +37,7 @@ func testNoCollectionRefusesStateWrites(t *testing.T, f fixture) {
 		name  string
 	}{
 		{name: "create update", write: func() error {
-			return f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), f.fence)
+			return f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence)
 		}},
 		{name: "start update", write: func() error {
 			_, err := f.s.StartUpdate(t.Context(), running, f.fence)
@@ -75,7 +75,7 @@ func testNoCollectionRefusesStateWrites(t *testing.T, f fixture) {
 	// is the placement and not another check.
 	PlaceStack(t, f.s, st.Ref)
 
-	if err := f.s.CreateUpdate(t.Context(), u, UnrecordedKey(), f.fence); err != nil {
+	if err := f.s.CreateUpdate(t.Context(), u, UpdateKey(t, f.s, u), f.fence); err != nil {
 		t.Fatalf("create update after the stack is in a collection: %v", err)
 	}
 

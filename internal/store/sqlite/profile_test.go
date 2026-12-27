@@ -21,24 +21,25 @@ func TestProfileConformance(t *testing.T) {
 
 		s := openPath(t, path)
 
-		raw, err := openRawDB(path)
-		if err != nil {
-			t.Fatalf("open raw database: %v", err)
-		}
-
-		t.Cleanup(func() {
-			if closeErr := raw.Close(); closeErr != nil {
-				t.Errorf("close raw database: %v", closeErr)
-			}
-		})
-
-		world := &jobTokenWorld{s: s, raw: raw}
-
 		wrapper := idempotencytest.TestWrapper(t, 1)
 
-		return profiletest.Store{
-			Profiles: s.Profiles(), Namespaces: s, Audit: s, Records: s.Idempotency(wrapper),
-			Sessions: s.ProfileSessions(), Keys: s,
+		return withAttachments(s, profiletest.Store{
+			Profiles:             s.Profiles(),
+			Namespaces:           s,
+			Audit:                s,
+			Records:              s.Idempotency(wrapper),
+			Sessions:             s.ProfileSessions(),
+			Keys:                 s,
+			Attachments:          nil,
+			PlaceUnit:            nil,
+			MoveUnit:             nil,
+			NewUnit:              nil,
+			DeleteUnit:           nil,
+			PurgeUnit:            nil,
+			RemakeCollection:     nil,
+			InsertAttachmentRow:  nil,
+			RunStatement:         nil,
+			DropAttachmentChecks: nil,
 			Remnants: func(t *testing.T, ns namespace.Name, id profile.ID) int {
 				t.Helper()
 
@@ -73,13 +74,10 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("change the stored label %s: %v", key, err)
 				}
 			},
-			NewUnit:    world.makeUnit,
-			DeleteUnit: world.deleteUnit,
-			PurgeUnit:  world.purgeUnit,
 			// SQLite compares text by byte unless a column names another
 			// collation, and the schema names none.
 			Collation: nil,
-		}
+		})
 	})
 }
 

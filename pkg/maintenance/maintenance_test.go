@@ -236,17 +236,8 @@ type fakeUpdates struct {
 	updates map[stack.UpdateID]stack.Update
 }
 
-func (*fakeUpdates) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
-) error {
-	item, err := key.RefFor(u.Ref.Namespace, "stk-maintenance", u.ID)
-	if err != nil {
-		return err
-	}
-
-	_, err = key.NewKey(ctx, nil, item, fence)
-
-	return err
+func (*fakeUpdates) CreateUpdate(context.Context, stack.Update, secret.PreparedItemKey, namespace.Fence) error {
+	return nil
 }
 
 func (f *fakeUpdates) GetUpdate(_ context.Context, _ stack.Ref, id stack.UpdateID) (stack.Update, error) {
@@ -414,18 +405,6 @@ func (f *fakeWorkspaces) GetWorkspaceByID(_ context.Context, id workspace.ID) (w
 	}
 
 	return w, nil
-}
-
-func (f *fakeWorkspaces) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, 0, len(ids))
-
-	for _, id := range ids {
-		if w, ok := f.workspaces[id]; ok {
-			out = append(out, w)
-		}
-	}
-
-	return out, nil
 }
 
 func (f *fakeWorkspaces) ListWorkspaces(_ context.Context, _ namespace.Name) ([]workspace.Workspace, error) {

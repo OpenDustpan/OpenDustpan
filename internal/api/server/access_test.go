@@ -409,9 +409,12 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 	passwords := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
 	signIn := &apiserver.SignIn{
+		CASAllowedRanges:    nil,
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		ChallengeSealer:     nil,
+		Switch:              nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,
@@ -481,6 +484,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              routeReach(st),
 		LockRecorder:       nil,

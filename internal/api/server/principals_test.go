@@ -369,6 +369,7 @@ func (options principalHandlerOptions) withPolicy(
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1744,6 +1745,7 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		Principals:         svc,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -1849,6 +1851,7 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		Principals:         newTestPrincipals(t),
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,
@@ -2322,5 +2325,63 @@ func TestNamespaceHousekeepingReservedSubject(t *testing.T) {
 	for _, body := range []string{`{"subject":"housekeeping:x"}`, `{"subject":"HOUSEKEEPING:token-sweep"}`} {
 		f.as(t, "bob", apiCall{http.MethodPost, path, body, http.StatusForbidden}, nil)
 		f.as(t, "alice", apiCall{http.MethodPost, path, body, http.StatusBadRequest}, nil)
+	}
+}
+
+// TestNamespacePrincipalNameIsChecked sends hostile names to the create of a
+// service principal of a namespace. Each one answers 400, makes no principal
+// and writes one failure entry in the audit log of the namespace.
+func TestNamespacePrincipalNameIsChecked(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+
+	const path = "/api/server/namespaces/acme/principals"
+
+	var before, after struct {
+		Total int64 `json:"total"`
+	}
+	f.as(t, "alice", apiCall{http.MethodGet, path, "", http.StatusOK}, &before)
+
+	var last int64
+
+	for _, body := range []string{
+		`{"subject":""}`,
+		`{"subject":"` + strings.Repeat("a", 129) + `"}`,
+		`{"subject":"ci deploy"}`,
+		`{"subject":"acme/ci-deploy"}`,
+		`{"subject":"ci:deploy"}`,
+		`{"subject":"-ci"}`,
+		`{"subject":"ci\u0000"}`,
+		`{"subject":"ci\u200bdeploy"}`,
+		`{"subject":"namespace-principal:prn-1"}`,
+		`{"subject":"Namespace-Principal:prn-1"}`,
+		`{"subject":"admin"}`,
+		`{"name":"ci-deploy"}`,
+		`{"subject":"ci-deploy","name":"ci-other"}`,
+		`{"subject":"ci-deploy","namespace":"beta"}`,
+		`{"subject":"ci-deploy","id":"prn-1"}`,
+	} {
+		f.as(t, "alice", apiCall{http.MethodPost, path, body, http.StatusBadRequest}, nil)
+
+		listing, err := f.store.List(t.Context(), "acme", audit.Page{Size: 1, Before: 0})
+		if err != nil || len(listing.Entries) != 1 {
+			t.Fatalf("list the entries of acme: %d, %v", len(listing.Entries), err)
+		}
+
+		e := &listing.Entries[0]
+		if e.Sequence <= last || e.Outcome == audit.OutcomeSuccess ||
+			e.Action != string(identity.ActionNamespaceManagePrincipals) {
+			t.Errorf("%s: entry %d %s %s, want a new entry of a refused %s",
+				body, e.Sequence, e.Action, e.Outcome, identity.ActionNamespaceManagePrincipals)
+		}
+
+		last = e.Sequence
+	}
+
+	f.as(t, "alice", apiCall{http.MethodGet, path, "", http.StatusOK}, &after)
+
+	if before.Total != after.Total {
+		t.Errorf("principals of acme = %d, want %d as before the refused calls", after.Total, before.Total)
 	}
 }

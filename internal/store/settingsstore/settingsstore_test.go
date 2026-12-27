@@ -20,10 +20,25 @@ type fakeTx struct {
 	wrote   int
 	deleted int
 	found   bool
+	// collection is the stable ID that the collection "payments" and the unit have. The
+	// empty text means no collection. collectionRow is its stored defaults, and refuses
+	// makes a write of them match no row.
+	collection    string
+	collectionRow *settingsstore.CollectionRow
+	refuses       bool
 }
 
 func newFake(unitID string, found bool, row *settingsstore.Row) *fakeTx {
-	return &fakeTx{row: row, unitID: unitID, wrote: 0, deleted: 0, found: found}
+	return &fakeTx{
+		row:           row,
+		unitID:        unitID,
+		wrote:         0,
+		deleted:       0,
+		found:         found,
+		collection:    "",
+		collectionRow: nil,
+		refuses:       false,
+	}
 }
 
 func (f *fakeTx) UnitID(context.Context, identity.Object) (string, bool, error) {
@@ -75,6 +90,43 @@ func (f *fakeTx) UpdateDefaults(context.Context, settingsstore.DefaultsRow, int6
 }
 
 func (f *fakeTx) NamespaceExists(context.Context, namespace.Name) (bool, error) { return false, nil }
+
+func (f *fakeTx) CollectionID(context.Context, identity.Object) (string, bool, error) {
+	return f.collection, f.collection != "", nil
+}
+
+func (f *fakeTx) CollectionOfUnit(context.Context, namespace.Name, string) (identity.Object, bool, error) {
+	return identity.CollectionObject("acme", "payments").WithCollectionID(f.collection), f.collection != "", nil
+}
+
+func (f *fakeTx) CollectionDefaults(
+	context.Context, namespace.Name, string,
+) (settingsstore.CollectionRow, bool, error) {
+	if f.collectionRow == nil {
+		return collectionRow("", false, 0), false, nil
+	}
+
+	return *f.collectionRow, true, nil
+}
+
+func (f *fakeTx) InsertCollectionDefaults(context.Context, settingsstore.CollectionRow) (bool, error) {
+	f.wrote++
+
+	return !f.refuses, nil
+}
+
+func (f *fakeTx) UpdateCollectionDefaults(context.Context, settingsstore.CollectionRow, int64) (bool, error) {
+	f.wrote++
+
+	return !f.refuses, nil
+}
+
+func collectionRow(timing string, forbid bool, version int64) settingsstore.CollectionRow {
+	return settingsstore.CollectionRow{
+		Namespace: "acme", CollectionID: "col-1", ApplyTiming: timing, ForbidTimingOverride: forbid,
+		Version: version, UpdatedAtMs: 1,
+	}
+}
 
 func zeroRow() settingsstore.Row {
 	return settingsstore.Row{UnitID: "", Namespace: "", Body: "", Version: 0, UpdatedAtMs: 0}

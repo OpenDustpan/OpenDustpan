@@ -22,7 +22,7 @@ var _ gate.Store = (*Store)(nil)
 func (s *Store) Gates() gate.Objects[gate.Gate] { return s.gate.Gates() }
 
 // AccessLimits implements gate.Store.
-func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.gate.AccessLimits() }
+func (s *Store) AccessLimits() gate.CheckedObjects[gate.AccessLimit] { return s.gate.AccessLimits() }
 
 // ApprovalRules implements gate.Store.
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.gate.ApprovalRules() }
@@ -446,7 +446,8 @@ func (t *gateTx) InsertPass(ctx context.Context, ns namespace.Name, p gatestore.
 	err = t.q.InsertGateBreakGlassPass(ctx, db.InsertGateBreakGlassPassParams{
 		ID: p.ID, NamespaceID: nsID, Holder: p.Holder, UnitID: p.UnitID, OperationKind: p.Kind,
 		RecordID: p.Record, Reason: p.Reason, IssuedAtMs: p.IssuedAtMs,
-		ExpiresAtMs: p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(),
+		ExpiresAtMs: p.IssuedAtMs + gate.BreakGlassPassWindow.Milliseconds(), FinalGates: p.FinalGates,
+		UnansweredGates: p.Unanswered,
 	})
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: the break-glass pass ID %s is used", gate.ErrConflict, p.ID)
@@ -481,7 +482,8 @@ func (t *gateTx) UsePass(ctx context.Context, ns namespace.Name, u gatestore.Pas
 
 	return gatestore.PassRow{
 		ID: row.ID, Holder: row.Holder, UnitID: row.UnitID, Kind: row.OperationKind, Record: row.RecordID,
-		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs,
+		Reason: row.Reason, IssuedAtMs: row.IssuedAtMs, FinalGates: row.FinalGates,
+		Unanswered: row.UnansweredGates,
 	}, true, nil
 }
 

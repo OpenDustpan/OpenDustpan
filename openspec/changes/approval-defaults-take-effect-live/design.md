@@ -1,10 +1,10 @@
 ## Context
 
-The approval defaults are stored, `jobgate.Decider` is wired into the job service (`pkg/dustpan/jobservice.go:50`), and the service stores a gate on each phase that changes. What stops a default from taking effect on a live job is the start: the planner refuses an apply and a destroy (`pkg/dustpan/jobservice.go:705`), so `Decide` meets a plan only and gives it no gate. This change lifts that refusal for an OpenTofu workspace and adds the one check that main lacks at the dispatch.
+The approval defaults are stored, `jobgate.Decider` is wired into the job service (`pkg/dustpan/jobservice.go:50`), and the service stores a gate on each phase that changes. What stops a default from taking effect on a live job was the start: the planner refused an apply and a destroy, so `Decide` meets a plan only and gives it no gate. This change lifts that refusal for an OpenTofu workspace and adds the one check that main lacks at the dispatch.
 
 ## Decisions
 
-1. **Lift the refusal for OpenTofu only.** `startsOnRunner` accepts `apply` and `destroy` when the unit is an OpenTofu workspace. The steps already exist (`TestOperationSteps` in `pkg/dustpan/jobservice_applysteps_internal_test.go:25`). The runner protocol stores a plan and gives it to the apply phase (`internal/api/runnerapi/plan.go`, `pkg/runner/protocol/protocol.go:87`), so the reason in the comment of `startsOnRunner` no longer holds. A Pulumi stack keeps the refusal, because the docs say that no runner runs its plan step (`docs/reference/jobs-api.md:11`).
+1. **Lift the refusal for OpenTofu only.** `startsOnRunner` accepts `apply` and `destroy`. The steps already exist (`TestOperationSteps` in `pkg/dustpan/jobservice_applysteps_internal_test.go`). The launcher stores the plan of the plan phase, and the apply phase applies that plan and makes no new one. A Pulumi stack keeps the refusal of `checkRunnerTool`, because no runner runs its plan step.
 2. **Recheck in the reconcile.** The reconcile is the one place that dispatches a queued phase (`pkg/job/reconcile.go:361`), and it already moves a queued job with a closed gate to `awaiting-approval` (`pkg/job/reconcile.go:383`). The recheck asks the decision port for the gate of the phase and adds the gate to the stored phase when the stored phase has none or fewer approvals than the decision. It never removes or lowers a stored gate: that is the rule "A recheck only adds" of ADR 224.
 3. **A failed read blocks.** When the decision port returns an error, the reconcile leaves the job queued and records the reason. It never dispatches on an unknown default.
 4. **Signatures.** An approval that is bound to the stored plan keeps counting against a gate with the same or a lower requirement. A gate with a higher requirement needs the missing approvals. The distinct-approver count and the dev-data rules are in `several-approval-requirements-one-change` and `gate-evaluation-must-apply-dev`.
@@ -95,7 +95,7 @@ stateDiagram-v2
 
 Tests that name the touched code:
 
-- `pkg/dustpan/jobservice_internal_test.go:531` (`TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer`)
+- `pkg/dustpan/jobservice_internal_test.go` (`TestJobPlannerStartsApplyAndDestroyOfOpenTofu`)
 - `pkg/dustpan/jobservice_applysteps_internal_test.go:25` (`TestOperationSteps`)
 - `pkg/job/service_test.go:1262` (`TestStartGateOnFirstPhase`)
 - `pkg/job/jobtest/reconcile.go:272` (`testReconcileGate`)

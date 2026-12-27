@@ -145,6 +145,7 @@ func newJobGate(t *testing.T, subjects gate.SubjectSource) *gate.Service {
 		KindReader: kindStub{},
 		IsDev:      func(string) bool { return false },
 		BreakGlass: nil,
+		Authorizer: nil,
 		Now:        nil,
 		Log:        slog.New(slog.DiscardHandler),
 	})
@@ -170,7 +171,8 @@ func jobUnit(t *testing.T, tool, name string) identity.Object {
 // jobWrite returns a write by p to unit with the operation op.
 func jobWrite(unit identity.Object, op gate.OperationKind, p identity.Principal) stategate.Write {
 	return stategate.Write{
-		Principal: p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
+		BreakGlass: "",
+		Principal:  p, Unit: unit, Operation: op, Action: identity.ActionUnitWrite, Source: gate.SourceCLI,
 		State: nil, StateErr: nil,
 	}
 }

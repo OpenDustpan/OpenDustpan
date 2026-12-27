@@ -23,7 +23,7 @@ the custom roles ordered by name. Every signed-in principal can read the list.
 The answer is not paged.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/server/roles
 ```
 
@@ -45,17 +45,21 @@ server does not store them, and an operator cannot change them.
 | `planner` | Everything in `viewer`, plus start jobs that only plan (`unit:run-plan`), and read their masked plans (`job:read-plans`) and their logs (`job:read-logs`). Create and close change orders (`changeorder:author`). |
 | `writer` | Everything in `planner`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
 | `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It cannot delete a unit that still has resources (`unit:delete-forced`). It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
-| `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). It also includes the publish and the retire of blueprints (`blueprint:publish`, `blueprint:retire`). |
-| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`), and the model connection and its keys (`server:manage-agent`). |
+| `admin` | Every action of the data family, except `namespace:break-gate-error`. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). It also includes the publish and the retire of blueprints (`blueprint:publish`, `blueprint:retire`). |
+| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze` and `installation:break-gate-error`. This includes the change of the audit checkpoints (`server:manage-audit`), and the model connection and its keys (`server:manage-agent`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
 | `account-administrator` | The administration family, except the sign-in management and the access restore, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
-| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
+| `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. It also does not hold the two break-glass actions for a gate in error. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
 | `token-manager` | The action `principal:manage-tokens`, which issues service tokens. |
 
 The `planner` role cannot apply, destroy, approve, cancel or read secrets. The [planner role guide](planner-role.md) describes the role in detail.
 
 The server has no role named `namespace-admin`. `GET /api/server/roles/namespace-admin`
 and a grant create with this role answer `404`. Use the role `admin`.
+
+No built-in role holds `namespace:break-gate-error` or
+`installation:break-gate-error`. Give them with a custom role. See
+[Pass a gate in error with a break-glass](gate-break-glass.md).
 
 ## Make a custom role
 
@@ -291,7 +295,7 @@ still holds, read an [access review](access-review.md) of an object with the
 `GET /api/dustpan/v1/namespaces/{namespace}/access-review?subject=principal:<id>`.
 
 ```sh
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
 
@@ -308,9 +312,9 @@ review with the `subject` filter of the principal, then revoke each grant by
 its ID:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/access-review?subject=principal:<id>"
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/grants/grt-...
 ```
 
@@ -322,7 +326,7 @@ and nothing changes. When a command is refused, read the access review of the
 collection to find the missing grant:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/collections/payments/access-review?limit=100"
 ```
 
@@ -365,7 +369,7 @@ on `@server`, gets `403`. The body names the action and the kind of the object, 
 the grant on `@server`, read the access review of the installation:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   https://dustpan.example.com/api/dustpan/v1/access-review
 ```
 
@@ -384,7 +388,7 @@ answer by type. Give `type` as `namespace`, `collection`, `unit` or `principal`,
 with an optional `action`.
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- \
   "https://dustpan.example.com/api/dustpan/v1/me/access/objects?type=namespace&action=unit:write"
 ```
 

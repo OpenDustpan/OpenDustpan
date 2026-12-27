@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net/http"
@@ -69,7 +70,9 @@ func checkConfiguredProvider(t *testing.T, issuer string, policy tlspolicy.Polic
 	provider, err := signInProvider(OIDCProvider{
 		HTTPClient: nil, ID: "corp", DisplayName: "Corp", Issuer: issuer, ClientID: "dustpan",
 		ClientSecret: "not-a-secret", Scopes: nil, AutoCreate: false,
-	}, "https://dustpan.example", time.Now, policy, nil)
+	}, "https://dustpan.example", providerDeps{
+		now: time.Now, tls: policy, enabled: func(context.Context) (bool, error) { return true, nil },
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +84,11 @@ func checkConfiguredProvider(t *testing.T, issuer string, policy tlspolicy.Polic
 func checkStoredProviders(t *testing.T, issuer string, policy tlspolicy.Policy, want signInOutcome) {
 	t.Helper()
 
-	stored := newStoredProviders(nil, "https://dustpan.example", nil, policy, time.Now)
+	stored := newStoredProviders(&storedProvidersConfig{
+		CASAllowed: nil,
+		Admin:      nil, HTTPClient: nil, TLS: policy, Now: time.Now, Tickets: nil, RootCAs: nil,
+		Base: "https://dustpan.example", Loopback: false,
+	})
 
 	openID, err := stored.openIDClient(storedRecord("stored", session.ModeOIDC, issuer, session.OAuthSettings{
 		AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
@@ -117,9 +124,23 @@ func storedRecord(
 	id string, mode session.ProviderMode, issuer string, settings session.OAuthSettings,
 ) *session.ProviderConfig {
 	return &session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{},
-		ID: id, Mode: mode, Issuer: issuer, DisplayName: id, ClientID: "dustpan", SealedSecret: nil,
-		Scopes: nil, OAuth: settings, Version: 1, AutoCreate: false, Enabled: true,
+		CreatedAt:           time.Time{},
+		UpdatedAt:           time.Time{},
+		ID:                  id,
+		Mode:                mode,
+		Issuer:              issuer,
+		DisplayName:         id,
+		ClientID:            "dustpan",
+		SealedSecret:        nil,
+		Scopes:              nil,
+		OAuth:               settings,
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    true,
 	}
 }
 

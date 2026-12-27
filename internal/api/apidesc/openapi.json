@@ -486,6 +486,21 @@
         ],
         "type": "object"
       },
+      "AddedNotificationSinkSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "signingKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "signingKey"
+        ],
+        "type": "object"
+      },
       "AgentConnection": {
         "properties": {
           "document": {
@@ -722,6 +737,43 @@
           "pending",
           "setting",
           "state"
+        ],
+        "type": "object"
+      },
+      "AuditSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "publicKey": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "publicKey",
+          "recordedAt",
+          "recordedBy"
+        ],
+        "type": "object"
+      },
+      "AuditSigningKeys": {
+        "properties": {
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/AuditSigningKey"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "signingKeys"
         ],
         "type": "object"
       },
@@ -1078,6 +1130,43 @@
         ],
         "type": "object"
       },
+      "BootstrapToken": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recordedAt",
+          "recordedBy",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "BootstrapTokens": {
+        "properties": {
+          "bootstrapTokens": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapToken"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bootstrapTokens"
+        ],
+        "type": "object"
+      },
       "BreakGlassAccount": {
         "properties": {
           "createdAt": {
@@ -1131,6 +1220,55 @@
           "subject",
           "testDue",
           "testDueAt"
+        ],
+        "type": "object"
+      },
+      "BreakGlassPass": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "finalGates": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operationKind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "unansweredGates": {
+            "type": "boolean"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expiresAt",
+          "finalGates",
+          "id",
+          "issuedAt",
+          "operationKind",
+          "reason",
+          "record",
+          "unansweredGates",
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },
@@ -1665,6 +1803,64 @@
           "id",
           "name",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "CollectionUnitDefaults": {
+        "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTiming"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "collectionID": {
+            "type": "string"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/CollectionUnitDefaultsEffective"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applyTiming",
+          "collection",
+          "collectionID",
+          "effective",
+          "namespace",
+          "updatedAt",
+          "version"
+        ],
+        "type": "object"
+      },
+      "CollectionUnitDefaultsEffective": {
+        "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitSettingsStringField"
+          }
+        },
+        "required": [
+          "applyTiming"
+        ],
+        "type": "object"
+      },
+      "CollectionUnitDefaultsRequest": {
+        "properties": {
+          "applyTiming": {
+            "$ref": "#/components/schemas/UnitDefaultsApplyTimingRequest"
+          }
+        },
+        "required": [
+          "applyTiming"
         ],
         "type": "object"
       },
@@ -2452,6 +2648,12 @@
           "signingKey": {
             "type": "string"
           },
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSinkSigningKey"
+            },
+            "type": "array"
+          },
           "target": {
             "type": "string"
           },
@@ -2593,6 +2795,16 @@
       },
       "DecisionRecord": {
         "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionRecordAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "action": {
             "type": "string"
           },
@@ -2632,11 +2844,17 @@
           "namespace": {
             "type": "string"
           },
+          "onlyGateErrors": {
+            "type": "boolean"
+          },
           "pathSets": {
             "items": {
               "$ref": "#/components/schemas/DecisionRecordPathSet"
             },
             "type": "array"
+          },
+          "principalID": {
+            "type": "string"
           },
           "requirements": {
             "items": {
@@ -2667,6 +2885,7 @@
           }
         },
         "required": [
+          "access",
           "action",
           "at",
           "autoApply",
@@ -2678,13 +2897,37 @@
           "id",
           "lastAt",
           "namespace",
+          "onlyGateErrors",
           "pathSets",
+          "principalID",
           "requirements",
           "result",
           "schema",
           "subject",
           "units",
           "warnings"
+        ],
+        "type": "object"
+      },
+      "DecisionRecordAccess": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionRecordPolicy"
+            },
+            "type": "array"
+          },
+          "object": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "limits",
+          "object"
         ],
         "type": "object"
       },
@@ -2817,6 +3060,9 @@
           "error": {
             "type": "boolean"
           },
+          "final": {
+            "type": "boolean"
+          },
           "matched": {
             "type": "boolean"
           },
@@ -2835,6 +3081,9 @@
           "skipped": {
             "type": "boolean"
           },
+          "unanswered": {
+            "type": "boolean"
+          },
           "version": {
             "format": "int64",
             "type": "integer"
@@ -2844,12 +3093,14 @@
           "brokenBy",
           "diagnostic",
           "error",
+          "final",
           "matched",
           "message",
           "mode",
           "outcome",
           "policy",
           "skipped",
+          "unanswered",
           "version"
         ],
         "type": "object"
@@ -2956,6 +3207,9 @@
           },
           "unit": {
             "type": "string"
+          },
+          "unitID": {
+            "type": "string"
           }
         },
         "required": [
@@ -2963,7 +3217,8 @@
           "digest",
           "gates",
           "result",
-          "unit"
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },
@@ -3524,6 +3779,9 @@
           "agent-connection.secret-not-found",
           "agent.sponsor-invalid",
           "agent.subject-reserved",
+          "agreement.invalid-id",
+          "agreement.key-in-use",
+          "agreement.not-found",
           "audit-chain.changed",
           "audit.entry-not-found",
           "audit.entry-read-unavailable",
@@ -3539,7 +3797,9 @@
           "backup.still-running",
           "backup.too-many-unverified",
           "break-glass.limit-unavailable",
+          "break-glass.no-access-token",
           "break-glass.not-found",
+          "break-glass.request-unrecorded",
           "break-glass.self-review",
           "changeorder.agent-denied",
           "changeorder.applying",
@@ -3587,6 +3847,7 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.not-in-error",
           "gate.object-exists",
           "gate.rule-failed",
           "gate.unavailable",
@@ -3638,6 +3899,8 @@
           "job.log-not-available",
           "job.log-other-redaction",
           "job.no-requirement",
+          "job.no-resource-claim",
+          "job.no-source",
           "job.not-awaiting-approval",
           "job.not-found",
           "job.plan-changed",
@@ -3709,7 +3972,6 @@
           "mfa.rate-limited",
           "mfa.session-required",
           "mfa.sign-in-failed",
-          "mfa.sign-in-source-limit",
           "mfa.unavailable",
           "mtls.ambiguous-rule",
           "mtls.bundle-disabled",
@@ -3862,6 +4124,9 @@
           "self-service.blueprint-not-found",
           "self-service.blueprint-stale",
           "self-service.blueprint-too-large",
+          "self-service.check-failed",
+          "self-service.request-in-flight",
+          "self-service.request-not-found",
           "server.component-not-found",
           "server.internal",
           "server.method-not-allowed",
@@ -3879,10 +4144,13 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.fresh-unsupported",
           "sign-in.other-site",
+          "sign-in.providers-unavailable",
           "sign-in.refused",
           "sign-in.subject-missing",
           "sign-in.unavailable",
+          "sign-in.untrusted-proxy",
           "sink.access-token",
           "sink.conflict",
           "sink.delivery-not-found",
@@ -3891,9 +4159,13 @@
           "sink.delivery-too-soon",
           "sink.invalid",
           "sink.no-sender",
+          "sink.no-signing-keys",
           "sink.no-url",
           "sink.not-found",
           "sink.platform-host",
+          "sink.signing-key-last",
+          "sink.signing-key-limit",
+          "sink.signing-key-not-found",
           "sink.subscription-conflict",
           "sink.subscription-invalid",
           "sink.subscription-not-found",
@@ -4040,7 +4312,7 @@
           },
           "errorArgs": {
             "additionalProperties": true,
-            "description": "The arguments of the text of the error.",
+            "description": "The arguments of the text of the error. The code job.damaged can have unit (id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.",
             "type": "object"
           },
           "errorCode": {
@@ -4784,6 +5056,17 @@
         ],
         "type": "object"
       },
+      "IssueBreakGlassPassRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
       "IssuerCopyCheck": {
         "properties": {
           "at": {
@@ -5044,6 +5327,12 @@
             "type": "string"
           },
           "verification": {
+            "type": "string"
+          },
+          "verificationReason": {
+            "type": "string"
+          },
+          "verifiedBy": {
             "type": "string"
           },
           "version": {
@@ -7692,6 +7981,9 @@
           "sink": {
             "type": "string"
           },
+          "sinkHost": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -7794,6 +8086,12 @@
           "platform": {
             "type": "string"
           },
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationSinkSigningKey"
+            },
+            "type": "array"
+          },
           "target": {
             "type": "string"
           },
@@ -7814,6 +8112,17 @@
           "target",
           "urlSet",
           "version"
+        ],
+        "type": "object"
+      },
+      "NotificationSinkSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -8780,7 +9089,7 @@
       "ProfileEntry": {
         "properties": {
           "access": {
-            "description": "Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.",
+            "description": "Who can get the secret: read, write or read+write (default). An expression can also have none or unknown. No job opens a profile yet, so today this is a record only and protects nothing.",
             "type": "string"
           },
           "allowReviewUnitApplies": {
@@ -10274,6 +10583,57 @@
           "id",
           "kind",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "RuleOutput": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "description": "What the present state of the producer has: plain, secret, not-found or unknown. It is unknown when the producer is a collection or a namespace, when the caller does not hold unit:read-outputs, and when the server cannot read the state. The answer to a change with an Idempotency-Key always has unknown: the server keeps this answer for a repeat, and the caller of a repeat may not hold unit:read-outputs. Read the rule to see the state.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RuleSecretOutput": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "description": "What the present state of the producer has: plain, secret, not-found or unknown. It is unknown when the producer is a collection or a namespace, when the caller does not hold unit:read-outputs, and when the server cannot read the state. The answer to a change with an Idempotency-Key always has unknown: the server keeps this answer for a repeat, and the caller of a repeat may not hold unit:read-outputs. Read the rule to see the state.",
+            "type": "string"
+          },
+          "valueDelivered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "valueDelivered"
+        ],
+        "type": "object"
+      },
+      "RuleWarning": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
         ],
         "type": "object"
       },
@@ -11790,11 +12150,36 @@
           },
           "id": {
             "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/RuleOutput"
+            },
+            "type": "array"
+          },
+          "secretOutputs": {
+            "items": {
+              "$ref": "#/components/schemas/RuleSecretOutput"
+            },
+            "type": "array"
+          },
+          "sharesEachPlainOutput": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/RuleWarning"
+            },
+            "type": "array"
           }
         },
         "required": [
           "consumer",
-          "id"
+          "id",
+          "outputs",
+          "secretOutputs",
+          "sharesEachPlainOutput",
+          "warnings"
         ],
         "type": "object"
       },
@@ -11812,10 +12197,39 @@
         ],
         "type": "object"
       },
+      "SharingRuleOutputs": {
+        "properties": {
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secretOutputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "SharingRuleRequest": {
         "properties": {
           "consumer": {
             "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secretOutputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -14285,6 +14699,9 @@
           },
           "parent": {
             "type": "string"
+          },
+          "strictCase": {
+            "type": "string"
           }
         },
         "required": [
@@ -14293,7 +14710,8 @@
           "finalizedAtMs",
           "id",
           "job",
-          "parent"
+          "parent",
+          "strictCase"
         ],
         "type": "object"
       },
@@ -15289,6 +15707,85 @@
         ]
       }
     },
+    "/api/dustpan/v1/audit-signing-keys": {
+      "get": {
+        "operationId": "listAuditSigningKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditSigningKeys"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-audit",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/audit-signing-keys/{id}": {
+      "delete": {
+        "description": "Deletes one recorded audit signing key. The server that answers refuses the key that it signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running instances. So first start each instance with --audit-checkpoints=false and without --audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication. In maintenance mode, send the request without the Idempotency-Key header: with the header, the server deletes nothing and answers 503.",
+        "operationId": "deleteAuditSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-audit",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/audit/chain": {
       "get": {
         "operationId": "getAuditChain",
@@ -15520,6 +16017,85 @@
         "x-dustpan-actions": [
           {
             "action": "server:backup",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/bootstrap-tokens": {
+      "get": {
+        "operationId": "listBootstrapTokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapTokens"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-settings",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/bootstrap-tokens/{id}": {
+      "delete": {
+        "description": "Deletes the record of one bootstrap admin token. The token itself stays valid on each instance that has it. The next start with the token records it again, at any position. With the setting freshAuthEnabled on, the request needs a fresh authentication. In maintenance mode, send the request without the Idempotency-Key header: with the header, the server deletes nothing and answers 503.",
+        "operationId": "deleteBootstrapToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-settings",
             "object": "server"
           }
         ]
@@ -20985,6 +21561,150 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/settings/unit-defaults": {
+      "get": {
+        "operationId": "getCollectionUnitDefaults",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionUnitDefaults"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "unit-settings"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "collection:read",
+            "object": "collection"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceCollectionUnitDefaults",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionUnitDefaultsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionUnitDefaults"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "unit-settings"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "collection:read",
+            "object": "collection"
+          },
+          {
+            "action": "collection:set-unit-defaults",
+            "object": "collection"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/sharing-rules": {
       "get": {
         "operationId": "listCollectionSharingRules",
@@ -21077,7 +21797,12 @@
                 }
               }
             },
-            "description": "The request succeeded."
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -21133,6 +21858,152 @@
         "responses": {
           "204": {
             "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:manage-sharing",
+            "object": "collection"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getCollectionSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "collection:read-access",
+            "object": "collection"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceCollectionSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingRuleOutputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -21368,6 +22239,77 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/decision-records/{id}/break-glass": {
+      "post": {
+        "operationId": "issueBreakGlassPass",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueBreakGlassPassRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreakGlassPass"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "gates"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "namespace:break-gate-error",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/deleted-profiles": {
       "get": {
         "operationId": "listDeletedProfiles",
@@ -21551,7 +22493,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDelivery"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {
@@ -27808,6 +28757,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -27872,6 +28824,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -27969,6 +28924,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28085,6 +29043,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -28157,6 +29118,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -28914,7 +29878,12 @@
                 }
               }
             },
-            "description": "The request succeeded."
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -28962,6 +29931,136 @@
         "responses": {
           "204": {
             "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:manage-sharing",
+            "object": "namespace"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getNamespaceSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read-access",
+            "object": "namespace"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceNamespaceSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingRuleOutputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -29231,6 +30330,121 @@
                 }
               }
             },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "notification-sinks"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-notifications",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/sinks/{sink_id}/signing-keys": {
+      "post": {
+        "operationId": "addNotificationSinkSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sink_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedNotificationSinkSigningKey"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "notification-sinks"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:manage-notifications",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/sinks/{sink_id}/signing-keys/{key_id}": {
+      "delete": {
+        "operationId": "deleteNotificationSinkSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sink_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
             "description": "The request succeeded."
           },
           "default": {
@@ -33528,7 +34742,12 @@
                 }
               }
             },
-            "description": "The request succeeded."
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -33584,6 +34803,152 @@
         "responses": {
           "204": {
             "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:manage-sharing",
+            "object": "unit"
+          }
+        ]
+      },
+      "get": {
+        "operationId": "getUnitSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "output-sharing"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "unit:read-access",
+            "object": "unit"
+          }
+        ]
+      },
+      "put": {
+        "operationId": "replaceUnitSharingRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "unit_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatchRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharingRuleOutputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharingRule"
+                }
+              }
+            },
+            "description": "The request succeeded.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "default": {
             "content": {
@@ -36219,6 +37584,9 @@
     },
     {
       "name": "agent"
+    },
+    {
+      "name": "agreement"
     },
     {
       "name": "approvals"
