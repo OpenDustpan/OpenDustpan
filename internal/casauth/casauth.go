@@ -372,6 +372,11 @@ func (m *Method) validate(ctx context.Context, pending session.PendingRedirect, 
 	}
 
 	req.Header.Set("Accept", "application/xml")
+	// A ticket works once. The HTTP client sends a GET again when a connection
+	// that it used before ends with no answer. The second answer would then hide
+	// the fault, and the CAS server can treat it as a replay. So each validation
+	// has a connection of its own.
+	req.Close = true
 
 	res, err := m.client.Do(req)
 	if err != nil {
