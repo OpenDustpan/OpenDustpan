@@ -364,6 +364,7 @@ func protocolConfigFor(
 	}
 
 	return runnerapi.Config{
+		Sources:       nil,
 		Namespaces:    service,
 		Pools:         s.runners,
 		Members:       s.runners,

@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // tagTriggers is the tag of every operation of this adapter.
@@ -23,7 +24,7 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodPost, unitTriggersPath): apidesc.Name("createUnitTrigger", tagTriggers).
 		On(apidesc.KindUnit).WithBodies(saveSchema, triggerSchema),
 	apidesc.Pattern(http.MethodGet, triggerPath): apidesc.Name("getTrigger", tagTriggers).
-		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, triggerSchema),
+		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, triggerDetailSchema),
 	apidesc.Pattern(http.MethodPut, triggerPath): apidesc.Name("replaceTrigger", tagTriggers).
 		On(apidesc.KindUnit).WithBodies(saveSchema, triggerSchema),
 	apidesc.Pattern(http.MethodDelete, triggerPath): apidesc.Name("deleteTrigger", tagTriggers).
@@ -41,6 +42,10 @@ var (
 		apidesc.Named[sourceBody]("TriggerSourceRequest"),
 	)...)
 	triggerSchema = apidesc.Typed[triggerResponse]("Trigger", append(triggerEnums(),
+		apidesc.Named[unitResponse]("TriggerUnit"),
+		apidesc.Named[frequencyAnswer]("TriggerFrequencyAnswer"),
+	)...)
+	triggerDetailSchema = apidesc.Typed[triggerDetail]("TriggerDetail", append(triggerEnums(),
 		apidesc.Named[unitResponse]("TriggerUnit"),
 		apidesc.Named[frequencyAnswer]("TriggerFrequencyAnswer"),
 	)...)
@@ -64,6 +69,8 @@ func triggerEnums() []apidesc.Declaration {
 		apidesc.DeclareOpenEnum[cron.Preset]("TriggerFrequencyPreset",
 			string(cron.PresetHourly), string(cron.PresetEvery6Hours), string(cron.PresetDaily),
 			string(cron.PresetWeekly)),
+		apidesc.DeclareOpenEnum[unitsettings.Origin]("TriggerPathsOrigin",
+			string(trigger.OriginTrigger), string(unitsettings.OriginUnit), string(unitsettings.OriginBuiltIn)),
 	}
 }
 

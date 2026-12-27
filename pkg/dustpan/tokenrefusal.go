@@ -251,8 +251,8 @@ func (a tokenRefusalAudit) writePendings(ctx context.Context, pendings []denylim
 		a.queue.limiter.Hold(pendings[i:])
 
 		left := 0
-		for _, p := range pendings[i:] {
-			left += p.Suppressed
+		for j := range pendings[i:] {
+			left += pendings[i+j].Suppressed
 		}
 
 		return left
