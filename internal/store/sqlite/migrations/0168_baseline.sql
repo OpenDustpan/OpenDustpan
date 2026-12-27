@@ -963,6 +963,32 @@ CREATE TABLE profiles (
     CHECK ((deleted_at_ms = 0 AND purge_after_ms = 0) OR (deleted_at_ms <> 0 AND purge_after_ms > deleted_at_ms))
 ) STRICT;
 
+CREATE TABLE profile_attachments (
+    namespace_id  TEXT    NOT NULL,
+    id            TEXT    NOT NULL,
+    profile_id    TEXT    NOT NULL,
+    object_kind   TEXT    NOT NULL,
+    object_id     TEXT    NOT NULL,
+    tag           TEXT    NOT NULL,
+    position      INTEGER NOT NULL,
+    authority_id  TEXT    NOT NULL,
+    created_by    TEXT    NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    version       INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, id),
+    UNIQUE (namespace_id, object_kind, object_id, position),
+    UNIQUE (namespace_id, object_kind, object_id, profile_id),
+    FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles (namespace_id, id),
+    -- length and GLOB stop at a NUL, so instr looks for one.
+    CHECK (id GLOB 'pat-?*' AND id NOT GLOB '*[^a-z0-9-]*' AND length(id) <= 67 AND instr(id, char(0)) = 0),
+    CHECK ((object_kind = 'namespace' AND object_id = '')
+        OR (object_kind IN ('collection', 'unit') AND object_id <> '')),
+    CHECK (length(tag) BETWEEN 1 AND 63),
+    CHECK (position BETWEEN 1 AND 100),
+    CHECK (authority_id <> '' AND created_by <> ''),
+    CHECK (version >= 1)
+) STRICT;
+
 CREATE TABLE profile_labels (
     namespace_id TEXT NOT NULL,
     profile_id   TEXT NOT NULL,
@@ -1221,9 +1247,15 @@ CREATE TABLE workspace_claims (
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
     blocker_id    TEXT    NOT NULL DEFAULT '',
     overlap_address TEXT  NOT NULL DEFAULT '',
+    strict_case   TEXT    NOT NULL DEFAULT '' CHECK (strict_case IN ('', 'data-source', 'data-source-unproven')),
+    refusal_case  TEXT    NOT NULL DEFAULT '' CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven')),
+    plan_id       TEXT    NOT NULL DEFAULT '',
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
     CHECK ((state = 'refused') = (blocker_id <> '')),
-    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK ((blocker_id = '') = (overlap_address = '' AND refusal_case = '')),
+    CHECK (overlap_address = '' OR refusal_case = ''),
+    CHECK (job_id <> '' OR (strict_case = '' AND plan_id = '')),
+    CHECK (job_id = '' OR plan_id <> '' OR strict_case = 'data-source-unproven'),
     CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
@@ -2511,6 +2543,8 @@ CREATE INDEX imports_created ON imports (namespace_id, created_at_ms, id);
 CREATE INDEX import_ledger_order ON import_ledger (namespace_id, import_id, import_unit_id, committed_at_ms, version);
 
 CREATE INDEX inventory_labels_namespace ON inventory_labels (namespace, unit_id);
+
+CREATE INDEX profile_attachments_profile ON profile_attachments (namespace_id, profile_id);
 
 CREATE INDEX profile_labels_key ON profile_labels (namespace_id, label_key, label_value);
 

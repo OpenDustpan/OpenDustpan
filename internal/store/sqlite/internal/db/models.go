@@ -1272,6 +1272,20 @@ type Profile struct {
 	DeletionProtection int64
 }
 
+type ProfileAttachment struct {
+	NamespaceID string
+	ID          string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	Tag         string
+	Position    int64
+	AuthorityID string
+	CreatedBy   string
+	CreatedAtMs int64
+	Version     int64
+}
+
 type ProfileLabel struct {
 	NamespaceID string
 	ProfileID   string
@@ -2087,6 +2101,9 @@ type WorkspaceClaim struct {
 	RenewedAtMs    int64
 	BlockerID      string
 	OverlapAddress string
+	StrictCase     string
+	RefusalCase    string
+	PlanID         string
 }
 
 type WorkspaceClaimTouch struct {

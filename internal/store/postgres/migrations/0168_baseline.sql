@@ -1405,6 +1405,26 @@ CREATE TABLE principals (
     END)
 );
 
+CREATE TABLE profile_attachments (
+    namespace_id text NOT NULL,
+    id text NOT NULL,
+    profile_id text NOT NULL,
+    object_kind text NOT NULL,
+    object_id text NOT NULL,
+    tag text NOT NULL,
+    "position" bigint NOT NULL,
+    authority_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    version bigint NOT NULL,
+    CONSTRAINT profile_attachments_authority_check CHECK (((authority_id <> ''::text) AND (created_by <> ''::text))),
+    CONSTRAINT profile_attachments_id_check CHECK ((id ~ '^pat-[a-z0-9-]{1,63}$'::text)),
+    CONSTRAINT profile_attachments_object_check CHECK ((((object_kind = 'namespace'::text) AND (object_id = ''::text)) OR ((object_kind = ANY (ARRAY['collection'::text, 'unit'::text])) AND (object_id <> ''::text)))),
+    CONSTRAINT profile_attachments_position_check CHECK ((("position" >= 1) AND ("position" <= 100))),
+    CONSTRAINT profile_attachments_tag_check CHECK (((length(tag) >= 1) AND (length(tag) <= 63))),
+    CONSTRAINT profile_attachments_version_check CHECK ((version >= 1))
+);
+
 CREATE TABLE profile_open_sessions (
     namespace_id text NOT NULL,
     id text NOT NULL,
@@ -2311,17 +2331,25 @@ CREATE TABLE workspace_claims (
     renewed_at_ms bigint DEFAULT 0 NOT NULL,
     blocker_id text DEFAULT ''::text NOT NULL,
     overlap_address text DEFAULT ''::text NOT NULL,
+    strict_case text DEFAULT ''::text NOT NULL,
+    refusal_case text DEFAULT ''::text NOT NULL,
+    plan_id text DEFAULT ''::text NOT NULL,
     CONSTRAINT workspace_claims_base_check CHECK ((base <> ''::text)),
     CONSTRAINT workspace_claims_blocker_check CHECK (((state = 'refused'::text) = (blocker_id <> ''::text))),
     CONSTRAINT workspace_claims_id_check CHECK ((id <> ''::text)),
     CONSTRAINT workspace_claims_lease_ends_at_ms_check CHECK ((lease_ends_at_ms >= 0)),
     CONSTRAINT workspace_claims_lease_job_check CHECK (((job_id = ''::text) = (lease_ends_at_ms > 0))),
-    CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = (overlap_address = ''::text))),
+    CONSTRAINT workspace_claims_one_refusal_check CHECK (((overlap_address = ''::text) OR (refusal_case = ''::text))),
+    CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = ((overlap_address = ''::text) AND (refusal_case = ''::text)))),
+    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = 'data-source-unproven'::text))),
     CONSTRAINT workspace_claims_principal_check CHECK ((principal <> ''::text)),
+    CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
     CONSTRAINT workspace_claims_refused_job_check CHECK (((state <> 'refused'::text) OR (job_id <> ''::text))),
     CONSTRAINT workspace_claims_renewed_at_ms_check CHECK ((renewed_at_ms >= 0)),
     CONSTRAINT workspace_claims_seq_check CHECK ((seq >= 1)),
-    CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text])))
+    CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text]))),
+    CONSTRAINT workspace_claims_strict_case_check CHECK ((strict_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
+    CONSTRAINT workspace_claims_strict_job_check CHECK (((job_id <> ''::text) OR ((strict_case = ''::text) AND (plan_id = ''::text))))
 );
 
 CREATE TABLE workspace_resource_changes (
@@ -2735,6 +2763,15 @@ ALTER TABLE ONLY principal_session_generations
 
 ALTER TABLE ONLY principals
     ADD CONSTRAINT principals_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_pkey PRIMARY KEY (namespace_id, id);
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_position_key UNIQUE (namespace_id, object_kind, object_id, "position");
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_profile_key UNIQUE (namespace_id, object_kind, object_id, profile_id);
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_pkey PRIMARY KEY (namespace_id, id);
@@ -3160,6 +3197,8 @@ CREATE UNIQUE INDEX principals_namespace_name ON principals USING btree (namespa
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
+CREATE INDEX profile_attachments_profile ON profile_attachments USING btree (namespace_id, profile_id);
+
 CREATE INDEX profile_labels_key ON profile_labels USING btree (namespace_id, label_key, label_value);
 
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions USING btree (expires_at_ms);
@@ -3421,6 +3460,9 @@ ALTER TABLE ONLY principal_session_generations
 
 ALTER TABLE ONLY principals
     ADD CONSTRAINT principals_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

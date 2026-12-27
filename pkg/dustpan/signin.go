@@ -144,17 +144,15 @@ func newSignIn(
 	}
 
 	in := &serverapi.SignIn{
-		Service:           nil,
-		Sessions:          sessions,
-		Limiter:           nil,
-		Stored:            nil,
-		CASAllowedRanges:  rangeTexts(cfg.casAllowed),
-		Admin:             nil,
-		Providers:         providers,
-		PasswordProviders: nil, Origins: append(
-			[]string{origin},
-			cfg.allowedOrigins...,
-		),
+		Service:             nil,
+		Sessions:            sessions,
+		Limiter:             nil,
+		Stored:              nil,
+		CASAllowedRanges:    rangeTexts(cfg.casAllowed),
+		Admin:               nil,
+		Providers:           providers,
+		PasswordProviders:   nil,
+		Origins:             append([]string{origin}, cfg.allowedOrigins...),
 		PasswordLimiter:     nil,
 		Passkeys:            nil,
 		PasskeySignIn:       nil,

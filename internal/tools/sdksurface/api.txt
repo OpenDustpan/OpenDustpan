@@ -2025,6 +2025,10 @@ const pkg/profile.AccessRead untyped string = "read"
 const pkg/profile.AccessUnknown untyped string = "unknown"
 const pkg/profile.AccessWrite untyped string = "write"
 const pkg/profile.ActiveKeyLifetime time.Duration = 7776000000000000
+const pkg/profile.AttachmentCollection pkg/profile.AttachmentKind = "collection"
+const pkg/profile.AttachmentIDPrefix untyped string = "pat-"
+const pkg/profile.AttachmentNamespace pkg/profile.AttachmentKind = "namespace"
+const pkg/profile.AttachmentUnit pkg/profile.AttachmentKind = "unit"
 const pkg/profile.ConsumerJobProxy pkg/profile.Consumer = "job-proxy"
 const pkg/profile.ConsumerLauncher pkg/profile.Consumer = "launcher"
 const pkg/profile.DefaultSessionDuration time.Duration = 7200000000000
@@ -2046,6 +2050,10 @@ const pkg/profile.KeyNext pkg/profile.KeyState = "next"
 const pkg/profile.KeyRetired pkg/profile.KeyState = "retired"
 const pkg/profile.KindRetentionExpiry pkg/durable.Kind = "profile.retention-expiry"
 const pkg/profile.MaxActiveSigning time.Duration = 15552000000000000
+const pkg/profile.MaxAttachmentCreatorBytes untyped int = 256
+const pkg/profile.MaxAttachmentPage untyped int = 100
+const pkg/profile.MaxAttachmentPosition untyped int = 100
+const pkg/profile.MaxAttachmentsPerObject untyped int = 20
 const pkg/profile.MaxAudienceBytes untyped int = 255
 const pkg/profile.MaxDepth untyped int = 32
 const pkg/profile.MaxDescription untyped int = 1000
@@ -2055,6 +2063,7 @@ const pkg/profile.MaxImports untyped int = 32
 const pkg/profile.MaxIssuerURLBytes untyped int = 2048
 const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
+const pkg/profile.MaxNamedAttached untyped int = 10
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenPathBytes untyped int = 33554432
 const pkg/profile.MaxOpenPaths untyped int = 500000
@@ -2713,6 +2722,7 @@ const pkg/workspace.ClaimEnded pkg/workspace.ClaimState = "ended"
 const pkg/workspace.ClaimEndedByExpiry untyped string = "the lease expired"
 const pkg/workspace.ClaimEndedByJob untyped string = "the job ended"
 const pkg/workspace.ClaimEndedByLostRun untyped string = "the durable claim of the job ended"
+const pkg/workspace.ClaimEndedByNewPlan untyped string = "the job planned again"
 const pkg/workspace.ClaimIDPrefix untyped string = "clm-"
 const pkg/workspace.ClaimLease time.Duration = 90000000000
 const pkg/workspace.ClaimRefused pkg/workspace.ClaimState = "refused"
@@ -2752,6 +2762,9 @@ const pkg/workspace.RestoreChangeFrom untyped string = "restored-from"
 const pkg/workspace.RestoreChangeVersion untyped string = "state-version"
 const pkg/workspace.StatusFinalized pkg/workspace.StateStatus = "finalized"
 const pkg/workspace.StatusPending pkg/workspace.StateStatus = "pending"
+const pkg/workspace.StrictDataSource pkg/workspace.StrictCase = "data-source"
+const pkg/workspace.StrictDataSourceUnproven pkg/workspace.StrictCase = "data-source-unproven"
+const pkg/workspace.StrictNone pkg/workspace.StrictCase = ""
 const pkg/workspace.SweepGracePeriod time.Duration = 3600000000000
 const pkg/workspace.UploadWindow time.Duration = 600000000000
 const pkg/workspace/workspacetest.BlobSweepPurpose untyped string = "blob-sweep"
@@ -3173,6 +3186,7 @@ func (*pkg/job.DenialRecordedError).Unwrap() error
 func (*pkg/job.DeniedError).Error() string
 func (*pkg/job.DeniedError).Unwrap() error
 func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error
+func (*pkg/job.DurableClaimer).BlockForCase(ctx context.Context, id pkg/job.ID, blockerClaimID string, strictCase string, fence pkg/namespace.Fence) error
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
 func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
@@ -3764,7 +3778,7 @@ func (*pkg/unitsettings.Settings).Canonical() pkg/unitsettings.Settings
 func (*pkg/unitsettings.Settings).Validate() error
 func (*pkg/workspace.BackupStates).OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error)
 func (*pkg/workspace.BackupStates).PrepareStateBlobs(ctx context.Context, keys []pkg/blob.Key) (*pkg/workspace.StateBlobPage, error)
-func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string) error
+func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string, planID string) error
 func (*pkg/workspace.ClaimRegistry).ClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error)
 func (*pkg/workspace.ClaimRegistry).ExpireLeases(ctx context.Context, fence pkg/namespace.Fence, limit int) (int, error)
 func (*pkg/workspace.ClaimRegistry).List(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/workspace.Claim, error)
@@ -3787,7 +3801,9 @@ func (*pkg/workspace.MemoryClaimStore).List(_ context.Context, ns pkg/namespace.
 func (*pkg/workspace.MemoryClaimStore).ListClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error)
 func (*pkg/workspace.MemoryClaimStore).ListClaims(_ context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error)
 func (*pkg/workspace.MemoryClaimStore).RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error)
+func (*pkg/workspace.MemoryClaimStore).SetCurrentVersions(current func(ctx context.Context, ws pkg/workspace.ID) pkg/workspace.StateVersionID)
 func (*pkg/workspace.MemoryClaimStore).SetManualLocks(covering func(ctx context.Context, ws pkg/workspace.ID) []pkg/manuallock.Lock)
+func (*pkg/workspace.MemoryClaimStore).SetNewestPlans(newest func(ns pkg/namespace.Name, jobID string) string)
 func (*pkg/workspace.MemoryClaimStore).WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error
 func (*pkg/workspace.NoStateAtError).Error() string
 func (*pkg/workspace.NoStateAtError).Is(target error) bool
@@ -3856,15 +3872,18 @@ func (*pkg/workspace.StateBlobPage).OpenStateBlob(ctx context.Context, key pkg/b
 func (*pkg/workspace.TouchedBaseError).Error() string
 func (*pkg/workspace.TouchedBaseError).Is(target error) bool
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateNamespace(_ context.Context, ns pkg/namespace.Namespace) error
+func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreatePlannedJob(_ context.Context, j *pkg/job.Job, _ pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateStateVersion(_ context.Context, sv pkg/workspace.StateVersion, _ pkg/namespace.Fence, _ int) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateWorkspace(_ context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CurrentStateVersion(context.Context, pkg/workspace.ID) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).DeleteWorkspace(_ context.Context, ref pkg/workspace.Ref, _ pkg/workspace.DeleteGuard, _ pkg/namespace.Fence, _ pkg/inventory.Deletion) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).DeletedWorkspace(_ context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)
+func (*pkg/workspace/workspacetest.MemoryClaimBackend).FinalizeStateVersion(_ context.Context, sv pkg/workspace.StateVersion, _ pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).GetWorkspace(_ context.Context, ref pkg/workspace.Ref) (pkg/workspace.Workspace, error)
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).GetWorkspaceByID(_ context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).GetWorkspaceStateVersion(_ context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).PutLock(_ context.Context, l pkg/manuallock.Lock, fence pkg/namespace.Fence, _ pkg/audit.Entry) error
+func (*pkg/workspace/workspacetest.MemoryClaimBackend).RecordUploadAttempt(context.Context, pkg/workspace.StateVersionID, pkg/blob.Key, pkg/namespace.Fence) (pkg/blob.Key, error)
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).SaveWorkspace(_ context.Context, w pkg/workspace.Workspace, _ pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.Refusals).All() []pkg/workspace/workspacetest.Refusal
 func (*pkg/workspace/workspacetest.Refusals).RecordOutOfScope(_ context.Context, ns pkg/namespace.ID, op string, where internal/scopeaudit.Where) error
@@ -4447,6 +4466,20 @@ func (pkg/principal.Principal).WithStoredName(name string) pkg/principal.Princip
 func (pkg/principal.Removal).Validate() error
 func (pkg/profile.At).Check() error
 func (pkg/profile.At).Newest() bool
+func (pkg/profile.Attachment).Authority() string
+func (pkg/profile.Attachment).CreatedAt() time.Time
+func (pkg/profile.Attachment).CreatedBy() string
+func (pkg/profile.Attachment).ID() pkg/profile.AttachmentID
+func (pkg/profile.Attachment).Namespace() pkg/namespace.Name
+func (pkg/profile.Attachment).Object() pkg/identity.Object
+func (pkg/profile.Attachment).ObjectKey() (pkg/profile.AttachmentKind, string)
+func (pkg/profile.Attachment).Params() pkg/profile.AttachmentParams
+func (pkg/profile.Attachment).Position() int
+func (pkg/profile.Attachment).Profile() pkg/profile.ID
+func (pkg/profile.Attachment).Reauthorized(id string) (pkg/profile.Attachment, error)
+func (pkg/profile.Attachment).Tag() pkg/profile.TagName
+func (pkg/profile.Attachment).Version() int
+func (pkg/profile.AttachmentFilter).Check() error
 func (pkg/profile.Discovery).MarshalJSON() ([]byte, error)
 func (pkg/profile.IssuerSettings).ETag() string
 func (pkg/profile.Key).Info() pkg/profile.KeyInfo
@@ -4645,6 +4678,7 @@ func (pkg/workspace.Ref).String() string
 func (pkg/workspace.Release).Recorded() bool
 func (pkg/workspace.ReleaseKind).Valid() bool
 func (pkg/workspace.StateVersionID).String() string
+func (pkg/workspace.StrictCase).Valid() bool
 func (pkg/workspace.Workspace).RepeatsLock(holder string, jobID string, lockID string) bool
 func (pkg/workspace.Workspace).RepeatsRelease(now time.Time, q pkg/workspace.ReleaseRepeat) bool
 func pkg/access.Actions(f pkg/access.Family) []pkg/identity.Action
@@ -5006,6 +5040,7 @@ func pkg/dustpan.WithOIDCProvider(p pkg/dustpan.OIDCProvider) pkg/dustpan.Option
 func pkg/dustpan.WithOperationLease(d time.Duration) pkg/dustpan.Option
 func pkg/dustpan.WithPasswordHashMemoryBudget(kib uint32) pkg/dustpan.Option
 func pkg/dustpan.WithPostgreSQL(dsn string, opts ...pkg/dustpan.StoreOption) pkg/dustpan.Option
+func pkg/dustpan.WithProfileAttachments(st pkg/profile.Attachments) pkg/dustpan.Option
 func pkg/dustpan.WithProfileSessions(st pkg/profile.Sessions) pkg/dustpan.Option
 func pkg/dustpan.WithProfileStore(st pkg/profile.Store) pkg/dustpan.Option
 func pkg/dustpan.WithPublicURL(raw string) pkg/dustpan.Option
@@ -5301,6 +5336,7 @@ func pkg/job.AllowsEnd(ev pkg/job.Event) bool
 func pkg/job.ArtifactBlobFamily() internal/scopeaudit.Family
 func pkg/job.BeginCommitRecord(j *pkg/job.Job, k pkg/job.StepKey, in pkg/job.DeliveryIntent, now time.Time) (bool, error)
 func pkg/job.BeginStepRecord(j *pkg/job.Job, k pkg/job.StepKey, now time.Time) (bool, error)
+func pkg/job.BlockCaseReason(blockerClaimID string, strictCase string) string
 func pkg/job.BlockReason(blockerClaimID string, address string) string
 func pkg/job.CatchUpKey(id pkg/job.ID, at time.Time) string
 func pkg/job.CheckAgent(spec *pkg/job.Spec, a pkg/job.Actor, sw pkg/job.DirectSwitches) (bool, error)
@@ -5781,6 +5817,7 @@ func pkg/principal/principaltest.RunParallelWrites(t *testing.T, s pkg/principal
 func pkg/principal/principaltest.RunRemovalLog(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.RemovalLogStore)
 func pkg/principal/principaltest.UnchangedDisableReadIsScoped(t *testing.T, s pkg/principal.Store, read pkg/principal/principaltest.UnchangedDisableRead)
 func pkg/profile.ApplyKeys(ns pkg/namespace.Name, current []pkg/profile.Key, ch pkg/profile.KeyChange) ([]pkg/profile.Key, error)
+func pkg/profile.AttachmentObjectKey(o pkg/identity.Object) (pkg/profile.AttachmentKind, string, error)
 func pkg/profile.AuthenticationClaims() []string
 func pkg/profile.BuildJWKS(keys []pkg/profile.Key) (pkg/profile.JWKS, error)
 func pkg/profile.CanonicalSubjectTemplate(t []string) ([]string, error)
@@ -5805,6 +5842,8 @@ func pkg/profile.ExpiredCursorOf(d *pkg/profile.Deleted) *pkg/profile.ExpiredCur
 func pkg/profile.ExportsFor(doc *pkg/profile.Document, consumer pkg/profile.Consumer) (pkg/profile.Exports, error)
 func pkg/profile.IssuerAtOrUnder(base string, iss string) bool
 func pkg/profile.NeedsFreshStep(old pkg/profile.IssuerSettings, next pkg/profile.IssuerSettings) bool
+func pkg/profile.NewAttachment(p pkg/profile.AttachmentParams) (pkg/profile.Attachment, error)
+func pkg/profile.NewAttachmentID() pkg/profile.AttachmentID
 func pkg/profile.NewDiscovery(issuer string) pkg/profile.Discovery
 func pkg/profile.NewID() pkg/profile.ID
 func pkg/profile.NewKeyID() pkg/profile.KeyID
@@ -5814,6 +5853,7 @@ func pkg/profile.NewSessionID() string
 func pkg/profile.NormalizeIssuer(raw string) string
 func pkg/profile.ObjectOf(ns pkg/namespace.Name, id pkg/profile.ID) (pkg/identity.Object, error)
 func pkg/profile.OpenAccessCount(entries []pkg/profile.Entry) int
+func pkg/profile.ParseAttachmentID(s string) (pkg/profile.AttachmentID, error)
 func pkg/profile.ParseDocument(text []byte) (*pkg/profile.Document, error)
 func pkg/profile.ParseID(s string) (pkg/profile.ID, error)
 func pkg/profile.ParseKeyID(s string) (pkg/profile.KeyID, error)
@@ -5834,6 +5874,7 @@ func pkg/profile.WithLostRefusalCount(count func()) pkg/profile.Option
 func pkg/profile.WithUnits(r pkg/profile.unitResolver) pkg/profile.Option
 func pkg/profile/profiletest.HasOpenSession(t *testing.T, s pkg/profile/profiletest.Store, name string, id string) bool
 func pkg/profile/profiletest.Run(t *testing.T, newStore pkg/profile/profiletest.Factory)
+func pkg/profile/profiletest.RunAttachments(t *testing.T, newStore pkg/profile/profiletest.Factory)
 func pkg/profile/profiletest.RunIssuer(t *testing.T, newStore pkg/profile/profiletest.IssuerFactory)
 func pkg/profile/profiletest.RunSessions(t *testing.T, newStore pkg/profile/profiletest.Factory)
 func pkg/profile/profiletest.SeedNow() time.Time
@@ -6372,6 +6413,7 @@ func pkg/workspace.RevealVersion(ctx context.Context, versions pkg/workspace.Ver
 func pkg/workspace.StateBlobFamily() internal/scopeaudit.Family
 func pkg/workspace.StateName(serial int64, lineage string) string
 func pkg/workspace.ValidClaimEndCause(cause string) bool
+func pkg/workspace.ValidClaimPlan(c *pkg/workspace.Claim) bool
 func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
 func pkg/workspace.WithBudget(ctx context.Context, b pkg/workspace.Budget) context.Context
@@ -6384,10 +6426,12 @@ func pkg/workspace/workspacetest.BlobSweep(tb testing.TB) pkg/workspace.SweepAcc
 func pkg/workspace/workspacetest.BlobSweepPrincipal(tb testing.TB) pkg/identity.Principal
 func pkg/workspace/workspacetest.CheckedDelete(ctx context.Context, s pkg/workspace/workspacetest.deleter, ref pkg/workspace.Ref, e pkg/audit.Entry) error
 func pkg/workspace/workspacetest.ForceDelete(ctx context.Context, s pkg/workspace/workspacetest.deleteStore, ref pkg/workspace.Ref, fence pkg/namespace.Fence, d pkg/inventory.Deletion) error
+func pkg/workspace/workspacetest.JobEntry(j *pkg/job.Job) pkg/audit.Entry
+func pkg/workspace/workspacetest.JobWithPlan(t *testing.T, ns pkg/namespace.Name, ws pkg/workspace.ID, jobID string, planID string) *pkg/job.Job
 func pkg/workspace/workspacetest.NewMemoryClaimBackend() *pkg/workspace/workspacetest.MemoryClaimBackend
 func pkg/workspace/workspacetest.NewRefusals() *pkg/workspace/workspacetest.Refusals
 func pkg/workspace/workspacetest.RunClaimStore(t *testing.T, newBackend pkg/workspace/workspacetest.ClaimBackendFactory)
-func pkg/workspace/workspacetest.SeedClaimWorkspace(t *testing.T, b pkg/workspace/workspacetest.ClaimBackend) (pkg/namespace.Fence, pkg/workspace.ID)
+func pkg/workspace/workspacetest.SeedClaimWorkspace(t *testing.T, b pkg/workspace/workspacetest.claimSeeder) (pkg/namespace.Fence, pkg/workspace.ID)
 type pkg/access.Access struct{Object pkg/identity.Object; Actions []pkg/identity.Action; Grants []pkg/access.Grant}
 type pkg/access.Authorizer struct{}
 type pkg/access.AuthorizerConfig struct{Store pkg/access.Store; Callers pkg/access.Callers; Collections pkg/access.UnitCollections; Units pkg/access.Units; Principals pkg/access.PrincipalNamespaces; Now func() time.Time}
@@ -7265,7 +7309,7 @@ type pkg/job.ArtifactSweepResult struct{Skipped string "json:\"skipped,omitempty
 type pkg/job.ArtifactSweeper struct{}
 type pkg/job.ArtifactSweeperConfig struct{Jobs pkg/job.Store; Names pkg/job.ArtifactKeyStore; Blobs *pkg/job.ArtifactBlobs; Namespaces pkg/job.NamespaceReader; Guard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Clock pkg/blob.DatabaseClock; Operations pkg/job.PhaseOperations; Audit pkg/audit.ServerStore; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Logger *log/slog.Logger; Now func() time.Time}
 type pkg/job.Assignment struct{Claim pkg/job.PhaseClaim; Job pkg/job.Job; Plan *pkg/job.PlanRef; Profile string}
-type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error}
+type pkg/job.Blocker interface{Block(ctx context.Context, id pkg/job.ID, blockerClaimID string, address string, fence pkg/namespace.Fence) error; BlockForCase(ctx context.Context, id pkg/job.ID, blockerClaimID string, strictCase string, fence pkg/namespace.Fence) error}
 type pkg/job.BreakGlass struct{Reason string; Freeze string}
 type pkg/job.BusyError struct{Holder pkg/job.ID; Unit pkg/identity.Object}
 type pkg/job.CappedChunk struct{Step string; Seq int; Body io.Reader; Caps pkg/job.LogCaps}
@@ -7830,7 +7874,7 @@ type pkg/outputshare/outputsharetest.CollectionUnits interface{CreateCollection(
 type pkg/outputshare/outputsharetest.Factory func(t *testing.T) pkg/outputshare/outputsharetest.Harness
 type pkg/outputshare/outputsharetest.Harness struct{Store pkg/outputshare.Store; Settings pkg/outputshare.Settings; Records pkg/idempotency.Store; Checker pkg/outputshare.Checker; Attachments pkg/outputshare.Attachments; States pkg/outputshare.States; Outputs pkg/outputshare.Outputs; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, tool string, ns pkg/namespace.Name, name string, collection string) pkg/outputshare.Placement; RemoveUnit func(t *testing.T, unit pkg/outputshare.Placement); PurgeUnit func(t *testing.T, unit pkg/outputshare.Placement); RenameUnit func(t *testing.T, unit pkg/outputshare.Placement, newName string) pkg/outputshare.Placement; MoveUnit func(t *testing.T, unit pkg/outputshare.Placement, collection string) pkg/outputshare.Placement; RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; UnitFault func(t *testing.T, tool string, ns pkg/namespace.Name, name string) error; Authority func(t *testing.T, ns pkg/namespace.Name) string; Profile func(t *testing.T, ns pkg/namespace.Name, profile string, producer pkg/outputshare.Placement, imports string) pkg/outputshare.AttachmentRef; Attach func(t *testing.T, object pkg/identity.Object, profile string, authority string) string; SaveState func(t *testing.T, unit pkg/outputshare.Placement, encrypted bool) string; SaveOutputs func(t *testing.T, unit pkg/outputshare.Placement) string; DeleteUnit func(t *testing.T, unit pkg/outputshare.Placement); DeleteOnRead func(t *testing.T, unit pkg/outputshare.Placement, read int) (fired func() bool); Grant func(t *testing.T, principal string, action pkg/identity.Action, object pkg/identity.Object); Job func(t *testing.T, unit pkg/outputshare.Placement, starter string) pkg/identity.Principal; Disable func(t *testing.T, principal string); Audited func(t *testing.T, ns string) []string; AuditEntries func(t *testing.T, ns string) []pkg/audit.Entry; Calls func(t *testing.T) []string; StoreRaw func(t *testing.T, r pkg/outputshare.Rule); StoreRawOutput func(t *testing.T, ns pkg/namespace.Name, id pkg/outputshare.ID, name string, secret bool); SettingRaw func(t *testing.T, ns pkg/namespace.Name, value string)}
 type pkg/outputshare/outputsharetest.HostileRuleRow struct{Name string; Row [8]string; OK bool}
-type pkg/outputshare/outputsharetest.StackUnits interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; RenameStack(ctx context.Context, oldRef pkg/stack.Ref, newName pkg/stack.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
+type pkg/outputshare/outputsharetest.StackUnits interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; DeleteStack(ctx context.Context, ref pkg/stack.Ref, fence pkg/namespace.Fence, guard pkg/stack.DeleteGuard, d pkg/inventory.Deletion) error; RenameStack(ctx context.Context, oldRef pkg/stack.Ref, newName pkg/stack.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/outputshare/outputsharetest.UnitStore interface{pkg/outputshare/outputsharetest.WorkspaceUnits; pkg/outputshare/outputsharetest.StackUnits; pkg/outputshare/outputsharetest.CollectionUnits}
 type pkg/outputshare/outputsharetest.WorkspaceUnits interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; PurgeWorkspace(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; pkg/workspace.Store; pkg/workspace.StateStore}
 type pkg/preferences.ChangeInput struct{Log *log/slog.Logger; PersonID string; Patch pkg/preferences.Patch; Entry pkg/audit.Entry; IfMatch *int64}
@@ -7923,6 +7967,13 @@ type pkg/principal/principaltest.WriteHolder interface{HoldAuditWrites(t *testin
 type pkg/profile.Actor struct{Principal pkg/identity.Principal; By pkg/audit.Entry}
 type pkg/profile.Anchor struct{Namespace pkg/namespace.Name; ID pkg/profile.ID; Latest int}
 type pkg/profile.At struct{Number int; Tag pkg/profile.TagName}
+type pkg/profile.Attachment struct{}
+type pkg/profile.AttachmentAnchor struct{Namespace pkg/namespace.Name; ID pkg/profile.AttachmentID; Version int}
+type pkg/profile.AttachmentFilter struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Object pkg/identity.Object; After pkg/profile.AttachmentID; Limit int}
+type pkg/profile.AttachmentID string
+type pkg/profile.AttachmentKind string
+type pkg/profile.AttachmentParams struct{ID pkg/profile.AttachmentID; Profile pkg/profile.ID; Object pkg/identity.Object; Tag pkg/profile.TagName; Position int; Authority string; CreatedBy string; CreatedAt time.Time; Version int}
+type pkg/profile.Attachments interface{Attach(ctx context.Context, a pkg/profile.Attachment, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Attachment(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.AttachmentID) (pkg/profile.Attachment, error); AttachmentsFor(ctx context.Context, unit pkg/identity.Object) ([]pkg/profile.Attachment, error); Detach(ctx context.Context, at pkg/profile.AttachmentAnchor, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; ListAttachments(ctx context.Context, f pkg/profile.AttachmentFilter) ([]pkg/profile.Attachment, error); Reauthorize(ctx context.Context, at pkg/profile.AttachmentAnchor, authority string, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Attachment, error)}
 type pkg/profile.Change struct{Base int; Document []byte; Reason string}
 type pkg/profile.Config struct{Store pkg/profile.Store; Namespaces pkg/namespace.Store; Sealer pkg/profile.Sealer; Audit pkg/audit.Store; Authorizer pkg/identity.Authorizer; Sessions pkg/profile.Sessions; Evaluator pkg/profile.Evaluator; Notifier pkg/notify.Outbox; Now func() time.Time; Retention time.Duration; Logger *log/slog.Logger}
 type pkg/profile.Consumer string
@@ -7944,7 +7995,7 @@ type pkg/profile.Filter struct{Namespace pkg/namespace.Name; Folder string; Afte
 type pkg/profile.FlagError struct{Changes []string}
 type pkg/profile.HiddenReadsError struct{Revision int}
 type pkg/profile.ID string
-type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer}
+type pkg/profile.InUseError struct{Profile pkg/profile.Name; Referrers []pkg/profile.Referrer; Attached []pkg/identity.Object; AttachedCount int}
 type pkg/profile.Issuer interface{Adapter(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, body []byte) (pkg/profile.Token, error); Login(ctx context.Context, o pkg/profile.OpenContext, block string, aud string, lifetime time.Duration) (pkg/profile.Token, error)}
 type pkg/profile.IssuerSettings struct{UpdatedAt time.Time; CopyCheck *pkg/profile.CopyCheck; Namespace pkg/namespace.Name; IssuerURL string; UpdatedBy string; SubjectTemplate []string; Version int64; AllowBlockSubjects bool; IncludeActorName bool}
 type pkg/profile.IssuerSettingsStore interface{GetIssuerSettings(ctx context.Context, ns pkg/namespace.Name) (pkg/profile.IssuerSettings, error); IssuerURLs(ctx context.Context) ([]string, error); PutIssuerSettings(ctx context.Context, s pkg/profile.IssuerSettings, ifVersion int64, f pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.IssuerSettings, error); RecordCopyCheck(ctx context.Context, ns pkg/namespace.Name, c pkg/profile.CopyCheck, f pkg/namespace.Fence, e []pkg/audit.Entry) error}
@@ -8015,7 +8066,7 @@ type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audienc
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); NewUnit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; DeleteUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); Collation func(t *testing.T)}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Attachments pkg/profile.Attachments; PlaceUnit func(t *testing.T, ns pkg/namespace.Name, name string, collection string) (unit pkg/identity.Object, coll pkg/identity.Object); MoveUnit func(t *testing.T, unit pkg/identity.Object, from pkg/identity.Object, to string) pkg/identity.Object; RemakeCollection func(t *testing.T, ns pkg/namespace.Name, name string) pkg/identity.Object; InsertAttachmentRow func(t *testing.T, ns pkg/namespace.Name, columns map[string]any) error; RunStatement func(t *testing.T, statement string) error; DropAttachmentChecks func(t *testing.T); Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); NewUnit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; DeleteUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); Collation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration; Origin pkg/profile/provider.Origin}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
@@ -8615,7 +8666,7 @@ type pkg/store/storetest.PortableFactory func(t *testing.T) pkg/store/storetest.
 type pkg/store/storetest.PortableRestoreStore interface{pkg/store/storetest.RestoreStore; pkg/backup.PortableExporter; pkg/backup.PortableStager}
 type pkg/store/storetest.PortableStore interface{pkg/store/storetest.BackupStore; pkg/backup.PortableExporter; pkg/backup.PortableStager}
 type pkg/store/storetest.ProfileReadInterleaver interface{InterleaveProfileRead(fn func()); pkg/store/storetest.RestoreStore}
-type pkg/store/storetest.ProfileSeeder interface{ProfileStore() pkg/profile.Store}
+type pkg/store/storetest.ProfileSeeder interface{AttachProfile(ctx context.Context, a pkg/profile.Attachment, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; ProfileAttachment(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.AttachmentID) (pkg/profile.Attachment, error); ProfileStore() pkg/profile.Store}
 type pkg/store/storetest.RawRevocation struct{Kind string; Target string; Actor string; Object string; AtMs int64}
 type pkg/store/storetest.RemovalBackupFactory func(t *testing.T) pkg/store/storetest.RemovalBackupStore
 type pkg/store/storetest.RemovalBackupStore interface{pkg/store/storetest.PortableRestoreStore; pkg/principal.RemovalLog}
@@ -8783,17 +8834,17 @@ type pkg/workspace.BackupStates struct{}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
 type pkg/workspace.CheckedState struct{}
-type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
+type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StrictCase pkg/workspace.StrictCase; RefusalCase pkg/workspace.StrictCase; PlanID string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
 type pkg/workspace.ClaimDeleted interface{DeletedWorkspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, bool, error)}
 type pkg/workspace.ClaimEnd struct{Namespace pkg/namespace.Name; Workspace pkg/workspace.Name; ClaimID string; JobID string; Cause string; At time.Time}
 type pkg/workspace.ClaimFinalize struct{Expect pkg/workspace.StateVersionID; ClaimID string; Now time.Time}
 type pkg/workspace.ClaimRegistry struct{}
-type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; CheckApplyJob func(ctx context.Context, jobID string, id pkg/workspace.ID) error; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
+type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Plans pkg/workspace.claimPlans; CheckApplyJob func(ctx context.Context, jobID string, id pkg/workspace.ID) error; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}
 type pkg/workspace.ClaimState string
 type pkg/workspace.ClaimStore interface{AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error; EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, cause string, at time.Time) (int, error); ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error); ListClaimJobs(ctx context.Context, ns pkg/namespace.Name, after string, limit int) ([]string, error); ListClaims(ctx context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error); RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error); WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error}
 type pkg/workspace.ClaimTouch struct{Version pkg/workspace.StateVersionID; FinalizedAt time.Time; Addresses []string; All bool}
-type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
+type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); CurrentVersion(ctx context.Context) (pkg/workspace.StateVersionID, error); EndSuperseded(ctx context.Context, claimID string, planID string, at time.Time) error; Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClientEncrypted uint8
@@ -8819,7 +8870,7 @@ type pkg/workspace.Name string
 type pkg/workspace.NewState struct{Lineage string; MD5 string; Outputs []byte; Serial int64; Force bool}
 type pkg/workspace.NoStateAtError struct{First time.Time}
 type pkg/workspace.OutputStates struct{}
-type pkg/workspace.OverlapError struct{Blocker string; Address string; Refused pkg/workspace.Claim}
+type pkg/workspace.OverlapError struct{Blocker string; Address string; Case pkg/workspace.StrictCase; Refused pkg/workspace.Claim}
 type pkg/workspace.Override int
 type pkg/workspace.OverrideRefusedError struct{Override pkg/workspace.Override}
 type pkg/workspace.Page struct{Limit int; Offset int}
@@ -8864,6 +8915,7 @@ type pkg/workspace.Store interface{CreateWorkspace(ctx context.Context, w pkg/wo
 type pkg/workspace.StoredOutput struct{Sensitive bool "json:\"sensitive\""; Value encoding/json.RawMessage "json:\"value\""; Type encoding/json.RawMessage "json:\"type\""}
 type pkg/workspace.StreamAuthority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override, int64) error}
 type pkg/workspace.StreamInput struct{Holder string; LockID string; MD5 string; ExpectCurrent *pkg/workspace.StateVersionID}
+type pkg/workspace.StrictCase string
 type pkg/workspace.SweepAccess struct{Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Audit pkg/audit.ServerStore}
 type pkg/workspace.TouchedBaseError struct{Version pkg/workspace.StateVersionID}
 type pkg/workspace.UploadActor struct{Workspace pkg/workspace.ID; Holder string; Job string}
@@ -8874,7 +8926,7 @@ type pkg/workspace.VersionSelector struct{Latest bool; ID pkg/workspace.StateVer
 type pkg/workspace.Workspace struct{CreatedAt time.Time; UpdatedAt time.Time; Lock pkg/workspace.Lock; LastRelease pkg/workspace.Release; ID pkg/workspace.ID; Ref pkg/workspace.Ref; NamespaceID pkg/namespace.ID; InCollection bool; Overrides pkg/namespace.Overrides; Revision int64; Origin pkg/identity.StateOrigin}
 type pkg/workspace/workspacehistorytest.Factory func(t *testing.T) pkg/workspace/workspacehistorytest.Store
 type pkg/workspace/workspacehistorytest.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; pkg/namespace.Store; pkg/workspace.BlameStore}
-type pkg/workspace/workspacetest.ClaimBackend interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions; pkg/workspace.ClaimDeleted; pkg/workspace/workspacetest.claimAuditReader; pkg/workspace/workspacetest.claimSeeder}
+type pkg/workspace/workspacetest.ClaimBackend interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions; pkg/workspace.ClaimDeleted; pkg/workspace/workspacetest.claimAuditReader; pkg/workspace/workspacetest.claimSeeder; pkg/workspace/workspacetest.plannedJobSeeder}
 type pkg/workspace/workspacetest.ClaimBackendFactory func(t *testing.T) pkg/workspace/workspacetest.ClaimBackend
 type pkg/workspace/workspacetest.MemoryClaimBackend struct{*pkg/workspace.MemoryClaimStore}
 type pkg/workspace/workspacetest.Refusal struct{Namespace pkg/namespace.ID; Op string; Where internal/scopeaudit.Where}
@@ -9569,6 +9621,7 @@ var pkg/principal.ErrNotFound error
 var pkg/principal.ErrNotSignInTarget error
 var pkg/principal.ErrReservedSubject error
 var pkg/principal.ErrTempAdminRead error
+var pkg/profile.ErrAttachmentAuthority error
 var pkg/profile.ErrConflict error
 var pkg/profile.ErrDeletionProtected error
 var pkg/profile.ErrFileVariable error
@@ -9877,6 +9930,7 @@ var pkg/workspace.ErrClaimLocked error
 var pkg/workspace.ErrClaimNoApply error
 var pkg/workspace.ErrClaimNotFound error
 var pkg/workspace.ErrClaimOverlap error
+var pkg/workspace.ErrClaimPlanChanged error
 var pkg/workspace.ErrClaimReplace error
 var pkg/workspace.ErrClaimRequired error
 var pkg/workspace.ErrClaimTooLarge error

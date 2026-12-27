@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 )
 
 var _ collection.Store = (*Store)(nil)
@@ -473,8 +474,9 @@ func checkLeaveLockedCollection(ctx context.Context, q *db.Queries, m collection
 // deleteCollectionOwnRows removes the manual lock of the collection id, and the
 // sharing rules that name it by its stable ID: as producer in its own
 // namespace and as consumer by its namespace and ID. A collection made again with
-// the same name has a new ID, so it never matches a stale rule. The audit
-// entry e lists the removed rules.
+// the same name has a new ID, so it never matches a stale rule. It also removes
+// the profile attachments that the collection holds. The audit entry e lists
+// the removed rules and attachments.
 func deleteCollectionOwnRows(
 	ctx context.Context, q *db.Queries, e *audit.Entry, ns namespace.Name, id string,
 ) error {
@@ -501,5 +503,5 @@ func deleteCollectionOwnRows(
 		e.Changes = append(e.Changes, c)
 	}
 
-	return nil
+	return deleteObjectAttachments(ctx, q, e, ns, removedObject{kind: profile.AttachmentCollection, id: id})
 }
