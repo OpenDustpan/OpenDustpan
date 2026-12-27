@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,10 +32,29 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
+// noContent is a correct answer with no body.
+const noContent = "HTTP/1.1 204 No Content\r\n\r\n"
+
 // shortAnswer is an answer whose Content-Length names the body {} only, with
 // more bytes after it.
 func shortAnswer(status int, more []byte) string {
 	return fmt.Sprintf("HTTP/1.1 %d Test\r\nContent-Length: 2\r\n\r\n{}%s", status, more)
+}
+
+// busyThen answers the first call with a status that the launcher tries again
+// after 2 seconds, with more bytes after the answer, and each later call with
+// next. net/http writes its line about these bytes only when no request uses the
+// connection, and the wait makes sure of that.
+func busyThen(more, next string) func() string {
+	var called atomic.Bool
+
+	return func() string {
+		if called.Swap(true) {
+			return next
+		}
+
+		return "HTTP/1.1 503 Test\r\nRetry-After: 2\r\nContent-Length: 2\r\n\r\n{}" + more
+	}
 }
 
 // jsonAnswer is a correct answer with the JSON of v.
@@ -52,6 +72,15 @@ func jsonAnswer[T any](t *testing.T, v *T) string {
 // farExpiry is an end of a claim that no run of the test reaches.
 func farExpiry() time.Time { return time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC) }
 
+// renewAnswer renews the claim for one minute.
+func renewAnswer(t *testing.T) string {
+	t.Helper()
+
+	return jsonAnswer(t, &protocol.RenewResponse{
+		ExpiresAt: farExpiry(), Lease: protocol.FromStd(time.Minute), Canceled: false, SessionOpen: false,
+	})
+}
+
 // sessionAnswer opens a session for job with one tool step.
 func sessionAnswer(t *testing.T, job string) string {
 	t.Helper()
@@ -64,10 +93,30 @@ func sessionAnswer(t *testing.T, job string) string {
 			ServerURL: "https://dustpan.example.com", Source: nil, Plan: nil, GitCredentials: "none", GitHelper: "",
 			Profile: "", Steps: []protocol.Step{{
 				Name: "tool", Role: "tool", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-				ChangesResources: false, Outputs: nil,
+				ChangesResources: false, CountResources: false, Outputs: nil,
 			}},
 		},
 	})
+}
+
+// answerCalls answers the call that opens the session with open and the call for
+// the credentials with credentials. It renews each claim, and answers each other
+// call with no content.
+func answerCalls(t *testing.T, open func(body []byte) string, credentials func() string) func(string, []byte) string {
+	t.Helper()
+
+	return func(path string, body []byte) string {
+		switch path {
+		case protocol.PathSession:
+			return open(body)
+		case protocol.PathSessionCredentials:
+			return credentials()
+		case protocol.PathSessionRenew:
+			return renewAnswer(t)
+		default:
+			return noContent
+		}
+	}
 }
 
 // rawAddress is the URL of a raw server and the file with its certificate.
@@ -199,6 +248,7 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 	// The launcher never gets the job token in an answer that it can read, so no
 	// mask knows it.
 	handoff, unknown := "dph_"+rand.Text(), "djt_"+rand.Text()
+	unknownJSON := `{"token":"` + unknown + `"}`
 
 	for name, tc := range map[string]struct {
 		answer func(path string, body []byte) string
@@ -211,30 +261,15 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 			"the server answered 400",
 		},
 		"session with more bytes after it": {
-			func(path string, body []byte) string {
-				if path == protocol.PathSession {
-					return sessionAnswer(t, "job-1") + string(body)
-				}
-
-				return "HTTP/1.1 204 No Content\r\n\r\n"
-			},
+			// The next call can come before net/http reads the bytes. The launcher
+			// then tries that call again, so the credentials call gets its answer.
+			answerCalls(t, func(body []byte) string { return sessionAnswer(t, "job-1") + string(body) },
+				busyThen(handoff, noContent)),
 			"library_line=transport.go:",
 		},
 		"credentials with a short Content-Length": {
-			func(path string, _ []byte) string {
-				switch path {
-				case protocol.PathSession:
-					return sessionAnswer(t, "job-1")
-				case protocol.PathSessionCredentials:
-					return shortAnswer(http.StatusOK, []byte(`{"token":"`+unknown+`"}`))
-				case protocol.PathSessionRenew:
-					return jsonAnswer(t, &protocol.RenewResponse{
-						ExpiresAt: farExpiry(), Lease: protocol.FromStd(time.Minute), Canceled: false, SessionOpen: false,
-					})
-				default:
-					return "HTTP/1.1 204 No Content\r\n\r\n"
-				}
-			},
+			answerCalls(t, func([]byte) string { return sessionAnswer(t, "job-1") },
+				busyThen(unknownJSON, shortAnswer(http.StatusOK, []byte(unknownJSON)))),
 			"library_line=transport.go:",
 		},
 		"claim that is the token": {
@@ -284,23 +319,9 @@ func TestTheBinaryQuotesNoBrokenAnswer(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
 
-			stderr := runBinary(t, bin, "dph_"+rand.Text(), func(path string, _ []byte) string {
-				switch path {
-				case protocol.PathSession:
-					return sessionAnswer(t, "job-1")
-				case protocol.PathSessionCredentials:
-					return c.Answer(secret) + hangUp
-				case protocol.PathSessionRenew:
-					return jsonAnswer(t, &protocol.RenewResponse{
-						ExpiresAt:   farExpiry(),
-						Lease:       protocol.FromStd(time.Minute),
-						Canceled:    false,
-						SessionOpen: false,
-					})
-				default:
-					return "HTTP/1.1 204 No Content\r\n\r\n"
-				}
-			})
+			stderr := runBinary(t, bin, "dph_"+rand.Text(), answerCalls(t,
+				func([]byte) string { return sessionAnswer(t, "job-1") },
+				func() string { return c.Answer(secret) + hangUp }))
 
 			if callerrortest.Holds(stderr, secret) {
 				t.Errorf("standard error holds a part of the token: %s", stderr)

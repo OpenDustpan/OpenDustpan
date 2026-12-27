@@ -1,7 +1,9 @@
 package outputsharesvc_test
 
 import (
+	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,5 +81,51 @@ func TestDenialFloodFlushesAQuietKey(t *testing.T) {
 	}
 	if flushed != 1 {
 		t.Fatalf("flush entries = %d in %+v", flushed, rig.audit.entries)
+	}
+}
+
+// TestEachJobHasItsOwnDenialEntry refuses the same direct read of a person, of two
+// jobs that this person started and of the first job again. Each caller has an
+// entry that names its job, so one job cannot hide the refusals of the person or of
+// another job. The count of the held refusal names the job too.
+//
+// Removal test: make the key with no job, and only the first refusal has an entry.
+func TestEachJobHasItsOwnDenialEntry(t *testing.T) {
+	t.Parallel()
+	rig := encryptedReadRig(t)
+	clock := &moveClock{mu: sync.Mutex{}, at: time.UnixMilli(1_790_000_000_000)}
+	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads: nil, Authorizer: rig.authz, States: rig.states, Namespaces: rig.ns, Audit: rig.audit,
+		Logger: slog.New(slog.DiscardHandler), Now: clock.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refuse := func(job string) {
+		req := personRequest(latestID, false)
+		req.Caller.JobID = job
+
+		var denied *outputshare.DeniedError
+		if _, err := checker.CheckRead(t.Context(), &req); !errors.As(err, &denied) {
+			t.Fatalf("read of the job %q = %v, want a denial", job, err)
+		}
+	}
+
+	for _, job := range []string{"", "job-1", "job-2", "job-1"} {
+		refuse(job)
+	}
+
+	clock.Add(2 * time.Minute)
+	refuse("job-3")
+
+	jobs := make([]string, 0, len(rig.audit.entries))
+	for i := range rig.audit.entries {
+		jobs = append(jobs, rig.audit.entries[i].JobID)
+	}
+
+	slices.Sort(jobs)
+	if want := []string{"", "job-1", "job-1", "job-2", "job-3"}; !slices.Equal(jobs, want) {
+		t.Fatalf("jobs of the entries = %q, want %q", jobs, want)
 	}
 }
