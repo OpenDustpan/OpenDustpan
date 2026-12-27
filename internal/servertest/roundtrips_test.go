@@ -2406,13 +2406,19 @@ func restoreModel() costModel {
 			profileReferenceTrips -
 			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips - remoteRunTableTrips +
-			endedBackupMinimumTrips + endedSessionsTrips + keptRunnerTrips,
+			endedBackupMinimumTrips + endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// leaveChainTrips is the change in the fixed part for the record of the audit
+// chain at the maintenance mode of a restore: the enter and the leave each clear
+// its note, and the leave first locks the installation state and the record. The
+// count does not grow with the units.
+const leaveChainTrips = 4
 
 // endedSessionsTrips is the change in the fixed part for the end of the
 // sessions in the swap transaction: it reads the clock of the database, ends
