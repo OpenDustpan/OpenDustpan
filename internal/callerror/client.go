@@ -47,14 +47,14 @@ type Content struct {
 	Size   int64
 }
 
-// contentReader reads a Content for one request, and keeps the first failure. Its
-// errors wrap ErrContent, so that the failure of a file here does not look like a
-// failure of the server.
+// contentReader reads a Content for one request, and keeps its failure. Its errors wrap
+// ErrContent, so that the failure of a file here does not look like a failure of the
+// server.
 type contentReader struct {
 	next io.Reader
 	// left is the number of bytes that next still has to give.
 	left int64
-	// failed is the first failure. The transport can read the content after the
+	// failed is the failure. The transport can read the content after the
 	// answer came, on another goroutine.
 	failed atomic.Pointer[error]
 }
@@ -78,15 +78,15 @@ func (c *contentReader) Read(p []byte) (int, error) {
 	}
 }
 
-// fail returns err as an ErrContent, and keeps it when it is the first failure.
+// fail returns err as an ErrContent, and keeps it.
 func (c *contentReader) fail(err error) error {
 	err = fmt.Errorf("%w: %w", ErrContent, err)
-	c.failed.CompareAndSwap(nil, &err)
+	c.failed.Store(&err)
 
 	return err
 }
 
-// failure returns the first failure, or nil.
+// failure returns the failure, or nil.
 func (c *contentReader) failure() error {
 	if err := c.failed.Load(); err != nil {
 		return *err
@@ -95,10 +95,10 @@ func (c *contentReader) failure() error {
 	return nil
 }
 
-// DoSized is Do for a Content. The request names its size. When the content fails,
-// DoSized returns an ErrContent, also when the server answered: a server that gets a
-// broken body can answer 400, and net/http then gives either that answer or the
-// error of the content.
+// DoSized is Do for a Content. The request names its size. When the content failed
+// before the answer came, DoSized returns an ErrContent and not the answer: a server
+// that gets a broken body can answer 400, and net/http then gives either that answer
+// or the error of the content.
 func (c *Client) DoSized(
 	ctx context.Context, method, target string, header http.Header, content Content,
 ) (*http.Response, error) {
