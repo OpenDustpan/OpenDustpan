@@ -763,6 +763,8 @@ func TestArtifactStoreDiscardsTheKeyOfARefusedReserve(t *testing.T) {
 		{secret.ErrItemKeyAttemptExpired, 0},
 		{errArtInjected, 0},
 		{context.Canceled, 0},
+		{context.DeadlineExceeded, 0},
+		{namespace.ErrUnavailable, 0},
 	} {
 		r := newArtRig(t)
 		r.store.reserveAnswer = tc.answer

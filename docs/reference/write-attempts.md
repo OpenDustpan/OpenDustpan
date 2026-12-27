@@ -43,6 +43,20 @@ own, then commits the row that names the blob.
   database. So a sweep never deletes the blob of an attempt that can still
   commit.
 
+## The wrapped key of an update, a plan or a log
+
+Each update, plan and log has a key of its own. The server stores the wrapped
+key in the blob store before the transaction that makes the update, the plan or
+the log. This write has the same deadline of 30 minutes, with these differences:
+
+- The start time comes from the clock of the database, before the blob write. So
+  no skew is allowed, and a start time in the future is refused.
+- The server instance also measures the 30 minutes itself, and the blob write
+  must end in this time.
+- When the database refuses the write for sure, the server deletes the blob of
+  the key. When the server cannot know whether the commit happened, the blob
+  stays. No sweep deletes it.
+
 ## The sweeps
 
 | Blobs | Sweep | When it runs |
@@ -122,6 +136,10 @@ A checkpoint save or a journal batch past its deadline answers 503 with the
 code `update.attempt-expired`. The Pulumi CLI sends the request again, and
 the new attempt has a new start time. The server records a journal batch that it
 refuses this way against its update, with the status 503.
+
+The create of an update whose key passed its deadline gives the same answer. The
+Pulumi CLI does not send this request again: the command fails, and you run it
+again. If the first create did commit, its update never starts and holds no lock.
 
 ## When you see the code
 
