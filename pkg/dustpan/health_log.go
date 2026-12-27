@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/internal/store/storeerr"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The reasons of a failed readiness check in the log. A database that does
@@ -16,6 +17,7 @@ import (
 const (
 	pingReasonDeadline = "no answer in time"
 	pingReasonReadOnly = "database refuses writes"
+	pingReasonDown     = "database unavailable"
 	pingReasonOther    = "check failed"
 )
 
@@ -100,6 +102,11 @@ func pingReason(err error) string {
 
 	if errors.Is(err, context.DeadlineExceeded) {
 		return pingReasonDeadline
+	}
+
+	// A pool with no connection to the database gives no class.
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return pingReasonDown
 	}
 
 	return pingReasonOther

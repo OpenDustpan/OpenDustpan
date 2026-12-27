@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // errPingCause is a plain failure of a check.
@@ -69,6 +70,7 @@ func TestReadinessLogsAChangeOnce(t *testing.T) {
 			err:  fmt.Errorf("ping: %w", storeerr.New(storeerr.ConnectionFailed, errPingCause)),
 			want: `level=WARN msg="readiness check failed" check=store reason="connection failed"`,
 		},
+		{err: fmt.Errorf("ping: %w", namespace.ErrUnavailable), want: `reason="database unavailable"`},
 		{err: errPingCause, want: `reason="check failed" error="disk is full"`},
 		{err: nil, want: `level=INFO msg="readiness check passed" check=store`},
 	}
