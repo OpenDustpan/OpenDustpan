@@ -19,8 +19,11 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/casauth"
 	"opendustpan.org/opendustpan/internal/castest"
+	"opendustpan.org/opendustpan/internal/egress/egresshttp"
+	"opendustpan.org/opendustpan/internal/headerauth"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -59,6 +62,7 @@ type providerEnv struct {
 // casTrust holds the CAS server of a test, or nil with none.
 type casTrust struct {
 	server *castest.Server
+	proxy  *proxytest.Proxy
 }
 
 // testStored finds the enabled stored providers, as the server does, with
@@ -90,9 +94,18 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 		method, casErr := s.casMethod(&p)
 
 		return apiserver.SignInProvider{
-			Method: method, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+			Method: method, Header: nil, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
 			AutoCreate: p.AutoCreate, Stored: true,
 		}, casErr == nil, casErr
+	}
+
+	if p.Mode == session.ModeHeader {
+		method, headerErr := s.headerMethod(&p)
+
+		return apiserver.SignInProvider{
+			Method: nil, Header: method, ID: id, DisplayName: p.DisplayName, Issuer: "", ClientID: "", Scopes: nil,
+			AutoCreate: p.AutoCreate, Stored: true,
+		}, headerErr == nil, headerErr
 	}
 
 	clientSecret, err := s.admin.ClientSecret(ctx, p)
@@ -126,6 +139,7 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 
 	return apiserver.SignInProvider{
 		Method:      method,
+		Header:      nil,
 		ID:          id,
 		DisplayName: p.DisplayName,
 		Issuer:      "",
@@ -150,6 +164,27 @@ func (s testStored) casMethod(p *session.ProviderConfig) (*casauth.Method, error
 		ServerURL: p.CASServerURL, ExternalURL: signInBase, ProviderID: p.ID,
 		SubjectAttribute: p.CASSubjectAttribute, UserNameAttribute: "", NameAttribute: "", EmailAttribute: "",
 		GroupsAttribute: "", Rules: egress.Rules{Allow: nil, LoopbackForTests: true}, Timeout: 0,
+	})
+}
+
+// headerMethod makes the trusted header method of p, as the server does for the
+// header mode. It trusts the certificate of the key server of the test. The
+// provider is off in the method when a disable came after the lookup.
+func (s testStored) headerMethod(p *session.ProviderConfig) (*headerauth.Method, error) {
+	return headerauth.New(headerauth.Config{
+		HTTPClient: egresshttp.ClientWith(
+			egress.Rules{Allow: nil, LoopbackForTests: true},
+			egress.NoRedirect,
+			egress.HTTPSOnly,
+			egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: s.cas.proxy.RootCAs(), Resolver: nil},
+		),
+		Enabled: func(context.Context) (bool, error) { return p.Enabled, nil }, Now: s.now, ProviderID: p.ID,
+		Mode: headerauth.ModeJWT, TrustedProxies: p.HeaderTrustedProxies, UserHeader: p.HeaderName, KeyTimeout: 0,
+		JWT: headerauth.JWTConfig{
+			Preset: headerauth.Preset(p.HeaderPreset), Issuer: p.HeaderIssuer, Audience: p.HeaderAudience,
+			KeyURL: p.HeaderKeyURL, Region: "", SignerARN: p.HeaderSignerARN, ClientID: p.HeaderClientID,
+			GroupsClaim: "",
+		},
 	})
 }
 
@@ -225,7 +260,7 @@ func newProviderEnvLockout(
 
 	var noFaults oauthtest.Faults
 
-	stale, trust := &atomic.Bool{}, &casTrust{server: nil}
+	stale, trust := &atomic.Bool{}, &casTrust{server: nil, proxy: nil}
 
 	var admin *session.ProviderAdmin
 

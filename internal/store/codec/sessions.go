@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/session"
@@ -52,24 +53,33 @@ func ToSessionPolicyRow(p session.Policy) SessionPolicyRow {
 }
 
 // ProviderConfigRow is the column representation of a sign-in provider.
-// Scopes is a JSON list. The CAS fields are empty for a provider of another
-// mode, and ClientSecret is empty, never nil, for a provider with no client.
+// Scopes and HeaderTrustedProxies are JSON lists. The CAS fields and the Header
+// fields are empty for a provider of another mode, and ClientSecret is empty,
+// never nil, for a provider with no client.
 type ProviderConfigRow struct {
-	ProviderID          string
-	Mode                string
-	Issuer              string
-	DisplayName         string
-	ClientID            string
-	Scopes              string
-	ClientSecret        []byte
-	OAuth               session.OAuthSettings
-	CASServerURL        string
-	CASSubjectAttribute string
-	CreatedAtMs         int64
-	UpdatedAtMs         int64
-	Version             int64
-	AutoCreate          bool
-	Enabled             bool
+	ProviderID           string
+	Mode                 string
+	Issuer               string
+	DisplayName          string
+	ClientID             string
+	Scopes               string
+	ClientSecret         []byte
+	OAuth                session.OAuthSettings
+	CASServerURL         string
+	CASSubjectAttribute  string
+	HeaderPreset         string
+	HeaderName           string
+	HeaderIssuer         string
+	HeaderAudience       string
+	HeaderKeyURL         string
+	HeaderSignerARN      string
+	HeaderClientID       string
+	HeaderTrustedProxies string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	Version              int64
+	AutoCreate           bool
+	Enabled              bool
 }
 
 // ToProviderConfigRow converts a provider into its columns.
@@ -84,6 +94,16 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 		return ProviderConfigRow{}, fmt.Errorf("encode the scopes of sign-in provider %s: %w", p.ID, err)
 	}
 
+	list := p.HeaderTrustedProxies
+	if list == nil {
+		list = []netip.Prefix{}
+	}
+
+	proxies, err := json.Marshal(list)
+	if err != nil {
+		return ProviderConfigRow{}, fmt.Errorf("encode the trusted proxies of sign-in provider %s: %w", p.ID, err)
+	}
+
 	// The column is NOT NULL, and a driver writes a nil slice as NULL.
 	clientSecret := p.SealedSecret
 	if clientSecret == nil {
@@ -93,7 +113,10 @@ func ToProviderConfigRow(p session.ProviderConfig) (ProviderConfigRow, error) {
 	return ProviderConfigRow{
 		ProviderID: p.ID, Mode: string(p.Mode), Issuer: p.Issuer, DisplayName: p.DisplayName, ClientID: p.ClientID,
 		Scopes: string(data), ClientSecret: clientSecret, OAuth: p.OAuth, CASServerURL: p.CASServerURL,
-		CASSubjectAttribute: p.CASSubjectAttribute, CreatedAtMs: Millis(p.CreatedAt),
+		CASSubjectAttribute: p.CASSubjectAttribute,
+		HeaderPreset:        p.HeaderPreset, HeaderName: p.HeaderName, HeaderIssuer: p.HeaderIssuer,
+		HeaderAudience: p.HeaderAudience, HeaderKeyURL: p.HeaderKeyURL, HeaderSignerARN: p.HeaderSignerARN,
+		HeaderClientID: p.HeaderClientID, HeaderTrustedProxies: string(proxies), CreatedAtMs: Millis(p.CreatedAt),
 		UpdatedAtMs: Millis(p.UpdatedAt), Version: p.Version, AutoCreate: p.AutoCreate, Enabled: p.Enabled,
 	}, nil
 }
@@ -105,13 +128,24 @@ func FromProviderConfigRow(row ProviderConfigRow) (session.ProviderConfig, error
 		return session.ProviderConfig{}, fmt.Errorf("decode the scopes of sign-in provider %s: %w", row.ProviderID, err)
 	}
 
+	// An entry that is not a CIDR range fails the read, so a changed row never
+	// gives a shorter or a wider list.
+	var proxies []netip.Prefix
+	if err := json.Unmarshal([]byte(row.HeaderTrustedProxies), &proxies); err != nil {
+		return session.ProviderConfig{}, fmt.Errorf("decode the trusted proxies of sign-in provider %s: %w",
+			row.ProviderID, err)
+	}
+
 	return session.ProviderConfig{
 		CreatedAt: FromMillis(row.CreatedAtMs), UpdatedAt: FromMillis(row.UpdatedAtMs), ID: row.ProviderID,
 		Mode: session.ProviderMode(row.Mode), Issuer: row.Issuer, DisplayName: row.DisplayName, ClientID: row.ClientID,
 		SealedSecret: bytes.Clone(row.ClientSecret), Scopes: scopes, OAuth: row.OAuth, CASServerURL: row.CASServerURL,
 		CASSubjectAttribute: row.CASSubjectAttribute,
-		Version:             row.Version,
-		AutoCreate:          row.AutoCreate, Enabled: row.Enabled,
+		HeaderPreset:        row.HeaderPreset, HeaderName: row.HeaderName, HeaderIssuer: row.HeaderIssuer,
+		HeaderAudience: row.HeaderAudience, HeaderKeyURL: row.HeaderKeyURL, HeaderSignerARN: row.HeaderSignerARN,
+		HeaderClientID: row.HeaderClientID, HeaderTrustedProxies: proxies,
+		Version:    row.Version,
+		AutoCreate: row.AutoCreate, Enabled: row.Enabled,
 	}, nil
 }
 

@@ -47,6 +47,7 @@ const (
 	causeOtherSite       = "other-site"
 	causeSignInMediaType = "media-type"
 	causeProviderBuild   = "provider-build"
+	causeReturnPath      = "return-path"
 )
 
 // otherSiteLogWindow is the time for which the server writes no second log
@@ -98,7 +99,7 @@ func (h *Handler) logOtherSite(ctx context.Context, actor string) {
 }
 
 // recordSignInDenial writes the audit entry of a sign-in that a sign-in route
-// refused before a method ran. The request has no principal yet, so the entry
+// refused before the sign-in service ran. The request has no principal yet, so the entry
 // names actor, the sign-in route. The limiter of the denial recorder bounds
 // the entries: under a burst it writes the first refusal of each cause in a
 // window and counts the others.
@@ -109,8 +110,8 @@ func (h *Handler) recordSignInDenial(ctx context.Context, r *http.Request, actor
 
 	// The limiter keys the entry by the client address, the cause and the actor.
 	// The actor is a fixed sign-in route or a provider that exists, and the cause
-	// is one of three fixed texts. The actor names no text that only the request
-	// holds, so a client writes at most three entries for each route in a window.
+	// is one of four fixed texts. The actor names no text that only the request
+	// holds, so a client writes at most four entries for each route in a window.
 	// A refusal does not hide one of another client, another route or another
 	// cause.
 	h.guard.RecordKeyed(ctx, r, p, denials.Denial{

@@ -50,6 +50,8 @@ func TestServerAuditConcurrentWritersSQLite(t *testing.T) {
 					AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
 					NameClaim: "", UsernameClaim: "", EmailClaim: "",
 				}, CASServerURL: "", CASSubjectAttribute: "",
+				HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+				HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 				Version:    1,
 				AutoCreate: true,
 				Enabled:    false,

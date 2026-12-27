@@ -133,9 +133,11 @@ func storedRecord(
 		OAuth:               settings,
 		CASServerURL:        "",
 		CASSubjectAttribute: "",
-		Version:             1,
-		AutoCreate:          false,
-		Enabled:             true,
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    true,
 	}
 }
 
