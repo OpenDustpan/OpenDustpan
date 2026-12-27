@@ -53,8 +53,9 @@ func lateResultKeepsTheStateLock(t *testing.T, env *e2e.Env) {
 	base.put(t, env)
 	mergeLock(t, env, ws, "unlock", env.TokenA())
 
-	mergeRun{env: env, ws: ws, base: base.id}.register(t, run.job, issued.Token, "aws_instance.a")
+	// Only a job with an apply phase registers a claim.
 	env.PassApplyOfJob(ctx, t, run.job)
+	mergeRun{env: env, ws: ws, base: base.id}.register(t, run.job, issued.Token, "aws_instance.a")
 	mergeLock(t, env, ws, "lock", issued.Token)
 
 	wantNoContent(t, "begin the step", func() (int, []byte) {
