@@ -283,27 +283,35 @@ func (c *Cleaner) home(ctx context.Context, ns *namespace.Namespace) error {
 // release, it corrects the audit entry of a batch that deleted fewer blobs, so
 // that a slow audit store holds no restore back.
 func (c *Cleaner) deleteBatch(ctx context.Context, ns *namespace.Namespace, batch []blob.Key) (int, error) {
-	leaseCtx, release, err := blobguard.HoldLease(ctx, c.cfg.Guard, ident.NewID("dlt-"), c.cfg.Now)
-	if err != nil {
-		c.cfg.OnDeleteWait.Count(err)
-
-		return 0, fmt.Errorf("%w: %w", errHeld, err)
-	}
-
-	n, correction, err := c.deleteLeased(leaseCtx, ns, batch)
-
-	// The row of a lease ends on its own, so a failed release only holds a
-	// restore back for the rest of the lease time.
-	if releaseErr := release(context.WithoutCancel(ctx)); releaseErr != nil {
-		c.cfg.Logger.WarnContext(ctx, "item key cleanup: blob delete lease not released",
-			slog.String("namespace", ns.Name.String()))
-	}
-
+	n, correction, err := c.withLease(ctx, ns, batch)
 	if correction != "" {
 		err = errors.Join(err, c.correct(ctx, ns, correction))
 	}
 
 	return n, err
+}
+
+// withLease runs deleteLeased under a lease and releases it, also after a panic.
+func (c *Cleaner) withLease(
+	ctx context.Context, ns *namespace.Namespace, batch []blob.Key,
+) (int, string, error) {
+	leaseCtx, release, err := blobguard.HoldLease(ctx, c.cfg.Guard, ident.NewID("dlt-"), c.cfg.Now)
+	if err != nil {
+		c.cfg.OnDeleteWait.Count(err)
+
+		return 0, "", fmt.Errorf("%w: %w", errHeld, err)
+	}
+
+	defer func() {
+		// The row of a lease ends on its own, so a failed release only holds a
+		// restore back for the rest of the lease time.
+		if releaseErr := release(context.WithoutCancel(ctx)); releaseErr != nil {
+			c.cfg.Logger.WarnContext(ctx, "item key cleanup: blob delete lease not released",
+				slog.String("namespace", ns.Name.String()))
+		}
+	}()
+
+	return c.deleteLeased(leaseCtx, ns, batch)
 }
 
 // deleteLeased deletes batch. ctx is the context of the lease. It checks the

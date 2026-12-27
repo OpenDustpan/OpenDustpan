@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -159,6 +160,10 @@ type entryLog struct {
 func (l *entryLog) Append(ctx context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
 	if l.onEntry != nil {
 		l.onEntry(ctx)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return e, fmt.Errorf("append: %w", err)
 	}
 
 	if l.fail != nil {
