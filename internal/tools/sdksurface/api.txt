@@ -240,7 +240,6 @@ const pkg/backup.LiveFileState pkg/backup.LiveFileKind = "state"
 const pkg/backup.MaxAuditedPrincipals untyped int = 100
 const pkg/backup.MaxCleanupDeferrals untyped int = 10
 const pkg/backup.MaxRegistryFileBytes int64 = 536870912
-const pkg/backup.MaxRegistryFilesTotalBytes int64 = 2147483648
 const pkg/backup.MaxReleasesOfFile untyped int = 10
 const pkg/backup.MaxReportedApprovers untyped int = 100
 const pkg/backup.MaxReportedBlobKeys untyped int = 10
@@ -260,8 +259,6 @@ const pkg/backup.ReasonJobNoNamespace untyped string = "the namespace of the job
 const pkg/backup.ReasonSealed pkg/backup.DamageReason = "sealed"
 const pkg/backup.ReasonSize pkg/backup.DamageReason = "size"
 const pkg/backup.ReasonUnopened pkg/backup.DamageReason = "unopened"
-const pkg/backup.RegistryFileLimitFile pkg/backup.RegistryFileLimit = "file"
-const pkg/backup.RegistryFileLimitNamespace pkg/backup.RegistryFileLimit = "namespace"
 const pkg/backup.RegistryFileSectionName untyped string = "registry_files"
 const pkg/backup.RegistryFileSectionVersion untyped int = 1
 const pkg/backup.RemovedAccessTokens pkg/backup.DevRemovalClass = "access-tokens"
@@ -4586,7 +4583,7 @@ func pkg/backup.AddRestoreEvent(stored string, object string) (string, bool, err
 func pkg/backup.AttemptOf(token int64) string
 func pkg/backup.Check(ctx context.Context, target pkg/blob.Store, id pkg/backup.ID) error
 func pkg/backup.CheckColumns(table string, listed []string, live []string) error
-func pkg/backup.CheckRegistryFile(release string, version string, size int64, total int64) error
+func pkg/backup.CheckRegistryFile(release string, version string, size int64) error
 func pkg/backup.CheckRegistryFileLimits(files map[string][]pkg/backup.RegistryFileEntry) error
 func pkg/backup.CheckRestore(ctx context.Context, in pkg/backup.CheckInput) (pkg/backup.Summary, string, error)
 func pkg/backup.CheckStageKind(opts pkg/backup.StageOptions, live pkg/installation.Kind) error
@@ -4634,7 +4631,6 @@ func pkg/backup.RegistryFilesOf(entries map[string][]pkg/backup.RegistryFileEntr
 func pkg/backup.RestoreAccessSettingDeclarations() []pkg/setting.Declaration
 func pkg/backup.RestoreErrorCodes() []pkg/backup.RestoreErrorCode
 func pkg/backup.RestoreOperationKey(id pkg/backup.RestoreID) string
-func pkg/backup.RestoreRegistryFiles(ctx context.Context, section *pkg/backup.RegistryFileSection, files map[string][]byte, targetNamespaceID string, store pkg/backup.RegistryFileStore) (pkg/backup.RestoreWarning, error)
 func pkg/backup.RestoreSteps() []string
 func pkg/backup.SortRegistryFileEntries(entries []pkg/backup.RegistryFileEntry) []pkg/backup.RegistryFileEntry
 func pkg/backup.TablesCopy() []string
@@ -4644,7 +4640,6 @@ func pkg/backup.ValidateCleanupDeferral(id pkg/backup.RestoreID, wait string, en
 func pkg/backup.ValidateRestoreEvent(object string) error
 func pkg/backup.ValidateSwapDecision(d pkg/backup.SwapDecision) error
 func pkg/backup.ValidateSwapTry(id pkg/backup.RestoreID, entries []pkg/audit.Entry) error
-func pkg/backup.VerifyRegistryFileContent(hash string, content []byte) error
 func pkg/backup.WarningFor(code pkg/backup.RestoreWarningCode) (pkg/backup.RestoreWarning, bool)
 func pkg/backup.WritePortable(ctx context.Context, sink pkg/backup.PortableSink, read pkg/backup.PortableReader) ([]pkg/backup.PortableFile, map[string]int64, error)
 func pkg/backup/backuptest.JobRowCheckerFindings(c pkg/backup.JobRowChecker, accept []pkg/backup.JobRow) []string
@@ -6373,11 +6368,9 @@ type pkg/backup.Record struct{StartedAt time.Time; EndedAt time.Time; ID pkg/bac
 type pkg/backup.Registry interface{CreateBackup(ctx context.Context, r pkg/backup.Record) error; FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error); FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, state pkg/backup.State, errText string, endedAt time.Time, attempt string) (pkg/backup.Record, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error; StartBackupClaimed(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest, claim pkg/durable.StartClaim) (pkg/durable.Operation, error); pkg/backup.RegistryReader}
 type pkg/backup.RegistryFileCollector struct{}
 type pkg/backup.RegistryFileEntry struct{SHA256 string "json:\"sha256\""; Size int64 "json:\"size\""; Release string "json:\"release\""; Version string "json:\"version\""}
-type pkg/backup.RegistryFileLimit string
 type pkg/backup.RegistryFileReport struct{Count int "json:\"count\""; TotalBytes int64 "json:\"totalBytes\""}
 type pkg/backup.RegistryFileSection struct{Version int "json:\"version\""; Files []pkg/backup.RegistryFileEntry "json:\"files\""}
-type pkg/backup.RegistryFileStore interface{Has(ctx context.Context, key string) (bool, error); Read(ctx context.Context, key string) ([]byte, error); Remove(ctx context.Context, key string) error; Write(ctx context.Context, key string, content []byte) error}
-type pkg/backup.RegistryFilesTooLargeError struct{Release string; Version string; Limit pkg/backup.RegistryFileLimit; Size int64; Total int64; Max int64}
+type pkg/backup.RegistryFilesTooLargeError struct{Release string; Version string; Size int64; Max int64}
 type pkg/backup.RegistryReader interface{GetBackup(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error); GetBackupStatus(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, int64, error); ListBackups(ctx context.Context) ([]pkg/backup.Record, error)}
 type pkg/backup.RestoreConfig struct{Live pkg/backup.RestoreLive; Operations pkg/durable.Store; Backups *pkg/backup.Service; Maintenance pkg/backup.RestoreMaintenance; Blobs pkg/blob.Store; Leases pkg/backup/blobguard.Leases; Target pkg/blob.Store; Key pkg/secret.Wrapper; Installation string; AfterApply func(ctx context.Context) error; Admit func(ctx context.Context) error; AllowDevBackups bool; AllowDevHint string; Owner string; Lease time.Duration; CleanupLockWait time.Duration; RetryBase time.Duration; Now func() time.Time; Logger *log/slog.Logger; AccessSetting func(ctx context.Context) (string, error); AccessSettingStatic func(ctx context.Context) (bool, error); Guard pkg/setting.Guard}
 type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool}
