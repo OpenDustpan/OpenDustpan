@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,11 +25,14 @@ const (
 // qualifiedStack is the full name of the stack of the step.
 const qualifiedStack = e2e.Namespace + "/" + e2e.Project + "/" + stackName
 
+// errFeatureNotNamed reports a refusal that does not name the feature.
+var errFeatureNotNamed = errors.New("the output does not name the feature")
+
 // featureProgram is the default program with two stashed values. The engine
 // replaces the second value together with the first one. That option is a
 // feature that a CLI must know to read the state. Each resource waits for the
 // one before it, so that each run gives the same order.
-var featureProgram = "name: " + e2e.Project + "\nruntime: yaml\n" +
+const featureProgram = "name: " + e2e.Project + "\nruntime: yaml\n" +
 	"resources:\n" +
 	"  ref:\n" +
 	"    type: pulumi:pulumi:StackReference\n" +
@@ -189,7 +193,7 @@ func checkOldCLIRefuses(ctx context.Context, t *testing.T, env *e2e.Env, run fea
 		refused := step(refusal.command+" by a CLI that does not know the feature", func(res e2e.Result) error {
 			out := res.Stdout + res.Stderr
 			if !strings.Contains(out, refusal.text) || !strings.Contains(out, replaceWith) {
-				return fmt.Errorf("the output does not name the feature: %s", out)
+				return fmt.Errorf("%w: %s", errFeatureNotNamed, out)
 			}
 
 			return nil
@@ -261,6 +265,10 @@ func checkRestoreKeepsFeature(ctx context.Context, t *testing.T, source *e2e.Env
 
 	dest.Step(ctx, t, step("login", contains(dest.URL), "login"))
 
-	restored := dest.Step(ctx, t, step("stack export after the restore", nil, "stack", "export", "--stack", qualifiedStack))
+	restored := dest.Step(
+		ctx,
+		t,
+		step("stack export after the restore", nil, "stack", "export", "--stack", qualifiedStack),
+	)
 	checkStateFormat(t, restored.Stdout, 4, replaceWith)
 }

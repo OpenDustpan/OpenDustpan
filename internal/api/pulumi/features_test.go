@@ -142,7 +142,11 @@ func TestSavesRefuseFeaturesOverALimit(t *testing.T) {
 			paths, lease := verbatimPaths(t, f)
 			envelope := `{"version":4,"features":` + features + `,"deployment":{"resources":[]}}`
 
-			sendOK(t, f, leaseRequest(http.MethodPatch, paths.Checkpoint, lease, `{"version":3,"deployment":{"resources":[]}}`))
+			sendOK(
+				t,
+				f,
+				leaseRequest(http.MethodPatch, paths.Checkpoint, lease, `{"version":3,"deployment":{"resources":[]}}`),
+			)
 
 			for _, req := range []updateRequest{
 				leaseRequest(http.MethodPatch, paths.Checkpoint, lease, envelope),
