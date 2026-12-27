@@ -176,18 +176,19 @@ func (f refusalFixture) post(t *testing.T, method, path string, body map[string]
 	return got
 }
 
-// stored creates the profile name with one revision for each document.
-func (f refusalFixture) stored(t *testing.T, name string, docs ...string) profileWire {
+// stored creates the profile name with the document first and one more revision for
+// each later document.
+func (f refusalFixture) stored(t *testing.T, name, first string, later ...string) profileWire {
 	t.Helper()
 
 	var p profileWire
 
-	got := f.post(t, http.MethodPost, base, map[string]any{"name": name, "document": docs[0]}, "")
+	got := f.post(t, http.MethodPost, base, map[string]any{"name": name, "document": first}, "")
 	if err := json.Unmarshal([]byte(got.body), &p); err != nil {
 		t.Fatalf("decode create: %v", err)
 	}
 
-	for _, doc := range docs[1:] {
+	for _, doc := range later {
 		got = f.post(t, http.MethodPost, base+"/"+p.ID+"/revisions", map[string]any{"document": doc}, p.ETag)
 		p.ETag = got.header.Get("ETag")
 	}
@@ -251,50 +252,50 @@ const (
 	restoreRoute  = "POST /profiles/{profile}/restore"
 )
 
-// saveOf returns a save of doc on the profile app, whose revisions are docs.
-func saveOf(doc string, docs ...string) func(*testing.T, refusalFixture) request {
+// saveOf returns a save of doc on the profile app, whose text is stored.
+func saveOf(doc, stored string) func(*testing.T, refusalFixture) request {
 	return func(t *testing.T, f refusalFixture) request {
 		t.Helper()
 
-		p := f.stored(t, "app", docs...)
+		p := f.stored(t, "app", stored)
 
 		return send("", http.MethodPost, base+"/"+p.ID+"/revisions", jsonString(t, map[string]string{"document": doc})).
 			withHeader("If-Match", p.ETag)
 	}
 }
 
-// rollbackOf returns a rollback to revision 1 of the profile app, whose revisions are
-// docs.
-func rollbackOf(docs ...string) func(*testing.T, refusalFixture) request {
+// rollbackOf returns a rollback to revision 1 of the profile app, whose text is
+// target. Revision 2 has the smallest text.
+func rollbackOf(target string) func(*testing.T, refusalFixture) request {
 	return func(t *testing.T, f refusalFixture) request {
 		t.Helper()
 
-		p := f.stored(t, "app", docs...)
+		p := f.stored(t, "app", target, minimalDoc)
 
 		return send("", http.MethodPost, base+"/"+p.ID+"/rollback", `{"revision":1}`).withHeader("If-Match", p.ETag)
 	}
 }
 
 // tagOf returns a move of the tag stable from revision 1 to revision 2 of the profile
-// app, whose revisions are docs.
-func tagOf(docs ...string) func(*testing.T, refusalFixture) request {
+// app, whose text is target. Revision 1 has the smallest text.
+func tagOf(target string) func(*testing.T, refusalFixture) request {
 	return func(t *testing.T, f refusalFixture) request {
 		t.Helper()
 
-		path := base + "/" + f.stored(t, "app", docs...).ID + "/tags/stable"
+		path := base + "/" + f.stored(t, "app", minimalDoc, target).ID + "/tags/stable"
 		f.post(t, http.MethodPut, path, map[string]any{"revision": 1}, "")
 
 		return send("", http.MethodPut, path, `{"revision":2}`)
 	}
 }
 
-// retractOf returns a retract of revision 2 of the profile app, whose revisions are
-// docs. The tag stable moves from revision 2 to revision 1.
-func retractOf(docs ...string) func(*testing.T, refusalFixture) request {
+// retractOf returns a retract of revision 2 of the profile app. The tag stable
+// moves from revision 2 to revision 1, whose text is target.
+func retractOf(target string) func(*testing.T, refusalFixture) request {
 	return func(t *testing.T, f refusalFixture) request {
 		t.Helper()
 
-		path := base + "/" + f.stored(t, "app", docs...).ID
+		path := base + "/" + f.stored(t, "app", target, minimalDoc, plainDoc).ID
 		f.post(t, http.MethodPut, path+"/tags/stable", map[string]any{"revision": 2}, "")
 
 		return send("", http.MethodPost, path+"/revisions/2/retract", `{"replacement":1,"reason":"r"}`)
@@ -364,7 +365,7 @@ func rollbackReadGone(t *testing.T, f refusalFixture) request {
 	t.Helper()
 
 	gone := f.stored(t, "hidden-gone", minimalDoc)
-	r := rollbackOf("schemaVersion: 1\nimports: [hidden-gone]\n", minimalDoc)(t, f)
+	r := rollbackOf("schemaVersion: 1\nimports: [hidden-gone]\n")(t, f)
 	f.restoreOf(t, gone)
 
 	return r
@@ -478,34 +479,34 @@ func refusalCases() map[string]refusalCase {
 			false,
 		},
 		"rollback, routing": {
-			rollbackRoute, writer, rollbackOf(hiddenLogin, minimalDoc), http.StatusForbidden, openCode, login, false,
+			rollbackRoute, writer, rollbackOf(hiddenLogin), http.StatusForbidden, openCode, login, false,
 		},
 		"rollback, a flag": {
-			rollbackRoute, opener, rollbackOf(hiddenFlag, minimalDoc), http.StatusForbidden, manageCode, login, false,
+			rollbackRoute, opener, rollbackOf(hiddenFlag), http.StatusForbidden, manageCode, login, false,
 		},
 		"rollback, the stored text": {
-			rollbackRoute, all, edited(breakText(1), rollbackOf(minimalDoc, minimalDoc)),
+			rollbackRoute, all, edited(breakText(1), rollbackOf(minimalDoc)),
 			http.StatusBadRequest, invalid, key, false,
 		},
 		"rollback, an input": {
-			rollbackRoute, all, edited(breakInput, rollbackOf(goodInput, minimalDoc)),
+			rollbackRoute, all, edited(breakInput, rollbackOf(goodInput)),
 			http.StatusBadRequest, invalid, input, false,
 		},
 		"rollback, a source": {
-			rollbackRoute, all, rollbackOf(hiddenUnit, minimalDoc), http.StatusForbidden, errcode.AccessDenied,
+			rollbackRoute, all, rollbackOf(hiddenUnit), http.StatusForbidden, errcode.AccessDenied,
 			[]string{"providers.hidden-block.with.units.core"},
 			false,
 		},
 		"tag, routing": {
-			tagRoute, writer, tagOf(minimalDoc, hiddenLogin), http.StatusForbidden, openCode, login, false,
+			tagRoute, writer, tagOf(hiddenLogin), http.StatusForbidden, openCode, login, false,
 		},
 		"tag, a flag": {
-			tagRoute, opener, tagOf(minimalDoc, hiddenFlag), http.StatusForbidden, manageCode, login, false,
+			tagRoute, opener, tagOf(hiddenFlag), http.StatusForbidden, manageCode, login, false,
 		},
 		"tag, the stored text before": {
 			tagRoute,
 			all,
-			edited(breakText(1), tagOf(minimalDoc, minimalDoc)),
+			edited(breakText(1), tagOf(minimalDoc)),
 			http.StatusBadRequest,
 			invalid,
 			key,
@@ -514,7 +515,7 @@ func refusalCases() map[string]refusalCase {
 		"tag, the stored text after": {
 			tagRoute,
 			all,
-			edited(breakText(2), tagOf(minimalDoc, minimalDoc)),
+			edited(breakText(2), tagOf(minimalDoc)),
 			http.StatusBadRequest,
 			invalid,
 			key,
@@ -523,7 +524,7 @@ func refusalCases() map[string]refusalCase {
 		"tag, an input": {
 			tagRoute,
 			all,
-			edited(breakInput, tagOf(minimalDoc, goodInput)),
+			edited(breakInput, tagOf(goodInput)),
 			http.StatusBadRequest,
 			invalid,
 			input,
@@ -532,18 +533,18 @@ func refusalCases() map[string]refusalCase {
 		"retract, routing": {
 			retractRoute,
 			manager,
-			retractOf(hiddenLogin, minimalDoc, plainDoc),
+			retractOf(hiddenLogin),
 			http.StatusForbidden,
 			openCode,
 			login,
 			false,
 		},
 		"retract, the stored text": {
-			retractRoute, all, edited(breakText(1), retractOf(minimalDoc, minimalDoc, plainDoc)),
+			retractRoute, all, edited(breakText(1), retractOf(minimalDoc)),
 			http.StatusBadRequest, invalid, key, false,
 		},
 		"retract, an input": {
-			retractRoute, all, edited(breakInput, retractOf(goodInput, minimalDoc, plainDoc)),
+			retractRoute, all, edited(breakInput, retractOf(goodInput)),
 			http.StatusBadRequest, invalid, input, false,
 		},
 		"delete, in use": {
