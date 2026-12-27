@@ -187,6 +187,8 @@ func (s *jobPlanSide) text() string {
 		return "(masked: " + nameText(s.Reason) + ")"
 	case "unknown":
 		switch {
+		case s.HiddenPart && s.Reason == "":
+			return "(a part is unknown until the apply, and the plan holds the other part)"
 		case s.HiddenPart:
 			return "(masked: " + nameText(s.Reason) + ", and a part is unknown until the apply)"
 		case s.Reason != "":

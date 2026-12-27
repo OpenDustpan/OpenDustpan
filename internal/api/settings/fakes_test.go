@@ -303,7 +303,14 @@ func (fences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, erro
 
 // noDefaults are the unit defaults of a namespace that never set them.
 func noDefaults() unitsettings.NamespaceDefaults {
-	return unitsettings.NamespaceDefaults{Namespace: "", Pool: "", Version: 0, UpdatedAt: time.Time{}}
+	return unitsettings.NamespaceDefaults{
+		Namespace:            "",
+		Pool:                 "",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
+	}
 }
 
 // connection is the default connection with push access of the namespace ns.
@@ -517,7 +524,7 @@ func newRig(t *testing.T, holds ...string) *rig {
 func newRigWith(t *testing.T, sg unitsettingssvc.Suggester, holds ...string) *rig {
 	t.Helper()
 
-	return newRigFull(t, sg, rigOptions{withoutReplayRecords: false}, holds...)
+	return newRigFull(t, sg, rigOptions{withoutReplayRecords: false, preMergeApply: false}, holds...)
 }
 
 // rigOptions changes how newRigFull builds the rig.
@@ -525,6 +532,8 @@ type rigOptions struct {
 	// withoutReplayRecords builds the handler with no store of replay records,
 	// as a server that was started without one.
 	withoutReplayRecords bool
+	// preMergeApply builds the service of a server that can apply before the merge.
+	preMergeApply bool
 }
 
 // newRigFull builds the rig.
@@ -550,7 +559,8 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: r.store, Fences: fences{}, Connections: connections{}, Pools: pools{},
-		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		PreMergeApply: opts.preMergeApply,
+		Now:           func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

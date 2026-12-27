@@ -34,7 +34,7 @@ Set the value in `DUSTPAN_KEY_ENCRYPTION_KEY`, or in a file that `DUSTPAN_KEY_EN
 
 Give each instance the same key. The server makes no key, so an instance with a different key file cannot read a secret that another instance encrypts.
 
-The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks of the hosts within 60 seconds of each other, for example with NTP.
+The key-encryption key also opens the session keys in the database (see [Session keys](session-keys.md)). Each instance signs the file addresses of the OpenTofu registry with a key of that ring. So `tofu init` through the load balancer can download a file from any instance. An address is valid for 300 seconds, and each instance accepts 60 more seconds for the difference between the clocks. Keep the clocks in sync (see [Clocks](#clocks)).
 
 A start with a different key stops with an error. The first start of an installation wraps a session key with the key-encryption key. So the server can compare the keys before the database holds a secret. The error names the ID of the key that the database needs. Start the instance with the key that wrapped the database. No command rewraps a database yet. For a new installation, start one instance first. Start the others when it is ready. Two first starts at the same time with different keys can each store a session key, and then neither key opens all of them.
 
@@ -49,6 +49,23 @@ A change to the list needs a restart of each instance.
 Console sessions live in the database. Each instance accepts a session that another instance made. No session setting exists.
 
 Give each instance the same sign-in providers and client secrets. The browser returns from the identity provider to the URL in `--public-url`. The load balancer can send that request to any instance.
+
+## Clocks
+
+Keep the clocks of all instances and of the database in sync, for example with NTP. Keep the difference between two of these clocks below 30 seconds. If you give a runner pool a lease shorter than 90 seconds, keep the difference below one third of that lease.
+
+The lease of a Pulumi update uses the clock of the database only. A wrong clock on one instance does not end the lease early and does not keep it.
+
+These decisions still use the clock of the instance that serves the request:
+
+| Decision | What a difference between the clocks does |
+| --- | --- |
+| Lease of the claim of an OpenTofu apply that no job runs | The client renews the lease of 90 seconds each 30 seconds. An instance that is 60 seconds ahead ends the claim of an apply that runs. After one missed renewal, 30 seconds are enough. Another apply can then get the claim. |
+| Job token | An instance that is 60 seconds ahead refuses the token of a job that runs. This is the value for a lease of 90 seconds. After one missed renewal, 30 seconds are enough. An instance that is behind accepts the token for longer. |
+| Proof of a runner | An instance refuses a proof with a time more than 60 seconds from its clock. With a difference of more than 60 seconds, two instances can accept the same proof. |
+| File address of the registry | One instance makes the address, and another one can serve the file. If the first one is more than 60 seconds ahead, the second one refuses the address. If the first one is behind, the address ends earlier. |
+| Access token, console session, code of a sign-in or a password reset, join token of a runner | The end moves by the difference. |
+| Grant with an expiry, break-glass pass, quota reservation, freeze window | The end moves by the difference. |
 
 ## The public URL
 
