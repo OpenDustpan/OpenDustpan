@@ -884,16 +884,8 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("verification: %w", sentinel)
 	}
 
-	// The credentials path reads the starter of the job by this ID. An ID of
-	// another form names no principal that this server makes.
-	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
-		return fmt.Errorf("starter ID: %w", sentinel)
-	}
-
-	// The gates read this kind as a fact. A restore cannot give them a kind that
-	// no start writes.
-	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
-		return fmt.Errorf("start credential: %w", sentinel)
+	if err := checkStarters(b, sentinel); err != nil {
+		return err
 	}
 
 	// Defense in depth: Hold checks the holder too. This check stays so that a
@@ -911,6 +903,24 @@ func checkEnums(b *jobBody, sentinel error) error {
 				return fmt.Errorf("refusal runner: %w", sentinel)
 			}
 		}
+	}
+
+	return nil
+}
+
+// checkStarters returns an error that wraps sentinel for an ID or a credential of a
+// starter in b that this server never writes.
+func checkStarters(b *jobBody, sentinel error) error {
+	// The credentials path reads the starter of the job by this ID. An ID of
+	// another form names no principal that this server makes.
+	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
+		return fmt.Errorf("starter ID: %w", sentinel)
+	}
+
+	// The gates read this kind as a fact. A restore cannot give them a kind that
+	// no start writes.
+	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
+		return fmt.Errorf("start credential: %w", sentinel)
 	}
 
 	return nil
