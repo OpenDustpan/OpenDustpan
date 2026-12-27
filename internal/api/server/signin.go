@@ -562,7 +562,9 @@ func (h *Handler) completeSignIn(
 	// and the session service checks it again before it stores the request. This
 	// check stays so that no caller and no damaged row can send the browser to
 	// another host. It does not rely on the other two, and it runs before the
-	// sign-in, so a refused path starts no session.
+	// sign-in, so a refused path starts no session. It comes first on purpose,
+	// also when the method gave an error: only a damaged row can bring such a
+	// path here, and then the entry names the path and not the error of the method.
 	if !session.ValidReturnPath(out.returnPath) {
 		h.recordSignInDenial(ctx, r, "sign-in:"+provider.ID, causeReturnPath, reasonReturnPath)
 		h.writeError(ctx, w, errUnsafeReturnPath)
