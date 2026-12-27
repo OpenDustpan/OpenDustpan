@@ -201,6 +201,35 @@ func TestUnitResources(t *testing.T) {
 	}
 }
 
+// TestUnitResourcesOfAnEncryptedState proves that only a state that the client encrypted
+// lets the claimer use the count of the runner, and that the error names the state.
+func TestUnitResourcesOfAnEncryptedState(t *testing.T) {
+	t.Parallel()
+
+	unit := remainingUnit(t, opentofuTool, "net")
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"an encrypted state":       {&workspace.EncryptedStateError{Name: "the name"}, "the name"},
+		"an encrypted state alone": {workspace.ErrClientEncrypted, ""},
+		"a damaged state":          {workspace.ErrInvalidState, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := workspaceAnswer(unit, 0, tc.err)
+			_, err := unitResources{units: &fake, stacks: &fake, workspaces: &fake}.Remaining(t.Context(), unit)
+
+			encrypted, ok := errors.AsType[*job.EncryptedStateError](err)
+			if !errors.Is(err, job.ErrStateNotCountable) || ok != (tc.want != "") || ok && encrypted.State != tc.want {
+				t.Fatalf("Remaining = %v; want the encrypted state %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestUnitResourcesRenamed proves that the count reads the unit by its stable ID, so a
 // rename while the job runs does not read the state of the old name.
 func TestUnitResourcesRenamed(t *testing.T) {
