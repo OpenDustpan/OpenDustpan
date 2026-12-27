@@ -334,11 +334,16 @@ log has an entry in `@server` that names them. Examine the infrastructure and th
 state of each named unit before you start a new job on it. When the server
 cannot read the jobs, `jobsLeft` says that the jobs are unknown.
 
-The server looks for active work only when it enters maintenance mode. While
-maintenance mode is on already, a second enter and a restore do not look again,
-and they name no job. A restore then replaces the data of a job that still runs.
-To have the server look again, leave maintenance mode, wait until the jobs end,
-and enter it again without `force`.
+The server refuses only when it starts maintenance mode. While maintenance mode
+is on already, a second enter answers 200 and names the running jobs in
+`jobsLeft`. A restore goes on too, names the jobs in the audit log, and replaces
+the data of a job that still runs. So examine `jobsLeft` before you start a
+restore. If it names a job, leave maintenance mode, wait until the job ends, and
+enter it again without `force`.
+
+An enter that fails moves back to normal mode. If the database does not answer
+at that moment, maintenance mode can stay on after the error. Read
+`GET /api/dustpan/v1/maintenance` before you try again.
 
 ### Limits of a restore
 

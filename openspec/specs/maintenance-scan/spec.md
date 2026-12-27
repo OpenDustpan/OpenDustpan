@@ -32,7 +32,11 @@ The entry of maintenance mode without `force` SHALL answer 409 with the error co
 
 #### Scenario: The jobs cannot be read
 - **WHEN** the server cannot list the jobs, before or after it writes the state
-- **THEN** the entry without `force` fails and the installation is in normal mode
+- **THEN** the entry without `force` fails, and the server moves back to normal mode if it can write the state
+
+#### Scenario: Maintenance mode is on already
+- **WHEN** an operator enters maintenance mode again while a job changes resources
+- **THEN** the server answers 200 and names the job in `jobsLeft`
 
 ### Requirement: A forced entry names the jobs that it leaves
 

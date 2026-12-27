@@ -267,6 +267,56 @@ func TestEnterMovesBackWhenTheSecondListFails(t *testing.T) {
 	}
 }
 
+// TestEnterNamesTheJobsWhenMaintenanceIsOn proves that an enter that finds
+// maintenance mode on, for example a retry after an error, goes on and names
+// the jobs that still run, and that it says so when it cannot list them.
+func TestEnterNamesTheJobsWhenMaintenanceIsOn(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		jobs *fakeJobs
+		want []string
+	}{
+		{name: "running jobs", jobs: fixedJobs(applyJob(), nil), want: jobNames()},
+		{name: "no job", jobs: fixedJobs(nil, nil), want: nil},
+		{name: "no list", jobs: fixedJobs(nil, errJobList), want: []string{maintenance.JobsUnknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.state.state = maintenance.StateMaintenance
+
+			res, err := jobService(t, f, tc.jobs).Enter(t.Context(), false)
+			if err != nil || res.Entered || !slices.Equal(res.Left, tc.want) ||
+				f.state.state != maintenance.StateMaintenance {
+				t.Fatalf(
+					"enter = %+v, %v in state %s; want the jobs %v and maintenance",
+					res,
+					err,
+					f.state.state,
+					tc.want,
+				)
+			}
+		})
+	}
+}
+
+// TestEnterThatLostToAnotherInstanceNamesTheJobs proves that an enter whose
+// write lost to the enter of another instance names the jobs that still run.
+func TestEnterThatLostToAnotherInstanceNamesTheJobs(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.state.onSetIf = func() { f.state.state = maintenance.StateMaintenance }
+
+	res, err := jobService(t, f, fixedJobs(applyJob(), nil)).Enter(t.Context(), true)
+	if err != nil || res.Entered || !slices.Equal(res.Left, jobNames()) {
+		t.Fatalf("enter = %+v, %v; want the jobs %v and no own enter", res, err, jobNames())
+	}
+}
+
 // TestEnterReportsWhetherItEntered proves that only the enter that wrote the
 // state says so.
 func TestEnterReportsWhetherItEntered(t *testing.T) {

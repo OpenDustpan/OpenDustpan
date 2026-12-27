@@ -295,13 +295,13 @@ func (e *CanceledError) Unwrap() error { return e.Err }
 type EnterResult struct {
 	// Entered reports whether this enter moved the installation to maintenance
 	// mode. It is false when the state was maintenance already, or when another
-	// instance entered first: then nothing here lists the active work.
+	// instance entered first.
 	Entered  bool
 	Canceled []string
-	// Left holds the references of the jobs that change resources and that a
-	// forced enter did not stop, in a stable order. It holds the text
-	// JobsUnknown when the server could not list the jobs. It is empty
-	// without force.
+	// Left holds the references of the jobs that change resources and that
+	// maintenance mode did not stop, in a stable order: after an enter with
+	// force, or when maintenance mode was on already. It holds the text
+	// JobsUnknown when the server could not list the jobs.
 	Left []string
 }
 
@@ -354,8 +354,9 @@ type EnterOptions struct {
 // maintenance, and the move back to normal when work raced it. It calls
 // w.Check just before each cancel of active work, and cancels nothing when
 // the check fails. Each release of a lock names w.Actor in its audit entry.
-// When the state is already maintenance, it writes nothing, and it does not
-// list the active work: the caller that entered before runs that list.
+// When the state is already maintenance, it writes nothing and refuses
+// nothing. The result then names the jobs that still change resources, so that
+// a caller whose earlier enter failed learns of them.
 func (s *Service) EnterWith(ctx context.Context, opts EnterOptions) (EnterResult, error) {
 	force, w := opts.Force, opts.Writer
 
@@ -544,7 +545,7 @@ func (s *Service) enterAttempt(ctx context.Context, force bool, w StateWriter) (
 	}
 
 	if state == StateMaintenance {
-		return false, EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
+		return false, EnterResult{Entered: false, Canceled: nil, Left: s.jobsNow(ctx)}, nil
 	}
 
 	active, _, err := s.blockingWork(ctx, EnterOptions{Force: force, Writer: w})
@@ -611,7 +612,7 @@ func (s *Service) enterRaced(ctx context.Context, canceled []string) (bool, Ente
 	}
 
 	if state == StateMaintenance {
-		return false, EnterResult{Entered: false, Canceled: canceled, Left: nil}, nil
+		return false, EnterResult{Entered: false, Canceled: canceled, Left: s.jobsNow(ctx)}, nil
 	}
 
 	return true, EnterResult{Entered: false, Canceled: nil, Left: nil}, nil
@@ -787,6 +788,17 @@ func (s *Service) activeWork(ctx context.Context) (activeWork, error) {
 	slices.SortFunc(out, func(a, b activeUnit) int { return strings.Compare(a.reference, b.reference) })
 
 	return out, nil
+}
+
+// jobsNow returns the references of the jobs that change resources while
+// maintenance mode is on. It only reads. A list that fails gives JobsUnknown.
+func (s *Service) jobsNow(ctx context.Context) []string {
+	jobs, err := s.activeJobs(ctx)
+	if err != nil {
+		return []string{JobsUnknown}
+	}
+
+	return jobs.names()
 }
 
 // activeJobs returns the jobs that change resources now. One list answers for

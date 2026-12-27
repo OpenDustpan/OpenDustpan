@@ -1606,7 +1606,7 @@ func testWorkerForceAudit(t *testing.T, newStore RestoreFactory) {
 	}
 
 	// The entry is in the log after the restore replaced the data.
-	left := "restore " + id.String() + " with force went on; the result and the state can be lost of: " + leftJob
+	left := "restore " + id.String() + " went on; the result and the state can be lost of: " + leftJob
 	if n := r.restoreEntries(t, left); n != 1 {
 		t.Fatalf("audit entries of the job that still ran = %d, want 1 that names %q", n, left)
 	}

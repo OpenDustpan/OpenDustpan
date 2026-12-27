@@ -1872,7 +1872,7 @@ func (s *RestoreService) recordLeftJobs(
 		s.logger.WarnContext(ctx, "restore goes on while a job changes resources",
 			slog.String("restore_id", in.ID.String()), slog.Int64("token", fence.Token), slog.String("job", name))
 
-		object := "restore " + in.ID.String() + " with force went on; the result and the state can be lost of: " + name
+		object := "restore " + in.ID.String() + " went on; the result and the state can be lost of: " + name
 		if err := s.live.RecordRestoreEvent(ctx, fence, in.ID, object); err != nil {
 			return fmt.Errorf("record a job that restore %s left: %w", in.ID, err)
 		}

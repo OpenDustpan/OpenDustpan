@@ -29,7 +29,7 @@ Evidence, with a real server, the real launcher and OpenTofu 1.12.12, a lease of
 
 - Whether `force` must also refuse, and what a restored job says after a forced restore. Issue #5758 has these questions.
 - One switch that stops new jobs in the whole installation. Issue #6395 has the idea.
-- An entry while the state is already maintenance names nothing, as before for updates.
+- An entry while the state is already maintenance refuses nothing, as before. It names the running jobs in `jobsLeft`.
 
 ## Check
 

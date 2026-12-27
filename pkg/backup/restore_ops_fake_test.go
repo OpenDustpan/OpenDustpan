@@ -690,7 +690,7 @@ func (m *restoreServiceMaintenance) EnterWith(
 		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("enter: %w", err)
 	}
 
-	return maintenance.EnterResult{Entered: false, Canceled: canceled, Left: m.left}, nil
+	return maintenance.EnterResult{Entered: true, Canceled: canceled, Left: m.left}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
