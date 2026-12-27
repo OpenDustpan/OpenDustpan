@@ -494,7 +494,7 @@ func healthWhenReady(t *testing.T, args ...string) (string, error) {
 // ready. errHealthNotReady stands for each answer that is no success, so the
 // status decides.
 func notReadyYet(err error) bool {
-	return errors.Is(err, errHealthNotReady) &&
+	return err != nil && errors.Is(err, errHealthNotReady) &&
 		strings.Contains(err.Error(), fmt.Sprintf(" answered %d ", http.StatusServiceUnavailable))
 }
 
