@@ -38,6 +38,8 @@ Evidence for the claims above:
 - NEW end of each revision in flight in a restore, and a narrow view that lets the state write of a job apply its revision
 - NEW adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in the internal wiring
 - NEW request service in `internal/selfservicesvc/requests.go`: the methods Submit and Get of `selfservice.Service`, and a list
+- NEW method `GetByID` of `selfservice.Store`: a request by its ID in its namespace
+- NEW failure code `rule-unsupported` for a blueprint rule that the server cannot check, and `unit-name` for a unit name that is not valid or in use
 - NEW durable handlers for the operations `self-service.start` and `self-service.quota`
 - NEW route POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a submit with Idempotency-Key
 - NEW route GET /api/dustpan/v1/namespaces/{namespace}/self-service/requests for a list
@@ -56,6 +58,11 @@ Out of scope:
 - Job proxy rules and credential handling
 - Console catalog and create form
 - Gates for blueprint rules, owned by turn-blueprint-rules-catalog-into
+
+Depends on work that is not on main. Until both parts are, no runner applies a request, so the routes stay closed to users (tasks 2.5, 2.6 and 4.2):
+
+- The start of an apply on a runner. Today `startsOnRunner` in `pkg/dustpan/jobservice.go` accepts a plan job only. The change `approval-defaults-take-effect-live` lifts this for OpenTofu.
+- A rendered file set as the source of a job. Today `job.Location` cannot name one, and no code stores one.
 
 Depends on (both are on main):
 
@@ -196,6 +203,15 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Effect: A request uses only blueprints of its own namespace. Another namespace answers as a missing name.
 - Conflict: none.
 
+**ADR 228: Expr computes values** (owner-tagged, decision 1).
+
+- Decisions that apply: 1 (current).
+- Changed by: ADR 286 changes.
+- Current rule: this ADR, with ADR 286.
+- Quote: "Expr never decides whether a change may go on. Each rule that decided in Expr is a gate (ADR 224 decision 5)."
+- Effect: The request service runs no rule in Expr. It refuses a submit to a blueprint version with such a rule. Expr computes `unitName` only.
+- Conflict: none.
+
 **ADR 272: The public SDK surface** (decisions 1 to 3 are owner decisions).
 
 - Decisions that apply: 4 (current).
@@ -225,6 +241,7 @@ Questions considered and answered:
 - Who applied a request, when a workstation can close a write-back job? Lead decision, 2026-12-23: the request and its audit entry show the state version, the writer and the origin. The server cannot tell a CI from a workstation, so the origin is `job`, `workload` or `unknown` (design.md, "How a request was applied"). The bootstrap administrator has a kind of its own.
 - What happens to a state write when the server cannot record how it applied the revision? Lead decision, 2026-12-23: the revision is applied and the state write passes. The record says `not-recorded` with a cause from a fixed list. A failure of the database or of the audit append still fails the state write, because the write, the mark and the entry are one transaction (design.md, "State write").
 - Which rule applies to a revision from Git that has no job? Lead decision, 2026-12-23: no state write marks it. An RFC settles it before a change builds Render, and the documentation promises no revision from Git before that.
+- What does the server do with a blueprint rule in Expr? ADR 228 decision 1 (owner): Expr never decides. The submit fails closed with `rule-unsupported` until the rules are gates (design.md, decision 8).
 - Does one request make one or many units? ADR 110 decision 2: one unit. Decisions 6 and 7: the unit first, then one job.
 - Where does the code live? On main, in `internal/selfservice`, `internal/selfservicesvc` and `internal/quota`. ADR 272 decision 4 moves a package that the port closure does not reach to `internal/`.
 - How do quotas count units in flight? ADR 115 decisions 4 to 6 and 9: settled plus reserved, settle or release, the inventory wins.

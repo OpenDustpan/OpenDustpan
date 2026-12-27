@@ -16,6 +16,58 @@ If a request holds an input that the blueprint does not allow, then the server S
 - **WHEN** a request holds an unknown input
 - **THEN** the server answers 422 with a failure that names the input, and makes no unit
 
+### Requirement: Refuse a rule that the server cannot check
+
+If the blueprint version has a rule that the server cannot check, then the server SHALL refuse the submit, name the rule and store nothing. These rules are a validation rule of an input, a policy rule, a quota rule with an expression, and a choice from the outputs of other units.
+
+#### Scenario: Validation rule
+- **WHEN** a request pins a blueprint version whose input has a validation rule
+- **THEN** the server refuses the submit with a failure of the code `rule-unsupported` that names the input, and makes no request and no unit
+
+#### Scenario: Policy rule
+- **WHEN** a request pins a blueprint version with a policy rule
+- **THEN** the server refuses the submit with a failure of the code `rule-unsupported`, and evaluates no rule
+
+### Requirement: Keep a retired version
+
+If a submit pins a retired blueprint version that is not the version of the last applied revision, then the server SHALL refuse it. The server SHALL accept a destroy.
+
+#### Scenario: New request of a retired version
+- **WHEN** a first submit pins a retired version
+- **THEN** the server refuses it with a failure of the code `retired`
+
+#### Scenario: Update of a request that pins the retired version
+- **WHEN** a submit pins the retired version that its applied revision has
+- **THEN** the server accepts it
+
+### Requirement: Refuse a submit during a freeze
+
+If a change freeze of the namespace is active and the submit has no break-glass, then the server SHALL refuse it. If a submit has a break-glass and no freeze is active, then the server SHALL refuse it.
+
+#### Scenario: Active freeze
+- **WHEN** a person submits a request during a freeze with no break-glass
+- **THEN** the server refuses the submit and stores nothing
+
+#### Scenario: Break-glass
+- **WHEN** a person who has `namespace:break-freeze` submits a request with a break-glass during a freeze
+- **THEN** the revision names the freeze, and the audit entry has the kind `override` and the reason
+
+### Requirement: Read only what the caller can read
+
+If a caller has no action for a request, then the server SHALL answer a read as for a missing request and a submit with one denial text. The answer SHALL NOT tell whether the request exists.
+
+#### Scenario: Read with no action
+- **WHEN** a caller with no `self-service:read` reads a request by its ID
+- **THEN** the server answers not found, and writes the denial to the audit log
+
+#### Scenario: Request of another namespace
+- **WHEN** a caller reads the ID of a request through another namespace
+- **THEN** the server answers not found
+
+#### Scenario: Submit with no action
+- **WHEN** a caller with no action submits a document
+- **THEN** the denial has the same text for a request that exists and for one that does not
+
 ### Requirement: Refuse past quota
 
 If a create exceeds a quota rule, then the server SHALL refuse the create and make no unit and no job.

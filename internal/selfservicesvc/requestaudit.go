@@ -1,0 +1,272 @@
+package selfservicesvc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
+)
+
+// requestCall is one call of the request service: who calls, and the actions
+// that the call needs. The first action is the one of its audit entry.
+type requestCall struct {
+	svc          *Requests
+	actor        *job.Actor
+	ns           namespace.Name
+	requirements []selfservice.Requirement
+	breakGlass   *job.BreakGlass
+	reason       string
+	read         bool
+}
+
+// call returns the call of the submit. Its requirements are empty when
+// selfservice.Requirements refuses the target, and authorize then denies.
+func (w *submit) call() *requestCall {
+	target := selfservice.Target{
+		Unit: w.stored.Unit, Namespace: w.doc.Namespace, Blueprint: w.doc.Blueprint.Name, Operation: w.op,
+		BreakGlass: w.req.BreakGlass != nil,
+	}
+
+	requirements, err := selfservice.Requirements(selfservice.OpSubmit, target)
+	if err != nil {
+		requirements = nil
+	}
+
+	return &requestCall{
+		svc: w.svc, actor: w.actor, ns: w.doc.Namespace, requirements: requirements,
+		breakGlass: w.req.BreakGlass, reason: w.req.Reason, read: false,
+	}
+}
+
+// readCall returns a read of the requests of ns, on the object of the namespace.
+func (s *Requests) readCall(a *job.Actor, ns namespace.Name) (*requestCall, error) {
+	// Defense in depth: the route checks the namespace too. This check stays so
+	// that an empty namespace never selects the requests of each namespace.
+	if _, err := namespace.ParseName(ns.String()); err != nil {
+		return nil, fmt.Errorf("%w: namespace of the self-service requests: %w", selfservice.ErrInvalid, err)
+	}
+
+	return &requestCall{
+		svc: s, actor: a, ns: ns, breakGlass: nil, reason: "", read: true,
+		requirements: []selfservice.Requirement{{
+			Action: selfservice.ActionSelfServiceRead,
+			Object: selfservice.Object{
+				Unit: identity.Object{}, Kind: selfservice.ObjectNamespace, Namespace: ns, Blueprint: "",
+			},
+		}},
+	}, nil
+}
+
+// authorize checks each action of the call.
+func (c *requestCall) authorize(ctx context.Context) error {
+	// Defense in depth: each call has an action. This check stays so that a call
+	// with none is a denial and never passes.
+	if len(c.requirements) == 0 {
+		return fmt.Errorf("self-service request: %w", identity.ErrDenied)
+	}
+
+	for i := range c.requirements {
+		r := &c.requirements[i]
+
+		err := c.svc.cfg.Authorizer.Authorize(ctx, c.actor.Principal, r.Action, r.Object)
+		if errors.Is(err, identity.ErrDenied) {
+			// The text names no object, because a caller with no action must not
+			// learn from it whether the request exists.
+			return fmt.Errorf("self-service request: %w", identity.ErrDenied)
+		}
+
+		if err != nil {
+			return fmt.Errorf("authorize self-service request: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// fail appends the audit entry of the error err and returns err. A denied read
+// becomes selfservice.ErrNotFound. The entry holds no text of the error.
+func (c *requestCall) fail(ctx context.Context, err error) error {
+	outcome, reason := audit.OutcomeFailure, "the server could not do the call"
+
+	check, failed := errors.AsType[*selfservice.CheckError](err)
+
+	switch {
+	case errors.Is(err, identity.ErrDenied):
+		outcome, reason = audit.OutcomeDenied, "the caller does not have the action"
+		if c.read {
+			err = fmt.Errorf("read self-service request: %w", selfservice.ErrNotFound)
+		}
+	case failed:
+		outcome, reason = audit.OutcomeDenied, "failed checks: "+failureCodes(check.Failures)
+	case errors.Is(err, job.ErrFrozen):
+		outcome, reason = audit.OutcomeDenied, "a change freeze is active"
+	case errors.Is(err, selfservice.ErrInFlight):
+		outcome, reason = audit.OutcomeDenied, "another revision has not ended"
+	case errors.Is(err, runner.ErrPoolRequired):
+		outcome, reason = audit.OutcomeDenied, errcode.RunnerPoolRequired
+	default:
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureAuditTimeout)
+	defer cancel()
+
+	entry := c.entry(ctx, outcome, nil)
+	entry.Reason = reason
+
+	fence, auditErr := fenceOf(ctx, c.svc.cfg.Fences, c.ns)
+	if auditErr == nil {
+		_, auditErr = c.svc.cfg.Audit.Append(ctx, fence, entry)
+	}
+
+	if auditErr != nil {
+		return errors.Join(err, fmt.Errorf("audit self-service request failure: %w", auditErr))
+	}
+
+	return err
+}
+
+// failureCodes returns the codes of failures with no duplicate, sorted. It has a
+// bound, because the codes are a fixed list.
+func failureCodes(failures []selfservice.Failure) string {
+	codes := make([]string, 0, len(failures))
+	for i := range failures {
+		codes = append(codes, string(failures[i].Code))
+	}
+
+	slices.Sort(codes)
+
+	return strings.Join(slices.Compact(codes), ", ")
+}
+
+// entry returns the audit entry of the call. The reason is the one of the
+// submit, or the one of its break-glass.
+func (c *requestCall) entry(ctx context.Context, outcome audit.Outcome, changes []audit.Change) audit.Entry {
+	action, object := selfservice.ActionSelfServiceRequest, c.ns.String()
+
+	if len(c.requirements) > 0 {
+		action = c.requirements[0].Action
+
+		object = objectText(&c.requirements[0].Object)
+	}
+
+	kind, reason := audit.KindChange, c.reason
+
+	switch {
+	case c.read:
+		kind = audit.KindReadAccess
+	case c.breakGlass != nil:
+		kind, reason = audit.KindOverride, c.breakGlass.Reason
+	default:
+	}
+
+	p := &c.actor.Principal
+
+	return audit.Entry{
+		At:            c.svc.cfg.Clock.Now().UTC(),
+		Namespace:     c.ns,
+		Subject:       p.Subject,
+		IDPSubject:    "",
+		TokenID:       p.TokenID,
+		Action:        string(action),
+		Object:        object,
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       changes,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.ChannelFrom(ctx),
+		Kind:          kind,
+		Outcome:       outcome,
+		RequestID:     "",
+		ObjectID:      "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		PrincipalKind: string(p.Kind),
+		JobID:         p.JobID,
+		Reason:        reason,
+		Origin:        nil,
+	}
+}
+
+func objectText(o *selfservice.Object) string {
+	switch o.Kind {
+	case selfservice.ObjectBlueprint:
+		return selfservice.BlueprintRef{Namespace: o.Namespace, Name: o.Blueprint}.String()
+	case selfservice.ObjectUnit:
+		return o.Unit.String()
+	case selfservice.ObjectNamespace, selfservice.ObjectCollection, selfservice.ObjectPrincipal:
+		return o.Namespace.String()
+	default:
+		return fmt.Sprintf("%s/%q", o.Namespace, o.Kind)
+	}
+}
+
+// changes says what the submit asks for. It names the inputs whose answers
+// changed and never holds an answer, because an answer can name an internal
+// system. The revision holds the answers for its readers.
+func (w *submit) changes() []audit.Change {
+	out := []audit.Change{
+		textChange("request", w.doc.Name),
+		textChange("operation", string(w.op)),
+		textChange("blueprint-version", strconv.Itoa(w.version.Number)),
+	}
+
+	if names := w.changedInputs(); names != "" {
+		out = append(out, textChange("changed-inputs", names))
+	}
+
+	return out
+}
+
+func textChange(key, value string) audit.Change {
+	return audit.Change{Key: key, Old: nil, New: value, Layer: "", TakesEffect: ""}
+}
+
+// changedInputs returns the sorted names of the inputs whose answer differs from
+// the applied revision, also an answer that the document leaves out.
+func (w *submit) changedInputs() string {
+	var before map[string]json.RawMessage
+	if w.applied != nil {
+		before = w.applied.Document.Inputs
+	}
+
+	var names []string
+
+	for name, answer := range w.doc.Inputs {
+		if old, ok := before[name]; !ok || !sameAnswer(old, answer) {
+			names = append(names, name)
+		}
+	}
+
+	for name := range before {
+		if _, ok := w.doc.Inputs[name]; !ok {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return strings.Join(names, ", ")
+}
+
+func sameAnswer(a, b json.RawMessage) bool {
+	ca, errA := selfservice.CanonicalJSON(a)
+	cb, errB := selfservice.CanonicalJSON(b)
+
+	return errA == nil && errB == nil && bytes.Equal(ca, cb)
+}

@@ -165,8 +165,8 @@ type Submission struct {
 // is nil, with the checks Requests. A submit that a units limit refuses
 // never counts in the window of a requests limit.
 type QuotaWrite struct {
-	// Reservation is the reservation of a create, with the ID of the
-	// revision key and EndsAt equal to the deadline of the revision, or nil.
+	// Reservation is the reservation of a create, with a random ID and EndsAt
+	// equal to the deadline of the revision, or nil.
 	Reservation *quota.Reservation
 	Units       []quota.Check
 	Requests    []quota.Check

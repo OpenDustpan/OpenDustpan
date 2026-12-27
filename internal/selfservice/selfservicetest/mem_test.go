@@ -487,6 +487,22 @@ func (m *memDB) Get(_ context.Context, ref selfservice.RequestRef) (selfservice.
 	return req, nil
 }
 
+// GetByID implements selfservice.Store.
+func (m *memDB) GetByID(
+	_ context.Context, ns namespace.Name, id selfservice.RequestID,
+) (selfservice.Request, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for ref := range m.requests {
+		if ref.Namespace == ns && m.requests[ref].ID == id {
+			return m.requests[ref], nil
+		}
+	}
+
+	return selfservice.Request{}, fmt.Errorf("%w: %s", selfservice.ErrNotFound, id)
+}
+
 // Revision implements selfservice.Store.
 func (m *memDB) Revision(_ context.Context, id selfservice.RequestID, n int) (selfservice.Revision, error) {
 	m.mu.Lock()
