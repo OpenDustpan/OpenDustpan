@@ -240,6 +240,28 @@ func TestFetchRetriesDownload(t *testing.T) {
 			wantDownloads: 2,
 		},
 		{
+			name: "refused then success",
+			serve: failFirst(archive, func(_ *testing.T, w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+			}),
+			wantErr:       nil,
+			wantDownloads: 2,
+		},
+		{
+			name: "too many requests then success",
+			serve: failFirst(archive, func(_ *testing.T, w http.ResponseWriter) {
+				w.WriteHeader(http.StatusTooManyRequests)
+			}),
+			wantErr:       nil,
+			wantDownloads: 2,
+		},
+		{
+			name:          "refused on every attempt",
+			serve:         status(http.StatusForbidden),
+			wantErr:       e2e.ErrUnexpectedStatus,
+			wantDownloads: 3,
+		},
+		{
 			name:          "not found is not retried",
 			serve:         status(http.StatusNotFound),
 			wantErr:       e2e.ErrUnexpectedStatus,

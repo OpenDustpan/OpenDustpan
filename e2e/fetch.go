@@ -826,8 +826,8 @@ func stageMember(stage string, rel release) error {
 }
 
 // fetchWithRetry calls fetchTo up to downloadAttempts times. It tries again
-// only after a network error or a 5xx answer, and empties dst before each
-// new attempt. A checksum mismatch is not retried: download checks the sum
+// only after a network error or a status of mayPass, and empties dst before
+// each new attempt. A checksum mismatch is not retried: download checks the sum
 // after this returns.
 func (f *Fetcher) fetchWithRetry(ctx context.Context, url string, dst *os.File) (string, error) {
 	for attempt := 1; ; attempt++ {
@@ -864,9 +864,17 @@ func (f *Fetcher) fetchWithRetry(ctx context.Context, url string, dst *os.File) 
 	}
 }
 
+// mayPass reports whether a later request can succeed after an answer with
+// status: a 5xx, a 429, or a 403. A release host can answer 403 to a download
+// of a public file, and answer the same request later.
+func mayPass(status int) bool {
+	return status >= http.StatusInternalServerError ||
+		status == http.StatusTooManyRequests || status == http.StatusForbidden
+}
+
 // fetchTo streams url into dst and returns the sha256 of what was written.
 // The bool is true when the error may not happen again: a network error or
-// a 5xx answer.
+// an answer with a status of mayPass.
 func (f *Fetcher) fetchTo(ctx context.Context, url string, dst io.Writer) (string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -881,7 +889,7 @@ func (f *Fetcher) fetchTo(ctx context.Context, url string, dst io.Writer) (strin
 	defer func() { ignoreErr(resp.Body.Close) }()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", resp.StatusCode >= http.StatusInternalServerError,
+		return "", mayPass(resp.StatusCode),
 			fmt.Errorf("get %s: %w: %d", url, ErrUnexpectedStatus, resp.StatusCode)
 	}
 
