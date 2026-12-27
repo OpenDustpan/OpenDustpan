@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -119,23 +120,26 @@ const (
 // time of the authentication at the identity provider: it can be before
 // CreatedAt. LastSeenAt is the time of the last recorded use. EndedAt is
 // zero for a session that no sign-out and no administrator ended, and
-// EndReason is empty then. SourceIP and UserAgent describe the browser at
+// EndReason is empty then. SignInReason is the text that a person typed at the
+// sign-in of a break-glass account, and is empty for every other session: a
+// break-glass session with no valid one authenticates nothing. SourceIP and UserAgent describe the browser at
 // the sign-in, for a person who reviews the sessions. Generation is the
 // session generation of the principal that the sign-in read: the session
 // authenticates only while it is the stored generation. A new session with
 // the generation 0 takes the stored generation in the write that stores it.
 type Session struct {
-	CreatedAt   time.Time
-	LastSeenAt  time.Time
-	AuthTime    time.Time
-	EndedAt     time.Time
-	ID          string
-	PrincipalID string
-	Provider    string
-	EndReason   EndReason
-	SourceIP    string
-	UserAgent   string
-	Generation  uint64
+	CreatedAt    time.Time
+	LastSeenAt   time.Time
+	AuthTime     time.Time
+	EndedAt      time.Time
+	ID           string
+	PrincipalID  string
+	Provider     string
+	EndReason    EndReason
+	SignInReason string
+	SourceIP     string
+	UserAgent    string
+	Generation   uint64
 }
 
 // ActiveBounds are the times after which the last use and the creation of
@@ -200,13 +204,16 @@ type Owner struct {
 // time of the lookup. The policies come from the same read as the session,
 // so a change applies to the next lookup on every instance. Generation is
 // the stored session generation of the owner, from the same read.
+// RequestRecorded is true when Sessions.Authenticate wrote the audit entry of
+// the request; a store leaves it false.
 type Match struct {
-	Session    Session
-	Owner      Owner
-	Digest     Digest
-	Policy     Policy
-	Accounts   AccountPolicy
-	Generation uint64
+	Session         Session
+	Owner           Owner
+	Digest          Digest
+	Policy          Policy
+	Accounts        AccountPolicy
+	Generation      uint64
+	RequestRecorded bool
 }
 
 // AccountPolicy is the part of the access token policy that a console
@@ -269,6 +276,13 @@ func (s Session) Validate() error {
 
 	if err := s.validateTimes(); err != nil {
 		return err
+	}
+
+	// Defense in depth: the sign-in checks the reason that the person typed.
+	// This check stays so that no caller can store a reason that the audit log
+	// refuses; it does not rely on the sign-in.
+	if err := audit.ValidateReason(s.SignInReason); err != nil {
+		return fmt.Errorf("%w: sign-in reason: %w", ErrInvalid, err)
 	}
 
 	return s.validateBrowser()
