@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // lifecycleEntry returns the audit entry of a restore or a purge in ns, with
@@ -281,7 +282,7 @@ func deleteTestWorkspace(t *testing.T, s WorkspaceStore, ns namespace.Namespace)
 
 	w := createTestWorkspace(t, s, ns, "network")
 
-	err := s.DeleteWorkspace(t.Context(), w.Ref, ns.Fence(), inventory.Deletion{
+	err := workspacetest.ForceDelete(t.Context(), s, w.Ref, ns.Fence(), inventory.Deletion{
 		Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -593,7 +594,7 @@ func testPurgeStackRevokesItsGrants(t *testing.T, f fixture) {
 func deleteWorkspaceOf(t *testing.T, s WorkspaceStore, ns namespace.Namespace, w workspace.Workspace) {
 	t.Helper()
 
-	err := s.DeleteWorkspace(t.Context(), w.Ref, ns.Fence(), inventory.Deletion{
+	err := workspacetest.ForceDelete(t.Context(), s, w.Ref, ns.Fence(), inventory.Deletion{
 		Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt(),
 	})
 	if err != nil {
@@ -989,7 +990,7 @@ func testSweepPurgeChecksTheRetentionWorkspace(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("restore workspace: %v", restoreErr)
 	}
 
-	err := s.DeleteWorkspace(t.Context(), w.Ref, ns.Fence(), inventory.Deletion{
+	err := workspacetest.ForceDelete(t.Context(), s, w.Ref, ns.Fence(), inventory.Deletion{
 		Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: renewedRetention(),
 	})
 	if err != nil {

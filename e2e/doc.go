@@ -115,6 +115,8 @@
 //	                           schema (default: postgres runs are skipped)
 //	E2E_CONTRACT_UPDATE  1 writes the files in contract for the versions that ran,
 //	                     instead of checking them (run the whole suite)
+//	E2E_JOURNAL_CORPUS_UPDATE  1 records the journal corpus again with the versions that
+//	                     ran (see make journal-corpus)
 //	E2E_BLOBS            live blob store of every run: fs (default, a directory) or
 //	                     s3 (an S3-compatible bucket with a unique prefix per run)
 //	DUSTPAN_TEST_S3_ENDPOINT, DUSTPAN_TEST_S3_BUCKET, DUSTPAN_TEST_S3_ACCESS_KEY,
