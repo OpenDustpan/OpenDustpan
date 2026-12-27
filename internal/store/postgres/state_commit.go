@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -54,8 +55,10 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		return err
 	}
 
-	return c.store.inFencedUpdateTx(ctx, c.fence, func(q *db.Queries) error {
-		tx := c.store.publication(q, c.fence)
+	return c.store.inFencedUpdateTx(ctx, c.fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		tx := c.store.publication(locked, c.fence)
 
 		wrow, guardErr := checkFinalizeGuards(ctx, tx, sv, row, &claim.Expect)
 		if guardErr != nil {
@@ -72,7 +75,7 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		}
 		return recordMerge(
 			ctx,
-			q,
+			locked,
 			codec.MergeRecord{
 				Namespace:   c.fence.Namespace,
 				WorkspaceID: wrow.ID,
@@ -89,7 +92,9 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 	})
 }
 
-func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error {
+func recordMerge(ctx context.Context, locked auditlock.Tx, m codec.MergeRecord) error {
+	q := locked.Queries()
+
 	entry, err := m.Entry()
 	if err != nil {
 		return err
@@ -104,7 +109,7 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	if n != 1 {
 		return workspace.ErrConcurrentModification
 	}
-	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+	if _, err = appendAuditEntry(ctx, locked, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
 	}
 	return nil
@@ -132,7 +137,11 @@ func checkClaimLive(
 }
 
 // commitFinalize finalizes sv in one fenced transaction, with the expected
-// current version when expect is set.
+// current version when expect is set. A version that was written without the
+// workspace lock is final at once. It closes the jobs that wait for it and ends
+// their claims, so its transaction holds the audit lock. Any other version gets
+// final when the workspace lock ends. Its transaction keeps the shared lock and
+// does not hold up the other writes of the namespace.
 func (c stateCommit) commitFinalize(
 	ctx context.Context, sv workspace.StateVersion, expect *workspace.StateVersionID,
 ) error {
@@ -141,8 +150,16 @@ func (c stateCommit) commitFinalize(
 		return err
 	}
 
-	return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
-		return finalizeInTx(ctx, c.store.publication(q, c.fence), sv, row, expect)
+	if !row.UnlockedWrite {
+		return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+			tx := unitStateTx{q: q, locked: auditlock.Tx{}, logger: c.store.logger}
+
+			return finalizeInTx(ctx, publicationTx{unitStateTx: tx, namespace: c.fence.Namespace}, sv, row, expect)
+		})
+	}
+
+	return c.store.inSharedAppendTx(ctx, c.fence, func(locked auditlock.Tx) error {
+		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
 	})
 }
 
@@ -160,7 +177,7 @@ func (c stateCommit) finalizeRestore(
 		return err
 	}
 
-	return c.store.inFencedAuditedTx(ctx, c.fence, &e, func(q *db.Queries) error {
-		return finalizeInTx(ctx, c.store.publication(q, c.fence), sv, row, expect)
+	return c.store.inFencedAuditedTxWith(ctx, c.fence, &e, func(locked auditlock.Tx) error {
+		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
 	})
 }
