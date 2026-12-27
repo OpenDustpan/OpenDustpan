@@ -16,7 +16,7 @@ func TestWriteNewUnitRuleFailsClosedWithoutSettingRow(t *testing.T) {
 
 	s := openKeepLockStore(t, testPostgresURL(t))
 
-	got := writeNewUnitRule(t.Context(), s.queries, newUnit{
+	got := writeNewUnitRule(t.Context(), lockedForTest(t, s, "ghost"), newUnit{
 		At: time.UnixMilli(1_700_000_000_000).UTC(), Namespace: "ghost", Tool: inventoryTool, Name: "web/prod",
 		ID: "stk-1", Cause: causeOfCreate(namespace.Fence{Namespace: "ghost", FailoverVersion: 1}),
 	})
