@@ -53,8 +53,7 @@ func (s *Store) IssueBreakGlassPass(
 	}
 
 	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) (any, error) {
-		// The audit entry names the unit, as the answer of the route does.
-		return pass.WithUnitName(e.Object), tx.InsertPass(ctx, ns, row)
+		return pass, tx.InsertPass(ctx, ns, row)
 	})
 }
 

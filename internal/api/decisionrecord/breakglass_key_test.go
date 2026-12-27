@@ -40,7 +40,7 @@ func (s storingPasses) Issue(ctx context.Context, req *gatepasssvc.Request) (gat
 	}
 
 	return issued, c.Finish(
-		issued.Pass.WithUnitName(issued.Unit.String()),
+		issued.Pass,
 		func(token string, a idempotency.Answer) error { return s.records.Complete(ctx, c.Ref, token, a) },
 	)
 }
@@ -143,24 +143,25 @@ func wantPassCode(t *testing.T, rec *httptest.ResponseRecorder, status int, code
 	}
 }
 
-// TestIssueBreakGlassWithAKey proves that a request sent again gets the first
-// pass, and that the server issues one pass.
+// TestIssueBreakGlassWithAKey proves that a request sent again makes no second pass
+// and gets no stored pass. The answer names the decision record and never the pass.
+// The record of the key holds no pass, so this also holds for a sign-in that is old
+// now, and for a pass that is used or ended.
 func TestIssueBreakGlassWithAKey(t *testing.T) {
 	t.Parallel()
 
 	r := newKeyedPassRig(t)
 
 	first, second := r.post(t, reasonBody), r.post(t, reasonBody)
-	if first.Code != http.StatusCreated || second.Code != http.StatusCreated ||
-		first.Body.String() != second.Body.String() {
-		t.Fatalf("answers = %d %s, then %d %s; want 201 with one body",
-			first.Code, first.Body, second.Code, second.Body)
+	if first.Code != http.StatusCreated || !strings.Contains(first.Body.String(), "bgp-") {
+		t.Fatalf("first answer = %d %s, want 201 with the pass", first.Code, first.Body)
 	}
 
-	if first.Header().Get(idempotent.ReplayedHeader) != "" ||
-		second.Header().Get(idempotent.ReplayedHeader) != "true" ||
-		second.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("headers = %v, then %v; want only the second marked, with no-store", first.Header(), second.Header())
+	wantPassCode(t, second, http.StatusConflict, errcode.RequestIdempotencyKeyReplayedSecret)
+
+	if body := second.Body.String(); strings.Contains(body, "bgp-") || !strings.Contains(body, recordID) ||
+		!strings.Contains(body, "send a new key") {
+		t.Errorf("second answer = %s, want the decision record, the next step and no pass", body)
 	}
 
 	if len(r.passes.got) != 1 {
