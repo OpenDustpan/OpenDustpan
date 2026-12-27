@@ -1584,17 +1584,6 @@ type SelfServiceBlueprintVersion struct {
 	Retired       int64
 }
 
-type ServiceClassificationRule struct {
-	ID                 string
-	Glob               string
-	ExistingPrincipals string
-	OwnerID            string
-	CreatedBy          string
-	CreatedAtMs        int64
-	UpdatedAtMs        int64
-	Revision           int64
-}
-
 type SelfServiceRequest struct {
 	ID              string
 	NamespaceID     string
@@ -1633,6 +1622,17 @@ type SelfServiceRevision struct {
 	RecordJson       string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
+}
+
+type ServiceClassificationRule struct {
+	ID                 string
+	Glob               string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
 }
 
 type Session struct {
