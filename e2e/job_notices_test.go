@@ -217,6 +217,9 @@ func jobNoticesScenario(t *testing.T, env *e2e.Env, recv *signedReceiver) {
 
 	failed := runLoopJob(t, env, runner, protocol.Finish{Succeeded: false, Message: "exit 1: " + leakMarker})
 	recv.waitFor(t, failed, "job.failed")
+	// The server does not order its sends, so job.started can arrive after job.failed.
+	// It has only the signature of the first key, and the receiver gives that key up next.
+	recv.waitFor(t, failed, "job.started")
 
 	rotateTheSigningKey(t, env, member, recv, sink.ID)
 
