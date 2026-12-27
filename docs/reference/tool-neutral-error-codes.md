@@ -22,6 +22,8 @@ fields:
 - `errorArgs` holds the arguments of the code. An answer with the header
   `Retry-After` has the argument `retryAfterSeconds`, the same number of
   seconds.
+- `positions` holds the positions of the entries of a list in the request that
+  the server refuses. The first entry is 1.
 - `reauthenticate` holds the path that starts a new sign-in, for the refusal
   of a sign-in that is too old.
 

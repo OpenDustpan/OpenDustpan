@@ -517,11 +517,18 @@ E2E_TEST_TIMES ?=
 E2E_FOCUS ?=
 
 E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
+# Several tests build the server binary, without -race. Two go commands that run at
+# the same time compile the same packages two times, so one compile runs before the
+# tests and the builds in the tests only link. A run of one scenario does not need it.
+E2E_COMPILE = go build -o /dev/null ./cmd/opendustpan
 E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
 
 e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3), or one scenario (E2E_FOCUS=<pattern>). Not part of check; CI runs it as its own job.
 ifneq ($(strip $(E2E_TEST_JSON)),)
 	python3 -I scripts/go-test-json-text.py --selftest
+endif
+ifeq ($(strip $(E2E_FOCUS)),)
+	$(E2E_COMPILE)
 endif
 ifeq ($(strip $(E2E_SHARD)),)
 	$(E2E_TEXT) $(E2E_GO_TEST) $(if $(strip $(E2E_FOCUS)),-run '^($(E2E_FOCUS))$$') ./e2e/...

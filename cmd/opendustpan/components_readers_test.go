@@ -136,6 +136,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// the restore of the installation API and to the start of a process
 		// with the api component.
 		"signInPathOf": "api",
+		// The count of the site administrators applies to the writes of the
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
+		"setSignInFacts": "api",
 	},
 	"ldapProviders": {
 		"bindingOf":         "api",
@@ -148,6 +153,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		// the restore of the installation API and to the start of a process
 		// with the api component.
 		"signInPathOf": "api",
+		// The count of the site administrators applies to the writes of the
+		// API and of a sign-in. No other component has such a write. It must
+		// not get one with no facts: a password then counts beside a
+		// provider of the configuration.
+		"setSignInFacts": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":          {"wrapBlobCache": "all"},
@@ -162,8 +172,8 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// of the installation, also a start with only the worker component.
 	"passwordHashBudgetKiB":       {"newAgreementStart": "all", "newLocalUserService": "api"},
 	"maxBodyBytesInFlight":        {"newAdapters": "api", "newPulumiHandler": "api"},
-	"maxPluginSpools":             {"newRegistryService": "api"},
-	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api"},
+	"maxPluginSpools":             {"newRegistryService": "api", "checkPluginSpools": "api"},
+	"maxPluginSpoolsPerPrincipal": {"newRegistryService": "api", "checkPluginSpools": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {

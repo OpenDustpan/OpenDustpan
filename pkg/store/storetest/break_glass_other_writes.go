@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -237,9 +238,18 @@ func testRevokeParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
 }
 
 // seedPlainAdministrator stores a person that is no break-glass account and
-// that holds the site-administrator grant of the installation.
+// that holds the site-administrator grant of the installation. The person can
+// sign in, so the guard of the last site administrator never refuses a write
+// of the case.
 func seedPlainAdministrator(t *testing.T, s breakGlassSeeder, id string) {
 	t.Helper()
+
+	facts, ok := s.(interface{ SetSignInFacts(facts signinpath.Facts) })
+	if !ok {
+		t.Fatal("the store takes no facts of the sign-in")
+	}
+
+	facts.SetSignInFacts(signinpath.NewFacts([]string{"example"}, nil))
 
 	storeAdministrator(t, s, id, false)
 }
@@ -253,7 +263,7 @@ func storeAdministrator(t *testing.T, s breakGlassSeeder, id string, breakGlass 
 
 	p := principal.Principal{
 		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
-		ID: id, Subject: id + "@example.com", DisplayName: id, Kind: principal.KindPerson,
+		ID: id, Subject: "example:" + id, DisplayName: id, Kind: principal.KindPerson,
 		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: breakGlass,
 	}
 
@@ -344,7 +354,7 @@ func seedNamespaceBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespace.
 
 	p := principal.Principal{
 		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
-		ID: id, Subject: id + "@example.com", DisplayName: id, Kind: principal.KindPerson,
+		ID: id, Subject: "example:" + id, DisplayName: id, Kind: principal.KindPerson,
 		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: true,
 	}
 

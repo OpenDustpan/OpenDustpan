@@ -2401,7 +2401,7 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips - planUploadAttemptsTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
-			stagedAuditChainTrips + changeOrderTablesTrips +
+			stagedAuditChainTrips + changeOrderTablesTrips + selfServiceRequestTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - agreementTableTrips - blobHoldTableTrips -
@@ -2409,13 +2409,19 @@ func restoreModel() costModel {
 			profileReferenceTrips -
 			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips,
+			endedSessionsTrips + keptRunnerTrips + leaveChainTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// leaveChainTrips is the change in the fixed part for the record of the audit
+// chain at the maintenance mode of a restore: the enter and the leave each clear
+// its note, and the leave first locks the installation state and the record. The
+// count does not grow with the units.
+const leaveChainTrips = 4
 
 // endedSessionsTrips is the change in the fixed part for the end of the
 // sessions in the swap transaction: it reads the clock of the database, ends
@@ -2932,6 +2938,16 @@ const redactionTablesTrips = -4
 // The runs save no change order, so the tables are empty. The count does not
 // grow with the units.
 const changeOrderTablesTrips = -2*2 + 2
+
+// selfServiceRequestTablesTrips is the change in the fixed part for the tables
+// self_service_requests and self_service_revisions, which are in Tables. The
+// dev strip counts no rows in them, so each costs 2 round trips fewer than a
+// table in the model, 4 fewer in all. The check of the staged requests and the
+// check of the staged revisions make one query each, 2 more in all. The runs
+// save no request, so the tables are empty. The swap reads the revisions in
+// flight, which it ends, with one query more. The count does not grow with the
+// units.
+const selfServiceRequestTablesTrips = -2*2 + 2 + 1
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer
