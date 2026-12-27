@@ -517,8 +517,52 @@ func TestHeldCountsNameTheInstallationScope(t *testing.T) {
 	// Another adapter that shares the limiter writes these counts. It takes the
 	// scope of the key as the name of a namespace.
 	held := e.limiter.Drain()
-	if len(held) != 1 || held[0].Suppressed != 2 || held[0].Key.Scope != audit.ServerScope.String() {
+	if len(held) != 1 || held[0].Suppressed != 2 || held[0].Key.Scope != audit.ServerScope {
 		t.Fatalf("held counts = %+v, want 2 refusals in the scope %s", held, audit.ServerScope)
+	}
+}
+
+// TestHeldCountsOfOtherAdaptersNameTheJob proves that the entry for a count that
+// another adapter left in the shared limiter names its job, and that a job ID that
+// is too long or has a line break cannot make the audit log refuse the entry.
+//
+// Removal tests: drop the job in pendingEntry, or copy it with no change.
+func TestHeldCountsOfOtherAdaptersNameTheJob(t *testing.T) {
+	t.Parallel()
+
+	for name, job := range map[string]struct{ id, want string }{
+		"a job":        {"job-77", "job-77"},
+		"too long":     {strings.Repeat("j", audit.MaxJobIDLen+1), strings.Repeat("j", audit.MaxJobIDLen)},
+		"a line break": {"job\n77", `job\u000a77`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t)
+			e.receiver.setErr(refusalOf(forge.EventReasonSignature))
+
+			key := denylimit.Key{Principal: "other", Action: "other:action", Kind: "other", Scope: audit.ServerScope}
+			for range 3 {
+				e.limiter.Allow(key.ForJob(job.id))
+			}
+
+			e.clock.advance(2 * time.Minute)
+			e.deliver(t, validHook, []byte(`{}`))
+
+			for _, got := range e.audit.written() {
+				if got.Action != key.Action {
+					continue
+				}
+
+				if got.JobID != job.want {
+					t.Fatalf("job of the entry = %q, want %q", got.JobID, job.want)
+				}
+
+				return
+			}
+
+			t.Fatal("no entry for the held count")
+		})
 	}
 }
 

@@ -45,7 +45,9 @@ If the command cannot read the state of a backup that started, it names the back
 A backup keeps running when you start or restart a server process, or when you update the server processes one at a time. After a clean stop, another worker can take the released claim at once.
 After a kill, another worker can take the claim when its 30-second lease ends.
 The new worker can reuse blob copies that match the manifest.
-It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text.
+It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text. Give each database its own backup target, also a copy of a database. When the target already holds a `live.json` of the same backup, the server deletes nothing there. The backup then ends as `failed` with the text `the target already holds a live pointer of this backup`. This can also happen after you put an older state of the database back.
+
+A backup holds the state of a deleted stack or workspace until somebody purges it or its retention period ends. After a restore you can bring it back, as [Deleted units](deleted-units.md) shows. An error at the state of a deleted workspace names it with its name before the delete.
 
 Keep `DUSTPAN_KEY_ENCRYPTION_KEY` apart from the backup target. A backup never holds the key. A lost key still means lost secrets and lost OpenTofu state. Without the key the server cannot open secret values or OpenTofu state after a restore.
 
@@ -638,6 +640,10 @@ database file. Do these steps in this order:
 4. Put the database back. Then start the servers, and after them the runners, on
    that database only.
 
+Do not start a second server on a copy with the same blob store. It can delete
+state of the original. See
+[Do not share a blob store between two databases](s3-blobs.md#do-not-share-a-blob-store-between-two-databases).
+
 The failover versions go back too, so the database cannot tell an old server or
 an old runner from a new one, and it can accept a write of an old server or an
 old runner.
@@ -825,7 +831,7 @@ Back up the database before each upgrade. `serve` applies pending migrations at 
 1. Run `chmod 600` on each of the three files that exist, for example `chmod 600 /data/dustpan.db /data/dustpan.db-wal /data/dustpan.db-shm`.
 2. Change the mount permissions of the volume (Docker or Kubernetes) so that only the owner can access the files.
 
-A restore through the API makes the same check of the live database. It refuses when the mode became wider, or the file got a second hard link, after the start of the server. It then changes nothing in the live database. The error of the restore gives the fix, and the server log names the file. For a wider mode, run `chmod 600 <file>`. For a second hard link, for example from a backup tool, run `find / -samefile <file>` and delete the other links. Then start the restore again.
+A restore through the API makes the same check of the live database. It refuses when the mode became wider, or the file got a second hard link, after the start of the server. It then changes nothing in the live database, and the restore ends failed at once. The error of the restore gives the fix, and the server log names the file. For a wider mode, run `chmod 600 <file>`. For a second hard link, for example from a backup tool, run `find / -samefile <file>` and delete the other links. Then start the restore again.
 
 If you accepted the risk and cannot change the mode, start `serve` with `--database-allow-wide-file-mode` (`DUSTPAN_DATABASE_ALLOW_WIDE_FILE_MODE=true`). The flag is off by default. At each start, the server then writes one warning for each such file, with its path and its mode. The start log shows the setting. The flag does not change the other checks. The server still makes a new file with mode 0600. It still refuses a file that is not a regular file. It still refuses a link in place of the `-wal` or `-shm` file. It still refuses a staged restore file with a wider mode. The flag does not apply to `dev` or to the host command. See [`--database-allow-wide-file-mode`](../reference/configuration.md).
 

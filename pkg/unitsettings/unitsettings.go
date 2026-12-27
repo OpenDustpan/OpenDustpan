@@ -3,7 +3,7 @@
 // the job planner reads at the start of a job.
 //
 // One settings record belongs to one unit, by its stable unit ID. A namespace
-// has defaults for the runner pool only. The default Git host connection
+// has defaults for the runner pool and the apply timing. The default Git host connection
 // belongs to the forge connections of the namespace. There is no merge by
 // field across levels: a field of the record is set, or the next level gives
 // it (Resolve). Each answer shows the effective value of each field and the
@@ -76,6 +76,9 @@ type Settings struct {
 	WriteBack WriteBack `json:"writeBack"`
 	// ReviewRequests holds the settings of pull request automation.
 	ReviewRequests ReviewRequests `json:"reviewRequests"`
+	// ApplyTiming is empty, post-merge or pre-merge. The namespace can forbid a
+	// value that differs from its own (CheckOverride).
+	ApplyTiming ApplyTiming `json:"applyTiming,omitempty"`
 	// Steps are the custom steps of the unit. No step means the default steps
 	// of the tool. The server marks the steps with job.MarkCustomSteps at
 	// the start of a job, so ChangesResources is false here.
@@ -146,14 +149,19 @@ type ReviewRequests struct {
 	Enabled bool `json:"enabled,omitempty"`
 }
 
-// NamespaceDefaults are the defaults above the unit. Only the runner pool has
-// one. The default Git host connection belongs to the forge connections.
+// NamespaceDefaults are the defaults above the unit: the runner pool and the apply
+// timing. The default Git host connection belongs to the forge connections.
 type NamespaceDefaults struct {
 	// Namespace is the namespace that the defaults belong to. It is set on
 	// the defaults that a store returns, and a write names it here.
 	Namespace namespace.Name
 	// Pool is the ID of the default runner pool for jobs, or empty.
 	Pool string
+	// ApplyTiming is the apply timing of the units, or empty.
+	ApplyTiming ApplyTiming
+	// ForbidTimingOverride makes ApplyTiming the timing of each unit, whatever the
+	// record of the unit holds. It needs an ApplyTiming.
+	ForbidTimingOverride bool
 	// Version counts the writes of the defaults, from 1. It is 0 for a
 	// namespace that never set them.
 	Version int64

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // LastingAdministratorHarness is what RunLastingAdministrator needs: a store,
@@ -137,6 +139,10 @@ func lastingBreakGlassCases() []lastingCase {
 		{
 			name: "a break-glass account with a password and no passkey", refused: true,
 			seed: seeds(seedOther("local:other", true), seedLocalUser("$argon2id$v=19$test")),
+		},
+		{
+			name: "a break-glass account with the subject of an enabled provider", refused: true,
+			seed: seeds(seedOther("corp:zoe", true), seedProvider(true)),
 		},
 		{name: "a break-glass account with no passkey", refused: true, seed: seedOther("local:other", true)},
 		{
@@ -295,6 +301,57 @@ func RunLastingAdministrator(t *testing.T, newHarness func(t *testing.T) Lasting
 			t.Fatalf("disable of the last holder = %v, want access.ErrLastSiteAdministrator", err)
 		}
 	})
+}
+
+// lastAdministratorRecords reads the records of the temporary administrators.
+type lastAdministratorRecords interface {
+	tempadmin.Store
+	tempadmin.LastAdministratorReader
+}
+
+// RunLastingAdministratorWarning proves that the warning before the last site
+// administrator expires uses the same rule as the refusal: for each state of
+// the second administrator, the record of a temporary administrator is listed
+// when the state does not count. The record ends after each end of the cases.
+func RunLastingAdministratorWarning(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	for _, tc := range lastingCases() {
+		t.Run("warning: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+
+			reader, ok := h.Store.(lastAdministratorRecords)
+			if !ok {
+				t.Fatal("the store does not list the last site administrators that expire")
+			}
+
+			seedAdministrator(t, h, "prn-temp", "temp", false)
+			h.ExecForTest(
+				t,
+				`INSERT INTO temp_admins (principal_id, subject, expires_at_ms, created_at_ms, created_by, reason)
+				VALUES ('prn-temp', 'temp', 9100000000000, 1, 'host', 'recovery')`,
+			)
+			tc.seed(t, h)
+
+			record, err := reader.GetTempAdmin(t.Context(), "prn-temp")
+			if err != nil {
+				t.Fatalf("read the record: %v", err)
+			}
+
+			records, err := reader.ListLastSiteAdministratorExpiries(
+				t.Context(), record.ExpiresAt.Add(-time.Second), record.ExpiresAt,
+			)
+			if err != nil {
+				t.Fatalf("list the last site administrators that expire: %v", err)
+			}
+
+			if listed := len(records) == 1 && records[0].PrincipalID == "prn-temp"; listed != tc.refused {
+				t.Fatalf("records = %+v, want the temporary administrator listed %v", records, tc.refused)
+			}
+		})
+	}
 }
 
 // lastingWrite is one write that can take the last site administrator: the first
@@ -494,6 +551,49 @@ func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) L
 	}
 
 	runLastingBreakGlassWrites(t, newHarness)
+}
+
+// RunSignInFactsInParallel checks that a server can give the store its
+// configuration while another server uses the store. Each count then uses the
+// old or the new values. The race detector finds a value with no
+// synchronization.
+func RunSignInFactsInParallel(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	const rounds = 20
+
+	h := newHarness(t)
+	seedKeeper(t, h)
+	seedOther("corp:zoe", false)(t, h)
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		for range rounds {
+			h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+			h.SetFacts(signinpath.NewFacts(nil, nil))
+		}
+	})
+
+	// The keeper is the last administrator only while the provider is not known.
+	for range rounds {
+		err := disableAdministrator(t, h, keeperID)
+		if err != nil && !errors.Is(err, access.ErrLastSiteAdministrator) {
+			t.Errorf("disable the keeper: %v, want nil or access.ErrLastSiteAdministrator", err)
+		}
+
+		if err == nil {
+			h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = NULL WHERE id = 'prn-keeper'`)
+		}
+	}
+
+	wg.Wait()
+
+	h.SetFacts(signinpath.NewFacts([]string{"corp"}, nil))
+
+	if err := disableAdministrator(t, h, keeperID); err != nil {
+		t.Errorf("disable the keeper with the last values: %v, want nil", err)
+	}
 }
 
 // wantLastingWrite runs w two times: with no provider of the second

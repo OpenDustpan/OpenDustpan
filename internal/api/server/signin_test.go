@@ -359,6 +359,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Users:       testApprovers{},
 		Engine:      engine,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Managers:    testManagers{},
 		Fresh:       signInStep(clock.Now),
 		Now:         clock.Now,
 	})
@@ -451,6 +452,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          &apiserver.Agreement{Store: st, SigningKeyID: ""},
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  st,
@@ -1431,6 +1433,7 @@ func TestSignInProviderDown(t *testing.T) {
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
+		Agreement:         nil,
 		StoreChecks:       nil,
 		LockRecorder:      nil,
 		NamespaceRecorder: nil,

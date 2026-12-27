@@ -67,7 +67,7 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 		case len(o.Args) != 0 && !validOutputProgram(o):
 			return refusePlanf("the program of output %q is not valid", kind)
 		case len(o.Args) == 0 && !job.ValidOutputPath(o.Path):
-			return refusePlanf("the path of output %q is not inside the checkout", kind)
+			return refusePlanf("the path of output %q is not inside the directory of the code location", kind)
 		case r.countOutputs(o.Kind) != 1:
 			return refusePlanf("the phase declares output %q more than once", kind)
 		default:
@@ -181,7 +181,7 @@ func (r *phaseRun) uploadOutput(
 
 	var part protocol.PlanPart
 
-	f, size, err := r.identity.openPlanFile(r.checkout, o.Path)
+	f, size, err := r.identity.openPlanFile(r.checkout, r.codePath(o.Path))
 
 	switch {
 	case errors.Is(err, errPlanFileMissing):
@@ -324,9 +324,21 @@ func planToApply(a *protocol.Assignment) (protocol.PlanPart, string, error) {
 	}
 }
 
-// checkPlanAt compares the file at path in the checkout with part.
+// codePath returns the path of an output from the checkout. path is relative to the
+// directory of the code location, where the steps start. A path that is not valid
+// stays as it is, so that the join cannot make it valid: planFile refuses it.
+func (r *phaseRun) codePath(path string) string {
+	if !job.ValidOutputPath(path) {
+		return path
+	}
+
+	return filepath.Join(r.codeDir, path)
+}
+
+// checkPlanAt compares the file at path in the directory of the code location with
+// part.
 func (r *phaseRun) checkPlanAt(path string, part protocol.PlanPart) error {
-	f, size, err := r.identity.openPlanFile(r.checkout, path)
+	f, size, err := r.identity.openPlanFile(r.checkout, r.codePath(path))
 	if errors.Is(err, errPlanTooLarge) {
 		return errOtherPlan(path)
 	}
@@ -358,7 +370,7 @@ func errOtherPlan(path string) error {
 // path. It compares the size and the hash of the bytes that it received, and
 // empties the file when they differ, so that no step finds another plan.
 func (r *phaseRun) downloadPlan(ctx context.Context, path string, part protocol.PlanPart) error {
-	f, err := r.identity.createPlanFile(r.checkout, path)
+	f, err := r.identity.createPlanFile(r.checkout, r.codePath(path))
 	if err != nil {
 		return fmt.Errorf("create the file of the plan in %q: %w", filepath.Dir(path), err)
 	}
@@ -449,6 +461,7 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 
 	// The server ended the phase with this answer, so nothing is left to report.
 	if errors.Is(err, session.ErrPlanStale) {
+		r.taken = true
 		r.markLost()
 	}
 
@@ -466,7 +479,9 @@ func (r *phaseRun) planFailed(ctx context.Context, what, step string, err error)
 		return claimLostReason
 	case r.isCanceled():
 		return canceledReason
-	case errors.Is(err, context.Canceled):
+	// A stop signal during the wait for the next try gives the error of the last
+	// try and not a canceled context.
+	case errors.Is(err, context.Canceled), r.isStopped() && errors.Is(err, session.ErrUnavailable):
 		return stopReason
 	case errors.Is(err, ErrPlanFile):
 		return "the launcher could not " + what + ": " + ErrPlanFile.Error()

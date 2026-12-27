@@ -71,8 +71,8 @@ var (
 
 // RoutingError reports a change that moves where secrets go and that the
 // caller may not make, because the caller lacks profile:open. Changes names
-// each block, import or path that the change touches. It wraps
-// identity.ErrDenied.
+// each block, import or path that the change touches. It is empty for a caller with
+// no profile:read, who does not get the names. It wraps identity.ErrDenied.
 type RoutingError struct {
 	Changes []string
 	// MissingIDs names the stored secrets of Changes that arrived with no $id.
@@ -81,6 +81,10 @@ type RoutingError struct {
 
 // Error implements error.
 func (e *RoutingError) Error() string {
+	if len(e.Changes) == 0 {
+		return "this change moves where secrets go and needs profile:open: " + namesLeftOut
+	}
+
 	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
 	if len(e.MissingIDs) == 0 {
 		return text
@@ -121,8 +125,14 @@ const (
 // Limits of an open.
 const (
 	// MaxOpenRevisions is the largest number of profile revisions that one
-	// open reads.
+	// open reads, and that a saved document names. The own one counts.
 	MaxOpenRevisions = 64
+	// MaxOpenPaths is the largest number of paths that the merged values of all
+	// profiles of one open store. It limits the memory of an open.
+	MaxOpenPaths = 500_000
+	// MaxOpenPathBytes is the largest size of the paths of the own values of all
+	// profiles that one open reads.
+	MaxOpenPathBytes = 32 << 20
 	// MaxOpenDepth is the deepest import chain that one open follows.
 	MaxOpenDepth = 16
 )

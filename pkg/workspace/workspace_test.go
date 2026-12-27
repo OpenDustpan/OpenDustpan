@@ -61,6 +61,9 @@ type memStore struct {
 	removed  map[workspace.ID]workspace.Workspace
 	versions map[workspace.StateVersionID]workspace.StateVersion
 	current  map[workspace.ID]workspace.StateVersionID
+	// trusting skips the check of the count in DeleteWorkspace, so that a test
+	// sees the checks of the service alone.
+	trusting bool
 	entries  map[memInventoryKey]inventory.Entry
 	mu       sync.Mutex
 	// lastLockPass is the lock pass that the last CreateWorkspace got in its context.
@@ -71,6 +74,8 @@ type memStore struct {
 	// failFinalize makes the next finalize report err without writing, as a
 	// store failure with an unknown outcome would.
 	failFinalize error
+	// failCurrent makes each read of a current state version report err.
+	failCurrent error
 	// failReferenced makes ReferencedContentKeys report err, as a store would
 	// for a workspace whose row is gone.
 	failReferenced error
@@ -125,10 +130,12 @@ func newMemStore() *memStore {
 		removed:        map[workspace.ID]workspace.Workspace{},
 		versions:       map[workspace.StateVersionID]workspace.StateVersion{},
 		current:        map[workspace.ID]workspace.StateVersionID{},
+		trusting:       false,
 		entries:        map[memInventoryKey]inventory.Entry{},
 		mu:             sync.Mutex{},
 		lostAck:        false,
 		failFinalize:   nil,
+		failCurrent:    nil,
 		failReferenced: nil,
 		released:       nil,
 		restores:       nil,
@@ -415,17 +422,27 @@ func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspa
 	return w, nil
 }
 
-func (m *memStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+// ListStateOwners implements workspace.StateOwners: it also returns the deleted
+// workspaces.
+func (m *memStore) ListStateOwners(_ context.Context, ids []workspace.ID) ([]workspace.StateOwner, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := make([]workspace.Workspace, 0, len(ids))
+	out := make([]workspace.StateOwner, 0, len(ids))
 
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
-		if w, ok := m.workspaces[id]; ok {
-			_, w.InCollection = m.placements[id]
-			out = append(out, w)
+		w, live := m.workspaces[id]
+		if !live {
+			w = m.removed[id]
 		}
+
+		if w.ID == "" {
+			continue
+		}
+
+		out = append(out, workspace.StateOwner{
+			ID: w.ID, Namespace: w.Ref.Namespace, NamespaceID: w.NamespaceID, Name: w.Ref.Name, Deleted: !live,
+		})
 	}
 
 	return out, nil
@@ -491,6 +508,7 @@ func (m *memStore) SaveWorkspace(_ context.Context, w workspace.Workspace, fence
 func (m *memStore) DeleteWorkspace(
 	_ context.Context,
 	ref workspace.Ref,
+	guard workspace.DeleteGuard,
 	fence namespace.Fence,
 	d inventory.Deletion,
 ) error {
@@ -513,6 +531,10 @@ func (m *memStore) DeleteWorkspace(
 
 	id, err := deletableWorkspace(m, ref)
 	if err != nil {
+		return err
+	}
+
+	if err := guard.Allow(e.Action, id, m.current[id]); err != nil && !m.trusting {
 		return err
 	}
 
@@ -1111,6 +1133,10 @@ func (m *memStore) CurrentStateVersion(_ context.Context, id workspace.ID) (work
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.failCurrent != nil {
+		return workspace.StateVersion{}, m.failCurrent
+	}
+
 	cur, ok := m.current[id]
 	if !ok {
 		return workspace.StateVersion{}, workspace.ErrNoState
@@ -1355,6 +1381,18 @@ type fixture struct {
 	sealKeyID  string
 }
 
+// states returns the opener that the backup uses over the fixture.
+func (f fixture) states(t *testing.T) *workspace.BackupStates {
+	t.Helper()
+
+	states, err := f.svc.ForBackup(f.store)
+	if err != nil {
+		t.Fatalf("backup states: %v", err)
+	}
+
+	return states
+}
+
 // setNamespaceOverrides sets the override switches of the namespace of the
 // fixture in its store, as the SQL adapters do for the namespace API.
 func (f fixture) setNamespaceOverrides(ctx context.Context, ov namespace.Overrides) error {
@@ -1586,7 +1624,7 @@ func TestDeleteRecordsRetention(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	if err = svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); err != nil {
+	if err = workspacetest.CheckedDelete(t.Context(), svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 
@@ -1620,13 +1658,19 @@ func TestDeleteSweepsExpiredPending(t *testing.T) {
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); !errors.Is(err, workspace.ErrPendingState) {
-		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", err)
+	deleteErr := workspacetest.CheckedDelete(
+		ctx,
+		f.svc,
+		f.ws.Ref,
+		retentionEntry(),
+	)
+	if !errors.Is(deleteErr, workspace.ErrPendingState) {
+		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", deleteErr)
 	}
 
 	*f.now = f.now.Add(workspace.UploadWindow + workspace.SweepGracePeriod + time.Second)
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(ctx, f.svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete after expiry: %v", err)
 	}
 
@@ -1703,7 +1747,7 @@ func TestDeleteSweepTreatsGoneRowAsDone(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	if err := svc.Delete(ctx, f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(ctx, svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete with a gone pending row: %v", err)
 	}
 
@@ -1909,13 +1953,19 @@ func assertDeleteSweepsStuckPending(
 		t.Fatalf("unlock: %v", err)
 	}
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); !errors.Is(err, workspace.ErrPendingState) {
-		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", err)
+	deleteErr := workspacetest.CheckedDelete(
+		ctx,
+		f.svc,
+		f.ws.Ref,
+		retentionEntry(),
+	)
+	if !errors.Is(deleteErr, workspace.ErrPendingState) {
+		t.Fatalf("delete before expiry: err = %v, want ErrPendingState", deleteErr)
 	}
 
 	*f.now = f.now.Add(workspace.UploadWindow + workspace.SweepGracePeriod + time.Second)
 
-	if err := f.svc.Delete(ctx, f.ws.Ref, retentionEntry()); err != nil {
+	if err := workspacetest.CheckedDelete(ctx, f.svc, f.ws.Ref, retentionEntry()); err != nil {
 		t.Fatalf("delete after expiry: %v", err)
 	}
 
@@ -5683,7 +5733,7 @@ func plantForeignBlob(t *testing.T, f fixture, sv workspace.StateVersion, foreig
 func assertForeignKeyDenied(t *testing.T, f fixture, foreign blob.Key) {
 	t.Helper()
 
-	foreignReader, foreignErr := f.svc.OpenStateBlob(t.Context(), foreign)
+	foreignReader, foreignErr := f.states(t).OpenStateBlob(t.Context(), foreign)
 	if errors.Is(foreignErr, workspace.ErrStateVersionNotFound) {
 		return
 	}
@@ -5705,7 +5755,7 @@ func assertForeignKeyDenied(t *testing.T, f fixture, foreign blob.Key) {
 func assertVersionKeyOpens(t *testing.T, f fixture, sv workspace.StateVersion, content string) {
 	t.Helper()
 
-	opened, openErr := f.svc.OpenStateBlob(t.Context(), sv.Content)
+	opened, openErr := f.states(t).OpenStateBlob(t.Context(), sv.Content)
 	if openErr != nil {
 		t.Fatalf("open of the version key: %v", openErr)
 	}

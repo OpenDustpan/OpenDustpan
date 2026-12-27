@@ -337,7 +337,7 @@ func wantDenialEntryOnFinish(t *testing.T, w *claimWorld, gate job.ApplyClaimGat
 		t.Fatalf("NewApplyClaimer: %v", err)
 	}
 
-	finishErr := claimer.Finish(t.Context(), pc, job.Outcome{Succeeded: true, Message: ""})
+	finishErr := claimer.Finish(t.Context(), pc, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	if !errors.Is(finishErr, job.ErrApplyClaimRequired) {
 		t.Fatalf("Finish = %v, want ErrApplyClaimRequired", finishErr)
 	}

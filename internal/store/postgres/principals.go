@@ -303,7 +303,7 @@ func (s *Store) EnablePrincipal(ctx context.Context, id string, e audit.Entry) e
 func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) error {
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
-	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		// Defense in depth: a caller can bypass the handler and the service.
 		// Check the stored flag before the generic write in this transaction.
 		row, err := disableTarget(ctx, q, id)
@@ -436,13 +436,28 @@ func (s *Store) endRecord(ctx context.Context, e audit.Entry, subject access.Sub
 	return s.inAuditedTx(ctx, e, s.endRecordTx(ctx, e, subject, end))
 }
 
-// endRecordTx returns the body of the transaction of endRecord.
+// endRecordTx returns the body of the transaction of endRecord. It locks the
+// namespaces of the grants of subject before the row of the subject.
 func (s *Store) endRecordTx(
 	ctx context.Context, e audit.Entry, subject access.Subject, end ending,
 ) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
+		locks, err := lockGrantNamespaces(ctx, q, subject, e)
+		if err != nil {
+			return err
+		}
+
+		return s.endLockedRecord(ctx, q, e, locks, end)
+	}
+}
+
+// endLockedRecord ends the subject of locks as endRecord does.
+func (s *Store) endLockedRecord(
+	ctx context.Context, q *db.Queries, e audit.Entry, locks subjectGrantLocks, end ending,
+) error {
 	at := codec.Millis(e.At)
 
-	return guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+	return guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 		n, err := end.record(q, at)
 		if err != nil {
 			return fmt.Errorf("end record: %w", err)
@@ -456,8 +471,8 @@ func (s *Store) endRecordTx(
 			return fmt.Errorf("end memberships: %w", err)
 		}
 
-		return revokeGrantsOf(ctx, q, subject, e)
-	})
+		return revokeGrantsOf(ctx, q, locks, e)
+	})(q)
 }
 
 // CreateGroup implements principal.Store.
@@ -717,7 +732,7 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	return s.inBreakGlassGroupTx(
 		ctx,
 		e,
-		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
+		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.facts(), func(q *db.Queries) error {
 			if err := localGroup(ctx, q, groupID); err != nil {
 				return err
 			}
@@ -1086,7 +1101,19 @@ func countSiteAdministrators(
 }
 
 // SetSignInFacts sets the values of the configuration that decide who can sign
-// in. The server sets them once, before the store serves a request. With no
-// facts, a person of a provider of the configuration does not count as a site
-// administrator that can sign in.
-func (s *Store) SetSignInFacts(facts signinpath.Facts) { s.signInFacts = facts }
+// in. The server sets them before it serves a request. With no facts, a person
+// of a provider of the configuration does not count as a site administrator that
+// can sign in. More than one server can use the store in one process, so the
+// call is safe beside each other method. The last value wins.
+func (s *Store) SetSignInFacts(facts signinpath.Facts) { s.signInFacts.Store(&facts) }
+
+// facts returns the values that SetSignInFacts set last. A write
+// reads them one time, so the counts before and after its change use the same
+// values.
+func (s *Store) facts() signinpath.Facts {
+	if set := s.signInFacts.Load(); set != nil {
+		return *set
+	}
+
+	return signinpath.NewFacts(nil, nil)
+}

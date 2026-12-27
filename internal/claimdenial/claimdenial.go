@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // kind is the kind in the key of the limiter of a give-back.
@@ -22,7 +23,7 @@ const kind = "claim-give-back"
 const overflowCode = "overflow"
 
 // Counter counts give-backs in a denylimit.Limiter. The key of a give-back is
-// its job and its code, so the give-backs of one job with different causes
+// its job and its code (the Action of the key), so the give-backs of one job with different causes
 // count apart. The job is the principal of the key: a job has at most three
 // codes, so no job reaches the bound of keys for one principal.
 type Counter struct {
@@ -58,7 +59,7 @@ func emitPending(p denylimit.Pending, emit func(code, job string, count int) boo
 		return emit(overflowCode, "", p.Suppressed)
 	}
 
-	return emit(p.Key.Scope, p.Key.Principal, p.Suppressed)
+	return emit(p.Key.Action, p.Key.Principal, p.Suppressed)
 }
 
 // Count records one give-back of job with code. It calls emit for the counts of
@@ -66,7 +67,7 @@ func emitPending(p denylimit.Pending, emit func(code, job string, count int) boo
 // reports a failed append for this give-back, Count gives the write back, so
 // the next entry of the key carries its count.
 func (c *Counter) Count(code, job string, emit func(code, job string, count int) bool) {
-	key := denylimit.Key{Principal: job, Action: kind, Kind: kind, Scope: code}
+	key := denylimit.Key{Principal: job, Action: code, Kind: kind, Scope: audit.ServerScope}
 	d := c.limiter.Allow(key)
 
 	// The counts that an earlier failed append held go out first.

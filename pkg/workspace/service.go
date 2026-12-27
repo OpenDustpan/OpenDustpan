@@ -62,12 +62,6 @@ type Store interface {
 	GetWorkspace(ctx context.Context, ref Ref) (Workspace, error)
 	// GetWorkspaceByID returns the workspace with id, or ErrNotFound.
 	GetWorkspaceByID(ctx context.Context, id ID) (Workspace, error)
-	// GetWorkspacesByID returns the live workspaces with the given IDs, with
-	// one read. It returns only the workspaces that exist and are not
-	// deleted, in no set order: a missing ID is not an error, and the
-	// caller matches each row by its ID. A repeated ID returns its
-	// workspace once. An empty list returns an empty list with no read.
-	GetWorkspacesByID(ctx context.Context, ids []ID) ([]Workspace, error)
 	// ListWorkspaces returns the namespace's workspaces, ordered by name; an
 	// empty list if it has none or does not exist.
 	ListWorkspaces(ctx context.Context, ns namespace.Name) ([]Workspace, error)
@@ -108,7 +102,12 @@ type Store interface {
 	// if e fails validation or names another namespace. While a manual lock
 	// covers the workspace, its collection or its namespace, the error matches
 	// ErrLocked and manuallock.ErrLocked.
-	DeleteWorkspace(ctx context.Context, ref Ref, fence namespace.Fence, d inventory.Deletion) error
+	//
+	// The transaction calls guard.Allow with the action of the entry, and the ID
+	// and the current state version of the row, and returns its error. With
+	// DeleteSafe, it returns dependency.ErrHasDependents for a workspace with
+	// followers. With DeleteForced, it records their number on the entry.
+	DeleteWorkspace(ctx context.Context, ref Ref, guard DeleteGuard, fence namespace.Fence, d inventory.Deletion) error
 	DeletedStore
 }
 
@@ -656,62 +655,6 @@ func newWorkspaceOf(ref Ref) Workspace {
 		Origin:       identity.StateOrigin{Job: "", Commit: ""},
 		InCollection: false,
 	}
-}
-
-// Delete soft-deletes the workspace called ref (ADR 47): the workspace leaves
-// every lookup by name or ID and every list, and its name is free at once,
-// but its state versions and data key stay until the final delete. It first
-// sweeps the expired pending versions of the workspace with their attempted
-// content, as a declare does, so only a pending version that has not expired
-// blocks the delete. The sweep runs before the lock check, the pending check
-// and the not-found check, so a refused delete still removes expired pending
-// rows. It returns ErrLocked while the workspace is locked, ErrPendingState
-// while it has a pending state version, and ErrNotFound if no live workspace
-// has ref. The write is fenced on the namespace's failover version
-// and only allowed in its primary installation. The delete and the audit entry e,
-// stamped with the time of the delete, commit together or not at all (ADR 60,
-// fail closed).
-func (s *Service) Delete(ctx context.Context, ref Ref, e audit.Entry) error {
-	fence, err := s.fence(ctx, ref.Namespace)
-	if err != nil {
-		return err
-	}
-
-	// A manual lock stops the delete of the workspace. The workspace must exist
-	// to be covered: a missing one falls through to the not-found answer of the
-	// store. Any other read error refuses the delete (fail closed).
-	w, getErr := s.Get(ctx, ref)
-	if getErr != nil && !errors.Is(getErr, ErrNotFound) {
-		return fmt.Errorf("delete workspace %s: %w", ref, getErr)
-	}
-
-	if getErr == nil {
-		if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
-			return fmt.Errorf("delete workspace %s: %w", ref, lockErr)
-		}
-
-		if sweepErr := s.sweepExpiredRows(ctx, w); sweepErr != nil {
-			s.logger.WarnContext(
-				ctx,
-				"sweep expired state",
-				slog.String("workspace", w.ID.String()),
-				slog.String("error", sweepErr.Error()),
-			)
-		}
-	}
-
-	e.At = s.clock()
-	err = s.workspaces.DeleteWorkspace(
-		ctx,
-		ref,
-		fence,
-		inventory.Deletion{Entry: e, PurgeAfter: e.At.Add(s.retention)},
-	)
-	if err != nil {
-		return fmt.Errorf("delete workspace %s: %w", ref, err)
-	}
-
-	return nil
 }
 
 // RestoreDeleted brings back the deleted workspace id of ns under newName, or under
@@ -1822,34 +1765,6 @@ func (s *Service) Open(ctx context.Context, sv StateVersion) (io.ReadCloser, err
 	}
 
 	return &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}, nil
-}
-
-// OpenStateBlob returns the plain content of the sealed blob under key, for
-// the backup copy check. The key names one state version attempt as
-// "namespaces/<namespace id>/tofu/<workspace id>/<state version id>/<attempt>".
-// A failure names the operation and, when it is known, the version ID or the
-// workspace ID, never a key, a scope or content. The caller closes the result.
-//
-// The namespace of the read comes from the workspace row of the version, never
-// from the key. A key that names another namespace gives blob.ErrOutOfScope,
-// and the store gets no call.
-func (s *Service) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
-	parsed, err := ParseStateBlobKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("open state blob: %w", err)
-	}
-
-	sv, err := s.states.GetStateVersion(ctx, parsed.Version)
-	if err != nil {
-		return nil, fmt.Errorf("open state blob %s: %w", parsed.Version, err)
-	}
-
-	w, err := s.GetByID(ctx, sv.Workspace)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.openLoadedState(ctx, &loadedState{key: key, parsed: parsed, version: sv, workspace: w}, s.sealer.OpenState)
 }
 
 // History returns the finalized state versions of the workspace, newest
@@ -3831,10 +3746,10 @@ type stateOpenFunc = func(
 
 // loadedState is one state blob key with the rows that the caller read for it.
 type loadedState struct {
-	key       blob.Key
-	parsed    StateBlobKey
-	version   StateVersion
-	workspace Workspace
+	key     blob.Key
+	parsed  StateBlobKey
+	version StateVersion
+	owner   StateOwner
 }
 
 // openLoadedState opens the state blob under in.key, when the caller has read
@@ -3844,7 +3759,7 @@ type loadedState struct {
 func (s *Service) openLoadedState(
 	ctx context.Context, in *loadedState, open stateOpenFunc,
 ) (io.ReadCloser, error) {
-	key, parsed, sv, w := in.key, in.parsed, in.version, in.workspace
+	key, parsed, sv, w := in.key, in.parsed, in.version, in.owner
 
 	// The key must name the workspace and the version it resolves to:
 	// a key whose workspace segment names another workspace opens
@@ -3859,12 +3774,12 @@ func (s *Service) openLoadedState(
 
 	r, err := s.blobs.get(ctx, w.NamespaceID, w.ID, key)
 	if err != nil {
-		return nil, fmt.Errorf("open state %s: %w", sv.ID, err)
+		return nil, fmt.Errorf("open state %s of %s: %w", sv.ID, w.describe(), err)
 	}
 
-	opened, err := open(ctx, w.Ref.Namespace, w.ID.String(), string(sv.ID), r)
+	opened, err := open(ctx, w.Namespace, w.ID.String(), string(sv.ID), r)
 	if err != nil {
-		return nil, errors.Join(sanitizeOpenError(sv.ID, err), r.Close())
+		return nil, fmt.Errorf("%s: %w", w.describe(), errors.Join(sanitizeOpenError(sv.ID, err), r.Close()))
 	}
 
 	return &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}, nil
