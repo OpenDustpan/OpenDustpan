@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // leftOutAny accepts the left out body in every state, as a wrong checker does.
@@ -326,5 +328,41 @@ func TestLeftOutTextsNameEachJobInBoundedLines(t *testing.T) {
 
 	if !strings.HasSuffix(all, "head: 5 more jobs, which the job list of each namespace names") {
 		t.Fatalf("the last text = %q, want the count of the other jobs", texts[len(texts)-1])
+	}
+}
+
+// TestRecordLeftOutWritesNothingForACheckOnlyRun proves that a check-only restore stores no
+// audit event for the left out jobs, and that a real restore stores one. A check-only
+// restore that fails after its stage writes each stored event to the audit log.
+func TestRecordLeftOutWritesNothingForACheckOnlyRun(t *testing.T) {
+	t.Parallel()
+
+	var one LeftOutJob
+
+	one.ID, one.UnitID, one.Namespace, one.State = "job-dmg1", "unt-1", "acme", "failed"
+	left := LeftOutJobs{Count: 1, Jobs: []LeftOutJob{one}}
+
+	for _, checkOnly := range []bool{true, false} {
+		live := &eventLive{RestoreLive: nil, events: nil, err: nil}
+		in := keyInput()
+		in.CheckOnly = checkOnly
+
+		var sc durable.StepContext
+
+		want := 1
+		if checkOnly {
+			want = 0
+		}
+
+		err := keyService(live).recordLeftOut(t.Context(), sc, in, left)
+		if err != nil || len(live.events) != want {
+			t.Fatalf(
+				"recordLeftOut with checkOnly %t = %v with %d events, want %d",
+				checkOnly,
+				err,
+				len(live.events),
+				want,
+			)
+		}
 	}
 }

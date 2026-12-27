@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -94,5 +95,33 @@ func TestRestoreAnswerCarriesTheCleanupWaits(t *testing.T) {
 	want := restoreCleanupJSON{Deferrals: 3, Limit: 10, LastWait: record.CleanupWait}
 	if got, err := cleanupOf(record); err != nil || got != want {
 		t.Fatalf("cleanupOf = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+// TestRestoreAnswerNamesTheLeftOutJobs proves that the answer of a restore names the
+// jobs that the backup left out, and holds no list for a restore with none.
+func TestRestoreAnswerNamesTheLeftOutJobs(t *testing.T) {
+	t.Parallel()
+
+	var (
+		report backup.DevStripReport
+		record backup.RestoreRecord
+	)
+
+	record.DevReport = &report
+
+	if got, err := restoreAnswerOf(record); err != nil || got.LeftOutJobs != nil {
+		t.Fatalf("restoreAnswerOf with no left out job = %+v, %v, want no list", got.LeftOutJobs, err)
+	}
+
+	var one backup.LeftOutJob
+
+	one.ID, one.UnitID = "job-dmg1", "unt-1"
+	report.LeftOutJobs = &backup.LeftOutJobs{Count: 1, Jobs: []backup.LeftOutJob{one}}
+
+	got, err := restoreAnswerOf(record)
+	if err != nil || got.LeftOutJobs == nil || got.LeftOutJobs.Count != 1 ||
+		!slices.Equal(got.LeftOutJobs.Jobs, report.LeftOutJobs.Jobs) {
+		t.Fatalf("restoreAnswerOf = %+v, %v, want the job job-dmg1", got.LeftOutJobs, err)
 	}
 }

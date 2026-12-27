@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -925,5 +926,24 @@ func TestBodyRefusesAnUnitIDThatIsNotAStableID(t *testing.T) {
 				t.Fatalf("RowToJob with unit ID %q = %v, want damaged %v", tt.id, err, tt.damage)
 			}
 		})
+	}
+}
+
+// TestCheckBackupRowTakesTheLeftOutBodyOnlyOfAnEndedJob proves that the check of a backup
+// row refuses the short body of a left out job for a job that did not end. A restored
+// job with that body cannot run, and nothing can read its state.
+func TestCheckBackupRowTakesTheLeftOutBodyOnlyOfAnEndedJob(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range append(job.States(), "", "exploded") {
+		var r jobstore.Row
+
+		r.ID, r.Namespace, r.NamespaceID, r.UnitID = "job-1", "acme", "ns-1", "unt-1"
+		r.State, r.Version, r.Body = state, 1, backup.LeftOutJobBody
+
+		err := jobstore.CheckBackupRow(&r)
+		if _, damaged := errors.AsType[*backup.DamagedJobError](err); damaged == state.Terminal() {
+			t.Errorf("CheckBackupRow of the state %q = %v, want a refusal: %t", state, err, !state.Terminal())
+		}
 	}
 }

@@ -40,3 +40,23 @@ func TestWriteLeftOutJobsPrintsCleanLines(t *testing.T) {
 		}
 	}
 }
+
+// TestRestoreOutputNamesTheLeftOutJobs proves that the output of a restore holds the
+// lines of the jobs that the backup left out.
+func TestRestoreOutputNamesTheLeftOutJobs(t *testing.T) {
+	t.Parallel()
+
+	var (
+		out strings.Builder
+		doc RestoreStatusResponse
+		one backup.LeftOutJob
+	)
+
+	one.ID, one.UnitID, one.Namespace, one.State = "job-dmg1", "unt-1", "acme", "failed"
+	doc.LeftOutJobs = &backup.LeftOutJobs{Count: 1, Jobs: []backup.LeftOutJob{one}}
+
+	err := writeRestoreWarnings(&out, nil, doc)
+	if err != nil || !strings.Contains(out.String(), leftOutHead+"job job-dmg1 of unit unt-1") {
+		t.Fatalf("writeRestoreWarnings = %v with %q, want the job job-dmg1", err, out.String())
+	}
+}
