@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/preferences"
@@ -75,7 +76,7 @@ func (t preferencesTx) Save(ctx context.Context, personID, document string, upda
 // Append implements preferences.Tx. A transaction that holds no lock sends
 // the entry to appendAuditEntry, which refuses an entry of the scope @server.
 func (t preferencesTx) Append(ctx context.Context, e audit.Entry) error {
-	if _, err := appendAnyEntry(ctx, t.q, t.srv, e); err != nil {
+	if _, err := appendAnyEntry(ctx, auditlock.Tx{}, t.srv, e); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 

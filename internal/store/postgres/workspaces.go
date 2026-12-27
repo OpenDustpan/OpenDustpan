@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -26,7 +27,8 @@ import (
 
 // Finalize holds the workspace row FOR UPDATE for the whole transaction, so
 // two finalizes on one workspace cannot both pass the serial check. Every
-// write first takes the namespace row FOR SHARE (the fence).
+// write first takes the namespace row (the fence): FOR UPDATE when it can append
+// an audit entry, and FOR SHARE otherwise.
 
 var (
 	_ workspace.Store      = (*Store)(nil)
@@ -36,8 +38,8 @@ var (
 // CreateWorkspace implements workspace.Store with a fenced insert. The
 // inventory entry is written in the same transaction.
 func (s *Store) CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error {
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return createWorkspaceRows(ctx, q, w, causeOfCreate(fence))
+	return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
+		return createWorkspaceRows(ctx, locked, w, causeOfCreate(fence))
 	})
 }
 
@@ -56,8 +58,10 @@ func (s *Store) CreateWorkspacePlaced(
 
 	e := p.Entry
 
-	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
-		if err := createWorkspaceRows(ctx, q, w, causeOfEntry(fence, e)); err != nil {
+	return s.inLockedFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		if err := createWorkspaceRows(ctx, locked, w, causeOfEntry(fence, e)); err != nil {
 			return err
 		}
 
@@ -78,7 +82,9 @@ func workspacePlacementMove(w workspace.Workspace, p workspace.Placement) collec
 
 // createWorkspaceRows inserts the workspace and its inventory entry in the
 // transaction of q.
-func createWorkspaceRows(ctx context.Context, q *db.Queries, w workspace.Workspace, cause unitCause) error {
+func createWorkspaceRows(ctx context.Context, locked auditlock.Tx, w workspace.Workspace, cause unitCause) error {
+	q := locked.Queries()
+
 	row := codec.ToWorkspaceRow(w)
 
 	if err := q.LockNamespaceCreatesShared(ctx, w.Ref.Namespace.String()); err != nil {
@@ -131,7 +137,7 @@ func createWorkspaceRows(ctx context.Context, q *db.Queries, w workspace.Workspa
 
 	// The first rule of the new workspace commits with the workspace, or
 	// neither does.
-	return writeNewUnitRule(ctx, q, newUnit{
+	return writeNewUnitRule(ctx, locked, newUnit{
 		At: w.CreatedAt, Namespace: w.Ref.Namespace, Tool: workspace.InventoryTool, Name: w.Ref.Name.String(),
 		ID: row.ID, Cause: cause,
 	})
@@ -219,7 +225,9 @@ func (s *Store) ListWorkspaces(ctx context.Context, ns namespace.Name) ([]worksp
 func (s *Store) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		wrow, err := lockWorkspace(ctx, q, w.ID.String())
 		if err != nil {
 			return err
@@ -229,7 +237,7 @@ func (s *Store) ReleaseUnfenced(
 			return switchErr
 		}
 
-		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w)
+		return saveWorkspaceRow(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, w)
 	})
 }
 
@@ -238,16 +246,26 @@ func (s *Store) ReleaseUnfenced(
 func (s *Store) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w)
+	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		return saveWorkspaceRow(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, w)
 	})
 }
 
 // SaveWorkspace implements workspace.Store: a compare-and-swap on the
-// revision. The inventory entry moves with the write in the same transaction.
+// revision. The inventory entry moves with the write in the same transaction. A
+// save that releases the workspace lock closes the jobs that wait for the state
+// version and ends their claims, so a save of an unlocked workspace holds the
+// audit lock. A save that takes or keeps the workspace lock releases nothing. It
+// keeps the shared lock and does not hold up the other writes of the namespace.
 func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error {
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return saveWorkspaceRow(ctx, unitStateTx{q: q, logger: s.logger}, w)
+	if w.Lock.Locked() {
+		return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+			return saveWorkspaceRow(ctx, unitStateTx{q: q, locked: auditlock.Tx{}, logger: s.logger}, w)
+		})
+	}
+
+	return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
+		return saveWorkspaceRow(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, w)
 	})
 }
 
@@ -264,7 +282,8 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 // the workspace either commits first and the delete refuses, or waits until
 // the delete commits and then finds no workspace.
 func (s *Store) DeleteWorkspace(
-	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
+	ctx context.Context, ref workspace.Ref, guard workspace.DeleteGuard, fence namespace.Fence,
+	d inventory.Deletion,
 ) error {
 	// Defense in depth: the transaction checks the audit scope against the
 	// fence. A direct caller can still supply a reference in another namespace.
@@ -288,10 +307,8 @@ func (s *Store) DeleteWorkspace(
 			return busyErr
 		}
 
-		// The workspace DELETE operation is forced. Record the count for the audit entry.
-		source := graph.Unit{Namespace: ref.Namespace, Tool: workspace.InventoryTool, ID: row.ID}
-		if err := checkFollowers(ctx, q, &e, source, triggerstore.ForcedDelete); err != nil {
-			return err
+		if guardErr := checkDeleteGuard(ctx, q, guard, row, &e); guardErr != nil {
+			return guardErr
 		}
 
 		n, deleteErr := q.SoftDeleteWorkspace(ctx, db.SoftDeleteWorkspaceParams{
@@ -326,6 +343,27 @@ func lockWorkspaceForDelete(ctx context.Context, q *db.Queries, ref workspace.Re
 	}
 
 	return lockWorkspace(ctx, q, found.ID)
+}
+
+// checkDeleteGuard checks the guard against the row that the transaction holds:
+// the state that the caller counted must still be the current one. Then it checks
+// the followers. A forced delete records their number on e.
+func checkDeleteGuard(
+	ctx context.Context, q *db.Queries, guard workspace.DeleteGuard, row db.Workspace, e *audit.Entry,
+) error {
+	err := guard.Allow(e.Action, workspace.ID(row.ID), workspace.StateVersionID(row.CurrentStateVersionID))
+	if err != nil {
+		return fmt.Errorf("check the counted state: %w", err)
+	}
+
+	followers := triggerstore.NormalDelete
+	if guard.Mode == workspace.DeleteForced {
+		followers = triggerstore.ForcedDelete
+	}
+
+	source := graph.Unit{Namespace: namespace.Name(row.Namespace), Tool: workspace.InventoryTool, ID: row.ID}
+
+	return checkFollowers(ctx, q, e, source, followers)
 }
 
 // refuseBusyWorkspace returns ErrLocked while the workspace holds a lock, and
@@ -859,8 +897,8 @@ func (s *Store) FenceAndUnlock(
 		return err
 	}
 
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return fenceAndUnlockInTx(ctx, s.publication(q, fence), w, row, expect)
+	return s.inFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		return fenceAndUnlockInTx(ctx, s.publication(locked, fence), w, row, expect)
 	})
 }
 
@@ -975,6 +1013,7 @@ func publishFencedState(
 	}
 
 	pubErr := publishUnitState(ctx, tx.q, unitStateWrite{
+		locked:  tx.locked,
 		exec:    nil,
 		schema:  "",
 		kind:    unitStateWriteState,
@@ -1006,8 +1045,8 @@ type publicationTx struct {
 	namespace namespace.Name
 }
 
-func (s *Store) publication(q *db.Queries, fence namespace.Fence) publicationTx {
-	tx := unitStateTx{q: q, logger: s.logger}
+func (s *Store) publication(locked auditlock.Tx, fence namespace.Fence) publicationTx {
+	tx := unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}
 
 	return publicationTx{unitStateTx: tx, namespace: fence.Namespace}
 }
@@ -1248,6 +1287,7 @@ func writeFinalize(
 	}
 
 	pubErr := publishUnitState(ctx, tx.q, unitStateWrite{
+		locked:  tx.locked,
 		exec:    nil,
 		schema:  "",
 		kind:    unitStateWriteState,
@@ -1859,6 +1899,7 @@ func saveWorkspaceRow(ctx context.Context, tx unitStateTx, w workspace.Workspace
 
 	if released {
 		return publishUnitState(ctx, tx.q, unitStateWrite{
+			locked: tx.locked,
 			exec:   nil,
 			schema: "",
 			kind:   unitStateWriteRelease, nsName: w.Ref.Namespace.String(), unitID: row.ID,

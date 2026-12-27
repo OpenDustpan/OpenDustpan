@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -71,11 +72,13 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		}
 
 		q := r.s.queries.WithTx(tx)
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+
+		locked, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
-		write = jobTx{tx: tx, q: q, attempt: attempt, starts: nil, logger: r.s.logger}
+		write = jobTx{tx: tx, q: q, locked: locked, attempt: attempt, starts: nil, logger: r.s.logger}
 		if err := fn(&write); err != nil {
 			return err
 		}
@@ -96,7 +99,16 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 // Read implements jobstore.Runner.
 func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	err := pgx.BeginTxFunc(ctx, r.s.txs, r.s.snapshotOptions(), func(tx pgx.Tx) error {
-		return fn(&jobTx{tx: tx, q: r.s.queries.WithTx(tx), attempt: nil, starts: nil, logger: r.s.logger})
+		return fn(
+			&jobTx{
+				tx:      tx,
+				q:       r.s.queries.WithTx(tx),
+				locked:  auditlock.Tx{},
+				attempt: nil,
+				starts:  nil,
+				logger:  r.s.logger,
+			},
+		)
 	})
 	if err != nil {
 		return fmt.Errorf("snapshot transaction: %w", readConflict(err))
@@ -110,6 +122,9 @@ type jobTx struct {
 	starts []durable.Kind
 	tx     pgx.Tx
 	q      *db.Queries
+	// locked is the audit lock of a write transaction, and the zero value in a
+	// read transaction, which appends nothing.
+	locked auditlock.Tx
 	// attempt is the attempt deadline of a write transaction, and nil in a
 	// read transaction, which writes no item key record.
 	attempt *itemKeyAttempt
@@ -212,7 +227,7 @@ func (t *jobTx) InsertJob(ctx context.Context, r jobstore.Row) error {
 
 // UpdateJob implements jobstore.Tx.
 func (t *jobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
-	return updateJobRow(ctx, t.q, r, prev)
+	return updateJobRow(ctx, t.locked, r, prev)
 }
 
 // jobIndexError turns the unique violation of an index of the jobs table
@@ -649,6 +664,15 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
 		rule = releaseEnd
+
+		if end.Avoid != nil {
+			avoiding, err := avoidingReleaseEnd(*end.Avoid)
+			if err != nil {
+				return fmt.Errorf("release operation %s: %w", end.Claim.Operation, err)
+			}
+
+			rule = avoiding
+		}
 	default:
 		return fmt.Errorf("%w: unknown end %q", job.ErrInvalid, end.Kind)
 	}
@@ -664,7 +688,7 @@ func (t *jobTx) AppendNotice(ctx context.Context, ns namespace.Name, n notify.No
 // AppendAudit implements jobstore.Tx.
 func (t *jobTx) AppendAudit(ctx context.Context, entries []audit.Entry) error {
 	for i := range entries {
-		if _, err := appendAuditEntry(ctx, t.q, entries[i]); err != nil {
+		if _, err := appendAuditEntry(ctx, t.locked, entries[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}

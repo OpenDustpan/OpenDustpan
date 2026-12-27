@@ -2654,6 +2654,35 @@ func (q *Queries) CountSelfServiceBlueprints(ctx context.Context, namespace stri
 	return count, err
 }
 
+const countSelfServiceRequests = `-- name: CountSelfServiceRequests :one
+SELECT COUNT(*) FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = ?1
+`
+
+func (q *Queries) CountSelfServiceRequests(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSelfServiceRequests, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSelfServiceRevisionsInFlight = `-- name: CountSelfServiceRevisionsInFlight :one
+SELECT COUNT(*) FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = ?1
+  AND v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+`
+
+// The list of states is the predicate of the index self_service_revisions_in_flight.
+func (q *Queries) CountSelfServiceRevisionsInFlight(ctx context.Context, namespace string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSelfServiceRevisionsInFlight, namespace)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSession = `-- name: CountSession :one
 SELECT COUNT(*) FROM sessions WHERE id = ?
 `
@@ -3717,27 +3746,28 @@ func (q *Queries) CreateSecretKey(ctx context.Context, arg CreateSecretKeyParams
 }
 
 const createSession = `-- name: CreateSession :execrows
-INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, source_ip, user_agent, generation)
+INSERT INTO sessions (id, principal_id, digest, provider, created_at_ms, last_seen_at_ms, auth_time_ms, sign_in_reason, source_ip, user_agent, generation)
 SELECT ?1, p.id, ?2, ?3, ?4,
-  ?4, ?5, ?6, ?7,
+  ?4, ?5, ?6, ?7, ?8,
   COALESCE(g.generation, 1)
 FROM principals p
 LEFT JOIN principal_session_generations g ON g.principal_id = p.id
-WHERE p.id = ?8 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
-  AND (CAST(?9 AS INTEGER) = 0 OR COALESCE(g.generation, 1) = CAST(?9 AS INTEGER))
+WHERE p.id = ?9 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.kind = 'person'
+  AND (CAST(?10 AS INTEGER) = 0 OR COALESCE(g.generation, 1) = CAST(?10 AS INTEGER))
 ON CONFLICT DO NOTHING
 `
 
 type CreateSessionParams struct {
-	ID          string
-	Digest      string
-	Provider    string
-	CreatedAtMs int64
-	AuthTimeMs  int64
-	SourceIp    string
-	UserAgent   string
-	PrincipalID string
-	Generation  int64
+	ID           string
+	Digest       string
+	Provider     string
+	CreatedAtMs  int64
+	AuthTimeMs   int64
+	SignInReason string
+	SourceIp     string
+	UserAgent    string
+	PrincipalID  string
+	Generation   int64
 }
 
 // A session needs a person principal that exists and is not disabled. A
@@ -3753,6 +3783,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (i
 		arg.Provider,
 		arg.CreatedAtMs,
 		arg.AuthTimeMs,
+		arg.SignInReason,
 		arg.SourceIp,
 		arg.UserAgent,
 		arg.PrincipalID,
@@ -4355,6 +4386,20 @@ func (q *Queries) DeleteAllIdempotencyRecords(ctx context.Context) error {
 	return err
 }
 
+const deleteAuditSigningKey = `-- name: DeleteAuditSigningKey :execrows
+DELETE FROM audit_signing_keys
+WHERE key_id = ?1
+`
+
+// Deletes one recorded signing key. It deletes nothing when no row has the ID.
+func (q *Queries) DeleteAuditSigningKey(ctx context.Context, keyID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAuditSigningKey, keyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteBlobPurge = `-- name: DeleteBlobPurge :exec
 DELETE FROM blob_purges WHERE tool = ? AND unit_id = ?
 `
@@ -4367,6 +4412,20 @@ type DeleteBlobPurgeParams struct {
 func (q *Queries) DeleteBlobPurge(ctx context.Context, arg DeleteBlobPurgeParams) error {
 	_, err := q.db.ExecContext(ctx, deleteBlobPurge, arg.Tool, arg.UnitID)
 	return err
+}
+
+const deleteBootstrapToken = `-- name: DeleteBootstrapToken :execrows
+DELETE FROM bootstrap_tokens
+WHERE id = ?1
+`
+
+// Deletes one recorded token. It deletes nothing when no row has the ID.
+func (q *Queries) DeleteBootstrapToken(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteBootstrapToken, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteCheckpointsOfStack = `-- name: DeleteCheckpointsOfStack :exec
@@ -7898,6 +7957,32 @@ func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams
 	return i, err
 }
 
+const getBootstrapTokenHashing = `-- name: GetBootstrapTokenHashing :one
+SELECT salt, memory_kib, iterations, parallelism
+FROM bootstrap_token_hashing
+WHERE id = 1
+`
+
+type GetBootstrapTokenHashingRow struct {
+	Salt        []byte
+	MemoryKib   int64
+	Iterations  int64
+	Parallelism int64
+}
+
+// Reads the salt and the cost of the token verifiers.
+func (q *Queries) GetBootstrapTokenHashing(ctx context.Context) (GetBootstrapTokenHashingRow, error) {
+	row := q.db.QueryRowContext(ctx, getBootstrapTokenHashing)
+	var i GetBootstrapTokenHashingRow
+	err := row.Scan(
+		&i.Salt,
+		&i.MemoryKib,
+		&i.Iterations,
+		&i.Parallelism,
+	)
+	return i, err
+}
+
 const getBreakGlassReview = `-- name: GetBreakGlassReview :one
 SELECT id, use_kind, use_ref, use_scope, use_object, use_subject, use_people, use_reason, use_at_ms, use_until_ms,
   state, created_at_ms, due_at_ms, calendar, calendar_from_namespace, calendar_from_group, step, next_notice_at_ms,
@@ -8576,7 +8661,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
-    required_labels
+    required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE id = ?
 `
 
@@ -8604,6 +8689,8 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -8611,7 +8698,7 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
-    required_labels
+    required_labels, avoid_owners, avoid_until_ms
 FROM durable_operations WHERE start_key = ?
 `
 
@@ -8639,6 +8726,8 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+		&i.AvoidOwners,
+		&i.AvoidUntilMs,
 	)
 	return i, err
 }
@@ -12641,8 +12730,203 @@ func (q *Queries) GetSelfServiceBlueprintVersionOfDraft(ctx context.Context, arg
 	return number, err
 }
 
+const getSelfServiceRequest = `-- name: GetSelfServiceRequest :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = ?1 AND r.blueprint = ?2 AND r.name = ?3
+`
+
+type GetSelfServiceRequestParams struct {
+	Namespace string
+	Blueprint string
+	Name      string
+}
+
+type GetSelfServiceRequestRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+// unit_current_name is the name of the unit in the inventory now, or empty when
+// the inventory has no such unit. The unit ID is the reference.
+func (q *Queries) GetSelfServiceRequest(ctx context.Context, arg GetSelfServiceRequestParams) (GetSelfServiceRequestRow, error) {
+	row := q.db.QueryRowContext(ctx, getSelfServiceRequest, arg.Namespace, arg.Blueprint, arg.Name)
+	var i GetSelfServiceRequestRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.ID,
+		&i.Blueprint,
+		&i.Name,
+		&i.HomeJson,
+		&i.Ensure,
+		&i.UnitName,
+		&i.UnitTool,
+		&i.UnitID,
+		&i.QuotaScopesJson,
+		&i.LastRevision,
+		&i.AppliedRevision,
+		&i.Version,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.UnitCurrentName,
+	)
+	return i, err
+}
+
+const getSelfServiceRequestOfUnit = `-- name: GetSelfServiceRequestOfUnit :one
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = ?1 AND r.unit_tool = ?2 AND r.unit_id = ?3
+  AND r.unit_id <> ''
+`
+
+type GetSelfServiceRequestOfUnitParams struct {
+	Namespace string
+	UnitTool  string
+	UnitID    string
+}
+
+type GetSelfServiceRequestOfUnitRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+func (q *Queries) GetSelfServiceRequestOfUnit(ctx context.Context, arg GetSelfServiceRequestOfUnitParams) (GetSelfServiceRequestOfUnitRow, error) {
+	row := q.db.QueryRowContext(ctx, getSelfServiceRequestOfUnit, arg.Namespace, arg.UnitTool, arg.UnitID)
+	var i GetSelfServiceRequestOfUnitRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.ID,
+		&i.Blueprint,
+		&i.Name,
+		&i.HomeJson,
+		&i.Ensure,
+		&i.UnitName,
+		&i.UnitTool,
+		&i.UnitID,
+		&i.QuotaScopesJson,
+		&i.LastRevision,
+		&i.AppliedRevision,
+		&i.Version,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.UnitCurrentName,
+	)
+	return i, err
+}
+
+const getSelfServiceRevision = `-- name: GetSelfServiceRevision :one
+SELECT n.name AS namespace, r.blueprint, r.name, v.request_id, v.number, v.origin, v.state, v.operation,
+       v.blueprint_version, v.git_commit, v.job_id, v.job_version, v.submitted_by, v.agent, v.reason,
+       v.reservation_id, v.key_id, v.deadline_at_ms, v.document_json, v.record_json, v.created_at_ms, v.updated_at_ms
+FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.request_id = ?1 AND v.number = ?2
+`
+
+type GetSelfServiceRevisionParams struct {
+	RequestID string
+	Number    int64
+}
+
+type GetSelfServiceRevisionRow struct {
+	Namespace        string
+	Blueprint        string
+	Name             string
+	RequestID        string
+	Number           int64
+	Origin           string
+	State            string
+	Operation        string
+	BlueprintVersion int64
+	GitCommit        string
+	JobID            string
+	JobVersion       int64
+	SubmittedBy      string
+	Agent            string
+	Reason           string
+	ReservationID    string
+	KeyID            string
+	DeadlineAtMs     int64
+	DocumentJson     string
+	RecordJson       string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+}
+
+func (q *Queries) GetSelfServiceRevision(ctx context.Context, arg GetSelfServiceRevisionParams) (GetSelfServiceRevisionRow, error) {
+	row := q.db.QueryRowContext(ctx, getSelfServiceRevision, arg.RequestID, arg.Number)
+	var i GetSelfServiceRevisionRow
+	err := row.Scan(
+		&i.Namespace,
+		&i.Blueprint,
+		&i.Name,
+		&i.RequestID,
+		&i.Number,
+		&i.Origin,
+		&i.State,
+		&i.Operation,
+		&i.BlueprintVersion,
+		&i.GitCommit,
+		&i.JobID,
+		&i.JobVersion,
+		&i.SubmittedBy,
+		&i.Agent,
+		&i.Reason,
+		&i.ReservationID,
+		&i.KeyID,
+		&i.DeadlineAtMs,
+		&i.DocumentJson,
+		&i.RecordJson,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
 const getSession = `-- name: GetSession :one
-SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, source_ip, user_agent,
+SELECT id, principal_id, provider, created_at_ms, last_seen_at_ms, auth_time_ms, ended_at_ms, end_reason, sign_in_reason, source_ip, user_agent,
   generation
 FROM sessions WHERE id = ?
 `
@@ -12656,6 +12940,7 @@ type GetSessionRow struct {
 	AuthTimeMs   int64
 	EndedAtMs    sql.NullInt64
 	EndReason    string
+	SignInReason string
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
@@ -12673,6 +12958,7 @@ func (q *Queries) GetSession(ctx context.Context, id string) (GetSessionRow, err
 		&i.AuthTimeMs,
 		&i.EndedAtMs,
 		&i.EndReason,
+		&i.SignInReason,
 		&i.SourceIp,
 		&i.UserAgent,
 		&i.Generation,
@@ -12682,7 +12968,7 @@ func (q *Queries) GetSession(ctx context.Context, id string) (GetSessionRow, err
 
 const getSessionByDigest = `-- name: GetSessionByDigest :one
 SELECT s.id, s.principal_id, s.digest, s.provider, s.created_at_ms, s.last_seen_at_ms, s.auth_time_ms, s.ended_at_ms,
-  s.end_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
+  s.end_reason, s.sign_in_reason, s.source_ip, s.user_agent, s.generation, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -12711,6 +12997,7 @@ type GetSessionByDigestRow struct {
 	AuthTimeMs             int64
 	EndedAtMs              sql.NullInt64
 	EndReason              string
+	SignInReason           string
 	SourceIp               string
 	UserAgent              string
 	Generation             int64
@@ -12746,6 +13033,7 @@ func (q *Queries) GetSessionByDigest(ctx context.Context, digest string) (GetSes
 		&i.AuthTimeMs,
 		&i.EndedAtMs,
 		&i.EndReason,
+		&i.SignInReason,
 		&i.SourceIp,
 		&i.UserAgent,
 		&i.Generation,
@@ -13602,17 +13890,19 @@ func (q *Queries) GetUnitCollectionName(ctx context.Context, unitID string) (str
 }
 
 const getUnitDefaults = `-- name: GetUnitDefaults :one
-SELECT n.name AS namespace, d.pool, d.version, d.updated_at_ms
+SELECT n.name AS namespace, d.pool, d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
 FROM unit_defaults AS d
 JOIN namespaces AS n ON n.id = d.namespace_id
 WHERE n.name = ?1
 `
 
 type GetUnitDefaultsRow struct {
-	Namespace   string
-	Pool        string
-	Version     int64
-	UpdatedAtMs int64
+	Namespace            string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Version              int64
+	UpdatedAtMs          int64
 }
 
 func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUnitDefaultsRow, error) {
@@ -13621,6 +13911,8 @@ func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUni
 	err := row.Scan(
 		&i.Namespace,
 		&i.Pool,
+		&i.ApplyTiming,
+		&i.ForbidTimingOverride,
 		&i.Version,
 		&i.UpdatedAtMs,
 	)
@@ -13815,7 +14107,8 @@ const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
        u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
-       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes,
+       CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS read_at_ms
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE u.stack_id = ? AND u.id = ?
@@ -13850,10 +14143,13 @@ type GetUpdateRow struct {
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
+	ReadAtMs         int64
 }
 
 // The checkpoint size is the stored uncompressed size: the checkpoints table
 // holds one row for each update, so the join finds at most one row.
+// read_at_ms is the clock of the database, so the lease of the update has one
+// clock on every instance.
 func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdateRow, error) {
 	row := q.db.QueryRowContext(ctx, getUpdate, arg.StackID, arg.ID)
 	var i GetUpdateRow
@@ -13881,6 +14177,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
+		&i.ReadAtMs,
 	)
 	return i, err
 }
@@ -14829,6 +15126,29 @@ func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryPara
 	return err
 }
 
+const insertAuditSigningKey = `-- name: InsertAuditSigningKey :exec
+INSERT INTO audit_signing_keys (key_id, public_key, recorded_at_ms, recorded_by)
+VALUES (?1, ?2, ?3, ?4)
+`
+
+type InsertAuditSigningKeyParams struct {
+	KeyID        string
+	PublicKey    string
+	RecordedAtMs int64
+	RecordedBy   string
+}
+
+// Records one public key that signs the audit checkpoints.
+func (q *Queries) InsertAuditSigningKey(ctx context.Context, arg InsertAuditSigningKeyParams) error {
+	_, err := q.db.ExecContext(ctx, insertAuditSigningKey,
+		arg.KeyID,
+		arg.PublicKey,
+		arg.RecordedAtMs,
+		arg.RecordedBy,
+	)
+	return err
+}
+
 const insertBlobPurge = `-- name: InsertBlobPurge :exec
 INSERT INTO blob_purges (tool, unit_id, namespace_id, purged_at_ms)
 VALUES (?, ?, ?, ?)
@@ -14850,6 +15170,54 @@ func (q *Queries) InsertBlobPurge(ctx context.Context, arg InsertBlobPurgeParams
 		arg.UnitID,
 		arg.NamespaceID,
 		arg.PurgedAtMs,
+	)
+	return err
+}
+
+const insertBootstrapToken = `-- name: InsertBootstrapToken :exec
+INSERT INTO bootstrap_tokens (id, position, verifier, recorded_at_ms, recorded_by)
+VALUES (?1, ?2, ?3, ?4, ?5)
+`
+
+type InsertBootstrapTokenParams struct {
+	ID           string
+	Position     int64
+	Verifier     string
+	RecordedAtMs int64
+	RecordedBy   string
+}
+
+// Records one token of a position of the list of bootstrap admin tokens.
+func (q *Queries) InsertBootstrapToken(ctx context.Context, arg InsertBootstrapTokenParams) error {
+	_, err := q.db.ExecContext(ctx, insertBootstrapToken,
+		arg.ID,
+		arg.Position,
+		arg.Verifier,
+		arg.RecordedAtMs,
+		arg.RecordedBy,
+	)
+	return err
+}
+
+const insertBootstrapTokenHashing = `-- name: InsertBootstrapTokenHashing :exec
+INSERT INTO bootstrap_token_hashing (id, salt, memory_kib, iterations, parallelism)
+VALUES (1, ?1, ?2, ?3, ?4)
+`
+
+type InsertBootstrapTokenHashingParams struct {
+	Salt        []byte
+	MemoryKib   int64
+	Iterations  int64
+	Parallelism int64
+}
+
+// Writes the salt and the cost of the token verifiers. It fails when a row exists.
+func (q *Queries) InsertBootstrapTokenHashing(ctx context.Context, arg InsertBootstrapTokenHashingParams) error {
+	_, err := q.db.ExecContext(ctx, insertBootstrapTokenHashing,
+		arg.Salt,
+		arg.MemoryKib,
+		arg.Iterations,
+		arg.Parallelism,
 	)
 	return err
 }
@@ -15033,8 +15401,8 @@ const insertDurableOperation = `-- name: InsertDurableOperation :exec
 INSERT INTO durable_operations (
     id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
     claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
-    required_labels
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?)
+    required_labels, avoid_owners, avoid_until_ms
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?, '[]', 0)
 `
 
 type InsertDurableOperationParams struct {
@@ -17518,6 +17886,119 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 	return err
 }
 
+const insertSelfServiceRequest = `-- name: InsertSelfServiceRequest :exec
+INSERT INTO self_service_requests (
+    id, namespace_id, blueprint, name, home_json, ensure, unit_name, unit_tool, unit_id, quota_scopes_json,
+    last_revision, applied_revision, version, created_at_ms, updated_at_ms
+)
+VALUES (
+    ?1, (SELECT n.id FROM namespaces AS n WHERE n.name = ?2), ?3,
+    ?4, ?5, ?6, ?7, ?8,
+    ?9, ?10, ?11, ?12,
+    ?13, ?14, ?15
+)
+`
+
+type InsertSelfServiceRequestParams struct {
+	ID              string
+	Namespace       string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+}
+
+// The caller checks the fence in the same transaction.
+func (q *Queries) InsertSelfServiceRequest(ctx context.Context, arg InsertSelfServiceRequestParams) error {
+	_, err := q.db.ExecContext(ctx, insertSelfServiceRequest,
+		arg.ID,
+		arg.Namespace,
+		arg.Blueprint,
+		arg.Name,
+		arg.HomeJson,
+		arg.Ensure,
+		arg.UnitName,
+		arg.UnitTool,
+		arg.UnitID,
+		arg.QuotaScopesJson,
+		arg.LastRevision,
+		arg.AppliedRevision,
+		arg.Version,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertSelfServiceRevision = `-- name: InsertSelfServiceRevision :exec
+INSERT INTO self_service_revisions (
+    request_id, number, origin, state, operation, blueprint_version, git_commit, job_id, job_version, submitted_by,
+    agent, reason, reservation_id, key_id, deadline_at_ms, document_json, record_json, created_at_ms, updated_at_ms
+)
+VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6, ?7, ?8, ?9,
+    ?10, ?11, ?12, ?13, ?14,
+    ?15, ?16, ?17, ?18, ?19
+)
+`
+
+type InsertSelfServiceRevisionParams struct {
+	RequestID        string
+	Number           int64
+	Origin           string
+	State            string
+	Operation        string
+	BlueprintVersion int64
+	GitCommit        string
+	JobID            string
+	JobVersion       int64
+	SubmittedBy      string
+	Agent            string
+	Reason           string
+	ReservationID    string
+	KeyID            string
+	DeadlineAtMs     int64
+	DocumentJson     string
+	RecordJson       string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+}
+
+func (q *Queries) InsertSelfServiceRevision(ctx context.Context, arg InsertSelfServiceRevisionParams) error {
+	_, err := q.db.ExecContext(ctx, insertSelfServiceRevision,
+		arg.RequestID,
+		arg.Number,
+		arg.Origin,
+		arg.State,
+		arg.Operation,
+		arg.BlueprintVersion,
+		arg.GitCommit,
+		arg.JobID,
+		arg.JobVersion,
+		arg.SubmittedBy,
+		arg.Agent,
+		arg.Reason,
+		arg.ReservationID,
+		arg.KeyID,
+		arg.DeadlineAtMs,
+		arg.DocumentJson,
+		arg.RecordJson,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+	)
+	return err
+}
+
 const insertSessionKey = `-- name: InsertSessionKey :execrows
 INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
 VALUES (?, ?, ?, ?, ?)
@@ -17707,24 +18188,32 @@ func (q *Queries) InsertTrustRule(ctx context.Context, arg InsertTrustRuleParams
 }
 
 const insertUnitDefaults = `-- name: InsertUnitDefaults :execrows
-INSERT INTO unit_defaults (namespace_id, pool, version, updated_at_ms)
+INSERT INTO unit_defaults (namespace_id, pool, apply_timing, forbid_timing_override, version, updated_at_ms)
 VALUES (
-    (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), ?2, 1,
-    ?3
+    (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), ?2, ?3,
+    ?4, 1, ?5
 )
 ON CONFLICT (namespace_id) DO NOTHING
 `
 
 type InsertUnitDefaultsParams struct {
-	Namespace   string
-	Pool        string
-	UpdatedAtMs int64
+	Namespace            string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	UpdatedAtMs          int64
 }
 
 // The caller checks the fence in the same transaction. A row that exists is
 // not written: the count is 0.
 func (q *Queries) InsertUnitDefaults(ctx context.Context, arg InsertUnitDefaultsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertUnitDefaults, arg.Namespace, arg.Pool, arg.UpdatedAtMs)
+	result, err := q.db.ExecContext(ctx, insertUnitDefaults,
+		arg.Namespace,
+		arg.Pool,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.UpdatedAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -19033,6 +19522,41 @@ func (q *Queries) ListAuditEntriesOfObjectBefore(ctx context.Context, arg ListAu
 	return items, nil
 }
 
+const listAuditSigningKeys = `-- name: ListAuditSigningKeys :many
+SELECT key_id, public_key, recorded_at_ms, recorded_by
+FROM audit_signing_keys
+ORDER BY recorded_at_ms, key_id
+`
+
+// Lists every recorded signing key, oldest first.
+func (q *Queries) ListAuditSigningKeys(ctx context.Context) ([]AuditSigningKey, error) {
+	rows, err := q.db.QueryContext(ctx, listAuditSigningKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditSigningKey
+	for rows.Next() {
+		var i AuditSigningKey
+		if err := rows.Scan(
+			&i.KeyID,
+			&i.PublicKey,
+			&i.RecordedAtMs,
+			&i.RecordedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAwaitingJobsOfUnit = `-- name: ListAwaitingJobsOfUnit :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -19235,6 +19759,42 @@ func (q *Queries) ListBlobPurgesAfter(ctx context.Context, arg ListBlobPurgesAft
 			&i.UnitID,
 			&i.NamespaceID,
 			&i.PurgedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBootstrapTokens = `-- name: ListBootstrapTokens :many
+SELECT id, position, verifier, recorded_at_ms, recorded_by
+FROM bootstrap_tokens
+ORDER BY position, recorded_at_ms, id
+`
+
+// Lists every recorded token by position, then oldest first.
+func (q *Queries) ListBootstrapTokens(ctx context.Context) ([]BootstrapToken, error) {
+	rows, err := q.db.QueryContext(ctx, listBootstrapTokens)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BootstrapToken
+	for rows.Next() {
+		var i BootstrapToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.Position,
+			&i.Verifier,
+			&i.RecordedAtMs,
+			&i.RecordedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -25533,6 +26093,152 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 	return items, nil
 }
 
+const listSelfServiceRequests = `-- name: ListSelfServiceRequests :many
+SELECT n.name AS namespace, r.id, r.blueprint, r.name, r.home_json, r.ensure, r.unit_name, r.unit_tool, r.unit_id,
+       r.quota_scopes_json, r.last_revision, r.applied_revision, r.version, r.created_at_ms, r.updated_at_ms,
+       CAST(COALESCE((
+           SELECT MAX(i.name) FROM inventory AS i
+           WHERE i.namespace = n.name AND i.tool = r.unit_tool AND i.unit_id = r.unit_id
+       ), '') AS TEXT) AS unit_current_name
+FROM self_service_requests AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE (CAST(?1 AS TEXT) = '' OR n.name = CAST(?1 AS TEXT))
+  AND (CAST(?2 AS TEXT) = '' OR r.blueprint = CAST(?2 AS TEXT))
+  AND (CAST(?3 AS TEXT) = '' OR r.unit_id = CAST(?3 AS TEXT))
+  AND r.id > CAST(?4 AS TEXT)
+  AND (json_array_length(CAST(?5 AS TEXT)) = 0 OR EXISTS (
+      SELECT 1 FROM self_service_revisions AS v
+      WHERE v.request_id = r.id AND v.number = r.last_revision
+        AND v.state IN (SELECT value FROM json_each(CAST(?5 AS TEXT)))
+  ))
+ORDER BY r.id
+LIMIT ?6
+`
+
+type ListSelfServiceRequestsParams struct {
+	Namespace string
+	Blueprint string
+	UnitID    string
+	AfterID   string
+	States    string
+	MaxRows   int64
+}
+
+type ListSelfServiceRequestsRow struct {
+	Namespace       string
+	ID              string
+	Blueprint       string
+	Name            string
+	HomeJson        string
+	Ensure          string
+	UnitName        string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	Version         int64
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	UnitCurrentName string
+}
+
+// An empty argument selects every request. The states are the states of the
+// last revision.
+func (q *Queries) ListSelfServiceRequests(ctx context.Context, arg ListSelfServiceRequestsParams) ([]ListSelfServiceRequestsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSelfServiceRequests,
+		arg.Namespace,
+		arg.Blueprint,
+		arg.UnitID,
+		arg.AfterID,
+		arg.States,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSelfServiceRequestsRow
+	for rows.Next() {
+		var i ListSelfServiceRequestsRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.Blueprint,
+			&i.Name,
+			&i.HomeJson,
+			&i.Ensure,
+			&i.UnitName,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.QuotaScopesJson,
+			&i.LastRevision,
+			&i.AppliedRevision,
+			&i.Version,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.UnitCurrentName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSelfServiceRevisionsInFlight = `-- name: ListSelfServiceRevisionsInFlight :many
+SELECT n.name AS namespace, r.blueprint, r.name, v.number, r.version FROM self_service_revisions AS v
+JOIN self_service_requests AS r ON r.id = v.request_id
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE v.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+ORDER BY v.request_id, v.number
+`
+
+type ListSelfServiceRevisionsInFlightRow struct {
+	Namespace string
+	Blueprint string
+	Name      string
+	Number    int64
+	Version   int64
+}
+
+// The revisions in flight of every namespace. The swap of a restore ends them.
+// The list of states is the predicate of the index self_service_revisions_in_flight.
+func (q *Queries) ListSelfServiceRevisionsInFlight(ctx context.Context) ([]ListSelfServiceRevisionsInFlightRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSelfServiceRevisionsInFlight)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSelfServiceRevisionsInFlightRow
+	for rows.Next() {
+		var i ListSelfServiceRevisionsInFlightRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Blueprint,
+			&i.Name,
+			&i.Number,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionKeys = `-- name: ListSessionKeys :many
 SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
 FROM session_keys
@@ -31234,6 +31940,69 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 	return result.RowsAffected()
 }
 
+const selfServiceReservationUsed = `-- name: SelfServiceReservationUsed :one
+SELECT EXISTS (
+    SELECT 1 FROM self_service_revisions AS v
+    JOIN self_service_requests AS r ON r.id = v.request_id
+    JOIN namespaces AS n ON n.id = r.namespace_id
+    WHERE n.name = ?1 AND v.reservation_id = ?2 AND v.reservation_id <> ''
+)
+`
+
+type SelfServiceReservationUsedParams struct {
+	Namespace     string
+	ReservationID string
+}
+
+// A reservation ID is unique in its namespace.
+func (q *Queries) SelfServiceReservationUsed(ctx context.Context, arg SelfServiceReservationUsedParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, selfServiceReservationUsed, arg.Namespace, arg.ReservationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selfServiceUnitExists = `-- name: SelfServiceUnitExists :one
+SELECT EXISTS (
+    SELECT 1 FROM inventory
+    WHERE namespace = ?1 AND tool = ?2 AND unit_id = ?3
+)
+`
+
+type SelfServiceUnitExistsParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+func (q *Queries) SelfServiceUnitExists(ctx context.Context, arg SelfServiceUnitExistsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, selfServiceUnitExists, arg.Namespace, arg.Tool, arg.UnitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const selfServiceVersionExists = `-- name: SelfServiceVersionExists :one
+SELECT EXISTS (
+    SELECT 1 FROM self_service_blueprint_versions AS v
+    JOIN namespaces AS n ON n.id = v.namespace_id
+    WHERE n.name = ?1 AND v.name = ?2 AND v.number = ?3
+)
+`
+
+type SelfServiceVersionExistsParams struct {
+	Namespace string
+	Name      string
+	Number    int64
+}
+
+func (q *Queries) SelfServiceVersionExists(ctx context.Context, arg SelfServiceVersionExistsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, selfServiceVersionExists, arg.Namespace, arg.Name, arg.Number)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const setAccessTokenIPAllowlist = `-- name: SetAccessTokenIPAllowlist :execrows
 UPDATE access_tokens SET ip_allowlist = ?1
 WHERE id = ?2 AND ip_allowlist = ?3
@@ -33045,7 +33814,8 @@ func (q *Queries) UpdateChangeOrderEnd(ctx context.Context, arg UpdateChangeOrde
 const updateDurableOperation = `-- name: UpdateDurableOperation :exec
 UPDATE durable_operations
 SET state = ?, attempt = ?, expiries = ?, deadline_releases = ?, failures = ?, last_error = ?, claim_owner = ?, claim_token = ?,
-    claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?
+    claim_expires_at_ms = ?, cancel_requested = ?, cancel_requested_at_ms = ?, not_before_ms = ?, updated_at_ms = ?,
+    avoid_owners = ?, avoid_until_ms = ?
 WHERE id = ?
 `
 
@@ -33063,6 +33833,8 @@ type UpdateDurableOperationParams struct {
 	CancelRequestedAtMs int64
 	NotBeforeMs         int64
 	UpdatedAtMs         int64
+	AvoidOwners         string
+	AvoidUntilMs        int64
 	ID                  string
 }
 
@@ -33082,6 +33854,8 @@ func (q *Queries) UpdateDurableOperation(ctx context.Context, arg UpdateDurableO
 		arg.CancelRequestedAtMs,
 		arg.NotBeforeMs,
 		arg.UpdatedAtMs,
+		arg.AvoidOwners,
+		arg.AvoidUntilMs,
 		arg.ID,
 	)
 	return err
@@ -33782,6 +34556,89 @@ func (q *Queries) UpdateSelfServiceBlueprintDraft(ctx context.Context, arg Updat
 	return result.RowsAffected()
 }
 
+const updateSelfServiceRequest = `-- name: UpdateSelfServiceRequest :execrows
+UPDATE self_service_requests
+SET ensure = ?1, unit_tool = ?2, unit_id = ?3,
+    quota_scopes_json = ?4, last_revision = ?5,
+    applied_revision = ?6, version = version + 1, updated_at_ms = ?7
+WHERE self_service_requests.id = ?8 AND version = ?9
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?10)
+`
+
+type UpdateSelfServiceRequestParams struct {
+	Ensure          string
+	UnitTool        string
+	UnitID          string
+	QuotaScopesJson string
+	LastRevision    int64
+	AppliedRevision int64
+	UpdatedAtMs     int64
+	ID              string
+	ReadVersion     int64
+	Namespace       string
+}
+
+// The request changes only in its namespace and at the version that the caller
+// read. The names and the home never change.
+func (q *Queries) UpdateSelfServiceRequest(ctx context.Context, arg UpdateSelfServiceRequestParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateSelfServiceRequest,
+		arg.Ensure,
+		arg.UnitTool,
+		arg.UnitID,
+		arg.QuotaScopesJson,
+		arg.LastRevision,
+		arg.AppliedRevision,
+		arg.UpdatedAtMs,
+		arg.ID,
+		arg.ReadVersion,
+		arg.Namespace,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateSelfServiceRevision = `-- name: UpdateSelfServiceRevision :execrows
+UPDATE self_service_revisions
+SET state = ?1, job_id = ?2, job_version = ?3, reason = ?4,
+    deadline_at_ms = ?5, record_json = ?6,
+    updated_at_ms = ?7
+WHERE request_id = ?8 AND number = ?9
+  AND self_service_revisions.state IN ('accepted', 'queued', 'awaiting-approval', 'running', 'awaiting-merge', 'awaiting-state')
+`
+
+type UpdateSelfServiceRevisionParams struct {
+	State        string
+	JobID        string
+	JobVersion   int64
+	Reason       string
+	DeadlineAtMs int64
+	RecordJson   string
+	UpdatedAtMs  int64
+	RequestID    string
+	Number       int64
+}
+
+// Only a revision in flight changes. A terminal revision is a record.
+func (q *Queries) UpdateSelfServiceRevision(ctx context.Context, arg UpdateSelfServiceRevisionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateSelfServiceRevision,
+		arg.State,
+		arg.JobID,
+		arg.JobVersion,
+		arg.Reason,
+		arg.DeadlineAtMs,
+		arg.RecordJson,
+		arg.UpdatedAtMs,
+		arg.RequestID,
+		arg.Number,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateSignInProvider = `-- name: UpdateSignInProvider :execrows
 UPDATE sign_in_providers
 SET issuer = ?1, display_name = ?2, client_id = ?3,
@@ -33921,16 +34778,20 @@ func (q *Queries) UpdateTrustRule(ctx context.Context, arg UpdateTrustRuleParams
 
 const updateUnitDefaults = `-- name: UpdateUnitDefaults :execrows
 UPDATE unit_defaults
-SET pool = ?1, version = CAST(?2 AS INTEGER) + 1, updated_at_ms = ?3
-WHERE version = CAST(?2 AS INTEGER)
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?4)
+SET pool = ?1, apply_timing = ?2,
+    forbid_timing_override = ?3,
+    version = CAST(?4 AS INTEGER) + 1, updated_at_ms = ?5
+WHERE version = CAST(?4 AS INTEGER)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?6)
 `
 
 type UpdateUnitDefaultsParams struct {
-	Pool        string
-	Expected    int64
-	UpdatedAtMs int64
-	Namespace   string
+	Pool                 string
+	ApplyTiming          string
+	ForbidTimingOverride int64
+	Expected             int64
+	UpdatedAtMs          int64
+	Namespace            string
 }
 
 // Replaces the row that the caller read: the version must be the one that the
@@ -33938,6 +34799,8 @@ type UpdateUnitDefaultsParams struct {
 func (q *Queries) UpdateUnitDefaults(ctx context.Context, arg UpdateUnitDefaultsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateUnitDefaults,
 		arg.Pool,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
 		arg.Expected,
 		arg.UpdatedAtMs,
 		arg.Namespace,
