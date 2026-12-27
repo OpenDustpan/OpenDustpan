@@ -15,6 +15,13 @@ func SetPause(f *Fetcher, pause func(context.Context, time.Duration) error) {
 	f.pause = pause
 }
 
+// WaitForRetry waits as a Fetcher does between two tries of a download.
+func WaitForRetry(ctx context.Context, d time.Duration) error {
+	var f Fetcher
+
+	return f.waitForRetry(ctx, d)
+}
+
 // SetMirrorFetcher makes m download with f.
 func SetMirrorFetcher(m *ProviderMirror, f *Fetcher) {
 	m.fetcher = f
