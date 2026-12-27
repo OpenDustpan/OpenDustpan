@@ -438,6 +438,7 @@ func (s *Service) endSession(ctx context.Context, a *Actor, ns namespace.Name, i
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
 		s.warnSessionStays(ctx, "read the namespace")
+		s.warnNoRefusalEntry(ctx, identity.ActionProfileOpen, audit.OutcomeDenied)
 
 		return
 	}
