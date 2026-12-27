@@ -5924,6 +5924,7 @@ func pkg/secret/secrettest.NewSealerRig(t *testing.T, index pkg/secret/secrettes
 func pkg/secret/secrettest.PreparedKey(tb testing.TB, ref pkg/secret.ItemRef) pkg/secret.PreparedItemKey
 func pkg/secret/secrettest.PreparedKeyFor(tb testing.TB, ref pkg/secret.ItemRef, left time.Duration) pkg/secret.PreparedItemKey
 func pkg/secret/secrettest.PreparedKeyStarted(tb testing.TB, ref pkg/secret.ItemRef, started time.Time, left time.Duration) pkg/secret.PreparedItemKey
+func pkg/secret/secrettest.PreparedKeyWrapped(tb testing.TB, ref pkg/secret.ItemRef, wrapperID string) pkg/secret.PreparedItemKey
 func pkg/secret/secrettest.Run(t *testing.T, newStore pkg/secret/secrettest.Factory)
 func pkg/secret/secrettest.RunInstallation(t *testing.T, newStore pkg/secret/secrettest.InstallationFactory)
 func pkg/secret/secrettest.RunItemKeys(t *testing.T, newStore pkg/secret/secrettest.ItemKeyFactory)
