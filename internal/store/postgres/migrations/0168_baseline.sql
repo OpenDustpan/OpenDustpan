@@ -1336,6 +1336,26 @@ CREATE TABLE plan_upload_attempts (
     created_at_ms BIGINT NOT NULL CHECK (created_at_ms > 0)
 );
 
+CREATE TABLE preview_exemptions (
+    id             TEXT NOT NULL PRIMARY KEY,
+    namespace_id   TEXT NOT NULL,
+    unit_id        TEXT NOT NULL,
+    rule_id        TEXT NOT NULL,
+    revision       TEXT NOT NULL,
+    class_id       TEXT NOT NULL,
+    principal_id   TEXT NOT NULL,
+    creator_id     TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    created_at_ms  BIGINT NOT NULL,
+    expiry         TEXT NOT NULL,
+    end_ms         BIGINT NOT NULL,
+    revoked_at_ms  BIGINT NOT NULL
+);
+
+CREATE UNIQUE INDEX preview_exemptions_current ON preview_exemptions
+    (namespace_id, unit_id, rule_id, revision, class_id, principal_id)
+    WHERE revoked_at_ms = 0;
+
 CREATE TABLE principal_groups (
     id text NOT NULL,
     name text NOT NULL,

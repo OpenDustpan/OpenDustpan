@@ -111,6 +111,8 @@ const (
 	RemovedSessions DevRemovalClass = "sessions"
 	// RemovedAccessTokens counts access tokens of a removed principal.
 	RemovedAccessTokens DevRemovalClass = "access-tokens"
+	// RemovedPreviewExemptions counts exceptions of removed principals.
+	RemovedPreviewExemptions DevRemovalClass = "preview_exemptions"
 	// RemovedPreferences counts the preferences rows of a removed principal.
 	RemovedPreferences DevRemovalClass = "preferences"
 	// RemovedForgeLinks counts the Git host account links of a removed

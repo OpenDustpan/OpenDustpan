@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
@@ -511,6 +512,30 @@ func devStripBaseCases() []devStripCase {
 					DevSessionRow("ses-dev-a", "prn-dev", "dev"), DevSessionRow("ses-dev-b", "prn-dev", "google"))
 			},
 			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedSessions: 2},
+		},
+		{
+			name: "preview exemptions for dev creators and recipients",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.withKeeper(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+				row := func(id, recipient, creator string) map[string]any {
+					return map[string]any{
+						"id": id, "namespace_id": string(namespace.NewID()), "unit_id": "ws-net",
+						"rule_id": "Rule", "revision": "v1", "class_id": "Class", "reason": "protected Canary",
+						"principal_id": recipient, "creator_id": creator, "expiry": "dated",
+						"created_at_ms": 100, "end_ms": 200, "revoked_at_ms": 0,
+					}
+				}
+
+				return out.with(t, backup.TablePreviewExemptions,
+					row("pex-abcdefghijklmnopqrst", "prn-dev", "prn-keeper"),
+					row("pex-bbcdefghijklmnopqrst", "prn-keeper", "prn-dev"))
+			},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedPreviewExemptions: 2},
+			principals: map[string]map[backup.DevRemovalClass]int64{
+				"dev:admin": {backup.RemovedPreviewExemptions: 1},
+			},
 		},
 		{
 			name: "temp admins by principal ID and by subject in another case",

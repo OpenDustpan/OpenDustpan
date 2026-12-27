@@ -283,6 +283,7 @@ var Tables = []string{
 	TableForgeAccountLinks,
 	TableForgeLinkRequests,
 	TableFirstAdministrator,
+	TablePreviewExemptions,
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,

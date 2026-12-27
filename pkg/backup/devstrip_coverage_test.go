@@ -44,6 +44,8 @@ var devColumnDecisions = map[string]devDecision{
 	"group_members.principal_id":       {strip: true, reason: "membership of a removed principal"},
 	"member_removals.members_before":   {strip: false, reason: "a count of members, not a principal"},
 	"sessions.principal_id":            {strip: true, reason: "session of a removed principal"},
+	"preview_exemptions.principal_id":  {strip: true, reason: "target of the exemption"},
+	"preview_exemptions.creator_id":    {strip: true, reason: "creator of the exemption"},
 	"person_preferences.principal_id":  {strip: true, reason: "preferences of a removed principal"},
 	"access_tokens.principal_id":       {strip: true, reason: "token of a removed principal"},
 	"temp_admins.principal_id":         {strip: true, reason: "temporary administrator that is a removed principal"},

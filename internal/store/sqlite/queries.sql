@@ -2103,6 +2103,32 @@ SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
 WHERE principal_id = ?
 ORDER BY sponsor_id;
 
+-- name: InsertPreviewExemption :execrows
+INSERT INTO preview_exemptions (id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms)
+VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(unit_id), sqlc.arg(rule_id), sqlc.arg(revision), sqlc.arg(class_id), sqlc.arg(principal_id), sqlc.arg(creator_id), sqlc.arg(reason), sqlc.arg(created_at_ms), sqlc.arg(expiry), sqlc.arg(end_ms), sqlc.arg(revoked_at_ms))
+ON CONFLICT DO NOTHING;
+
+-- name: ListPreviewExemptions :many
+SELECT * FROM preview_exemptions
+WHERE revoked_at_ms = 0 AND namespace_id = sqlc.arg(namespace_id) AND unit_id = sqlc.arg(unit_id)
+  AND rule_id = sqlc.arg(rule_id) AND revision = sqlc.arg(revision) AND class_id = sqlc.arg(class_id)
+ORDER BY principal_id;
+
+-- name: PreviewExemptionPrincipal :one
+SELECT id FROM principals WHERE id = sqlc.arg(id) AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND (namespace_id IS NULL OR namespace_id = sqlc.arg(scope_id));
+
+-- name: PreviewExemptionUnit :one
+SELECT count(*) FROM (
+    SELECT st.id FROM stacks st WHERE st.namespace = sqlc.arg(namespace) AND st.id = sqlc.arg(id) AND st.deleted_at_ms IS NULL
+    UNION ALL
+    SELECT ws.id FROM workspaces ws WHERE ws.namespace = sqlc.arg(namespace) AND ws.id = sqlc.arg(id) AND ws.deleted_at_ms IS NULL
+) AS units;
+
+-- name: RevokePreviewExemption :execrows
+UPDATE preview_exemptions SET revoked_at_ms = sqlc.arg(revoked_at_ms)
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND revoked_at_ms = 0;
+
 -- name: CreatePrincipal :execrows
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
 VALUES (sqlc.arg('id'), sqlc.arg('subject'), sqlc.arg('display_name'), sqlc.arg('kind'), sqlc.arg('source'),
