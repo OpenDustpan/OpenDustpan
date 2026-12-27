@@ -47,11 +47,7 @@ const (
 
 // profileSpecs are the codes of the profiles.
 func profileSpecs() []Spec {
-	return []Spec{
-		{
-			Code:    ProfileAttachmentAuthority,
-			Meaning: "the authority of the profile attachment may not open the profile", Args: nil,
-		},
+	return append(profileObjectSpecs(), []Spec{
 		{Code: ProfileConflict, Meaning: "the profile changed since the caller read it", Args: nil},
 		{Code: ProfileInvalid, Meaning: "the profile is not valid", Args: nil},
 		{Code: ProfileLimit, Meaning: "the profile is over a limit", Args: nil},
@@ -79,6 +75,16 @@ func profileSpecs() []Spec {
 		{Code: ProfileImportCycle, Meaning: "the imports of the profile make a cycle", Args: nil},
 		{Code: ProfileInUse, Meaning: "a live profile imports or reads the profile", Args: nil},
 		{Code: ProfileDeletionProtected, Meaning: "the deletion protection of the profile is on", Args: nil},
+	}...)
+}
+
+func profileObjectSpecs() []Spec {
+	return []Spec{
+		{
+			Code:    ProfileAttachmentAuthority,
+			Meaning: "the authority of the profile attachment may not open the profile",
+			Args:    nil,
+		},
 		{
 			Code:    ProfileObjectNotFound,
 			Meaning: "a profile source or attachment target does not exist, or the caller cannot see it",
