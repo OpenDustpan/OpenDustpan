@@ -93,6 +93,7 @@ difference means that the replay builds another state than the CLI.
 | `snippet-create`, `snippet-update`, `snippet-delete`, `after-snippet`, `refresh-snippet` | Uses `pulumi do` on one resource | 3.262.0 and later |
 | `state-migration` | Migrates the state of a component and its child | 3.264.0 and later |
 | `state-migration-failed` | Does the same and fails before the program names the child | 3.264.0 and later |
+| `state-migration-after-refresh` | Finds that a resource is gone and fails to create it again, then migrates the component while another resource still depends on the removed one. It uses `--refresh --run-program --continue-on-error` | 3.264.0 and later |
 
 A release can be missing for these reasons:
 
