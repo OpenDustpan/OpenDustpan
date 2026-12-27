@@ -207,7 +207,9 @@ func TestAServerBehindAProxyGetsTheAdvice(t *testing.T) {
 			tr.tr.TLSClientConfig.RootCAs.AddCert(certs.Certificate())
 			t.Cleanup(tr.tr.CloseIdleConnections)
 
-			req := session.Request{Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil}
+			req := session.Request{
+				Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil, NewConn: false,
+			}
 			if _, err = tr.Do(t.Context(), &req); err == nil || err.Error() != tc.want {
 				t.Errorf("Do = %v, want %q", err, tc.want)
 			}
