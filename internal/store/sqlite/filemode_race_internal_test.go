@@ -477,6 +477,16 @@ func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 	}
 }
 
+// requireRepairText fails the test when text does not name the file and the
+// command that repairs it.
+func requireRepairText(t *testing.T, text, file, command string) {
+	t.Helper()
+
+	if !strings.Contains(text, file) || !strings.Contains(text, command) {
+		t.Fatalf("text %q does not name %q and %q", text, file, command)
+	}
+}
+
 // Layer: the check of the live files before the restore changes a file. The
 // operator changes the mode, or a backup tool makes a hard link. The error
 // and the server log name the file, and the error wraps the one that the restore
@@ -529,15 +539,9 @@ func TestRestoreNamesTheRepairOfALiveFile(t *testing.T) {
 					t.Fatalf("restore = %v, want %v and ErrFileMode", err, tc.want)
 				}
 
-				if text := err.Error(); !strings.Contains(text, strconv.Quote(file)) ||
-					!strings.Contains(text, tc.command) {
-					t.Fatalf("error %q does not name %q and %q", text, file, tc.command)
-				}
-
+				requireRepairText(t, err.Error(), strconv.Quote(file), tc.command)
 				// The handler escapes the quotes of the path.
-				if text := logs.String(); !strings.Contains(text, file+`\"`) || !strings.Contains(text, tc.command) {
-					t.Fatalf("server log %q does not name %q and %q", text, file, tc.command)
-				}
+				requireRepairText(t, logs.String(), file+`\"`, tc.command)
 
 				requireNoError(t, "repair", tc.repair(file))
 
