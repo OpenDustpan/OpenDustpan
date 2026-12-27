@@ -86,7 +86,7 @@ WHERE id = $5 AND lock_holder <> $2`
 func (t restoreJobTx) UpdateJob(ctx context.Context, r jobstore.Row, prev int64) (bool, error) {
 	locked, err := auditlock.Existing(ctx, t.q, r.Namespace)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("lock the audit log of the job: %w", err)
 	}
 
 	return updateJobRow(ctx, locked, r, prev)
