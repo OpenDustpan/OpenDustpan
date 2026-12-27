@@ -195,11 +195,12 @@ func TestGroupTrustRefusesAJobFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := s.TrustGroup(t.Context(), tc.entry, tc.caller, "grp-none"); !errors.Is(err, identity.ErrJobTokenPhase) {
+			err := s.TrustGroup(t.Context(), tc.entry, tc.caller, "grp-none")
+			if !errors.Is(err, identity.ErrJobTokenPhase) {
 				t.Errorf("trust: err = %v, want ErrJobTokenPhase", err)
 			}
 
-			err := s.ClearGroupTrust(t.Context(), tc.entry, tc.caller, "grp-none")
+			err = s.ClearGroupTrust(t.Context(), tc.entry, tc.caller, "grp-none")
 			if !errors.Is(err, identity.ErrJobTokenPhase) {
 				t.Errorf("clear: err = %v, want ErrJobTokenPhase", err)
 			}
