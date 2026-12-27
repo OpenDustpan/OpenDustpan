@@ -3,7 +3,6 @@ package profiletest_test
 import (
 	"errors"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -39,10 +38,12 @@ func acceptedDocuments(t *testing.T) []string {
 	docs := strings.Split(string(stored), "---\n")
 	examples := 0
 
-	for _, m := range regexp.MustCompile(`(?ms)^\x60{3}yaml\n(.*?)^\x60{3}`).FindAllStringSubmatch(string(page), -1) {
+	for _, part := range strings.Split(string(page), "\n```yaml\n")[1:] {
+		example, _, _ := strings.Cut(part, "```")
+
 		// An example with no values shows a part of a document only.
-		if strings.HasPrefix(m[1], "values:") {
-			docs = append(docs, "schemaVersion: 1\n"+m[1])
+		if strings.HasPrefix(example, "values:") {
+			docs = append(docs, "schemaVersion: 1\n"+example)
 			examples++
 		}
 	}
