@@ -84,12 +84,43 @@ one line ending at the end of the file.
 The issuer must use HTTPS. It must have no user information, no query and
 no fragment. The server refuses the start with such an issuer, and it does not
 change the issuer. The IDs `dev`, `housekeeping`,
-`identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses
-them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
+`identity-provider`, `local`, `namespace-principal`, `scim-token`, `sign-in`,
+`system` and `token` are reserved: the server refuses them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
 discovery document of the
 provider at the first sign-in, not at start. So the server starts while the
 provider is down. When the provider does not answer, the start of a
 sign-in answers 502.
+
+### How the server authenticates at the token endpoint
+
+The server sends the client ID and the client secret with the method that the
+discovery document of the provider names in
+`token_endpoint_auth_methods_supported`:
+
+| Methods in the document | Method of the server |
+| --- | --- |
+| none, or a list with `client_secret_basic` | `client_secret_basic` |
+| a list with `client_secret_post` and without `client_secret_basic` | `client_secret_post` |
+| a list with neither | none: the start of a sign-in answers 502 |
+
+For a list with neither, the log line `identity provider not available` names
+the methods of the document.
+
+The server sends the code of a sign-in one time. It tries no second method and
+follows no redirect of the token endpoint.
+Some providers let you choose one method for each client, for example the
+setting "Token endpoint authentication method". Choose `client_secret_basic`
+there when the document names it. Else the sign-in fails, and the log line
+`sign-in refused` holds the status and the error code of the provider, for
+example `invalid_client`. The log leaves out an error code that OAuth 2.0 does
+not define, because it can hold a secret.
+
+The server follows no redirect of the token endpoint, because the request holds
+the code and the client secret. A provider that answers the token request with
+a redirect does not work, and the log line holds the status, for example 307.
+
+A provider whose document names no method, but that takes the client secret only
+in the body of the request, does not work.
 
 ## Set providers through the API
 
@@ -140,8 +171,8 @@ The rules:
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
   for tests. The IDs `dev`, `housekeeping`,
-  `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token`
-  are reserved: the server refuses them.
+  `identity-provider`, `local`, `namespace-principal`, `scim-token`,
+  `sign-in`, `system` and `token` are reserved: the server refuses them.
 - The server does not read the discovery document of a new provider. The
   first sign-in through a provider with a bad issuer answers 502.
 - At a sign-in, the server reads the discovery document from the issuer.
@@ -234,6 +265,9 @@ The rules:
   Make a new provider ID for another identity provider.
 - The server sends a PKCE challenge and a state, as for an OpenID
   provider.
+- The server authenticates at the token URL with HTTP Basic
+  (`client_secret_basic`). A provider that takes the client secret only in the
+  body of the request does not work.
 
 ### A fresh sign-in through a plain OAuth 2.0 provider
 
@@ -262,7 +296,15 @@ grant.
 The issuer is not part of the subject. So the server records the issuer
 of each provider ID at its first start. A later start that gives a
 recorded provider ID another issuer stops before it serves, and the
-error names the provider ID and both issuers. The server compares the
+error names the provider ID and both issuers. In maintenance mode, the
+server records nothing. A provider with no recorded issuer then stays
+off, and the server starts. A sign-in through it answers 503, and the
+list of the sign-in providers shows `"enabled": false` with
+`"offReason": "issuer-not-recorded"`. The server records the issuer and
+turns the provider on within 10 seconds after the mode ends. If another
+instance recorded another issuer first, the provider stays off with the
+reason `issuer-changed`: correct the issuer and restart the server. The
+server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
 
@@ -419,11 +461,11 @@ and the person has none, no new sign-in helps, and the message says how to
 enroll a passkey. The answer then has no `reauthenticate` field, except for the
 approval or the confirmation of a job, which names the sign-in with a passkey.
 
-A person with a passkey, who did not sign in through an OpenID, SAML or CAS
-provider, gets the `reauthenticate` field
-`/api/dustpan/v1/sign-in/passkey/begin`: a new password or a new plain OAuth
-2.0 sign-in gives no fresh step, so the person signs in again with the
-passkey.
+For a person with a passkey who did not sign in through OpenID Connect or
+CAS, the server can return `/api/dustpan/v1/sign-in/passkey/begin` in
+`reauthenticate`. Only a local user or a break-glass account can sign in
+there. For an LDAP, plain OAuth 2.0 or trusted-header account, see
+[Which method fits](choose-sign-in.md#which-method-fits).
 
 The same rule holds for these changes:
 
@@ -458,8 +500,8 @@ record in the fields `freshKind` and `freshAt`.
 | --- | --- |
 | A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no passkey, while `mfa.requireForAll` is off and the installation has no OpenID Connect, CAS, plain OAuth 2.0 or trusted-header provider. |
+| A new authentication at an OpenID Connect or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no passkey, when there is no configured or enabled OpenID Connect, CAS, plain OAuth 2.0 or trusted-header provider. A damaged provider still counts. |
 | A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 

@@ -102,6 +102,7 @@ func newTriggersHandler(svc services, cfg *settings, onFailure func()) (http.Han
 		Store:          cfg.triggerStore,
 		Manager:        manager,
 		Limits:         cfg.triggerLimits,
+		Settings:       cfg.unitSettingsStore,
 		Workers:        cfg.watch,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,

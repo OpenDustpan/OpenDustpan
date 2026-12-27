@@ -60,6 +60,8 @@ type readiness struct {
 	// readiness probe started to answer 503. The Retry-After header of that
 	// answer names it in whole seconds.
 	drainPeriod time.Duration
+	// notes keeps the last result of each check for the log.
+	notes pingNotes
 }
 
 // The names of the checks and the states in the readiness body.
@@ -131,6 +133,7 @@ func newReadinessHandler(
 		draining:    atomic.Bool{},
 		streamStop:  nil,
 		drainPeriod: 0,
+		notes:       pingNotes{mu: sync.Mutex{}, last: nil},
 	}
 }
 
@@ -150,6 +153,7 @@ func newComponentReadiness(cfg readinessSettings) *readiness {
 		draining:    atomic.Bool{},
 		streamStop:  cfg.streamStop,
 		drainPeriod: 0,
+		notes:       pingNotes{mu: sync.Mutex{}, last: nil},
 	}
 
 	if cfg.components.Has(ComponentAPI) {
@@ -187,17 +191,26 @@ type minimumPing struct {
 	checker minimumChecker
 }
 
-// Ping returns an error only when the check knows that the binary of this
+// errMinimumUnknown means that the check could not read the minimum. The probe
+// takes it as a check that passed, and the log says nothing about it.
+var errMinimumUnknown = errors.New("the minimum binary version is not known")
+
+// Ping returns a failure only when the check knows that the binary of this
 // process is below the minimum binary version of the schema. Such a process
 // cannot write, so the probe answers 503 and a load balancer takes it out of
 // the pool. The body names the check binary-minimum and holds no version text.
 // When the check cannot read the minimum, because the store is not available,
-// it does not fail: the check of the store already reports that cause, and one
-// cause gives one entry in the failed list.
+// it returns errMinimumUnknown, which is no failure of the probe: the check of
+// the store already reports that cause, and one cause gives one entry in the
+// failed list.
 func (p minimumPing) Ping(ctx context.Context) error {
 	err := p.checker.CheckBinaryMinimum(ctx)
 	if errors.Is(err, schema.ErrBinaryBelowMinimum) {
 		return fmt.Errorf("binary below the minimum: %w", err)
+	}
+
+	if err != nil {
+		return errMinimumUnknown
 	}
 
 	return nil
@@ -292,7 +305,7 @@ func (rd *readiness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	failed := pingAll(r.Context(), rd.checks, rd.timeout)
+	failed := rd.pingAll(r.Context(), "", rd.checks)
 	if len(failed) == 0 {
 		rd.writeJSON(r.Context(), w, http.StatusOK, readinessDoc{Status: statusOK, Failed: nil})
 
@@ -434,7 +447,7 @@ func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc
 	if part.chain != nil {
 		wg.Go(func() { state = part.chain.readinessState(probeCtx).state })
 	}
-	failed := pingAll(probeCtx, part.pings, rd.timeout)
+	failed := rd.pingAll(probeCtx, part.name, part.pings)
 	wg.Wait()
 
 	for _, test := range part.tests {
@@ -476,20 +489,45 @@ func chainInfo(state string) (map[string]string, bool) {
 	}
 }
 
+// pingOne pings check with its own timeout, writes a changed result to the
+// log and returns the failure.
+func (rd *readiness) pingOne(ctx context.Context, component Component, check readinessCheck) error {
+	checkCtx, cancel := context.WithTimeout(ctx, rd.timeout)
+	defer cancel()
+
+	err := check.ping.Ping(checkCtx)
+	if errors.Is(err, errMinimumUnknown) {
+		return nil
+	}
+
+	// The probe is public. A caller that goes away ends the check, and that
+	// says nothing about the dependency.
+	if errors.Is(checkCtx.Err(), context.Canceled) {
+		return err
+	}
+
+	// Not each store returns the error of the context.
+	if err != nil && checkCtx.Err() != nil {
+		err = fmt.Errorf("%w: %w", err, checkCtx.Err())
+	}
+
+	rd.notePing(ctx, pingKey{component: component, check: check.name}, err)
+
+	return err
+}
+
 // pingAll pings every check with its own timeout and returns the names of the
 // checks that failed, in check order. It returns only names, never errors, so
-// no driver text reaches the caller.
-func pingAll(ctx context.Context, checks []readinessCheck, timeout time.Duration) []string {
+// no driver text reaches the caller. The log has the reason of a check that
+// starts to fail.
+func (rd *readiness) pingAll(ctx context.Context, component Component, checks []readinessCheck) []string {
 	errs := make([]error, len(checks))
 
 	var wg sync.WaitGroup
 
 	for i := range checks {
 		wg.Go(func() {
-			checkCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-
-			errs[i] = checks[i].ping.Ping(checkCtx)
+			errs[i] = rd.pingOne(ctx, component, checks[i])
 		})
 	}
 

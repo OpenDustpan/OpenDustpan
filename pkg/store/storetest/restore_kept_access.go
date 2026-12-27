@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
 // keptIDGrant is the grant that the cases of testRestoreKeepAccessComparesIDs
@@ -204,11 +205,11 @@ func deleteKeptID(t *testing.T, s RestoreStore, acme namespace.Namespace) {
 		t.Skip("the store keeps no principals")
 	}
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{}, ID: "prn-kept-id", Subject: "kept-id",
 		DisplayName: "", Kind: principal.KindService, Source: principal.SourceLocal, Namespace: acme.Name,
 		GroupCount: 0, BreakGlass: false,
-	}
+	})
 
 	err := principals.CreateNamespacePrincipal(t.Context(), p, acme.Fence(), gateEntry(acme.Name, "principal:create"))
 	if err != nil {

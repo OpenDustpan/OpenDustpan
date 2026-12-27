@@ -344,8 +344,8 @@ How-to guides:
   logs.
 - [Read the audit log](docs/guides/audit-log.md): the entries of a
   namespace and the check of their chain.
-- [Deleted units](docs/guides/deleted-units.md): list, restore and purge
-  the units that a delete keeps until its retention period ends.
+- [Deleted units](docs/guides/deleted-units.md): delete a unit that still has
+  resources, and list, restore and purge the units that a delete keeps until its retention period ends.
 - [Manual locks](docs/guides/manual-locks.md): stop OpenTofu locks and Pulumi updates on a
   stack, a workspace or a collection, with a reason, and end the lock.
 - [Long-held locks](docs/guides/long-held-locks.md): get one notification when a
@@ -436,7 +436,7 @@ Reference:
 - [Placement rules API](docs/reference/placement-rules-api.md): the rules that
   choose the collection of a new stack, their patterns and their routes.
 - [Gate configuration API](docs/reference/gate-config-api.md): the routes that store,
-  read and delete gates and access limits.
+  read and delete gates, access limits, approval rules, path sets and ownership rules.
 - [Audit checkpoint layout](docs/reference/audit-checkpoint-layout.md): the
   keys and the bodies of the signed audit checkpoints in the blob store.
 - [Preferences API](docs/reference/preferences-api.md): the routes that read

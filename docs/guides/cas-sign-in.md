@@ -191,8 +191,8 @@ The answer for a CAS provider shows the effective ranges in
 cannot set this field:
 
 ```sh
-curl https://dustpan.example/api/server/sign-in-providers/campus \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl https://dustpan.example/api/server/sign-in-providers/campus \
+  -H @-
 ```
 
 A range outside the private-network addresses opens nothing, although the list
@@ -221,6 +221,10 @@ with TLS 1.2 only, set `--tls12-destinations` to its host and port, for example
 For each row of the table, the browser gets the same answer: 400 with
 `sign-in failed: start the sign-in again`. No session starts. The audit log
 holds one entry with the reason from the table.
+
+A callback address with a query that does not parse, for example with `%ZZ` in
+the ticket, gets 400 with the code `request.invalid-query`. The server refuses
+it before the sign-in starts, so the audit log holds no entry for it.
 
 A disabled person gets 403 with the reason. With `"autoCreate": false`, a person
 with no principal gets 403 too. A disabled provider answers 404, and a provider

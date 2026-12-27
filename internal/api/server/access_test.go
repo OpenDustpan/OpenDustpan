@@ -344,6 +344,8 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		t.Fatalf("access service: %v", err)
 	}
 
+	grants = grants.WithTrustDecisions(noFreshStepGuard(t))
+
 	principals, err := principal.NewService(
 		principal.Config{
 			TempAdmins: nil,
@@ -372,7 +374,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 	}
 
 	principals = withTestPeriod(principals.WithInstallationReach(authz), parts.testPeriod).
-		WithGroupTrust(grants, noFreshStepGuard(t))
+		WithGroupTrust(grants, sessionStepGuard(t, time.Now))
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
@@ -411,6 +413,8 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
 		Sealer:              testSealer(),
+		ChallengeSealer:     nil,
+		Switch:              nil,
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,
@@ -480,6 +484,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              routeReach(st),
 		LockRecorder:       nil,

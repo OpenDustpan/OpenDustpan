@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -358,6 +359,8 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Users:       testApprovers{},
 		Engine:      engine,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Managers:    testManagers{},
+		Fresh:       signInStep(clock.Now),
 		Now:         clock.Now,
 	})
 	if err != nil {
@@ -373,6 +376,8 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Service:          newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:     nil,
 		Sealer:           testSealer(),
+		ChallengeSealer:  nil,
+		Switch:           nil,
 		DevCode:          nil,
 		DevAdmin:         noBootstrapAdmin,
 		Sessions:         sessions,
@@ -459,6 +464,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          &apiserver.Agreement{Store: st, SigningKeyID: ""},
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  st,
@@ -931,6 +937,21 @@ func (e signInEnv) sendWithSession(
 // ownTokenBody is the body of an own token that expires in one day.
 func ownTokenBody() string {
 	return `{"name":"laptop","expiresAt":"` + time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339) + `"}`
+}
+
+// signInStep returns the check of a fresh authentication that the gate config
+// service of the tests asks: a console session with a recent sign-in, and a step
+// check of the request that passes. The binary builds the same two checks.
+func signInStep(now func() time.Time) func(context.Context) error {
+	return func(ctx context.Context) error {
+		in, ok := sessionauth.SignInFrom(ctx)
+		if ok && sessionauth.FromSession(ctx) && sessionauth.Fresh(now(), in.At, session.DefaultFreshAuth) &&
+			sessionauth.RequireStep(ctx) == nil {
+			return nil
+		}
+
+		return gate.ErrFreshRequired
+	}
 }
 
 // staleSession signs in and moves the clock past the default token
@@ -1408,6 +1429,8 @@ func TestSignInProviderDown(t *testing.T) {
 			Service:          newTestSignInService(t, st, sessions, principals),
 			OnDevRefused:     nil,
 			Sealer:           testSealer(),
+			ChallengeSealer:  nil,
+			Switch:           nil,
 			DevCode:          nil,
 			DevAdmin:         noBootstrapAdmin,
 			Sessions:         sessions, Stored: nil, Admin: nil,
@@ -1437,6 +1460,7 @@ func TestSignInProviderDown(t *testing.T) {
 		CheckpointEpochs:  nil,
 		DenialLimiter:     nil,
 		Instances:         nil,
+		Agreement:         nil,
 		StoreChecks:       nil,
 		LockRecorder:      nil,
 		NamespaceRecorder: nil,

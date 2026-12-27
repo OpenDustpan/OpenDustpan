@@ -394,6 +394,29 @@ func TestFinishSendsNoPGTURL(t *testing.T) {
 	}
 }
 
+// TestFinishSendsATicketOneTime proves that the method sends a ticket one time
+// when the CAS server ends the connection with no answer, also after a sign-in
+// that left an open connection. The HTTP client can send a GET again on a
+// connection that it used before.
+func TestFinishSendsATicketOneTime(t *testing.T) {
+	t.Parallel()
+
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+
+	r := s.begin(t, false)
+	if _, err := s.method.Finish(t.Context(), s.issue(t, r, alice(), castest.AnswerSuccess)); err != nil {
+		t.Fatalf("Finish() of the first sign-in = %v", err)
+	}
+
+	r = s.begin(t, false)
+	a, err := s.method.Finish(t.Context(), s.issue(t, r, alice(), castest.AnswerHangUp))
+	refused(t, a, err, session.ErrMethodUnavailable)
+
+	if n := s.srv.Validations(); n != 2 {
+		t.Fatalf("%d validations of two tickets, want 2", n)
+	}
+}
+
 // TestFinishRefusesAReplay is layer 3 of the store: a ticket gives one
 // sign-in, also when the CAS server would validate it again, and a store
 // that cannot write refuses the sign-in.

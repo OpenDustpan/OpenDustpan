@@ -14,11 +14,28 @@ import (
 
 // Callers answers the subjects of a caller: what the authorizer reads of
 // the principals. Both SQL stores implement it.
+//
+// A callers port must also have the method
+//
+//	EnabledSubjectsOf(ctx context.Context, subject string) ([]Subject, error)
+//
+// It is SubjectsOf for an enabled principal: a disabled principal has no
+// subject, with no error. A decision in a context from WithCurrentCallers fails
+// with ErrMissingDependency when the port does not have it.
 type Callers interface {
 	// SubjectsOf returns the subjects of the principal that exists with the
 	// subject subject: the principal and each group it is a current member
 	// of, in one query. An unknown subject has none, with no error.
 	SubjectsOf(ctx context.Context, subject string) ([]Subject, error)
+}
+
+// enabledCallers answers the subjects of a caller that is enabled now. Both SQL
+// stores implement it next to Callers. A decision about current callers fails
+// when the callers port does not.
+type enabledCallers interface {
+	// EnabledSubjectsOf is SubjectsOf of Callers for a principal that is
+	// enabled. A disabled principal has no subject, with no error.
+	EnabledSubjectsOf(ctx context.Context, subject string) ([]Subject, error)
 }
 
 // UnitCollections answers the collection of a unit (ADR 51). The collection
@@ -288,14 +305,75 @@ func (a *Authorizer) Explain(ctx context.Context, p identity.Principal, obj iden
 	return out, nil
 }
 
-// held is the union of the actions of a set of grants.
+// GrantIDsFor returns the IDs of the grants that give action to p on obj, in
+// order: the grants that Authorize decides with, and not the other grants of
+// p on obj that Explain lists. It returns none for an administrator, who holds
+// each action through no grant, for a self action, for an action that no
+// family holds, and for a principal that does not hold action. It is a record
+// of a decision and not a decision: a caller authorizes the action with
+// Authorize.
+func (a *Authorizer) GrantIDsFor(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) ([]string, error) {
+	if p.Admin || identity.IsNamespaceServiceSubject(p.Subject) {
+		return nil, nil
+	}
+
+	// Authorize gives a self action, and denies an unknown action, through no
+	// grant. A stored role can name either, so it does not count here.
+	if family, known := FamilyOf(action); !known || family == FamilySelf {
+		return nil, nil
+	}
+
+	held, err := a.heldActions(ctx, p, obj)
+	if err != nil || !held.has(action) {
+		return nil, err
+	}
+
+	chain, err := a.chain(ctx, obj)
+	if err != nil {
+		return nil, err
+	}
+
+	roles, err := a.rolesOf(ctx, held.grants)
+	if err != nil {
+		return nil, err
+	}
+
+	targetNS := namespaceOfChain(chain, obj)
+	ids := make([]string, 0, len(held.grants))
+
+	for i := range held.grants {
+		if heldFromGrants(held.grants[i:i+1], roles, targetNS).has(action) {
+			ids = append(ids, held.grants[i].ID)
+		}
+	}
+
+	// The store returns each grant one time, in no order.
+	slices.Sort(ids)
+
+	return ids, nil
+}
+
+// held is the union of the actions of a set of grants. set names, for each
+// action, the ID of one grant that gives it.
 type held struct {
-	set    map[identity.Action]bool
+	set    map[identity.Action]string
 	grants []Grant
 }
 
 func (h held) has(action identity.Action) bool {
-	return h.set[action]
+	_, ok := h.set[action]
+
+	return ok
+}
+
+// add records that the grant with grantID gives action. When several grants give
+// it, the first one that the store returns stays. Each of them is a true reason.
+func (h held) add(action identity.Action, grantID string) {
+	if !h.has(action) {
+		h.set[action] = grantID
+	}
 }
 
 func (h held) actions() []identity.Action {
@@ -568,15 +646,15 @@ func (a *Authorizer) addNamespacePrincipals(ctx context.Context, ns namespace.Na
 
 // nextPrincipalCursor returns the cursor for the page after the full page
 // rows of the principals of the namespace ns, read after the cursor after.
-// It returns ErrInvalid when the last subject does not move past after.
+// It returns ErrInvalid when the last key does not move past after.
 //
-// Defense in depth: a full page whose last subject does not advance would
+// Defense in depth: a full page whose last key does not advance would
 // loop for ever and, in a loop that collects rows, grow without bound; fail
 // closed instead. The adapters order the rows, and this check does not rely
 // on them. Each paging loop of a namespace calls this one function, so the
 // loops cannot differ.
 func nextPrincipalCursor(ns namespace.Name, after string, rows []principal.Principal) (string, error) {
-	next := rows[len(rows)-1].Subject
+	next := rows[len(rows)-1].ListKey()
 	if next <= after {
 		return "", fmt.Errorf("%w: list of principals of namespace %q does not advance past %q",
 			ErrInvalid, ns.String(), after)
@@ -688,7 +766,7 @@ func sortActions(actions []identity.Action) {
 // obj and every object that holds it. An unknown or deleted principal holds
 // none. The self actions are not part of it.
 func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj identity.Object) (held, error) {
-	none := held{set: map[identity.Action]bool{}, grants: nil}
+	none := held{set: map[identity.Action]string{}, grants: nil}
 
 	subjects, err := a.subjectsOf(ctx, p)
 	if err != nil || len(subjects) == 0 {
@@ -817,7 +895,7 @@ type subjectScope struct {
 // targetNS is the namespace of the principal of a namespace, and empty for
 // any other target.
 func heldFromGrants(grants []Grant, roles map[string]Role, targetNS namespace.Name) held {
-	out := held{set: map[identity.Action]bool{}, grants: nil}
+	out := held{set: map[identity.Action]string{}, grants: nil}
 
 	for i := range grants {
 		role, ok := roles[grants[i].Role]
@@ -846,14 +924,14 @@ func addHeldGrant(role Role, g Grant, targetNS namespace.Name, out *held) bool {
 	if targetNS == "" || !isNamespaceGrant(g.Object) {
 		for _, action := range role.Actions {
 			if givenOn(action, g.Object) {
-				out.set[action] = true
+				out.add(action, g.ID)
 				gives = true
 			}
 		}
 	}
 
 	if namespaced && givesNamespaceToken(role, g.Object, targetNS) {
-		out.set[identity.ActionPrincipalManageTokens] = true
+		out.add(identity.ActionPrincipalManageTokens, g.ID)
 		gives = true
 	}
 
@@ -967,7 +1045,7 @@ func (a *Authorizer) subjectsOf(ctx context.Context, p identity.Principal) ([]Su
 		return a.confineSubjects(ctx, subjects)
 	}
 
-	subjects, err := a.callers.SubjectsOf(ctx, p.Subject)
+	subjects, err := a.readSubjects(ctx, p.Subject)
 	if err != nil {
 		return nil, fmt.Errorf("read subjects of caller: %w", err)
 	}
@@ -975,6 +1053,33 @@ func (a *Authorizer) subjectsOf(ctx context.Context, p identity.Principal) ([]Su
 	cache.keepSubjects(p.Subject, subjects)
 
 	return a.confineSubjects(ctx, subjects)
+}
+
+// readSubjects reads the subjects of a caller from the store. In a context
+// from WithCurrentCallers a disabled principal has none, and neither has
+// another principal that now has the subject of the starter.
+func (a *Authorizer) readSubjects(ctx context.Context, subject string) ([]Subject, error) {
+	starter, current := currentCallersOf(ctx)
+	if !current {
+		return a.callers.SubjectsOf(ctx, subject)
+	}
+
+	callers, ok := a.callers.(enabledCallers)
+	if !ok {
+		return nil, fmt.Errorf("%w: enabled callers", ErrMissingDependency)
+	}
+
+	subjects, err := callers.EnabledSubjectsOf(ctx, subject)
+	if err != nil {
+		return nil, err
+	}
+
+	if subject == starter.Subject &&
+		!slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: starter.ID}) {
+		return nil, nil
+	}
+
+	return subjects, nil
 }
 
 // confineSubjects drops every group subject of a principal of a namespace:

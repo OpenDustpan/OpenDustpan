@@ -1,10 +1,13 @@
-// Package decisionrecord serves the read routes of the decision records:
+// Package decisionrecord serves the routes of the decision records. A person
+// whose state write a gate in error refused asks for a break-glass pass on
+// POST /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}/break-glass.
+// The read routes are
 // the namespace route GET /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}
 // and the installation route GET /api/dustpan/v1/decision-records/{id}. A decision
 // record is written once, at a decision point, and never changes after it, so the
-// routes are reads only.
+// read routes never write.
 //
-// No caller of the routes learns that a record exists, or that it does not: a
+// No caller of the read routes learns that a record exists, or that it does not: a
 // record that the caller may not read, a missing record, a malformed ID and an
 // unauthenticated call all answer the same 404 with the code gate.not-found.
 package decisionrecord

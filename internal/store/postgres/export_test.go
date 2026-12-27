@@ -2,6 +2,7 @@ package postgres //nolint:testpackage // The unexported write path of the settin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -231,6 +233,21 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 	return counts, nil
 }
 
+// DumpTable returns the rows of table as JSON text, in the order of the text.
+func DumpTable(ctx context.Context, s *Store, table string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, "SELECT row_to_json(t)::text FROM "+pgIdent(table)+" AS t ORDER BY 1")
+	if err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	return out, nil
+}
+
 // SetItemKeyAttemptDeadline makes the attempt deadline of each item key
 // transaction that starts after the call d after its start, for the late
 // commit cases of the conformance suite.
@@ -238,6 +255,29 @@ func SetItemKeyAttemptDeadline(s *Store, d time.Duration) {
 	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
 		return start.Add(d)
 	}
+}
+
+// SeedItemKey stores the record of p with no item, for the suites that need a
+// record. It runs in the write transaction of the job stores, as the record of a
+// new plan does, so the fence and the attempt deadline bound it. It returns the
+// stored record, also with secret.ErrShredded.
+func (s *Store) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
+	var stored secret.ItemKey
+
+	err := jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		var createErr error
+
+		stored, createErr = tx.ItemKeys(fence).CreateItemKey(ctx, p)
+
+		return createErr
+	})
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemKey{}, err
+	}
+
+	return stored, err
 }
 
 // SetNowForTest replaces the clock of the item key attempt code of s.
@@ -312,13 +352,14 @@ func LockBlobDeleteLeaseExclusive(ctx context.Context, tx pgx.Tx) error {
 
 // CountProfileRemnants counts the rows that name the profile id of the
 // namespace ns, by the name of the namespace: the profile row, its revisions,
-// its reads, the reads that name it and its open sessions. The cases of the
+// its sources, its reads, the reads that name it and its open sessions. The cases of the
 // purge of the profile suite read it.
 func CountProfileRemnants(ctx context.Context, s *Store, ns, id string) (int, error) {
 	const query = `WITH ns AS (SELECT id FROM namespaces WHERE name = $1)
 SELECT
   (SELECT COUNT(*) FROM profiles WHERE namespace_id = (SELECT id FROM ns) AND id = $2) +
   (SELECT COUNT(*) FROM profile_revisions WHERE namespace_id = (SELECT id FROM ns) AND profile_id = $2) +
+  (SELECT COUNT(*) FROM profile_revision_units WHERE namespace_id = (SELECT id FROM ns) AND profile_id = $2) +
   (SELECT COUNT(*) FROM profile_references WHERE namespace_id = (SELECT id FROM ns)
      AND (profile_id = $2 OR target_id = $2)) +
   (SELECT COUNT(*) FROM profile_open_sessions WHERE namespace_id = (SELECT id FROM ns) AND root_profile_id = $2) +

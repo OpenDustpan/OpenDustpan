@@ -165,6 +165,35 @@ func TestADamagedProviderSignsNobodyIn(t *testing.T) {
 	}
 }
 
+// damageReports returns the number of the reports of the damaged provider iap in
+// entries. It checks that each names iap alone and gives a way in.
+func damageReports(t *testing.T, entries []audit.Entry) int {
+	t.Helper()
+
+	reports := 0
+
+	for i := range entries {
+		if strings.HasPrefix(entries[i].Reason, "a stored sign-in provider is damaged and signs nobody in: iap: ") {
+			reports++
+
+			// The reason ends with the command that gives a way in, and holds no
+			// route of the request that started the read.
+			if !strings.HasSuffix(
+				entries[i].Reason,
+				". If nobody can sign in, run opendustpan host create-temp-admin --reason <text> <person> on the server host",
+			) {
+				t.Errorf("audit reason = %q, want the command at its end", entries[i].Reason)
+			}
+
+			if !strings.Contains(entries[i].Reason, "iap: ") || strings.Contains(entries[i].Reason, "edge") {
+				t.Errorf("audit reason = %q, want iap only", entries[i].Reason)
+			}
+		}
+	}
+
+	return reports
+}
+
 // TestADamagedProviderIsVisible proves that the API marks the damaged provider,
 // that the server writes one audit entry for it and not one for each request,
 // and that an administrator can delete it.
@@ -178,19 +207,7 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 		e.clock.Add(11 * time.Second)
 	}
 
-	reports := 0
-
-	entries := e.serverEntries(t)
-	for i := range entries {
-		if strings.HasPrefix(entries[i].Reason, "a stored sign-in provider is damaged") {
-			reports++
-
-			if !strings.Contains(entries[i].Reason, "iap: ") || strings.Contains(entries[i].Reason, "edge") {
-				t.Errorf("audit reason = %q, want iap only", entries[i].Reason)
-			}
-		}
-	}
-
+	reports := damageReports(t, e.serverEntries(t))
 	if reports != 1 {
 		t.Errorf("the audit log has %d entries for the damaged provider, want 1", reports)
 	}

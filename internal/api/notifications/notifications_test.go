@@ -194,7 +194,7 @@ func checkKeyNotAnsweredAgain(t *testing.T, f fixture, s sinkWire) {
 		again := f.do(t, get("reader", target))
 		wantCode(t, "read", again, http.StatusOK)
 
-		if strings.Contains(again.body, s.SigningKey) || strings.Contains(again.body, "signingKey") {
+		if strings.Contains(again.body, s.SigningKey) || strings.Contains(again.body, `"signingKey"`) {
 			t.Errorf("read of %s answers the key: %s", target, again.body)
 		}
 	}
@@ -556,6 +556,15 @@ func TestSinksBelongToTheirNamespace(t *testing.T) {
 		f.do(t, send("admin", http.MethodPut, other+"/"+s.ID, `{"version":1,"name":"x"}`)), http.StatusNotFound)
 	wantCode(t, "test in another namespace", f.do(t, send("admin", http.MethodPost, other+"/"+s.ID+"/test", "")),
 		http.StatusNotFound)
+
+	keys := other + "/" + s.ID + "/signing-keys"
+	wantRefusal(t, f.do(t, send("admin", http.MethodPost, keys, "")), http.StatusNotFound, "sink.not-found")
+	wantRefusal(
+		t,
+		f.do(t, send("admin", http.MethodDelete, keys+"/itm-any", "")),
+		http.StatusNotFound,
+		"sink.not-found",
+	)
 
 	if n := len(decode[listWire](t, f.do(t, get("reader", other))).Sinks); n != 0 {
 		t.Errorf("sinks of the other namespace = %d, want 0", n)

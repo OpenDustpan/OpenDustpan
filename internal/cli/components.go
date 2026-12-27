@@ -19,14 +19,16 @@ const (
 // the retention that the api component records and that the worker deletes
 // at, --audit-sink is listed by the api component and shipped to by the
 // worker, --blob-cache-bytes wraps the blob store that the worker reads, and
-// --git-host-allowed-ranges limits the calls of the write-back cleanup too.
+// --git-host-allowed-ranges limits also the calls of the write-back cleanup and the
+// fetch of the code of a job.
 // TestComponentOnlyMatchesReaders in cmd/opendustpan checks each entry
 // against the code that reads the setting.
 //
 // A flag that a process with only the worker component reads too is not in the
 // table: --allowed-origins sets the CORS rule of the metrics route, and
 // --trusted-proxies and --trusted-proxy-header set the client address in the
-// request log of every route. The IP allowlists check the namespace of an
+// request log of every route. --password-hash-memory-budget-kib limits the
+// hashes of the bootstrap admin tokens at each start. The IP allowlists check the namespace of an
 // object. The metrics route has no namespace, so the allowlists gate no
 // route of a worker-only process.
 //
@@ -75,7 +77,6 @@ var componentOnly = map[string]string{
 	"disable-pulumi-journaling":       ComponentAPI,
 	"max-secret-batch-bytes":          ComponentAPI,
 	"max-state-bytes":                 ComponentAPI,
-	"password-hash-memory-budget-kib": ComponentAPI,
 	"max-body-bytes-in-flight":        ComponentAPI,
 	"max-plugin-spools":               ComponentAPI,
 	"max-plugin-spools-per-principal": ComponentAPI,

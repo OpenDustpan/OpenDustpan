@@ -47,8 +47,10 @@ no `sub` claim.
     for each administrator. Make these users before you add the provider: see
     [Before you add the first provider](#before-you-add-the-first-provider).
   - A password alone, local or LDAP, counts only for a person with no passkey,
-    while `mfa.requireForAll` is off, and while the installation has no OpenID
-    Connect, CAS, plain OAuth 2.0 or trusted-header provider.
+    when there is no configured or enabled OpenID Connect, CAS, plain OAuth
+    2.0 or trusted-header provider. A damaged provider still counts.
+    The server uses the default MFA policy. It does not expose
+    `mfa.requireForAll` as a setting yet.
   - A person of an LDAP provider must not add a passkey yet. The password of
     that person then gives no fresh step, the person cannot sign in with the
     passkey, and the person cannot remove it.

@@ -1,0 +1,134 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storetest"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/trigger"
+)
+
+func TestFollowsDeliveryCorrupt(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	terminalFixture(t, s, refuseCorruptDelivery).CheckCorruption(t)
+}
+
+type terminalWrite func(context.Context, *db.Queries, namespace.Fence, db.FollowsDelivery, int64) error
+
+func terminalFixture(t *testing.T, s *Store, end terminalWrite) storetest.DeliveryTerminal {
+	t.Helper()
+	ctx := t.Context()
+	fixture := dueFixture(t, s)
+	return storetest.DeliveryTerminal{
+		DeliveryDue: fixture, Audit: s,
+		Count: func(sql string, args ...any) int {
+			t.Helper()
+			var n int
+			if err := s.conn.QueryRowContext(ctx, sql, args...).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		},
+		End: func(lock, fence namespace.Fence, old *storetest.DueRow, now int64) error {
+			return s.inFencedTx(ctx, lock, func(q *db.Queries) error {
+				if old != nil {
+					return end(ctx, q, fence, db.FollowsDelivery(*old), now)
+				}
+				ns, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+				if err != nil {
+					return err
+				}
+				row, err := q.LockDueFollowsDelivery(ctx, db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: now})
+				if err != nil {
+					return err
+				}
+				return end(ctx, q, fence, row, now)
+			})
+		},
+		FailUpdate: func() func() {
+			fixture.Seed(
+				"CREATE TRIGGER canary BEFORE UPDATE ON follows_deliveries BEGIN SELECT RAISE(ABORT,'canary'); END",
+			)
+			return func() { fixture.Seed("DROP TRIGGER canary") }
+		},
+		FailAudit: func() func() {
+			fixture.Seed("CREATE TRIGGER canary BEFORE INSERT ON audit_entries BEGIN SELECT RAISE(ABORT,'canary'); END")
+			return func() { fixture.Seed("DROP TRIGGER canary") }
+		},
+	}
+}
+
+func TestFollowsDeliveryDueExpiry(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	terminalFixture(t, s, expireDueFixture).CheckDueExpiry(t)
+}
+
+func TestFollowsDeliveryBadHistory(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	terminalFixture(t, s, endDueFixture).CheckBadHistory(t)
+}
+
+// endDueFixture runs the checks of a selected row in the order that a claim
+// needs. It never writes a claim.
+func endDueFixture(
+	ctx context.Context,
+	q *db.Queries,
+	fence namespace.Fence,
+	row db.FollowsDelivery,
+	now int64,
+) error {
+	if ended, err := refuseBadHistory(ctx, q, fence, row, now); ended || err != nil {
+		return err
+	}
+	id := trigger.ID(row.TriggerID)
+	_, err := id.ClaimDelivery(namespace.ID(row.NamespaceID), trigger.DeliveryClaimRow{
+		NamespaceID: namespace.ID(row.NamespaceID), TriggerID: id, VersionID: row.VersionID,
+		SourceUnitID: row.SourceUnitID, TargetUnitID: row.TargetUnitID, RunAsID: row.RunAsID,
+		Outcome: row.Outcome, PublishedAtMS: row.PublishedAtMs, NextAttemptMS: row.NextAttemptMs,
+		AttemptCount: row.AttemptCount, ClaimID: row.ClaimID,
+	}, "claim-new", now)
+	if !errors.Is(err, trigger.ErrDeliveryExpired) {
+		return err
+	}
+	return expireDueFixture(ctx, q, fence, row, now)
+}
+
+// expireDueFixture tests the statement and fallback audit in the same
+// transaction. Production Claim must validate the candidate before deciding
+// to expire it and resolve the actor and configurer under the lock.
+func expireDueFixture(
+	ctx context.Context,
+	q *db.Queries,
+	fence namespace.Fence,
+	row db.FollowsDelivery,
+	now int64,
+) error {
+	if row.Outcome != "pending" {
+		return trigger.ErrNotFound
+	}
+	reason, err := q.ExpireDueFollowsDelivery(ctx, db.ExpireDueFollowsDeliveryParams{
+		Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion, NowMs: now,
+		NamespaceID: row.NamespaceID, TriggerID: row.TriggerID, VersionID: row.VersionID,
+		SourceUnitID: row.SourceUnitID, TargetUnitID: row.TargetUnitID, RunAsID: row.RunAsID,
+		PublishedAtMs: row.PublishedAtMs, AttemptCount: row.AttemptCount, ClaimID: row.ClaimID,
+		NextAttemptMs: row.NextAttemptMs, Reason: row.Reason, LimitName: row.LimitName, LimitValue: row.LimitValue,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return trigger.ErrNotFound
+	}
+	if err != nil {
+		return namespace.ErrUnavailable
+	}
+	entry := storetest.UnresolvedExpiry(fence.Namespace, now, reason)
+	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+		return namespace.ErrUnavailable
+	}
+	return nil
+}

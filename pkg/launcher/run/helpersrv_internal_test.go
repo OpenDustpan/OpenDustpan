@@ -23,7 +23,7 @@ import (
 
 const (
 	testHost  = "tofu.example.test"
-	testToken = "tok-test"
+	testToken = "tok-test-0123456789"
 	// testTimeout is the read deadline of the tests that do not wait for it.
 	testTimeout = 2 * time.Second
 
@@ -380,7 +380,7 @@ func TestHelperServerRefusesHostileRequests(t *testing.T) {
 func TestHelperServerLimits(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a request of 1 KiB is answered", func(t *testing.T) {
+	t.Run("a request of 2 KiB is answered", func(t *testing.T) {
 		t.Parallel()
 
 		s, path := startTestHelper(t, testConfig(t, testTimeout))
@@ -395,7 +395,7 @@ func TestHelperServerLimits(t *testing.T) {
 		checkDenials(t, denialsAfterClose(t, s), nil)
 	})
 
-	t.Run("a request of 1 KiB + 1 bytes is refused", func(t *testing.T) {
+	t.Run("a request of 2 KiB + 1 bytes is refused", func(t *testing.T) {
 		t.Parallel()
 
 		s, path := startTestHelper(t, testConfig(t, testTimeout))

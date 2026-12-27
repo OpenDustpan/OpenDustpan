@@ -127,9 +127,9 @@ type providerLDAP struct {
 var (
 	// errPasswordSignInFailed is the one answer of each refused sign-in: a
 	// wrong password, an unknown user, a locked name or person, a disabled
-	// person, an unknown provider and a request of another site. The audit
-	// entry holds the real reason. A body that is not valid answers
-	// errLocalUserBody.
+	// person and an unknown provider. The audit entry holds the real reason. A
+	// body that is not valid answers errLocalUserBody. A request of another
+	// site answers errSignInOtherSite, before any of these checks.
 	errPasswordSignInFailed = &codedError{
 		status: http.StatusUnauthorized, code: errcode.SignInFailed, args: nil,
 		message: passwordWrongText,
@@ -245,14 +245,13 @@ func (h *Handler) providerPasswordSignIn(
 	// before any store or directory call. It spends nothing. The audit entry
 	// names a fixed actor: a configured provider, or one actor for every
 	// other path value, so the caller cannot open new keys of the limiter.
-	if !h.signIn.checker.SignInFromBody(r) {
+	if err := h.signIn.checker.SignInFromBody(r); err != nil {
 		actor := otherProviderActor
 		if p, ok := h.signIn.passwordProviders[r.PathValue("provider")]; ok {
 			actor = "sign-in:" + p.ID
 		}
 
-		h.recordOtherSiteSignIn(ctx, r, actor)
-		h.writeError(ctx, w, errPasswordSignInFailed)
+		h.writeError(ctx, w, h.refuseSignInOrigin(r, actor, err))
 
 		return
 	}
@@ -275,6 +274,16 @@ func (h *Handler) providerPasswordSignIn(
 	if !ok {
 		h.failPassword(ctx)
 		h.writeError(ctx, w, errPasswordSignInFailed)
+
+		return
+	}
+
+	// Defense in depth: the method reads the same switch and refuses too. This
+	// check stays so that no password reaches the service while the provider is
+	// off, and it does not rely on the method. The person caused nothing, so
+	// the budget of the address does not change.
+	if h.signIn.offReason(p.ID) != ProviderOn {
+		h.writeError(ctx, w, errProviderOff)
 
 		return
 	}
@@ -330,7 +339,7 @@ func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter
 // passwordProviderOf returns the wire form of a password provider of the
 // configuration of the server, with its effective LDAP settings and never the
 // bind password.
-func passwordProviderOf(p *PasswordProvider) providerResponse {
+func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResponse {
 	s := &p.LDAP
 
 	return providerResponse{
@@ -344,9 +353,10 @@ func passwordProviderOf(p *PasswordProvider) providerResponse {
 		Scopes:           []string{},
 		Version:          0,
 		AutoCreate:       p.AutoCreate,
-		Enabled:          true,
+		Enabled:          off == ProviderOn,
 		ClientSecretSet:  false,
 		IssuerRefused:    false,
+		OffReason:        string(off),
 		Unreadable:       []string{},
 		Damage:           "",
 		Mode:             string(session.ModeLDAP),

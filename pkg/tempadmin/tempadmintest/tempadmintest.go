@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
@@ -35,6 +36,7 @@ type Store interface {
 	principal.MemberStore
 	access.GrantStore
 	accesstoken.Store
+	session.ProviderConfigStore
 }
 
 // Factory returns a fresh, empty store for one subtest.

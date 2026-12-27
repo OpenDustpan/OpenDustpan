@@ -774,6 +774,13 @@ func (l listStateWorkspaces) History(
 func newListStateHandler(t *testing.T) *tfe.Handler {
 	t.Helper()
 
+	return newListStateHandlerFor(t, tokenAuthenticator{})
+}
+
+// newListStateHandlerFor is newListStateHandler with the authenticator auth.
+func newListStateHandlerFor(t *testing.T, auth identity.Authenticator) *tfe.Handler {
+	t.Helper()
+
 	at := stubWorkspaceTime()
 	versions := make([]workspace.StateVersion, 0, 3)
 
@@ -816,7 +823,7 @@ func newListStateHandler(t *testing.T) *tfe.Handler {
 
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
-		Authenticator:  tokenAuthenticator{},
+		Authenticator:  auth,
 		Authorizer:     allowAll(),
 		AddressGate:    nil,
 		Logger:         slog.New(slog.DiscardHandler),

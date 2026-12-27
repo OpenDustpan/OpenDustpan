@@ -166,6 +166,9 @@ type Request struct {
 	// Assertion is the Assertion of the method. For ErrSubjectDisabled it
 	// holds only the provider ID, the subject and the method.
 	Assertion session.Assertion
+	// verifiedPerson is the person of the passkey that the server checked, for
+	// the entry of a refusal. It is empty for every other method.
+	verifiedPerson string
 }
 
 // LocalRequest is a sign-in that the local password completed. The
@@ -447,7 +450,7 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	}
 
 	out := s.startSession(ctx, e, &session.Start{
-		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID,
+		AuthTime: authTime(a, s.cfg.Sessions.Now()), PrincipalID: p.ID, Provider: req.Provider.ID, Reason: "",
 		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: 0, Stored: req.Provider.Stored, Alert: nil,
 	})
 
@@ -465,10 +468,11 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	a := &req.Assertion
 	ref := &Request{
-		MethodErr: nil,
-		Entry:     req.Entry,
-		Peer:      netip.Addr{},
-		Assertion: req.Assertion,
+		verifiedPerson: "",
+		Peer:           netip.Addr{},
+		MethodErr:      nil,
+		Entry:          req.Entry,
+		Assertion:      req.Assertion,
 		Provider: Provider{
 			ID:         session.LocalProviderID,
 			Kind:       session.MethodLocalPassword,
@@ -502,7 +506,7 @@ func (s *Service) CompleteLocal(ctx context.Context, req *LocalRequest) (Result,
 
 	out := s.startSession(ctx, e, &session.Start{
 		AuthTime: a.AuthTime, PrincipalID: a.PrincipalID, Provider: session.LocalProviderID,
-		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Alert: nil,
+		SourceIP: e.SourceIP, UserAgent: e.UserAgent, Generation: req.Generation, Stored: false, Reason: "", Alert: nil,
 	})
 
 	if errors.Is(out.err, session.ErrGenerationChanged) {

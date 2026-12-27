@@ -58,12 +58,20 @@ func validSettings(t *testing.T) unitsettings.Settings {
 	t.Helper()
 
 	return unitsettings.Settings{
-		Unit: testUnit(t), Executor: job.ExecutorRunner, Pool: testPool,
+		Unit:     testUnit(t),
+		Executor: job.ExecutorRunner,
+		Pool:     testPool,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: testConnection, Repository: "acme/infra", Ref: refMain, Directory: "stacks/prod",
 		},
-		WriteBack:      unitsettings.WriteBack{Delivery: job.DeliveryDirectPush, Files: []string{"Pulumi.prod.yaml"}},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: true}, Steps: nil, Version: 0, UpdatedAt: time.Time{},
+		WriteBack: unitsettings.WriteBack{Delivery: job.DeliveryDirectPush, Files: []string{"Pulumi.prod.yaml"}},
+		ReviewRequests: unitsettings.ReviewRequests{
+			Enabled: true,
+		},
+		ApplyTiming: "",
+		Steps:       nil,
+		Version:     0,
+		UpdatedAt:   time.Time{},
 	}
 }
 
@@ -136,6 +144,11 @@ func hostileCases() []hostileCase {
 		{"step that sets changes resources", func(s *unitsettings.Settings) {
 			step := planStep(nil)
 			step.ChangesResources = true
+			s.Steps = []job.Step{step}
+		}},
+		{"step with a program for an output", func(s *unitsettings.Settings) {
+			step := planStep(nil)
+			step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show"}}}
 			s.Steps = []job.Step{step}
 		}},
 		{"step with a credential variable", func(s *unitsettings.Settings) {
@@ -304,7 +317,7 @@ func TestMarshalParseRoundTrip(t *testing.T) {
 	s := validSettings(t)
 	step := planStep(map[string]string{"A": "b"})
 	step.Dir, step.Timeout = "x", 5*time.Second
-	step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "p.json"}}
+	step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "p.json", Args: nil}}
 	s.Steps = []job.Step{step}
 
 	doc, err := unitsettings.Marshal(&s)
