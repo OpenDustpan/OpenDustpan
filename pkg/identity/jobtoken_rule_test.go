@@ -353,6 +353,7 @@ func refusedActionsWanted() []identity.Action {
 		"job:reconcile",
 		"namespace:admin",
 		"namespace:break-freeze",
+		"namespace:clean-up-item-keys",
 		"namespace:break-gate-error",
 		"namespace:manage-access",
 		"namespace:manage-agent",

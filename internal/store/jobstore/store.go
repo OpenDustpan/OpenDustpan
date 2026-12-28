@@ -930,19 +930,37 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 		return first, true, nil
 	}
 
-	same, err := sameSpec(&first.Spec, &j.Spec)
+	same, err := sameRequest(&first, j)
 	if err != nil {
 		return noJob(), false, err
 	}
 
-	// The request hash covers what the spec does not hold: the reason, and
-	// the pool and location as the caller named them. A job that has a hash
-	// and a retry with another one are two requests under one key.
-	if !same || first.RequestHash != j.RequestHash {
+	if !same {
 		return noJob(), false, job.ErrKeyConflict
 	}
 
 	return first, true, nil
+}
+
+// sameRequest reports whether a and b come from one request. The request hash
+// covers what the spec does not hold: the reason, and the pool and location as
+// the caller named them. A job that has a hash and a retry with another one are
+// two requests under one key. Two jobs with the same hash can have other steps
+// and another evidence of them, because the source of the execution settings can
+// change between two starts at the same time.
+func sameRequest(a, b *job.Job) (bool, error) {
+	if a.RequestHash != b.RequestHash {
+		return false, nil
+	}
+
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return sameSpec(&x, &y)
 }
 
 // expiredKey is the expired job that holds a key and the unit of the new

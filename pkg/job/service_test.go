@@ -47,6 +47,9 @@ type svcStore struct {
 	keys map[string]job.Job
 	// keyErr fails JobOfKey.
 	keyErr error
+	// hideKeys makes JobOfKey find nothing, as it does for the second of two
+	// starts at the same time. Create still finds the job of the key.
+	hideKeys bool
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -148,6 +151,7 @@ func newSvcStore() *svcStore {
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
 		keyErr:           nil,
+		hideKeys:         false,
 	}
 }
 
@@ -229,6 +233,10 @@ func (s *svcStore) Create(
 func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.hideKeys {
+		return job.Job{}, false, s.keyErr
+	}
 
 	j, ok := s.keys[key]
 
@@ -612,7 +620,9 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Execution:      nil,
+		DispatchQueued: nil,
 	}
 
 	for _, o := range opts {
@@ -1264,7 +1274,9 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Execution:      nil,
+		DispatchQueued: nil,
 	}
 
 	change(&cfg)
@@ -2000,6 +2012,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Authorizer:   r.authz,
 			Gates:        r.gates,
 			Fences:       svcFences{err: nil},
+			Execution:    nil,
 			Denials:      r.denials,
 			Freezes:      nil,
 			Switches:     nil,

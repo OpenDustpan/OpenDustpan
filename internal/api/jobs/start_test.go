@@ -968,6 +968,46 @@ func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
 	}
 }
 
+// TestStartWritesTheDenialOfTheExecutionSettings proves that a refusal of the execution
+// settings gets its entry from the handler when the service could not write it, and no
+// second entry when the service wrote it.
+func TestStartWritesTheDenialOfTheExecutionSettings(t *testing.T) {
+	t.Parallel()
+
+	refused := &job.ExecutionRefusedError{
+		Reason: job.ExecutionSourceMissing, Source: job.SourceProfile, Version: "", Detail: "the profile is gone",
+	}
+
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"not recorded": {fmt.Errorf("%w; the denial entry is not written: %w", refused, errDriver), 1},
+		"recorded":     {&job.DenialRecordedError{Err: refused}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			starter.err = tc.err
+			entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
+
+			if rec := post(t, h, testToken, goodBody); rec.Code != http.StatusConflict {
+				t.Fatalf("status = %d %s, want 409", rec.Code, rec.Body.String())
+			}
+
+			if len(entries.entries) != tc.want {
+				t.Fatalf("audit entries = %d, want %d", len(entries.entries), tc.want)
+			}
+
+			if tc.want == 1 && !strings.HasPrefix(entries.entries[0].Reason, refused.AuditReason()) {
+				t.Errorf("reason = %q, want %q", entries.entries[0].Reason, refused.AuditReason())
+			}
+		})
+	}
+}
+
 // TestStartPassesThePoolAndTheLocation proves the handler hands the pool and
 // the location of the body to the service as they are, and leaves them empty
 // for a body that names neither. The service checks the extra actions.

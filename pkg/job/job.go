@@ -84,6 +84,9 @@ var (
 	// ErrUnitBusy reports a dispatch of a phase that changes resources while
 	// another job holds the unit for a change.
 	ErrUnitBusy = errors.New("another job holds the unit for a change")
+	// ErrUnitHeld reports a claim of an apply phase while another holder has a
+	// live claim on the workspace, or its lock. A UnitHeldError names the holder.
+	ErrUnitHeld = errors.New("another holder has the workspace")
 	// ErrFrozen reports a start or a dispatch of a phase that changes
 	// resources while a change freeze of the namespace is active, without
 	// break-glass.
@@ -372,6 +375,10 @@ type Spec struct {
 	// of a runner job. WithRequiredLabels checks and sets them, and
 	// RequiredLabels reads them.
 	requiredLabels map[string]string
+	// execution is the evidence of the steps and the time limits.
+	// WithExecution sets it, and Execution reads it. It is fixed with the rest
+	// of the spec.
+	execution *Execution
 }
 
 // The names that Spec.Defaulted holds.

@@ -103,12 +103,12 @@ func newLateMarks() *lateMarks {
 	return &lateMarks{SessionStore: nil, kept: atomic.Int64{}, stopped: atomic.Pointer[time.Time]{}}
 }
 
-func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires time.Time) error {
 	if strings.HasPrefix(nonce, "late:") {
 		m.kept.Add(1)
 	}
 
-	return m.SessionStore.UseNonce(ctx, subject, nonce, expires, now)
+	return m.SessionStore.UseNonce(ctx, subject, nonce, expires)
 }
 
 // CheckHandoffToken passes the check to the wrapped store.

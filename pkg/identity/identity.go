@@ -621,6 +621,10 @@ const (
 	// of other persons that started in a namespace. Its object is a
 	// namespace.
 	ActionNamespaceManageAgentRuns Action = "namespace:manage-agent-runs"
+	// ActionNamespaceCleanUpItemKeys allows the delete of the item key blobs of
+	// a namespace that no record names. Only the housekeeping principal of the
+	// orphan cleanup holds it. Its object is a namespace.
+	ActionNamespaceCleanUpItemKeys Action = "namespace:clean-up-item-keys"
 	// ActionNamespaceManageAgent allows changing the agent settings of a
 	// namespace: the opt-in for direct changes, the opt-in for secret
 	// values, the default change mode and lower limits. Its object is a
@@ -836,7 +840,7 @@ func Actions() []Action {
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
-		ActionJobCleanUp,
+		ActionJobCleanUp, ActionNamespaceCleanUpItemKeys,
 		ActionNamespaceManageFreezes, ActionNamespaceBreakFreeze, ActionNamespaceManageRunners,
 		ActionRunnerClaim, ActionAgentUse, ActionAgentStartRun, ActionNamespaceManageAgentRuns,
 		ActionNamespaceManageAgent, ActionServerManageAgent, ActionServerAcceptAgentSecretAccess,
@@ -1347,8 +1351,8 @@ func (e *DeniedError) Error() string {
 func (e *DeniedError) Unwrap() error { return ErrDenied }
 
 // ObjectKind returns the kind of the object of the denial in the words of
-// the API: "namespace", "unit", "collection", "principal", "caller" or
-// "server". It names no object. It returns the empty string for an object
+// the API: "namespace", "unit", "collection", "principal", "profile", "caller"
+// or "server". It names no object. It returns the empty string for an object
 // that names no kind.
 func (e *DeniedError) ObjectKind() string {
 	switch {
@@ -1362,6 +1366,8 @@ func (e *DeniedError) ObjectKind() string {
 		return "unit"
 	case e.Object.IsCollection():
 		return "collection"
+	case e.Object.IsProfile():
+		return "profile"
 	case e.Object.IsNamespace():
 		return "namespace"
 	default:

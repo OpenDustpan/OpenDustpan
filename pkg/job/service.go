@@ -17,8 +17,9 @@ import (
 )
 
 // PhaseVersion is the version of the durable kinds of the phases that the
-// service dispatches.
-const PhaseVersion = 1
+// service dispatches, and the version of the assignment of a runner. A field of
+// the assignment that an old launcher must not ignore raises it.
+const PhaseVersion = 2
 
 // MaxIdempotencyKey is the longest idempotency key of a start, in bytes.
 const MaxIdempotencyKey = 255
@@ -291,6 +292,9 @@ type ServiceConfig struct {
 	// closed), so a missing field fails closed. The server builds it from the
 	// same policy that it gives to the HTTP handler and to the job store.
 	FreshGuard freshstep.Guard
+	// Execution gives the execution settings of each start on a runner. Nil
+	// means that each job has the default steps of its tool.
+	Execution executionResolver
 	// DispatchQueued dispatches a job at the approval that opens its last gate.
 	// The server gives it Reconciler.DispatchQueued with a context of its own, never
 	// the one of the request. Nil leaves the job to the
@@ -344,6 +348,7 @@ type service struct {
 	artifacts      ArtifactStore
 	reviews        func(ctx context.Context, j *Job) (Change, bool, error)
 	fresh          freshstep.Guard
+	execution      executionResolver
 	dispatchQueued func(id ID) error
 }
 
@@ -398,6 +403,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		artifacts:      cfg.Artifacts,
 		fresh:          cfg.FreshGuard,
 		reviews:        cfg.Reviews,
+		execution:      cfg.Execution,
 		dispatchQueued: cfg.DispatchQueued,
 	}
 
@@ -631,17 +637,28 @@ func (s *service) startPlan(
 		return Job{}, false, s.checkRefusal(ctx, f, err)
 	}
 
+	return s.startPlanned(ctx, origin, plannedStart{actor: a, source: source, req: req, spec: &spec})
+}
+
+// startPlanned checks the gates and the execution settings of the planned job of start, and
+// stores the job. The caller passed the actions of the spec.
+func (s *service) startPlanned(ctx context.Context, origin startOrigin, start plannedStart) (Job, bool, error) {
 	// Fail closed on the gates that this version cannot evaluate. The caller
 	// holds the start actions, so the answer names the gate. From here on a
 	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit, &spec)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
+	if err := s.checkGates(ctx, start.spec.Unit, start.spec); err != nil {
+		return Job{}, false, startRefusal(start.spec, err)
 	}
 
-	j, created, err := s.create(ctx, a, origin, req, spec)
+	// The settings come after the actions and the gates, so a caller without the
+	// start action learns nothing about the source of the unit.
+	if err := s.resolveExecution(ctx, start.spec); err != nil {
+		return s.refuseExecution(ctx, origin.follows, start, err)
+	}
+
+	j, created, err := s.create(ctx, start.actor, origin, start.req, *start.spec)
 	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
+		return Job{}, false, startRefusal(start.spec, err)
 	}
 
 	return j, created, nil

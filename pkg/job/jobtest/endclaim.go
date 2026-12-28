@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -559,12 +560,18 @@ func testClaimAudit(t *testing.T, h Harness) {
 
 	checkClaimEntry(t, &got[0], &apply)
 
-	// Renew, release and finish write no entry.
-	before := len(allEntries(t, h, f))
+	// Renew, release and finish write no entry of the job. The end of the job also
+	// ends its claim on the workspace, which has an entry of its own.
+	jobEntries := func() int {
+		return len(slices.DeleteFunc(allEntries(t, h, f), func(e audit.Entry) bool {
+			return e.Action == string(identity.ActionUnitClaimRegister)
+		}))
+	}
+	before := jobEntries()
 	wroteNone := func(call string) {
 		t.Helper()
 
-		if after := len(allEntries(t, h, f)); after != before {
+		if after := jobEntries(); after != before {
 			t.Fatalf("%s wrote %d entries, want 0", call, after-before)
 		}
 	}
@@ -589,7 +596,7 @@ func testClaimAudit(t *testing.T, h Harness) {
 
 	endSteps(t, h, &b)
 
-	before = len(allEntries(t, h, f))
+	before = jobEntries()
 
 	if err := h.Claimer.Finish(t.Context(), b.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)

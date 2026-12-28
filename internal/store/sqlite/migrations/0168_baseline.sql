@@ -134,7 +134,8 @@ CREATE TABLE state_versions (
     received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0),
     parent_version_id TEXT NOT NULL DEFAULT '',
     base_version_id TEXT NOT NULL DEFAULT '',
-    claim_id TEXT NOT NULL DEFAULT '') STRICT;
+    claim_id TEXT NOT NULL DEFAULT '',
+    origin_attempt TEXT NOT NULL DEFAULT '') STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1263,7 +1264,7 @@ CREATE TABLE workspace_claims (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (id <> ''),
     workspace_id  TEXT    NOT NULL REFERENCES workspaces (id),
     seq           INTEGER NOT NULL CHECK (seq >= 1),
-    base          TEXT    NOT NULL CHECK (base <> ''),
+    base          TEXT    NOT NULL,
     addresses     TEXT    NOT NULL,
     principal     TEXT    NOT NULL CHECK (principal <> ''),
     job_id        TEXT    NOT NULL DEFAULT '',
@@ -1275,15 +1276,22 @@ CREATE TABLE workspace_claims (
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
     blocker_id    TEXT    NOT NULL DEFAULT '',
     overlap_address TEXT  NOT NULL DEFAULT '',
-    strict_case   TEXT    NOT NULL DEFAULT '' CHECK (strict_case IN ('', 'data-source', 'data-source-unproven')),
-    refusal_case  TEXT    NOT NULL DEFAULT '' CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven')),
+    last_client_serial INTEGER NOT NULL DEFAULT -1 CHECK (last_client_serial >= -1),
+    strict_case   TEXT    NOT NULL DEFAULT ''
+        CHECK (strict_case IN ('', 'data-source', 'data-source-unproven', 'whole-workspace')),
+    refusal_case  TEXT    NOT NULL DEFAULT ''
+        CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven', 'whole-workspace')),
     plan_id       TEXT    NOT NULL DEFAULT '',
+    no_state      INTEGER NOT NULL DEFAULT 0 CHECK (no_state IN (0, 1)),
+    CHECK ((base = '') = (no_state = 1)),
+    CHECK (no_state = 0 OR strict_case = 'whole-workspace'),
+    CHECK ((addresses = '[]') = (strict_case = 'whole-workspace')),
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
     CHECK ((state = 'refused') = (blocker_id <> '')),
     CHECK ((blocker_id = '') = (overlap_address = '' AND refusal_case = '')),
     CHECK (overlap_address = '' OR refusal_case = ''),
     CHECK (job_id <> '' OR (strict_case = '' AND plan_id = '')),
-    CHECK (job_id = '' OR plan_id <> '' OR strict_case = 'data-source-unproven'),
+    CHECK (job_id = '' OR plan_id <> '' OR strict_case IN ('data-source-unproven', 'whole-workspace')),
     CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
@@ -2786,6 +2794,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-grant-expiry', 'housekeeping:grant-expiry', 'housekeeping:grant-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-item-key-cleanup', 'housekeeping:item-key-cleanup', 'housekeeping:item-key-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),

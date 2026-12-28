@@ -185,6 +185,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		writeBackCleaner:  nil,
 		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
+		itemKeyCleaner:       nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,

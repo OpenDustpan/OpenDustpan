@@ -1871,6 +1871,7 @@ type StateVersion struct {
 	ParentVersionID   string
 	BaseVersionID     string
 	ClaimID           string
+	OriginAttempt     string
 }
 
 type StoreCheck struct {
@@ -2118,24 +2119,26 @@ type WorkspaceBlameItem struct {
 }
 
 type WorkspaceClaim struct {
-	ID             string
-	WorkspaceID    string
-	Seq            int64
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	EndedAtMs      int64
-	LeaseEndsAtMs  int64
-	RenewedAtMs    int64
-	BlockerID      string
-	OverlapAddress string
-	StrictCase     string
-	RefusalCase    string
-	PlanID         string
+	ID               string
+	WorkspaceID      string
+	Seq              int64
+	Base             string
+	Addresses        string
+	Principal        string
+	JobID            string
+	TriggerName      string
+	State            string
+	StartedAtMs      int64
+	EndedAtMs        int64
+	LeaseEndsAtMs    int64
+	RenewedAtMs      int64
+	BlockerID        string
+	OverlapAddress   string
+	LastClientSerial int64
+	StrictCase       string
+	RefusalCase      string
+	PlanID           string
+	NoState          bool
 }
 
 type WorkspaceClaimTouch struct {

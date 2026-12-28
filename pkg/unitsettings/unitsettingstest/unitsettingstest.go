@@ -140,6 +140,7 @@ func staleFence(f namespace.Fence) namespace.Fence {
 // settingsFor returns valid settings of unit with every group set.
 func settingsFor(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
+		Execution: unitsettings.Execution{Source: "profile", Profile: "prf-0000000000000000000000000000000a"},
 		Unit:      unit,
 		Executor:  "write-back",
 		Pool:      "",

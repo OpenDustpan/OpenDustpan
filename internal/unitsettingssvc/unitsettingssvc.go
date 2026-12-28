@@ -4,9 +4,9 @@
 // and the runner pool of the settings exist and can do their work, and the
 // effective view of the settings.
 //
-// The service checks no grant of the caller. The route checks the actions,
-// and Needs tells it which actions a write needs beyond the action on the
-// unit.
+// The route checks the actions of a write, and Needs tells it which ones a write
+// needs beyond the action on the unit. The service checks the same actions
+// again with an authorizer of its own.
 package unitsettingssvc
 
 import (
@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
@@ -43,6 +44,12 @@ var (
 	// ErrPreMergeUnavailable reports the apply timing unitsettings.ApplyPreMerge on
 	// a server that cannot apply before the merge.
 	ErrPreMergeUnavailable = errors.New("the apply timing pre-merge is not available")
+	// ErrProfileUnknown reports a profile that the namespace does not have.
+	ErrProfileUnknown = errors.New("profile not found")
+	// ErrExecutionMissing reports a write with no execution source for a unit
+	// that has one.
+	ErrExecutionMissing = errors.New("the settings of the unit have the field execution and the request has none: " +
+		"send the field with the value that you read, or with the source default")
 )
 
 // Fences gives the fence of a namespace for the writes of the service.
@@ -69,8 +76,8 @@ type Pools interface {
 	Pools(ctx context.Context, ns namespace.Name) ([]runner.Pool, error)
 }
 
-// Config holds the dependencies of a Service. Every dependency except Now is
-// required.
+// Config holds the dependencies of a Service. Every field except Profiles and
+// Now is required.
 type Config struct {
 	Store       unitsettings.Store
 	Fences      Fences
@@ -81,6 +88,11 @@ type Config struct {
 	// ErrPreMergeUnavailable. So no person stores a timing that has no effect now
 	// and that a later version of the server then uses.
 	PreMergeApply bool
+	// Profiles reads the profile that the settings name as the source of the
+	// execution settings. Nil means that the server keeps no profiles.
+	Profiles Revisions
+	// Authorizer checks the actions of each write again.
+	Authorizer identity.Authorizer
 	// Now gives the time of a write. Nil means time.Now.
 	Now func() time.Time
 }
@@ -92,6 +104,8 @@ type Service struct {
 	connections Connections
 	pools       Pools
 	preMerge    bool
+	profiles    Revisions
+	authorizer  identity.Authorizer
 	now         func() time.Time
 }
 
@@ -106,6 +120,8 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: git host connections", ErrMissingDependency)
 	case cfg.Pools == nil:
 		return nil, fmt.Errorf("%w: runner pools", ErrMissingDependency)
+	case cfg.Authorizer == nil:
+		return nil, fmt.Errorf("%w: authorizer", ErrMissingDependency)
 	}
 
 	now := cfg.Now
@@ -115,7 +131,8 @@ func New(cfg Config) (*Service, error) {
 
 	return &Service{
 		store: cfg.Store, fences: cfg.Fences, connections: cfg.Connections, pools: cfg.Pools,
-		preMerge: cfg.PreMergeApply, now: now,
+		profiles: cfg.Profiles, authorizer: cfg.Authorizer, now: now,
+		preMerge: cfg.PreMergeApply,
 	}, nil
 }
 
@@ -220,7 +237,64 @@ type Needs struct {
 	// Steps is true when the write changes the custom steps. The action
 	// identity.ActionUnitDefineSteps applies.
 	Steps bool
+	// Execution is true when the write changes the source of the execution
+	// settings. The source gives the commands of the jobs, so the action
+	// identity.ActionUnitDefineSteps applies too.
+	Execution bool
+	// Profile is the ID of the profile that the write newly names as the source,
+	// or empty. The action identity.ActionProfileRead applies.
+	Profile string
 }
+
+// Requirement is an action that a write needs, and its object.
+type Requirement struct {
+	Action identity.Action
+	Object identity.Object
+}
+
+// Requirements returns the actions of n on unit and on the objects of its
+// namespace. It returns an error that wraps unitsettings.ErrInvalid for a
+// profile that is not a profile ID.
+func (n Needs) Requirements(unit identity.Object) ([]Requirement, error) {
+	var out []Requirement
+
+	if n.Connection != "" {
+		out = append(out, Requirement{
+			Action: identity.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject(unit.Namespace()),
+		})
+	}
+
+	if n.Steps || n.Execution {
+		out = append(out, Requirement{Action: identity.ActionUnitDefineSteps, Object: unit})
+	}
+
+	if n.Profile != "" {
+		obj, err := identity.ProfileObject(unit.Namespace(), n.Profile)
+		if err != nil {
+			return nil, fmt.Errorf("%w: execution.profile must be the ID of a profile", unitsettings.ErrInvalid)
+		}
+
+		out = append(out, Requirement{Action: identity.ActionProfileRead, Object: obj})
+	}
+
+	return out, nil
+}
+
+// DeniedError reports a write that the service refused because the caller does
+// not have an action. It wraps identity.ErrDenied.
+type DeniedError struct {
+	Requirement
+
+	Err error
+}
+
+// Error implements error.
+func (e *DeniedError) Error() string {
+	return "authorize " + string(e.Action) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the refusal of the authorizer.
+func (e *DeniedError) Unwrap() error { return e.Err }
 
 // NeedsOf returns the actions that a write of next over the view cur needs.
 // A write needs the use action for a connection when it names a connection
@@ -243,16 +317,53 @@ func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
 
 	n.Steps = !sameSteps(cur.Settings.Steps, next.Steps)
 
+	was, will := cur.Settings.Canonical().Execution, next.Canonical().Execution
+	n.Execution = was != will
+
+	if will.Profile != was.Profile {
+		n.Profile = will.Profile
+	}
+
 	return n
+}
+
+// NeedsReset returns the actions that the removal of the record of cur needs:
+// the steps action when the record has steps or a source of the execution
+// settings.
+func NeedsReset(cur *View) Needs {
+	var none unitsettings.Settings
+
+	n := NeedsOf(cur, &none)
+	// The connection of the unit goes back to the default of the namespace, which
+	// the unit had the right to use before.
+	n.Connection = ""
+
+	return n
+}
+
+// CheckExecution returns ErrExecutionMissing when next names no source of the
+// execution settings and the record of cur has one. A client that does not know
+// the field thus cannot set the source back to the default in silence. next is
+// the settings as the caller sent them: job.SourceDefault is a source here.
+func CheckExecution(cur *View, next *unitsettings.Settings) error {
+	if next.Execution.Source == "" && cur.Settings.Execution.Source != "" {
+		return fmt.Errorf("%w: %w", unitsettings.ErrInvalid, ErrExecutionMissing)
+	}
+
+	return nil
 }
 
 // NeedsKeyed returns the actions that a write with an Idempotency-Key needs.
 // A replay answers from the stored answer and does not run the write, so the
 // server cannot compare the body with the record that the first request
 // changed. A keyed write therefore needs the use action for each connection
-// that the body names, and the steps action when the body sets steps.
+// that the body names, the steps action when the body sets steps or a source of
+// the execution settings, and the read action for the profile of that source.
 func NeedsKeyed(next *unitsettings.Settings) Needs {
-	return Needs{Connection: next.CodeLocation.Connection, Steps: len(next.Steps) > 0}
+	return Needs{
+		Connection: next.CodeLocation.Connection, Steps: len(next.Steps) > 0,
+		Execution: next.Execution.Source != "", Profile: next.Execution.Profile,
+	}
 }
 
 func sameSteps(a, b []job.Step) bool {
@@ -264,9 +375,13 @@ func sameSteps(a, b []job.Step) bool {
 }
 
 // Put stores in as the settings of in.Unit, over the record at version
-// expected, and returns the view. e is the audit entry of the caller: the
+// expected, and returns the view. a.Entry is the audit entry of the caller: the
 // service stamps the time, the namespace, the object and the fence version on
 // it, and the store adds the action and the changes.
+//
+// It returns a *DeniedError when the caller lacks an action of the write, and
+// ErrExecutionMissing for a write that names no execution source while the unit
+// has one.
 //
 // It refuses, before it writes, a connection that the namespace does not have
 // (ErrConnectionUnknown), a connection that cannot do what the settings use
@@ -275,8 +390,10 @@ func sameSteps(a, b []job.Step) bool {
 // (unitsettings.ErrOverrideForbidden) and an apply timing that the server cannot
 // use (ErrPreMergeUnavailable). The store refuses the rest.
 func (s *Service) Put(
-	ctx context.Context, in *unitsettings.Settings, expected int64, e audit.Entry,
+	ctx context.Context, a *Actor, in *unitsettings.Settings, expected int64,
 ) (View, error) {
+	sent := in
+
 	// A write accepts RootDirectory, the effective directory that a read
 	// shows, and stores the root in one form. The checks, the audit entry and
 	// the answer then see the stored form.
@@ -296,6 +413,23 @@ func (s *Service) Put(
 		return View{}, err
 	}
 
+	// The actions that the write needs come from the record that the caller read.
+	// Defense in depth: the store compares the version again in the transaction of
+	// the write. This check stays so that a write over an older version never
+	// passes the checks of another record, and it does not rely on the store or on
+	// the handler.
+	if cur.Settings.Version != expected {
+		return View{}, unitsettings.ErrConflict
+	}
+
+	if missingErr := CheckExecution(&cur, sent); missingErr != nil {
+		return View{}, missingErr
+	}
+
+	if authErr := s.authorize(ctx, a, in.Unit, NeedsOf(&cur, in)); authErr != nil {
+		return View{}, authErr
+	}
+
 	// Defense in depth: the store checks the override again in the transaction of the
 	// write, with the levels of that transaction. This check stays so that a refused
 	// timing never reaches the store.
@@ -312,6 +446,7 @@ func (s *Service) Put(
 		return View{}, fmt.Errorf("fence: %w", err)
 	}
 
+	e := a.Entry
 	e.Action = unitsettings.AuditActionChanged
 
 	out, err := s.store.Put(ctx, in, expected, fence, s.stamp(e, in.Unit, fence))
@@ -348,13 +483,38 @@ func checkDirectory(dir string) error {
 	return nil
 }
 
-// Reset removes the settings of unit, over the record at version expected.
-func (s *Service) Reset(ctx context.Context, unit identity.Object, expected int64, e audit.Entry) error {
+// Actor is who makes a write: the principal, and the audit entry with the facts
+// of the request.
+type Actor struct {
+	Principal identity.Principal
+	Entry     audit.Entry
+}
+
+// Reset removes the settings of unit, over the record at version expected. It
+// returns a *DeniedError when the caller lacks an action of the removal.
+func (s *Service) Reset(ctx context.Context, a *Actor, unit identity.Object, expected int64) error {
+	cur, err := s.Read(ctx, unit)
+	if err != nil {
+		return err
+	}
+
+	// Defense in depth: as in Put, the actions belong to the version that the caller
+	// read. The store and the handler compare the version too.
+	if cur.Settings.Version != expected {
+		return unitsettings.ErrConflict
+	}
+
+	err = s.authorize(ctx, a, unit, NeedsReset(&cur))
+	if err != nil {
+		return err
+	}
+
 	fence, err := s.fences.Fence(ctx, unit.Namespace())
 	if err != nil {
 		return fmt.Errorf("fence: %w", err)
 	}
 
+	e := a.Entry
 	e.Action = unitsettings.AuditActionReset
 
 	if err := s.store.Delete(ctx, unit, expected, fence, s.stamp(e, unit, fence)); err != nil {
@@ -464,6 +624,35 @@ func (s *Service) checkTiming(t unitsettings.ApplyTiming) error {
 	if t == unitsettings.ApplyPreMerge && !s.preMerge {
 		return ErrPreMergeUnavailable
 	}
+	return nil
+}
+
+// authorize checks the action on the unit and the actions of n for the principal
+// of a. It returns a *DeniedError for the first one that the authorizer refuses.
+//
+// Defense in depth: the route checks the same actions before it calls the
+// service. This check stays at the point of use, over the record that the
+// service read, so that a new caller cannot skip it. It relies on neither the
+// route nor the store.
+func (s *Service) authorize(ctx context.Context, a *Actor, unit identity.Object, n Needs) error {
+	extra, err := n.Requirements(unit)
+	if err != nil {
+		return err
+	}
+
+	all := append([]Requirement{{Action: identity.ActionUnitManage, Object: unit}}, extra...)
+
+	for i := range all {
+		r := &all[i]
+		err := s.authorizer.Authorize(ctx, a.Principal, r.Action, r.Object)
+
+		switch {
+		case errors.Is(err, identity.ErrDenied):
+			return &DeniedError{Requirement: *r, Err: err}
+		case err != nil:
+			return fmt.Errorf("authorize %s: %w", r.Action, err)
+		}
+	}
 
 	return nil
 }
@@ -519,6 +708,10 @@ func (s *Service) checkReferences(ctx context.Context, in *unitsettings.Settings
 		return err
 	}
 
+	if err := s.checkProfile(ctx, ns, in.Execution.Profile); err != nil {
+		return err
+	}
+
 	conn := in.CodeLocation.Connection
 
 	if conn == "" {
@@ -541,6 +734,29 @@ func (s *Service) checkReferences(ctx context.Context, in *unitsettings.Settings
 
 	if missing := Capabilities(&rec).Missing(Required(in)); len(missing) > 0 {
 		return fmt.Errorf("%w: %s", ErrConnectionLacksCapability, joinCapabilities(missing))
+	}
+
+	return nil
+}
+
+// checkProfile checks that the profile id of the execution settings exists. The
+// caller has profile:read on it, or the unit named it before.
+func (s *Service) checkProfile(ctx context.Context, ns namespace.Name, id string) error {
+	if id == "" {
+		return nil
+	}
+
+	if s.profiles == nil {
+		return ErrProfileUnknown
+	}
+
+	_, err := s.profiles.Revision(ctx, ns, profile.ID(id), profile.At{Number: 0, Tag: ""})
+
+	switch {
+	case errors.Is(err, profile.ErrNotFound):
+		return ErrProfileUnknown
+	case err != nil:
+		return fmt.Errorf("get profile: %w", err)
 	}
 
 	return nil

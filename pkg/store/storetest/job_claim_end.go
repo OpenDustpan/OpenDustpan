@@ -89,11 +89,25 @@ func jobWithLiveClaim(t *testing.T, w JobClaimEndWorld) (job.ID, durable.Claim) 
 
 	ws := workspace.ID(w.Unit.UnitID())
 	claim := workspace.Claim{
-		ID: "clm-run", WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "al",
-		JobID: string(jobID), Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
-		StrictCase: workspace.StrictNone, RefusalCase: workspace.StrictNone, PlanID: "pln-1",
-		StartedAt: time.Now().UTC().Truncate(time.Millisecond), EndedAt: time.Time{}, LeaseEndsAt: time.Time{},
-		RenewedAt: time.Time{},
+		ID:               "clm-run",
+		NoState:          false,
+		WorkspaceID:      ws,
+		Base:             "sv-base",
+		Addresses:        []string{"null_resource.a"},
+		Principal:        "al",
+		JobID:            string(jobID),
+		Trigger:          "",
+		State:            workspace.ClaimAccepted,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		StrictCase:       workspace.StrictNone,
+		RefusalCase:      workspace.StrictNone,
+		PlanID:           "pln-1",
+		StartedAt:        time.Now().UTC().Truncate(time.Millisecond),
+		EndedAt:          time.Time{},
+		LeaseEndsAt:      time.Time{},
+		RenewedAt:        time.Time{},
+		LastClientSerial: nil,
 	}
 
 	err := w.Claims.WithClaims(t.Context(), ws, w.Fence, func(tx workspace.ClaimTx) error {

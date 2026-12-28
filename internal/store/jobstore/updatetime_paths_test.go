@@ -736,6 +736,11 @@ func TestWritePathsKeepTheClockTime(t *testing.T) {
 	ahead := clock.Add(5 * time.Millisecond)
 	unit := testUnit(t)
 
+	stackUnit, err := identity.UnitObject("pulumi", testNamespace, "web/prod")
+	if err != nil {
+		t.Fatalf("stack: %v", err)
+	}
+
 	for name, tc := range map[string]clockCase{
 		"applyIn keeps the clock in the state change time": {
 			job: func() job.Job {
@@ -749,7 +754,8 @@ func TestWritePathsKeepTheClockTime(t *testing.T) {
 		},
 		"applyIn keeps the clock in the start of a phase": {
 			job: func() job.Job {
-				return runningJob("job-start", unit, ahead)
+				// A stack: the fake transaction holds no claims of a workspace.
+				return runningJob("job-start", stackUnit, ahead)
 			},
 			write: writeClaim,
 			check: checkPhaseStartedAt,

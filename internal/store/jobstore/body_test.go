@@ -201,6 +201,81 @@ func TestBodyRoundTrip(t *testing.T) {
 	}
 }
 
+// profileExecution returns evidence whose values all come from a profile.
+func profileExecution(t *testing.T) job.Execution {
+	t.Helper()
+
+	o := job.ProfileOrigin("prf-1", 3, "sha256:"+strings.Repeat("ab", 32))
+
+	e, err := job.NewExecution(o, map[job.PhaseKind]time.Duration{job.PhasePlan: time.Hour}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
+}
+
+// TestBodyKeepsTheExecution checks that a stored job keeps the evidence of its execution
+// settings, and that a body with no evidence reads as the defaults of the tool.
+func TestBodyKeepsTheExecution(t *testing.T) {
+	t.Parallel()
+
+	for _, e := range []job.Execution{profileExecution(t), {}} {
+		j := fullJob(t)
+		j.Spec = j.Spec.WithExecution(e)
+
+		body, err := jobstore.EncodeJobBody(&j)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got job.Job
+		if err := jobstore.DecodeJobBody(body, &got); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := got.Spec.Execution(); !reflect.DeepEqual(got, e) {
+			t.Errorf("execution = %+v, want %+v", got, e)
+		}
+	}
+}
+
+// TestBodyRefusesADamagedExecution changes the stored evidence as a restore or another
+// version could. The error names the field and never the value.
+func TestBodyRefusesADamagedExecution(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+	j.Spec = j.Spec.WithExecution(profileExecution(t))
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for from, to := range map[string]string{
+		`"source":"profile"`:          `"source":"hostile"`,
+		`"timeoutNanos":{"plan":36`:   `"timeoutNanos":{"plan":-36`,
+		`"revision":3`:                `"revision":-3`,
+		`"timeoutNanos":{"plan"`:      `"timeoutNanos":{"hostile"`,
+		`"digest":"sha256:ab`:         `"digest":"sha256:zz`,
+		`"steps":{"source":"profile"`: `"steps":{"source":"default"`,
+	} {
+		damaged := strings.Replace(body, from, to, 1)
+		if damaged == body {
+			t.Fatalf("the body has no %s", from)
+		}
+
+		var got job.Job
+
+		err := jobstore.DecodeJobBody(damaged, &got)
+		if !errors.Is(err, jobstore.ErrDamaged) || errors.Is(err, job.ErrInvalid) ||
+			!strings.Contains(err.Error(), "execution") || strings.Contains(err.Error(), "hostile") {
+			t.Errorf("%s: err = %v, want ErrDamaged that names the field only", to, err)
+		}
+	}
+}
+
 // TestLogOfRowFindsEarlierVersion proves that the store finds the version of a
 // step record after a redaction moved it to the earlier versions, so a retry
 // does not report the version as missing.

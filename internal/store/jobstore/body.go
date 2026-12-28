@@ -82,6 +82,24 @@ type specBody struct {
 	RefProtected bool     `json:"refProtected,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
+	// Execution is absent from a body of a job whose steps and time limits are
+	// the defaults of the tool.
+	Execution *executionBody `json:"execution,omitempty"`
+}
+
+// executionBody is the stored form of job.Execution.
+type executionBody struct {
+	Steps          originBody       `json:"steps"`
+	TimeoutNanos   map[string]int64 `json:"timeoutNanos,omitempty"`
+	TimeoutsOrigin originBody       `json:"timeoutsOrigin"`
+}
+
+// originBody is the stored form of job.Origin.
+type originBody struct {
+	Source    string `json:"source"`
+	ProfileID string `json:"profileID,omitempty"`
+	Revision  int    `json:"revision,omitempty"`
+	Digest    string `json:"digest,omitempty"`
 }
 
 type logBody struct {
@@ -370,6 +388,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
 		RequiredLabels: s.RequiredLabels(),
+		Execution:      encodeExecution(s.Execution()),
 	}
 
 	for i := range s.Steps {
@@ -392,6 +411,61 @@ func encodeSpec(s *job.Spec) specBody {
 	}
 
 	return out
+}
+
+// encodeExecution returns the stored form of e, or nil for the defaults of the tool.
+func encodeExecution(e job.Execution) *executionBody {
+	if e.StepsOrigin() == job.DefaultOrigin() && e.TimeoutsOrigin() == job.DefaultOrigin() {
+		return nil
+	}
+
+	out := &executionBody{
+		Steps: encodeOrigin(e.StepsOrigin()), TimeoutNanos: nil, TimeoutsOrigin: encodeOrigin(e.TimeoutsOrigin()),
+	}
+
+	for phase, d := range e.Timeouts() {
+		if out.TimeoutNanos == nil {
+			out.TimeoutNanos = map[string]int64{}
+		}
+
+		out.TimeoutNanos[string(phase)] = int64(d)
+	}
+
+	return out
+}
+
+func encodeOrigin(o job.Origin) originBody {
+	return originBody{Source: string(o.Source), ProfileID: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
+}
+
+func decodeOrigin(b originBody) job.Origin {
+	return job.Origin{
+		Source: job.ExecutionSource(b.Source), ProfileID: b.ProfileID, Revision: b.Revision, Digest: b.Digest,
+	}
+}
+
+// decodeExecution returns the evidence of b. A stored row is untrusted, so it passes the
+// checks of a new one.
+//
+// Defense in depth: job.NewExecution checked the evidence when the job started. This check
+// stays so that a row that a restore or another version wrote cannot give a job a time
+// limit or an origin that no start makes.
+func decodeExecution(b *executionBody) (job.Execution, error) {
+	if b == nil {
+		return job.Execution{}, nil
+	}
+
+	timeouts := make(map[job.PhaseKind]time.Duration, len(b.TimeoutNanos))
+	for phase, n := range b.TimeoutNanos {
+		timeouts[job.PhaseKind(phase)] = time.Duration(n)
+	}
+
+	e, err := job.NewExecution(decodeOrigin(b.Steps), timeouts, decodeOrigin(b.TimeoutsOrigin))
+	if err != nil {
+		return job.Execution{}, fmt.Errorf("%w: %w: execution", errBodyValue, ErrDamaged)
+	}
+
+	return e, nil
 }
 
 func decodeSpec(b *specBody) (job.Spec, error) {
@@ -419,6 +493,13 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
 	}
+
+	e, err := decodeExecution(b.Execution)
+	if err != nil {
+		return job.Spec{}, err
+	}
+
+	out = out.WithExecution(e)
 
 	for i := range b.Steps {
 		sb := &b.Steps[i]
