@@ -225,6 +225,7 @@ func emptyDevReport() DevStripReport {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		LeftOutJobs:     nil,
+		Jobs:            nil,
 		Runners:         nil,
 		ErrorCode:       "",
 	}

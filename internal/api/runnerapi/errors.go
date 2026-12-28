@@ -54,7 +54,12 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	default:
 	}
 
-	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: ""})
+	reason := ""
+	if lateResult(err) {
+		reason = lateReason(err)
+	}
+
+	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: reason})
 }
 
 // writeRefusal logs a refusal and answers it. It is the one place that answers a
@@ -461,7 +466,8 @@ func classifyProtocolRest(
 	switch {
 	case errors.Is(err, runner.ErrClaimLost), errors.Is(err, durable.ErrClaimLost), errors.Is(err, job.ErrClaimLost):
 		return mk(
-			http.StatusConflict, protocol.ErrorClaimLost, runner.ErrClaimLost, durable.ErrClaimLost, job.ErrClaimLost,
+			http.StatusConflict, protocol.ErrorClaimLost,
+			job.ErrRestored, errJobGone, runner.ErrClaimLost, durable.ErrClaimLost, job.ErrClaimLost,
 		)
 	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
 		return mk(http.StatusConflict, protocol.ErrorCanceled, job.ErrCanceled, durable.ErrCanceled)
@@ -509,6 +515,11 @@ func classifyProtocolRest(
 		}
 	}
 }
+
+// errJobGone reports a claim whose job does not exist. A job stays while it
+// runs, so only a restore of a backup from before the job can remove it. It is
+// always wrapped together with runner.ErrClaimLost.
+var errJobGone = errors.New("a restore removed this job: stop the work and examine the resources of the unit")
 
 // errSweepNoFinish reports a finish request for a sweep session. A sweep has
 // no finish: the upload of its report ends it.

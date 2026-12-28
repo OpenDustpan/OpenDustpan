@@ -6708,6 +6708,19 @@ WHERE j.namespace_id = (SELECT x.id FROM namespaces AS x WHERE x.name = sqlc.arg
   AND j.unit_id = sqlc.arg(unit_id) AND j.state = 'awaiting-state'
 ORDER BY j.seq;
 
+-- name: ListOpenJobs :many
+-- The jobs that did not end, of every namespace, in the order of the ID. The
+-- swap of a restore reads them page by page.
+SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
+       j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
+       j.state_changed_at_ms
+FROM jobs AS j
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id > sqlc.arg(after_id)
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+ORDER BY j.id
+LIMIT sqlc.arg(max_rows);
+
 -- name: ListOrphanJobs :many
 -- Jobs that hold their unit while the durable operation of their current
 -- phase does not exist or ended. op_state is NULL for a missing operation.

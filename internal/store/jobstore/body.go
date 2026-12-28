@@ -326,6 +326,14 @@ type jobBody struct {
 	Verification     string                `json:"verification"`
 	VerificationNote *verificationNoteBody `json:"verificationNote,omitempty"`
 	RequestHash      string                `json:"requestHash"`
+	// Restored is absent from a body of a job that no restore rolled back.
+	Restored *restoreMarkBody `json:"restored,omitempty"`
+}
+
+type restoreMarkBody struct {
+	Restore string    `json:"restore"`
+	At      time.Time `json:"at"`
+	State   string    `json:"state"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -813,6 +821,23 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodeRestoreMark sets the mark of a restore on b from j. It refuses a mark
+// that no restore writes.
+func encodeRestoreMark(b *jobBody, j *job.Job) error {
+	m := j.Restored
+	if m == nil {
+		return nil
+	}
+
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
+	b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
+
+	return nil
+}
+
 func encodeVerificationNote(n *job.VerificationNote) *verificationNoteBody {
 	if n == nil {
 		return nil
@@ -866,9 +891,14 @@ func encodeBody(j *job.Job) (string, error) {
 		Verification:     string(j.Verification),
 		VerificationNote: encodeVerificationNote(j.VerificationNote),
 		RequestHash:      j.RequestHash,
+		Restored:         nil,
 	}
 
-	var err error
+	err := encodeRestoreMark(&b, j)
+	if err != nil {
+		return "", err
+	}
+
 	if b.Phases, err = encodePhases(j); err != nil {
 		return "", err
 	}
@@ -1061,6 +1091,42 @@ func DamageReason(err error) string {
 	}
 }
 
+// decodeTrigger sets the trigger of j from t. A stored row is untrusted: a
+// restore or another version may have written it. The read handler trusts this
+// reference to find a saver.
+func decodeTrigger(t *triggerBody, j *job.Job) error {
+	if t == nil {
+		return nil
+	}
+
+	ref := &job.TriggerRef{ID: t.ID, Saver: t.Saver}
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
+	}
+
+	j.Trigger = ref
+
+	return nil
+}
+
+// decodeRestoreMark sets the mark of a restore on j from m. A stored row is
+// untrusted: a restore or another version may have written it. The error names
+// the field only, never the value.
+func decodeRestoreMark(m *restoreMarkBody, j *job.Job) error {
+	if m == nil {
+		return nil
+	}
+
+	mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
+	if err := mark.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
+	}
+
+	j.Restored = mark
+
+	return nil
+}
+
 // decodeBody fills the fields of j that the body holds.
 func decodeBody(body string, j *job.Job) error {
 	var b jobBody
@@ -1106,16 +1172,8 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	if b.Trigger != nil {
-		ref := &job.TriggerRef{ID: b.Trigger.ID, Saver: b.Trigger.Saver}
-
-		// A stored row is untrusted: a restore or another version may have
-		// written it. The read handler trusts this reference to find a saver.
-		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
-		}
-
-		j.Trigger = ref
+	if joined := errors.Join(decodeTrigger(b.Trigger, j), decodeRestoreMark(b.Restored, j)); joined != nil {
+		return joined
 	}
 
 	if b.BreakGlass != nil {

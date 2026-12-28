@@ -547,6 +547,22 @@ records `unit:write` with outcome `denied` in the audit log.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
+- A restore ends each open apply, destroy and write-back of the backup, except a
+  write-back that waits for its state version. No grant and no setting changes
+  this. The reason: a person can have canceled the job after the backup, and the
+  backup does not show it. Each ended job has one entry in the audit log
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- Nobody holds the lock that a restore sets on a workspace. Its holder is
+  `housekeeping:restore`, a subject that no principal and no token can have. An
+  unlock, a state write and a restore of a state version under this lock get the
+  refusal of a locked workspace, also from a request that names the lock ID. Only
+  a force-unlock ends the lock. The reason: a job changed the
+  workspace and gave no result, so a person must examine the resources first
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- A job cannot end the lock that a restore sets, also not with a force-unlock and
+  a grant of `unit:write-forced`. The server refuses the call as it refuses an unlock
+  by another holder. A person with that action ends the lock.
+
 ## IP allowlists
 
 - At startup and when you create a namespace, the server compares the static
