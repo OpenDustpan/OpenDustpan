@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/policy"
 	"opendustpan.org/opendustpan/internal/quota"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -50,6 +51,10 @@ type Blueprint struct {
 	// UnitName is an Expr expression that gives the tool's own name of the
 	// unit. The server computes it at the first submit and keeps it.
 	UnitName string `json:"unitName"`
+	// CollectionID is the stable ID of the collection that gets each new unit
+	// of the blueprint. A blueprint with no collection can be published, but a
+	// create from it is refused, because each unit is in one collection.
+	CollectionID string `json:"collectionID,omitempty"`
 	// SourcePrincipal is the ID of the service principal that reads the
 	// sources of the choices. The server reads the outputs of each source
 	// with the grants of this principal, and checks its unit:read on the
@@ -251,7 +256,7 @@ func (b *Blueprint) Validate() error {
 		b.validateHeader, b.validateProgram, b.validateInputs, b.validateKeys,
 		func() error { return CheckOneHome(b) },
 		func() error { _, err := Order(b.Inputs); return err },
-		b.validateSourcePrincipal, b.validatePolicy, b.validateQuotas, b.validateDelivery,
+		b.validateSourcePrincipal, b.validateCollection, b.validatePolicy, b.validateQuotas, b.validateDelivery,
 	}
 
 	for _, check := range checks {
@@ -472,6 +477,20 @@ func (b *Blueprint) validateHeader() error {
 	default:
 		return checkExpr("unitName", b.UnitName)
 	}
+}
+
+// validateCollection checks the form of the collection ID. Only the service can
+// tell whether the collection exists and whether the author can read it.
+func (b *Blueprint) validateCollection() error {
+	if b.CollectionID == "" {
+		return nil
+	}
+
+	if err := collection.ValidateCollectionID(b.CollectionID); err != nil {
+		return fmt.Errorf("%w: collectionID: %w", ErrInvalid, err)
+	}
+
+	return nil
 }
 
 func (b *Blueprint) validateInputs() error {

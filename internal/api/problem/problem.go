@@ -64,6 +64,10 @@ type Problem struct {
 	// adds them to the body of a code that declares no argument.
 	denialArgs map[string]any
 	Message    string
+	// About is the unit that the answer is about, or nil. The refusal of a
+	// damaged job sets it for a caller who may read the unit. The writer adds
+	// it to errorArgs of a code that declares no argument.
+	About *AboutUnit
 	// RetryAfter is the wait that the answer names in the Retry-After header,
 	// or 0 for none. The code names the same wait in its own argument.
 	RetryAfter time.Duration
@@ -96,6 +100,38 @@ type Unit struct {
 	ID   string `json:"id"`
 	Tool string `json:"tool"`
 	Name string `json:"name"`
+}
+
+// AboutUnit is the unit that an answer is about, and the state of the object
+// that the request named. An empty state is not in the answer.
+type AboutUnit struct {
+	Unit  Unit
+	State string
+	// Deleted is true when the unit is deleted. The answer then has its ID only: the tool
+	// and the name of Unit are empty.
+	Deleted bool
+}
+
+// aboutUnitArg is the shape of the unit in the arguments of the answer.
+type aboutUnitArg struct {
+	Unit
+
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// args returns the arguments of the answer.
+func (a *AboutUnit) args() map[string]any {
+	unit := a.Unit
+	if a.Deleted {
+		unit = Unit{ID: a.Unit.ID, Tool: "", Name: ""}
+	}
+
+	out := map[string]any{"unit": aboutUnitArg{Unit: unit, Deleted: a.Deleted}}
+	if a.State != "" {
+		out["state"] = a.State
+	}
+
+	return out
 }
 
 // HeldLock is a lock that an answer names: the unit, the subject of the
@@ -289,14 +325,19 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		w.Header().Set("Retry-After", strconv.FormatInt(RetryAfterSeconds(p.RetryAfter), 10))
 	}
 
-	args := made.Args()
-	if p.denialArgs != nil {
+	args, extra := made.Args(), p.denialArgs
+	if p.About != nil {
+		extra = p.About.args()
+	}
+
+	if extra != nil {
 		// Defense in depth: the catalog declares the arguments of a code, and
 		// it gives every declared argument to every answer of the code. The
-		// arguments of a denial belong to a code that declares none, so a code
-		// that declares arguments keeps the arguments of the catalog only.
+		// arguments of a denial and of a unit belong to a code that declares
+		// none, so a code that declares arguments keeps the arguments of the
+		// catalog only.
 		if spec, known := errcode.Lookup(made.Code()); known && len(spec.Args) == 0 {
-			args = p.denialArgs
+			args = extra
 		}
 	}
 
@@ -389,7 +430,7 @@ func (wr Writer) denied(err error) Problem {
 		message += ": " + text
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+	return answer(http.StatusForbidden, errcode.Forbidden(err), errcode.ForbiddenText(err, message))
 }
 
 // Denied returns the answer 403 access.denied to a denial that names the
@@ -543,7 +584,7 @@ func Auth(err error) (Problem, bool) {
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden"), true
+		return answer(http.StatusForbidden, errcode.Forbidden(err), errcode.ForbiddenText(err, "forbidden")), true
 	}
 
 	return Pass()
@@ -649,6 +690,7 @@ func answer(status int, code, message string) Problem {
 		Values:         nil,
 		denialArgs:     nil,
 		Message:        message,
+		About:          nil,
 		RetryAfter:     0,
 		Reauthenticate: "",
 		NoSignIn:       false,

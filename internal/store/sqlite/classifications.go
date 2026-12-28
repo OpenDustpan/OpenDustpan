@@ -343,6 +343,7 @@ func externalPrincipalRow[
 			id: r.ID, subject: r.Subject, displayName: r.DisplayName, kind: r.Kind, source: r.Source,
 			createdAtMs: r.CreatedAtMs, updatedAtMs: r.UpdatedAtMs, groupCount: r.GroupCount,
 			disabledAtMs: r.DisabledAtMs.Int64, namespace: r.Namespace, breakGlass: r.BreakGlass,
+			name: "", // These queries read only installation principals.
 		}),
 		Username: r.Username, RuleID: r.ClassificationRuleID, ClassifiedBy: r.ClassifiedBy, OwnerID: r.OwnerID,
 		ClassifiedAtMs: r.ClassifiedAtMs, SignedIn: r.SignedIn != 0, TempAdmin: r.TempAdmin != 0,

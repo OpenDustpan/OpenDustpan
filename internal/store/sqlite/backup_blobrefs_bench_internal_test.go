@@ -43,8 +43,8 @@ func seedChunks(tb testing.TB, s *Store, n int) {
 		`INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
 		VALUES ('bench', 'inst', 1, 0, 'ns-bench')`,
 		fmt.Sprintf(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < %d)
-		INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-		SELECT printf('jlv-%%020d', i), 'ns-bench', 'job-bench', 0, 'step', 1, 0 FROM n`, benchLogs),
+		INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+		SELECT printf('jlv-%%020d', i), 'ns-bench', 'job-bench', 0, 'step', 1, 0, 0 FROM n`, benchLogs),
 		fmt.Sprintf(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < %d)
 		INSERT INTO job_log_chunks (log_id, seq, namespace_id, sha256, size, confirmed, stored_size, stored_md5, blob_key)
 		SELECT printf('jlv-%%020d', i %% %d), i / %d, 'ns-bench', 'x', 9, 1, 9, X'00112233445566778899aabbccddeeff',

@@ -172,8 +172,21 @@ func opened(t *testing.T, rest answerFunc) answerFunc {
 		return jsonAnswer(t, 200, &protocol.SessionResponse{
 			Session: "ses-1", ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute), AssignmentVersion: 1,
 			Assignment: protocol.Assignment{
-				Namespace: "acme", Unit: "", Tool: "", Job: "job-1", Phase: "plan", Sweep: "", ServerURL: server,
-				Source: nil, Steps: nil, Plan: nil, GitCredentials: "none", GitHelper: "", Profile: "",
+				Namespace: "acme",
+				Unit:      "",
+				Tool:      "",
+				Job:       "job-1",
+				Phase:     "plan",
+				Sweep:     "",
+				ServerURL: server,
+				Source:    nil,
+				FileSet:   nil,
+				Variables: false,
+				TimeLimit: 0, Steps: nil,
+				Plan:           nil,
+				GitCredentials: "none",
+				GitHelper:      "",
+				Profile:        "",
 			},
 		}), nil
 	}
@@ -210,7 +223,7 @@ func emptyEnd() protocol.StepEnd {
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 }
 
@@ -253,7 +266,9 @@ func TestOpenAndCalls(t *testing.T) {
 
 			return err
 		},
-		func() error { return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: ""}) },
+		func() error {
+			return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false})
+		},
 	}
 
 	for i, call := range calls {
@@ -302,8 +317,21 @@ func TestClaimKey(t *testing.T) {
 			sess := &session.Session{
 				ID: "", ExpiresAt: time.Time{}, Lease: 0, AssignmentVersion: 0,
 				Assignment: protocol.Assignment{
-					Namespace: "acme", Unit: "", Tool: "", Job: tt.job, Phase: tt.ph, Sweep: "", ServerURL: server,
-					Source: nil, Steps: nil, Plan: nil, GitCredentials: "", GitHelper: "", Profile: "",
+					Namespace: "acme",
+					Unit:      "",
+					Tool:      "",
+					Job:       tt.job,
+					Phase:     tt.ph,
+					Sweep:     "",
+					ServerURL: server,
+					Source:    nil,
+					FileSet:   nil,
+					Variables: false,
+					TimeLimit: 0, Steps: nil,
+					Plan:           nil,
+					GitCredentials: "",
+					GitHelper:      "",
+					Profile:        "",
 				},
 			}
 
@@ -386,7 +414,7 @@ func TestErrorsMapToSentinels(t *testing.T) {
 
 			sess := open(t, newFake(t, opened(t, answer)))
 
-			failed := protocol.Finish{Succeeded: false, Message: ""}
+			failed := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
 			if err := sess.Finish(t.Context(), failed); !errors.Is(err, tc.want) {
 				t.Fatalf("Finish = %v, want %v", err, tc.want)
 			}
@@ -487,6 +515,57 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 			_, err := session.Open(t.Context(), client(newFake(t, tc.answer)), handoff)
 			if err == nil || !errors.Is(err, tc.want) || err.Error() != tc.text {
 				t.Fatalf("Open = %v, want %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// TestErrorShowsTheSupportedRange proves that the error of version-unsupported
+// has the range of releases that the server accepts, and that any other value
+// of the field, and a range with another code, is not printed, not even in part.
+func TestErrorShowsTheSupportedRange(t *testing.T) {
+	t.Parallel()
+
+	const (
+		valid = "1.6.x to 1.8.x"
+		plain = "the server answered 426 "
+		old   = protocol.ErrorVersionUnsupported
+	)
+
+	// The longest range has 32 bytes: each case differs from it by one byte.
+	longest := "1.6.x to 1." + strings.Repeat("8", 19) + ".x"
+
+	for _, tc := range []struct{ name, code, supported, want string }{
+		{"valid range", old, valid, plain + old + ", and accepts the releases " + valid},
+		{"longest range", old, longest, plain + old + ", and accepts the releases " + longest},
+		{"one byte too long", old, "1.6.x to 1." + strings.Repeat("8", 20) + ".x", plain + old},
+		{"no range", old, "", plain + old},
+		{"a token", old, handoff, plain + old},
+		{"a token after the range", old, valid + " " + handoff, plain + old},
+		{"a token before the range", old, handoff + " " + valid, plain + old},
+		{"an escape sequence", old, "\x1b[2J" + valid, plain + old},
+		{"a line feed at the end", old, valid + "\n", plain + old},
+		{"a second line", old, valid + "\n" + valid, plain + old},
+		{"a NUL byte", old, "1.6.x\x00to 1.8.x", plain + old},
+		{"any byte for the dot", old, "1-6-x to 1-8-x", plain + old},
+		{"digits that are not ASCII", old, "1.\u0666.x to 1.8.x", plain + old},
+		{"a leading zero", old, "1.06.x to 1.8.x", plain + old},
+		{"another code", protocol.ErrorVersionAhead, valid, plain + protocol.ErrorVersionAhead},
+		{"an unknown code", "version", valid, "the server answered 426 unknown"},
+		{"no code", "", valid, "the server answered 426"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			answer := func(*session.Request) (*session.Response, error) {
+				body := &protocol.Error{Code: tc.code, Message: "refused", Supported: tc.supported}
+
+				return jsonAnswer(t, 426, body), nil
+			}
+
+			_, err := session.Open(t.Context(), client(newFake(t, answer)), handoff)
+			if want := "open the job session: " + tc.want; err == nil || err.Error() != want {
+				t.Errorf("Open = %q, want %q", err, want)
 			}
 		})
 	}

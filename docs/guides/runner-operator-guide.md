@@ -81,7 +81,7 @@ curl -q -fsS -H @access.header "$api/jobs/$job/logs/plan"
 ## Read a claim that the server gave back
 
 When a runner polls and the server cannot read the job, the namespace of the
-job or the gates of its unit, or cannot write the claim, the server gives the
+job, the gates of its unit or the profile revision of its commands, or cannot write the claim, the server gives the
 phase back. The phase stays unclaimed, and a later poll tries again. The poll
 goes on to the next phase in the queue. It answers with the error when it finds
 no phase that can run. A failure of the queue itself ends the poll with an error.
@@ -96,8 +96,8 @@ the jobs.
 The server writes one audit entry for each job, cause and minute. The entry has
 the outcome `denied`, the action `runner:claim` and the scope `@server`. Its
 object and `jobID` are the job. Its `code` change is `job-unread`,
-`fence-unread`, `gates-unread` or `job-unwritten`. Its `count` change is the number of
-give-backs that the entry stands for. The next entry of the job and the cause
+`fence-unread`, `gates-unread`, `revision-unread` or `job-unwritten`. Its `count`
+change is the number of give-backs that the entry stands for. The next entry of the job and the cause
 carries the count of the polls that wrote no entry. When an entry fails to
 append, the server keeps its count for the next entry. When the server stops
 with a signal, it writes the counts that it still holds. Read the entries with

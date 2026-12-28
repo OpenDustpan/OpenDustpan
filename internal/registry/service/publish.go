@@ -164,7 +164,9 @@ type StagedFile struct {
 
 // PublishRequest is a request to publish one provider release.
 type PublishRequest struct {
-	Namespace namespace.Name
+	// NamespaceID pins an ID address to the namespace resolved by the route.
+	NamespaceID namespace.ID
+	Namespace   namespace.Name
 	// Name is the provider type, for example "payments".
 	Name    string
 	Version string
@@ -218,7 +220,7 @@ func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (r
 
 	// A namespace that does not exist gets the same refusal as a namespace
 	// where the caller lacks the action, so a caller learns nothing from it.
-	rec, err := s.publishNamespace(ctx, c, req.Namespace)
+	rec, err := s.publishNamespace(ctx, c, req.Namespace, req.NamespaceID)
 	if err != nil {
 		return registry.Release{}, err
 	}
@@ -392,6 +394,10 @@ func (s *Service) record(
 // checkRequest checks the request before any read of the store or of the blob
 // store. Every field comes from outside the process.
 func checkRequest(req PublishRequest) (registry.Address, error) {
+	if req.NamespaceID == "" && !registry.SafeNamespaceName(req.Namespace) {
+		return registry.Address{}, fmt.Errorf("%w: publish using the namespace ID", registry.ErrInvalid)
+	}
+
 	addr := registry.Address{Namespace: req.Namespace, Kind: registry.KindProvider, Name: req.Name, System: ""}
 	if err := addr.Validate(); err != nil {
 		return addr, fmt.Errorf("check the address: %w", err)

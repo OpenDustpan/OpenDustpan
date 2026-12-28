@@ -1,12 +1,16 @@
 package jobtest_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/jobexpiry/jobexpirytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -21,6 +25,16 @@ func TestMemRedactionStore(t *testing.T) {
 	t.Parallel()
 
 	jobtest.RunRedactionStore(t, func(*testing.T) jobtest.RedactionStoreFixture {
+		return newMemRedactionStore()
+	})
+}
+
+// TestMemExpiryStore runs the conformance suite of jobexpiry.Store against the
+// reference adapter in memory.
+func TestMemExpiryStore(t *testing.T) {
+	t.Parallel()
+
+	jobexpirytest.Run(t, func(*testing.T) jobexpirytest.Fixture {
 		return newMemRedactionStore()
 	})
 }
@@ -114,11 +128,14 @@ func (m *memRedactionStore) PlanRecord(t *testing.T, _ namespace.Name, id string
 // redactKeyTx is the item key transaction of the reference adapter. The caller
 // holds the lock, so its methods do not lock.
 type redactKeyTx struct {
-	m *memArtifacts
+	m   *memArtifacts
+	now func() time.Time
 }
 
-// CreateItemKey implements secret.ItemKeyTx.
-func (tx redactKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+// CreateItemKey stores the record of p unless a record for its item exists.
+func (tx redactKeyTx) CreateItemKey(_ context.Context, p secret.PreparedItemKey) (secret.ItemKey, error) {
+	k := p.Record()
+
 	if stored, ok := tx.m.keys[k.Ref]; ok {
 		if stored.Shredded() {
 			return stored, secret.ErrShredded
@@ -127,12 +144,20 @@ func (tx redactKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret
 		return stored, fmt.Errorf("%w: item key of %s exists", job.ErrConflict, k.Ref.Item)
 	}
 
+	if err := secret.CheckAttemptDeadline(p.Deadline(), tx.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
+	if err := secret.CheckAttemptStarted(p.Started(), tx.now()); err != nil {
+		return secret.ItemKey{}, err
+	}
+
 	tx.m.keys[k.Ref] = k
 
 	return k, nil
 }
 
-// GetItemKey implements secret.ItemKeyTx.
+// GetItemKey reads the record of ref.
 func (tx redactKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
 	k, ok := tx.m.keys[ref]
 
@@ -144,16 +169,6 @@ func (tx redactKeyTx) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.
 	default:
 		return k, nil
 	}
-}
-
-// GetNamespace implements secret.ItemKeyTx.
-func (tx redactKeyTx) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
-	ns, ok := tx.m.namespaces[name]
-	if !ok {
-		return namespace.Namespace{}, namespace.ErrNotFound
-	}
-
-	return ns, nil
 }
 
 // SeedJob implements jobtest.RedactionStoreFixture. It stores the job id with
@@ -269,7 +284,7 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 		return job.LogRef{}, fmt.Errorf("%w: log version %s is stored", job.ErrConflict, p.ID)
 	}
 
-	k, err := p.NewKey(ctx, redactKeyTx{m: m.memArtifacts}, p.Ref, p.Fence)
+	k, err := redactKeyTx{m: m.memArtifacts, now: time.Now}.CreateItemKey(ctx, p.Key)
 	if err != nil {
 		return job.LogRef{}, fmt.Errorf("item key of %s: %w", p.ID, err)
 	}
@@ -284,7 +299,7 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 }
 
 // checkReserveRequest returns ErrInvalid when the next ID of p is p.From or has
-// no prefix of a log version, or when p.Ref is not the reference of that ID.
+// no prefix of a log version, or when p.Key is not the key of that ID.
 func checkReserveRequest(p *job.LogVersionReserve) error {
 	if p.ID == p.From || !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) {
 		return fmt.Errorf("%w: next version %q", job.ErrInvalid, p.ID)
@@ -293,8 +308,12 @@ func checkReserveRequest(p *job.LogVersionReserve) error {
 	unit := history.Unit{Namespace: p.Namespace, Tool: "opentofu", ID: "unt-store"}
 
 	wantRef, err := job.LogItem(unit, p.ID).KeyRef()
-	if err != nil || p.Ref != wantRef {
-		return fmt.Errorf("%w: item key reference %+v is not the reference of %s", job.ErrInvalid, p.Ref, p.ID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if err = p.Key.CheckItem(wantRef); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
 	}
 
 	return nil
@@ -454,6 +473,45 @@ func (m *memRedactionStore) CommitLogVersion(_ context.Context, c job.LogVersion
 	return next, nil
 }
 
+// ListExpired implements jobexpiry.Store.
+func (m *memRedactionStore) ListExpired(_ context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
+	if (q.Kind != secret.ItemKindPlan && q.Kind != secret.ItemKindJobLog) || q.Now.IsZero() ||
+		q.Limit < 1 || q.Limit > 1000 {
+		return nil, job.ErrInvalid
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var out []jobexpiry.Item
+
+	m.eachItemLocked(q.Kind, func(ns namespace.Name, id string, expires time.Time) {
+		item := jobexpiry.Item{ID: id, ExpiresMs: expires.UnixMilli()}
+		if ns == q.Namespace && !expires.After(q.Now) && compareExpired(item, q.After) > 0 {
+			out = append(out, item)
+		}
+	})
+
+	slices.SortFunc(out, compareExpired)
+
+	return out[:min(len(out), q.Limit)], nil
+}
+
+// EndJob implements jobexpirytest.Fixture.
+func (m *memRedactionStore) EndJob(_ *testing.T, id job.ID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	j := m.jobs[id]
+	j.State = job.StateFailed
+	m.jobs[id] = j
+}
+
+// compareExpired is the order of jobexpiry.Store.ListExpired.
+func compareExpired(a, b jobexpiry.Item) int {
+	return cmp.Or(cmp.Compare(a.ExpiresMs, b.ExpiresMs), cmp.Compare(a.ID, b.ID))
+}
+
 // RedactItem implements job.RedactionStore for a log version and for a plan. It
 // follows the rules of history.Redactor.Redact.
 func (m *memRedactionStore) RedactItem(
@@ -479,7 +537,7 @@ func (m *memRedactionStore) RedactItem(
 		return stored, history.ErrRedacted
 	}
 
-	if err := job.CheckLogRedaction(hit.ref, hit.current, r.Cause); err != nil {
+	if err := job.CheckLogRedaction(hit.ref, hit.state, hit.current, r.Cause); err != nil {
 		return history.Redaction{}, err
 	}
 
@@ -587,6 +645,7 @@ func (m *memRedactionStore) shredLocked(item history.ItemRef, at time.Time) erro
 // current version of its step.
 type versionHit struct {
 	ref     *job.LogRef
+	state   job.State
 	current bool
 }
 
@@ -600,15 +659,33 @@ func (m *memRedactionStore) versionLocked(ns namespace.Name, id string) (version
 
 		j := m.jobs[jid]
 		for i := range j.Phases {
-			for k := range j.Phases[i].Steps {
-				if hit, ok := stepVersion(&j.Phases[i].Steps[k], id); ok {
-					return hit, true
-				}
+			if hit, ok := phaseVersion(&j.Phases[i], id); ok {
+				hit.state = j.State
+
+				return hit, true
 			}
 		}
 	}
 
-	return versionHit{ref: nil, current: false}, false
+	return versionHit{ref: nil, state: "", current: false}, false
+}
+
+// phaseVersion returns the log version with the ID id in the proxy logs and the
+// steps of p, with no state, and false when p does not hold it.
+func phaseVersion(p *job.Phase, id string) (versionHit, bool) {
+	for _, l := range proxyVersions(p) {
+		if l.ID == id {
+			return versionHit{ref: l, state: "", current: true}, true
+		}
+	}
+
+	for k := range p.Steps {
+		if hit, ok := stepVersion(&p.Steps[k], id); ok {
+			return hit, true
+		}
+	}
+
+	return versionHit{ref: nil, state: "", current: false}, false
 }
 
 // versionAnyLocked returns the log version with the ID id of any job of any
@@ -621,21 +698,92 @@ func (m *memRedactionStore) versionAnyLocked(id string) (versionHit, bool) {
 		}
 	}
 
-	return versionHit{ref: nil, current: false}, false
+	return versionHit{ref: nil, state: "", current: false}, false
 }
 
 // stepVersion returns the version with the ID id of the step s, and false when
 // s holds no such version.
 func stepVersion(s *job.StepRecord, id string) (versionHit, bool) {
 	if s.Log != nil && s.Log.ID == id {
-		return versionHit{ref: s.Log, current: true}, true
+		return versionHit{ref: s.Log, state: "", current: true}, true
 	}
 
 	for e := range s.Earlier {
 		if s.Earlier[e].ID == id {
-			return versionHit{ref: &s.Earlier[e], current: false}, true
+			return versionHit{ref: &s.Earlier[e], state: "", current: false}, true
 		}
 	}
 
-	return versionHit{ref: nil, current: false}, false
+	return versionHit{ref: nil, state: "", current: false}, false
+}
+
+// eachItemLocked calls fn with each plan of an ended job, or with each log version
+// that a job names, that has no redaction. The caller holds the lock.
+func (m *memRedactionStore) eachItemLocked(
+	kind secret.ItemKind, fn func(ns namespace.Name, id string, expires time.Time),
+) {
+	if kind == secret.ItemKindJobLog {
+		m.eachLogLocked(fn)
+
+		return
+	}
+
+	for id := range m.planRows {
+		row := m.planRows[id]
+		if m.jobs[row.job].State.Terminal() && row.plan.RedactedAt.IsZero() {
+			fn(m.jobNS[row.job], id, row.plan.ExpiresAt)
+		}
+	}
+}
+
+// eachLogLocked calls fn with each log version that a job names and that has no
+// redaction. The caller holds the lock.
+func (m *memRedactionStore) eachLogLocked(fn func(ns namespace.Name, id string, expires time.Time)) {
+	for id := range m.jobs {
+		j := m.jobs[id]
+
+		for _, v := range versionsOf(&j) {
+			_, err := m.redactionOfLocked(job.LogItem(
+				history.Unit{Namespace: m.jobNS[id], Tool: "opentofu", ID: "unt-store"}, v.ID,
+			))
+			if err != nil {
+				fn(m.jobNS[id], v.ID, v.ExpiresAt)
+			}
+		}
+	}
+}
+
+// proxyVersions returns the log versions of the proxy logs of p.
+func proxyVersions(p *job.Phase) []*job.LogRef {
+	var out []*job.LogRef
+
+	for i := range p.ProxyLogs {
+		if l := p.ProxyLogs[i].Log; l != nil {
+			out = append(out, l)
+		}
+	}
+
+	return out
+}
+
+// versionsOf returns the log versions that j names.
+func versionsOf(j *job.Job) []*job.LogRef {
+	var out []*job.LogRef
+
+	for i := range j.Phases {
+		out = append(out, proxyVersions(&j.Phases[i])...)
+
+		for k := range j.Phases[i].Steps {
+			s := &j.Phases[i].Steps[k]
+			if s.Log != nil {
+				out = append(out, s.Log)
+			}
+
+			for e := range s.Earlier {
+				out = append(out, &s.Earlier[e])
+			}
+		}
+	}
+
+	return out
 }

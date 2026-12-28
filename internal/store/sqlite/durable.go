@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
@@ -655,6 +656,19 @@ func avoidingReleaseEnd(a durable.Avoidance) (endRule, error) {
 	}, nil
 }
 
+// delayedReleaseEnd returns the rule of durable.Store.Release that lets no
+// claim take the operation before d passed.
+func delayedReleaseEnd(d time.Duration) endRule {
+	return func(row db.DurableOperation, now int64) (db.DurableOperation, error) {
+		out, err := releaseEnd(row, now)
+		if out.State == string(durable.StatePending) {
+			out.NotBeforeMs += durationMs(d)
+		}
+
+		return out, err
+	}
+}
+
 // deadlineReleaseEnd is the rule of durable.Store.ReleaseAtDeadline: the end
 // of Release, with one more deadline release when the operation returns to
 // pending. A cancel that it finds ends the operation without one.
@@ -1058,8 +1072,11 @@ func storeNow(ctx context.Context, q *db.Queries) (int64, error) {
 // restartDurable makes the succeeded operation id pending again in the
 // transaction of q, and returns its kind and whether it did. The count of its
 // claims and its token stay, so that no earlier claim is live again. It
-// changes nothing for an operation that is pending or runs.
-func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.Kind, bool, error) {
+// changes nothing for an operation that is pending or runs. It refuses an
+// operation in each state when its last claim is not last.
+func restartDurable(
+	ctx context.Context, q *db.Queries, id durable.ID, last int64,
+) (durable.Kind, bool, error) {
 	row, err := q.GetDurableOperation(ctx, string(id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, durable.ErrNotFound
@@ -1067,6 +1084,10 @@ func restartDurable(ctx context.Context, q *db.Queries, id durable.ID) (durable.
 
 	if err != nil {
 		return "", false, fmt.Errorf("read durable operation: %w", err)
+	}
+
+	if !jobstore.KnowsClaim(row.ClaimToken, last) {
+		return "", false, durable.ErrFinished
 	}
 
 	switch durable.State(row.State) {

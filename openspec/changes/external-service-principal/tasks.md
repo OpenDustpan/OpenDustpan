@@ -8,7 +8,7 @@ SECURITY: this change is security code (ADR 250). Each guard has a mutation test
 ## 2. Store
 
 - [x] 2.0 Check that the guard of the last site administrator on main leaves out temporary administrators and accounts that cannot sign in. Check: the suite `RunLastingAdministrator` exists on main and passes.
-- [ ] 2.1 SECURITY. Add the port `serviceclass.Store` and the suite `serviceclasstest`, with the lock, the pages and the corrupt rule. Check: `RunRules` and `RunClassification` fail with no adapter.
+- [x] 2.1 SECURITY. Add the port `serviceclass.Store` and the suite `serviceclasstest`, with the lock, the pages and the corrupt rule. Check: `RunRules` and `RunClassification` fail with no adapter.
 - [x] 2.2 SECURITY. Add the two tables to the baseline of each dialect, and both adapters. Check: `go test ./internal/store/... -run Classif -timeout 60m`. Removal: the kind, the break-glass account, the temporary administrator, the last site administrator, the reach, the lock, the end of the sessions, the end of the personal tokens and the agent IDs, each alone. The race test starts with no rule. Denial: each refusal in the suite.
 - [ ] 2.2a SECURITY. Check the kind in the insert of an access token, and refuse a service token for an external service principal. Check: `serviceclasstest.RunTokens`. Removal and denial: the same suite.
 - [ ] 2.2b SECURITY. Refuse a classified saver at the start of a trigger that uses the rights of the saver, and a classified author in the transaction of each save, also of a save with no run-as principal. Check: `TestClassifiedSaverStartsNoRun` in `internal/triggersvc` and `TestClassifiedAuthorSavesNoTrigger` in `pkg/trigger`. Removal and denial: the same tests.

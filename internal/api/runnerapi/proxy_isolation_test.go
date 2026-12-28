@@ -128,8 +128,7 @@ func checkIsolationRefusal(t *testing.T, p *proxyEnv, status int, body []byte) {
 }
 
 // TestProxyPathsOfADamagedRuleSet damages the stored rule set before each path. The path
-// refuses, gives out nothing and writes one denied entry. The handoff of a runner that
-// keeps rules does not read them.
+// refuses, gives out nothing and writes one denied entry.
 func TestProxyPathsOfADamagedRuleSet(t *testing.T) {
 	t.Parallel()
 

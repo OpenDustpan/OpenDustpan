@@ -105,8 +105,9 @@ func UncheckedTampers() []Tamper {
 			Statement: `UPDATE principals SET break_glass = (1 = 1) WHERE id = 'prn-robot'`,
 		},
 		{
-			Name:      "a classified principal of a namespace",
-			Statement: `UPDATE principals SET namespace_id = 'ns-acme' WHERE id = 'prn-robot'`,
+			Name: "a classified principal of a namespace",
+			Statement: `UPDATE principals SET namespace_id = 'ns-acme', name = 'robot',
+			 subject = 'namespace-principal:prn-robot' WHERE id = 'prn-robot'`,
 		},
 		{
 			Name:      "a classified local user",

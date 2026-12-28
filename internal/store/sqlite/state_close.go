@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -120,9 +121,14 @@ func updateJobRow(ctx context.Context, q *db.Queries, r jobstore.Row, prev int64
 
 	// Every write of a job row passes here. A job that moves to a terminal
 	// state ends its claims in the same transaction, so no claim outlives its
-	// job, whichever path ended the job.
-	if r.State.Terminal() {
+	// job, whichever path ended the job. A queued job runs no phase and does not
+	// hold its unit, so a claim that it kept would block the next job for good.
+	if r.State.Terminal() || r.State == job.StateQueued {
 		why := claimEnd{at: time.UnixMilli(r.UpdatedMs), cause: workspace.ClaimEndedByJob}
+		if r.State == job.StateQueued {
+			why.cause = workspace.ClaimEndedByLostRun
+		}
+
 		if _, err = endJobClaims(ctx, q, r.Namespace, string(r.ID), why); err != nil {
 			return false, err
 		}

@@ -141,7 +141,8 @@ func TestClassificationStatementsRefuse(t *testing.T) {
 		{name: "back: a service principal with no rule", run: toPerson, wantN: 0, seed: []string{noRule}},
 		{name: "back: a person", run: toPerson, wantN: 0, seed: []string{person}},
 		{name: "back: a principal of a namespace", run: toPerson, wantN: 0, seed: []string{
-			`UPDATE principals SET namespace_id = 'ns-acme' WHERE id = 'prn-person'`,
+			`UPDATE principals SET namespace_id = 'ns-acme', name = 'person', subject = 'namespace-principal:prn-person'
+			 WHERE id = 'prn-person'`,
 		}},
 		{name: "back: a break-glass account", run: toPerson, wantN: 0, seed: []string{
 			`UPDATE principals SET break_glass = (1 = 1) WHERE id = 'prn-person'`,

@@ -38,6 +38,12 @@ var (
 	// failover version: a promotion or a restore changed the namespace after the
 	// write began.
 	ErrFenced = errors.New(fencedCopy) //nolint:staticcheck // Copy that clients show as sent.
+	// ErrInMaintenance reports a write that the store refused because the
+	// installation is in maintenance mode. The store returns it before the write
+	// begins, so it proves that the write changed nothing. The package maintenance
+	// has the same value under its own name. It is here because the package stack
+	// cannot import that package.
+	ErrInMaintenance = errors.New("the installation is in maintenance mode")
 	// ErrMissingDependency reports a Config without a required port.
 	ErrMissingDependency = errors.New("missing dependency")
 	// ErrUnavailable reports that the database does not answer. Adapters

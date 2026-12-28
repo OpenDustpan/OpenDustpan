@@ -69,6 +69,9 @@ const (
 	// principals by a foreign key, so they move with the principals table.
 	TableForgeAccountLinks = "forge_account_links"
 	TableForgeLinkRequests = "forge_link_requests"
+	// TablePreviewExemptions holds protected preview policy exceptions.
+	TablePreviewExemptions = "preview_exemptions"
+
 	// TableFirstAdministrator holds the marker "first administrator made".
 	// The marker is a fact about the grants, so it moves with them: a restore
 	// that took the grants of a backup and kept a marker of this installation,
@@ -156,6 +159,7 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableForgeAccountLinks,
 	TableForgeLinkRequests,
 	TableFirstAdministrator,
+	TablePreviewExemptions,
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,

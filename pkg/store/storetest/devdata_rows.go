@@ -115,6 +115,7 @@ func DevPrincipalRow(id, subject string) map[string]any {
 		"id": id, "subject": subject, "display_name": "", "kind": "person", "source": "local",
 		"created_at_ms": 1, "updated_at_ms": 1, "deleted_at_ms": nil, "disabled_at_ms": nil,
 		"last_active_at_ms": 0, "last_sign_in_at_ms": nil, "namespace_id": nil, "break_glass": false,
+		"name": nil,
 	}
 }
 
@@ -257,6 +258,9 @@ func DevProviderRow(id string) map[string]any {
 		"enabled": false, "created_at_ms": 1, "updated_at_ms": 1, "version": 1, "mode": "oidc",
 		"authorization_url": "", "token_url": "", "userinfo_url": "",
 		"name_claim": "", "username_claim": "", "email_claim": "",
+		"cas_server_url": "", "cas_subject_attribute": "",
+		"header_preset": "", "header_name": "", "header_issuer": "", "header_audience": "",
+		"header_key_url": "", "header_signer_arn": "", "header_client_id": "", "header_trusted_proxies": "[]",
 	}
 }
 

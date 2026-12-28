@@ -22,6 +22,8 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 BLOCKED by the missing e2e helper for the trigger fire route and the job-token output read: add the e2e step against the real binary after the helper exists. Check: BLOCKED by the e2e helper.
+- [ ] 4.1 Complete the binary test of job-token output reads for trigger starts.
+  - [x] For a manual fire, `TestManualTriggerJobOutputs` passed on SQLite and PostgreSQL with `E2E_SERVER=binary`. The job token reads the shared outputs. In separate cases, revoke only the saver's grant or only the caller's grant. The next request gets the same 404 as an unknown unit and one denied audit entry. Restore the grant and read the same state with the same token.
+  - [ ] Automatic starts remain outside this proof. The inventory output route refuses jobs with `job.SourceTrigger` before it resolves the producer. A manual fire of a schedule does not test an automatic start.
 - [ ] 4.2 Write the docs page docs/guides/unit-settings-pool.md (NEW) and the usability check from the page alone. Check: make docs-lint.
 - [ ] 4.3 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only).

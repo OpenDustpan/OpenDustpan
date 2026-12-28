@@ -48,6 +48,7 @@ type DefaultsRow struct {
 type Tx interface {
 	RecordTx
 	DefaultsTx
+	CollectionTx
 }
 
 // RecordTx reads and writes the settings rows of units.
@@ -245,7 +246,7 @@ func Write(
 		return *old, nil, nil
 	}
 
-	if overrideErr := checkOverride(ctx, tx, old, s); overrideErr != nil {
+	if overrideErr := checkOverride(ctx, tx, id, old, s); overrideErr != nil {
 		return zero(), nil, overrideErr
 	}
 
@@ -276,15 +277,15 @@ func Write(
 	return next, &entry, nil
 }
 
-// checkOverride refuses an apply timing in next that the defaults of its namespace
-// forbid. It reads the defaults in the transaction of the write.
-func checkOverride(ctx context.Context, tx Tx, old, next *unitsettings.Settings) error {
-	defaults, err := ReadDefaults(ctx, tx, next.Unit.Namespace())
+// checkOverride refuses an apply timing in next that a level above the unit forbids. It
+// reads the levels in the transaction of the write.
+func checkOverride(ctx context.Context, tx Tx, unitID string, old, next *unitsettings.Settings) error {
+	levels, err := levelsOfUnit(ctx, tx, next.Unit.Namespace(), unitID)
 	if err != nil {
 		return err
 	}
 
-	return unitsettings.CheckOverride(old, next, defaults)
+	return unitsettings.CheckOverride(old, next, &levels)
 }
 
 // versionMismatch reports whether expected is not the version of the stored

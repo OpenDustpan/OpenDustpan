@@ -194,8 +194,9 @@ func (h *Handler) writePoolDenied(ctx context.Context, w http.ResponseWriter, ac
 
 	h.writeClassError(ctx, w, errorClass{
 		status: http.StatusForbidden, title: titleForbidden,
-		detail: "forbidden: the action " + string(action) + " on the namespace of the runner pool was refused",
-		code:   errcode.Forbidden(err), args: nil,
+		detail: errcode.ForbiddenText(err,
+			"forbidden: the action "+string(action)+" on the namespace of the runner pool was refused"),
+		code: errcode.Forbidden(err), args: nil,
 	})
 }
 

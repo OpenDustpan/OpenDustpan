@@ -89,10 +89,25 @@ func jobWithLiveClaim(t *testing.T, w JobClaimEndWorld) (job.ID, durable.Claim) 
 
 	ws := workspace.ID(w.Unit.UnitID())
 	claim := workspace.Claim{
-		ID: "clm-run", WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "al",
-		JobID: string(jobID), Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
-		StartedAt: time.Now().UTC().Truncate(time.Millisecond), EndedAt: time.Time{}, LeaseEndsAt: time.Time{},
-		RenewedAt: time.Time{},
+		ID:               "clm-run",
+		NoState:          false,
+		WorkspaceID:      ws,
+		Base:             "sv-base",
+		Addresses:        []string{"null_resource.a"},
+		Principal:        "al",
+		JobID:            string(jobID),
+		Trigger:          "",
+		State:            workspace.ClaimAccepted,
+		BlockerID:        "",
+		OverlapAddress:   "",
+		StrictCase:       workspace.StrictNone,
+		RefusalCase:      workspace.StrictNone,
+		PlanID:           "pln-1",
+		StartedAt:        time.Now().UTC().Truncate(time.Millisecond),
+		EndedAt:          time.Time{},
+		LeaseEndsAt:      time.Time{},
+		RenewedAt:        time.Time{},
+		LastClientSerial: nil,
 	}
 
 	err := w.Claims.WithClaims(t.Context(), ws, w.Fence, func(tx workspace.ClaimTx) error {
@@ -133,16 +148,17 @@ func claimedJob(
 		BreakGlass: nil,
 		Trigger:    nil,
 		Intent:     nil, Cleanup: nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		NamespaceID:    "",
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		NamespaceID:      "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: "abc123"},
@@ -155,7 +171,7 @@ func claimedJob(
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
-		StartedByID: "",
+		StartedByID: "", Restored: nil,
 	}
 
 	for i, kind := range phases {

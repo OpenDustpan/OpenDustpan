@@ -137,6 +137,13 @@ var classes = []class{
 		extra: func(d Dialect) string { return d.provider("provider") },
 	},
 	{name: backup.RemovedAccessTokens, table: "access_tokens", link: colPrincipalID, only: "", extra: nil},
+	{
+		name:  backup.RemovedPreviewExemptions,
+		table: backup.TablePreviewExemptions,
+		link:  colPrincipalID,
+		only:  "",
+		extra: func(d Dialect) string { return "creator_id IN " + d.devPrincipals() },
+	},
 	{name: backup.RemovedPreferences, table: "person_preferences", link: colPrincipalID, only: "", extra: nil},
 	{name: backup.RemovedForgeLinks, table: "forge_account_links", link: colPrincipalID, only: "", extra: nil},
 	{name: backup.RemovedForgeLinkRequests, table: "forge_link_requests", link: colPrincipalID, only: "", extra: nil},
