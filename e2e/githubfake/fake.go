@@ -262,6 +262,14 @@ func (f *Fake) PrivateKeyPEM() string {
 	return string(pem.EncodeToMemory(block))
 }
 
+// CurrentTime reads the clock that dates the commits without advancing it.
+func (f *Fake) CurrentTime() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.peek()
+}
+
 // now returns the next time of the clock. The caller holds the lock.
 func (f *Fake) now() time.Time {
 	if f.cfg.Now != nil {

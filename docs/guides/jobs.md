@@ -16,28 +16,46 @@ To try the commands on your machine, see [Start a local server for these guides]
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations` | the run action of the job operation | the unit of the job |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` | `unit:redact` | the unit of the job |
 
+A step can read its own job with the job token. See [Routes of a job
+token](job-token-routes.md).
+
 ## Start a job on one commit
 
 A job on a [Git host connection](connect-github.md) runs on one commit. The
 server reads the commit of the `ref` when you start the job, so a later push
 does not change the plan or the apply.
 
-Start a plan. Replace `github` with the ID of your connection:
+For example, plan workspace `net` in namespace `acme` on the `ci` pool.
+Use a [runner in a jobs pool](runner-operator-guide.md) and the private
+`access.header` file from that guide. Set `api` to your namespace URL.
+Replace `github` with the connection ID and use the repository, branch and
+directory of your workspace.
 
-```
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","location":{"connection":"github","repository":"acme/infra","ref":"main","directory":"net"}}' \
-  "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs"
+```sh
+curl -q -sS -H @access.header -H "Content-Type: application/json" \
+  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"connection":"github","repository":"acme/infra","ref":"main","directory":"net"}}' \
+  "$api/jobs"
 ```
 
-Read the job. The field `location.revision` is the commit, and
-`location.revisionSource` is `branch`. To run on another commit, add
-`"revision"` with the full commit ID to the location.
+Copy `id` from the answer into the shell variable `job`. Read the job:
+
+```sh
+curl -q -sS -H @access.header "$api/jobs/$job"
+```
+
+Compare `location.revision` with the commit you expect. For the branch
+`main`, `location.revisionSource` is `branch`. To plan an exact commit, add
+`revision` with the full commit ID to `location` in the start request. The
+server confirms that the commit exists. It does not confirm whether the commit
+belongs to the branch.
+
+If the start fails, change the request and run the first command again.
 
 | Answer | What to do |
 | --- | --- |
 | 422 with the code `job.ref-not-found` | Name a `ref` and a `repository` that exist, and give the connection access to the repository. |
 | 503 with the code `job.source-unavailable` | Wait for the time in the header `Retry-After`, and start the job again. |
+| 503 with the code `job.source-filter-unavailable` | Retry when the server can read the source filter of the namespace. |
 | 429 with the code `job.source-limit` | Too many starts made no job. Change the location, wait for the time in the header `Retry-After`, and start the job again. |
 | 403 with the code `access.denied` | The namespace must be able to use the connection, and you need `unit:define-steps`. |
 

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
-	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // TestJobTokenState proves with the real OpenTofu CLI that the job token of a
@@ -105,7 +105,7 @@ func jobTokenState(t *testing.T, env *e2e.Env) {
 		Env: backendEnv, Stdin: "", Fail: true, Redact: false,
 	})
 
-	jobTokenForeignLock(t, env, issued.Token)
+	jobTokenForeignLock(t, env, issued.Token, run.job)
 }
 
 // jobTokenLockedApply applies on the unit of the job with its job token: the
@@ -167,7 +167,7 @@ func jobTokenLockedApply(t *testing.T, env *e2e.Env, jobID string, backendEnv []
 // job token sends a force-unlock through the HTTP backend, and fails. The same
 // request to the TFE-compatible API fails too. Then principal B ends the lock, so
 // the lock stayed. The text of the CLI is in the guide.
-func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
+func jobTokenForeignLock(t *testing.T, env *e2e.Env, token, jobID string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -195,17 +195,67 @@ func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
 
 	// The CLI cannot read the organization with a job token, so it does not reach
 	// this route with a cloud block. The request goes to the API directly.
-	id := jobsWorkspaceID(ctx, t, env)
-
-	status, body, err = env.TFEStatus(ctx, token, http.MethodPost, "/api/v2/workspaces/"+id+"/actions/force-unlock", "")
-	if err != nil || status != http.StatusForbidden ||
-		!strings.Contains(body, identity.JobTokenPhaseText) {
-		t.Fatalf("TFE-compatible force-unlock by the job = %d %s, %v; want 403 with the phase rule", status, body, err)
-	}
+	checkJobForceRoute(t, env, token, jobID)
 
 	status, body, err = env.TFEStatusB(ctx, "UNLOCK", path, tofuHTTPForceLock)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("UNLOCK by principal B = %d %s, %v", status, body, err)
+	}
+}
+
+// checkJobForceRoute checks that the route list refuses a TFE force-unlock
+// before the phase rule, and records the job and the pattern of the route.
+func checkJobForceRoute(t *testing.T, env *e2e.Env, token, jobID string) {
+	t.Helper()
+
+	ctx := t.Context()
+	id := jobsWorkspaceID(ctx, t, env)
+	route := "POST " + forceUnlockPath("{id}")
+
+	status, body, err := env.TFEStatus(ctx, token, http.MethodPost, forceUnlockPath(id), "")
+	if err != nil || status != http.StatusForbidden {
+		t.Fatalf("TFE force-unlock by the job = %d, %v; want 403", status, err)
+	}
+
+	type refusal struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+
+	var doc struct {
+		Errors []refusal `json:"errors"`
+	}
+
+	err = json.Unmarshal([]byte(body), &doc)
+	if err != nil || len(doc.Errors) != 1 || doc.Errors[0].Code != "access.denied" {
+		t.Fatalf("force-unlock refusal = %s, %v; want one access.denied error", body, err)
+	}
+
+	for _, want := range []string{route, "docs/guides/job-token-routes.md", "outside the job with your own access token"} {
+		if !strings.Contains(doc.Errors[0].Detail, want) {
+			t.Errorf("force-unlock refusal = %q, want %q", doc.Errors[0].Detail, want)
+		}
+	}
+
+	checkForceRouteAudit(t, env, jobID, route)
+}
+
+// checkForceRouteAudit requires one denied entry for this job and route.
+func checkForceRouteAudit(t *testing.T, env *e2e.Env, jobID, route string) {
+	t.Helper()
+
+	denied := 0
+	entries := readAuditEntries(t.Context(), t, env, e2e.Namespace)
+	for i := range entries {
+		e := &entries[i]
+		if e.JobID == jobID && e.Action == "caller:use-route" && e.Outcome == string(audit.OutcomeDenied) &&
+			strings.HasSuffix(e.Reason, " on "+route) {
+			denied++
+		}
+	}
+
+	if denied != 1 {
+		t.Errorf("denials of %s for job %s = %d, want one", route, jobID, denied)
 	}
 }
 
