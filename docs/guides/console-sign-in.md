@@ -134,6 +134,14 @@ examples send the session cookie, the `csrfToken` value of `GET
 /api/server/session` and the `Origin` header, as the console does. A write
 with the session cookie and no `Origin` header is refused.
 
+Before you add the first provider, make sure that an administrator can still
+sign in after it. Beside an identity provider, the server refuses each password
+sign-in. So do one of these first:
+
+- [Add a passkey](passkeys.md) to your own local user. This is the short way.
+- Create the provider with `"enabled": false`, and follow the steps for an
+  installation with no passkey routes, in the rules below.
+
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Cookie: __Host-dustpan_session=$SESSION" \
@@ -230,6 +238,38 @@ The rules:
   to `null` first, or add another identity provider. When the server
   cannot read the providers or the setting, the change answers 503 with
   `local-user.unavailable` and changes nothing.
+- The server refuses a change after which no site administrator whose role has
+  no end could sign in. Two changes can cause this:
+  - You disable the provider of the last site administrator that can sign in.
+  - You add or enable a provider while each site administrator signs in with a
+    password only. Beside an identity provider, the server refuses each
+    password sign-in.
+
+  The answer is 409 with the code `access.last-site-administrator`. The server
+  changes nothing and writes an audit entry with the outcome `denied`. First
+  add a [passkey](passkeys.md) to a site administrator that is a local user.
+  You can also add a break-glass account with a passkey and give it the role.
+  Then send the change again.
+
+  An installation can have no passkey routes, for example when the host of its
+  public URL is an IP address. Then add the first provider in these steps:
+  1. Create the provider with `"enabled": false`.
+  2. Create a person with the subject `<provider ID>:<subject at the provider>`
+     ([Principals and groups](principals-and-groups.md)).
+  3. Give the person the role `site-administrator` with no end.
+  4. Enable the provider with `"enabled": true`.
+
+  Check the issuer, the client ID and the client secret before step 4. The
+  server cannot check them before the first sign-in.
+
+  The rule applies in maintenance mode too, and maintenance mode refuses a new
+  passkey and a new account. Leave maintenance mode first, then do the steps.
+
+  One caller has an exception: a temporary administrator of the host command can
+  disable such a provider, and change nothing else of it. The answer then has a
+  text in `warnings`, and the audit entry has the reason
+  `sign-in-provider.no-administrator-left`. Use it when the provider is broken or
+  in wrong hands ([Nobody can sign in](nobody-can-sign-in.md)).
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
 - Each create, change or delete of a provider writes an audit entry, and

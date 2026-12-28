@@ -160,7 +160,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 func (f storedFixture) update(t *testing.T, c session.ProviderChange) {
 	t.Helper()
 
-	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c, allowReach); err != nil {
+	if _, _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 }

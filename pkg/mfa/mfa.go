@@ -181,7 +181,8 @@ type PasskeyStore interface {
 	// the store returns ErrLastCredential for a removal that leaves none, and
 	// for each removal when none is left. It returns ErrNotFound for a
 	// passkey of another person, and localuser.ErrDemoFixed for the demo
-	// person.
+	// person. It returns access.ErrLastSiteAdministrator, with no change, when
+	// no site administrator could sign in after the removal.
 	RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error
 	// RotatePasskey inserts next and ends the passkey oldID of the person
 	// personID, and appends e, in one transaction: the new passkey exists

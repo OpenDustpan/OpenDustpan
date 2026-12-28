@@ -250,7 +250,11 @@ func (st SettingStore) Update(
 	}
 
 	if scope.IsInstallation() {
-		err = st.s.inTx(ctx, run)
+		// Defense in depth: the guard of a sign-in path refuses "false" with no
+		// identity provider, and beside a provider no password counts. This check
+		// stays so that a caller with no guard cannot take the last site
+		// administrator, and it does not rely on that guard.
+		err = st.s.inTx(ctx, guardSiteAdministrator(ctx, st.s.facts(), run))
 	} else {
 		err = st.s.inFencedTx(ctx, fence, run)
 	}

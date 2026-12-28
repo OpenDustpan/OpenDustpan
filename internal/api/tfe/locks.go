@@ -117,6 +117,17 @@ func lockConflict(id workspace.ID, holder string) errorClass {
 	}
 }
 
+// jobLockRefusal returns the 403 of an ordinary unlock by a job that
+// the lock does not name. The detail names the holder and says who ends the
+// lock. A wait does not help the job, so the answer is no lock conflict.
+func jobLockRefusal(id workspace.ID, holder string) errorClass {
+	return errorClass{
+		status: http.StatusForbidden, title: titleForbidden,
+		detail: lockConflictDetail(id, holder) + ". " + tofuunit.JobUnlockText,
+		code:   errcode.AccessDenied, args: nil,
+	}
+}
+
 // lockHolderName returns the holder of l as the caller of ctx may see it. The lock of
 // a restore names no person, so each caller sees that a restore set it.
 func lockHolderName(ctx context.Context, l workspace.Lock) string {
@@ -370,13 +381,17 @@ func (h *Handler) writeLockRefusal(ctx context.Context, c lockCall, err error) {
 // holding "is locked by User" and the holder. On an unlocked workspace, an
 // unlock by the holder of the last normal release answers success with no
 // change, because OpenTofu sends an unlock again when its answer is lost. The
-// workspace service applies that rule: the protocol sends no lock ID, so the
-// handler has no check of its own to make before it.
+// workspace service applies that rule. A job token ends only a lock that names
+// its job: each other lock answers 403, from the read of the handler.
 func (h *Handler) unlockWorkspace(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
+
+	if p.ClaimsJob() && !h.permitJobUnlock(w, r, p, obj) {
+		return
+	}
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
@@ -384,22 +399,7 @@ func (h *Handler) unlockWorkspace(
 		workspace.WithLockToken(workspace.WithJob(ctx, p.JobMark()), p.TokenID), id, p.Subject,
 	)
 	if err != nil {
-		if errors.Is(err, workspace.ErrLockTokenMismatch) {
-			h.recordLockBindingDenied(r, p, obj)
-		} else if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: identity.ActionUnitWrite, Object: obj,
-				Reason: "a restore set the lock: only a force-unlock ends it", ReasonWithin: nil, Window: 0,
-			})
-		}
-
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.refuseUnlock(w, r, p, obj, err)
 
 		return
 	}
@@ -407,10 +407,69 @@ func (h *Handler) unlockWorkspace(
 	h.writeWorkspace(ctx, w, http.StatusOK, p, unlocked)
 }
 
+// permitJobUnlock reports whether the lock of the workspace lets the job token p
+// send its unlock to the service. A lock that does not name the job of p answers
+// 403 with one denied entry. A failed read answers its error. A free workspace
+// passes, because the service answers it.
+//
+// Defense in depth: the workspace service refuses this unlock too. This check
+// does not rely on that refusal.
+func (h *Handler) permitJobUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	ctx := r.Context()
+	id := workspace.ID(r.PathValue("id"))
+
+	ws, err := h.lockTarget(ctx, id, obj)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return false
+	}
+
+	if ws.Lock.Locked() && (p.JobTokenID() == "" || !ws.Lock.TakenBy("", p.JobTokenID())) {
+		h.recordLockBindingDenied(r, p, obj)
+		h.writeClassError(ctx, w, jobLockRefusal(id, lockHolderName(ctx, ws.Lock)))
+
+		return false
+	}
+
+	return true
+}
+
+// refuseUnlock answers an unlock that the service refused with err. A lock that
+// another token or job took also gets the denied entry, and a job then reads
+// who ends the lock.
+func (h *Handler) refuseUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, err error,
+) {
+	ctx := r.Context()
+	id := workspace.ID(r.PathValue("id"))
+	otherBinding := errors.Is(err, workspace.ErrLockTokenMismatch)
+
+	if otherBinding {
+		h.recordLockBindingDenied(r, p, obj)
+	} else if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "a restore set the lock: only a force-unlock ends it", ReasonWithin: nil, Window: 0,
+		})
+	}
+
+	switch {
+	case otherBinding && p.ClaimsJob():
+		h.writeClassError(ctx, w, jobLockRefusal(id, h.refusingHolder(ctx, id, err)))
+	case errors.Is(err, workspace.ErrLockedByOther):
+		h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
+	default:
+		h.writeError(ctx, w, err)
+	}
+}
+
 // recordLockBindingDenied writes the denied entry of an unlock or a state
 // write by a token or a job that did not take the lock. A failed audit write
 // is logged and counted by the recorder, and the call stays refused. The
-// caller reads the refusal as a lock conflict and can run force-unlock.
+// caller gets a lock conflict, or 403 for an unlock by another job.
 func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal, obj identity.Object) {
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: identity.ActionUnitWrite, Object: obj, Reason: "the lock was taken with another token or job",
