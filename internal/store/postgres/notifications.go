@@ -621,7 +621,7 @@ func (k NotificationStore) PutSink(
 	w := scopedWrite{scope: known(s.Scope), mismatch: notify.ErrInvalid, label: "", entry: &e}
 
 	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ notify.Scope) error {
-		changed, err := sinkDestinationChanged(ctx, q, s)
+		before, err := storedSink(ctx, q, s)
 		if err != nil {
 			return err
 		}
@@ -635,45 +635,79 @@ func (k NotificationStore) PutSink(
 			return secretsErr
 		}
 
-		if changed {
-			suspendErr := suspendSubscriptionsOf(
-				ctx,
-				q,
-				sinkChange{scope: s.Scope, sink: s.ID, version: stored.Version},
-				e,
-			)
-			if suspendErr != nil {
-				return suspendErr
-			}
+		write := sinkWrite{sink: s, before: before, version: stored.Version}
+		if changeErr := applySinkChange(ctx, q, write, e); changeErr != nil {
+			return changeErr
 		}
 
 		return finishCompletion(ctx, q, stored)
 	})
 }
 
-// sinkDestinationChanged reports whether the write of s sends to another place
-// than the stored sink: a new target or other secret refs. The kind cannot
-// change. A new sink changes nothing.
-func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (bool, error) {
+// sinkWrite is a write of sink over the stored sink before. version is the
+// version that the write stores.
+type sinkWrite struct {
+	sink    notify.Sink
+	before  sinkBefore
+	version int64
+}
+
+// applySinkChange writes what follows from w: the notice of a changed signing
+// key, and the suspend of the subscriptions of a sink that now sends to another
+// place.
+func applySinkChange(ctx context.Context, q *db.Queries, w sinkWrite, e audit.Entry) error {
+	if notice, ok := w.sink.SigningKeyNotice(w.before.refs, w.version, e); ok {
+		if err := appendNotifications(ctx, q, w.sink.Scope, []notify.Notification{notice}); err != nil {
+			return err
+		}
+	}
+
+	if !w.before.exists || !w.sink.SendsElsewhere(w.before.target, w.before.refs) {
+		return nil
+	}
+
+	return suspendSubscriptionsOf(ctx, q, sinkChange{scope: w.sink.Scope, sink: w.sink.ID, version: w.version}, e)
+}
+
+// sinkBefore is the part of a stored sink that decides what a write of the
+// sink changes: whether it sends to another place, and its signing keys.
+type sinkBefore struct {
+	target string
+	refs   []string
+	exists bool
+}
+
+// storedSink returns the stored sink that the write of s replaces, and a zero
+// sinkBefore for a new sink.
+func storedSink(ctx context.Context, q *db.Queries, s notify.Sink) (sinkBefore, error) {
+	none := sinkBefore{target: "", refs: nil, exists: false}
+
 	old, err := q.GetNotificationSink(ctx, s.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return none, nil
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("select sink: %w", err)
+		return none, fmt.Errorf("select sink: %w", err)
 	}
 
 	// A sink of another scope is notify.ErrNotFound at the write.
 	if old.Namespace != s.Scope.ID().String() {
-		return false, nil
+		return none, nil
+	}
+
+	// Defense in depth: putSinkRow compares the versions too. This check stays so
+	// that the notice and the suspend never come from another version of the sink
+	// than the one that the write replaces.
+	if old.Version != s.Version {
+		return none, fmt.Errorf("put sink %s: %w", s.ID, notify.ErrConflict)
 	}
 
 	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
 		Namespace: s.Scope.ID().String(), SinkID: s.ID,
 	})
 	if err != nil {
-		return false, fmt.Errorf("select sink secrets: %w", err)
+		return none, fmt.Errorf("select sink secrets: %w", err)
 	}
 
 	refs := make([]string, 0, len(rows))
@@ -681,7 +715,7 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 		refs = append(refs, r.Ref)
 	}
 
-	return old.Target != s.Target || !slices.Equal(refs, s.SecretRefs), nil
+	return sinkBefore{target: old.Target, refs: refs, exists: true}, nil
 }
 
 // sinkChange names the sink whose destination a write changed, and the version
@@ -696,8 +730,9 @@ type sinkChange struct {
 // the reason notify.ReasonSinkChanged and increments its version, so a put
 // that read the subscription before the change gets notify.ErrConflict. It
 // appends one notice for each subscription that it suspends, and skips each
-// pending delivery of each subscription of the sink, so a delivery that was
-// routed to the old place is never sent to the new one.
+// pending delivery to the sink, also when its subscription sends to another sink
+// now, so a delivery that was routed to the old place is never sent to the new
+// one.
 func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e audit.Entry) error {
 	scope, id, version := c.scope, c.sink, c.version
 
@@ -744,16 +779,13 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 				return fmt.Errorf("suspend subscription: %w", susErr)
 			}
 		}
+	}
 
-		skipErr := q.SkipPendingNotificationDeliveriesOfSubscription(
-			ctx,
-			db.SkipPendingNotificationDeliveriesOfSubscriptionParams{
-				Scope: scope.ID().String(), SubscriptionID: subs[i].ID, DeliveredAtMs: e.AtMs(),
-			},
-		)
-		if skipErr != nil {
-			return fmt.Errorf("skip pending deliveries: %w", skipErr)
-		}
+	err = q.SkipPendingNotificationDeliveriesOfSink(ctx, db.SkipPendingNotificationDeliveriesOfSinkParams{
+		Scope: scope.ID().String(), SinkID: id, DeliveredAtMs: e.AtMs(),
+	})
+	if err != nil {
+		return fmt.Errorf("skip pending deliveries: %w", err)
 	}
 
 	return nil
@@ -1000,7 +1032,9 @@ func (k NotificationStore) Subscriptions(ctx context.Context, scope notify.Scope
 }
 
 // Enqueue implements notify.Deliveries.
-func (k NotificationStore) Enqueue(ctx context.Context, fence namespace.Fence, ds []notify.Delivery) error {
+func (k NotificationStore) Enqueue(
+	ctx context.Context, fence namespace.Fence, ds []notify.Delivery, routed []notify.Subscription,
+) error {
 	if len(ds) == 0 {
 		return nil
 	}
@@ -1028,7 +1062,13 @@ func (k NotificationStore) Enqueue(ctx context.Context, fence namespace.Fence, d
 		ctx,
 		fence,
 		scopedWrite{scope: known(scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
-		func(q *db.Queries, _ notify.Scope) error { return enqueueDeliveries(ctx, q, ds) },
+		func(q *db.Queries, _ notify.Scope) error {
+			if err := checkRouted(ctx, q, scope, notifystore.NewRouted(ds, routed)); err != nil {
+				return err
+			}
+
+			return enqueueDeliveries(ctx, q, ds)
+		},
 	)
 }
 
@@ -1041,6 +1081,29 @@ func enqueueDeliveries(ctx context.Context, q *db.Queries, ds []notify.Delivery)
 
 	for i := range ds {
 		if err := enqueueDelivery(ctx, q, &ds[i], seen); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkRouted returns notify.ErrConflict when a stored subscription of the
+// deliveries changed after the route read it. A subscription that the store does
+// not hold passes, and one of another scope is left to checkSubscriptionReference. It locks
+// the rows in the order of their IDs, as a write of a sink does.
+func checkRouted(ctx context.Context, q *db.Queries, scope notify.Scope, routed notifystore.Routed) error {
+	for _, id := range routed.Used() {
+		row, err := q.GetNotificationSubscriptionVersionForShare(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Scope != scope.ID().String() {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("select subscription: %w", err)
+		}
+
+		if err := routed.Check(id, row.Version); err != nil {
 			return err
 		}
 	}
@@ -1312,6 +1375,78 @@ func deliveryScope(id string) func(context.Context, *db.Queries) (notify.Scope, 
 	}
 }
 
+// ReadClaim implements notify.Deliveries.
+func (k NotificationStore) ReadClaim(
+	ctx context.Context, scope notify.Scope, d notify.Delivery, now time.Time,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var (
+		none   notify.Sink
+		sink   notify.Sink
+		sealed []notify.SealedSecret
+	)
+
+	if d.Owner == "" || now.IsZero() {
+		return none, nil, fmt.Errorf("read claim of %s: %w: a claim has an owner and a time", d.ID, notify.ErrInvalid)
+	}
+
+	// One snapshot, so the place of the sink is the place of the claim.
+	err := k.s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		stored, err := liveDeliveryClaim(ctx, q, scope, d, now)
+		if err != nil {
+			return err
+		}
+
+		sends, err := subscriptionSends(ctx, q, stored)
+		if err != nil {
+			return err
+		}
+
+		if !sends {
+			return fmt.Errorf("read claim of %s: the subscription no longer sends it: %w", d.ID, notify.ErrNoAccess)
+		}
+
+		sink, sealed, err = k.claimedSink(ctx, q, scope, stored.Sink)
+
+		return err
+	})
+	if err != nil {
+		return none, nil, err
+	}
+
+	return sink, sealed, nil
+}
+
+// liveDeliveryClaim returns the stored delivery that the claim of d holds at now.
+func liveDeliveryClaim(
+	ctx context.Context, q *db.Queries, scope notify.Scope, d notify.Delivery, now time.Time,
+) (notify.Delivery, error) {
+	var none notify.Delivery
+
+	row, err := q.GetNotificationDelivery(ctx, d.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Scope != scope.ID().String() {
+		return none, fmt.Errorf("read claim of %s: %w", d.ID, notify.ErrNotFound)
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select delivery: %w", err)
+	}
+
+	stored, err := notifystore.Delivery(deliveryRow(&row))
+	if err != nil {
+		return none, fmt.Errorf("delivery %s: %w", d.ID, err)
+	}
+
+	// Defense in depth: each write that stops a delivery also clears its owner and
+	// raises its version. The check of the state stays, so that a stopped delivery
+	// is never sent when such a write forgets one of them.
+	if stored.State != notify.DeliveryPending || stored.Owner != d.Owner || stored.Version != d.Version ||
+		!stored.LeaseUntil.After(now) {
+		return none, fmt.Errorf("read claim of %s: %w: no live claim", d.ID, notify.ErrConflict)
+	}
+
+	return stored, nil
+}
+
 // Record implements notify.Deliveries.
 func (k NotificationStore) Record(ctx context.Context, fence namespace.Fence, a notify.Attempt) error {
 	if err := a.Validate(); err != nil {
@@ -1446,10 +1581,13 @@ func (k NotificationStore) CountBefore(
 // Redeliver implements notify.Deliveries.
 func (k NotificationStore) Redeliver(
 	ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
-) error {
+) (notify.Delivery, notify.Sink, error) {
+	var out notifystore.Redelivery
+
+	base := e
 	w := scopedWrite{scope: deliveryScope(id), mismatch: notify.ErrNotFound, label: "delivery " + id, entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
+	err := k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
 		row, err := q.GetNotificationDelivery(ctx, id)
 		if err != nil {
 			return fmt.Errorf("select delivery: %w", err)
@@ -1464,40 +1602,111 @@ func (k NotificationStore) Redeliver(
 			return refusal
 		}
 
-		if sendErr := checkSubscriptionSends(ctx, q, d); sendErr != nil {
-			return sendErr
+		// A write of the sink stops its subscriptions and then skips the pending
+		// deliveries. The lock comes before the read of the subscription and of the
+		// sink. So that write ends before this one starts to read, or it sees the
+		// pending delivery of this one.
+		//
+		// Defense in depth: this lock stays also where the audit entry of a write
+		// locks the row of the namespace, and it does not rely on that lock.
+		if lockErr := lockSubscription(ctx, q, d.Subscription); lockErr != nil {
+			return lockErr
 		}
 
-		n, err := redeliverRow(ctx, q, id, scope)
+		sends, err := subscriptionSends(ctx, q, d)
 		if err != nil {
-			return fmt.Errorf("redeliver: %w", err)
+			return err
 		}
 
-		if n == 0 {
-			return fmt.Errorf(
-				"redeliver %s: %w: the delivery is pending or has no redeliveries left",
-				id,
-				notify.ErrConflict,
-			)
+		if !sends {
+			return fmt.Errorf("redeliver %s: %w: the subscription no longer sends it", d.ID, notify.ErrConflict)
 		}
 
-		return finishCompletion(ctx, q, id)
+		if e, err = notifystore.RedeliveryEntry(base, d); err != nil {
+			return fmt.Errorf("redeliver %s: %w", id, err)
+		}
+
+		out, err = k.redelivered(ctx, q, id, scope)
+
+		return err
 	})
+	if err != nil {
+		return notify.Delivery{}, notify.Sink{}, err
+	}
+
+	return out.Delivery, out.Sink, nil
 }
 
-// redeliverRow runs the update of a redeliver of the delivery id in scope and
-// returns the count of rows that it changed. The update alone refuses a
-// delivery that is pending or that has MaxAttempts redeliveries. The caller has
-// checked this in Go too; the limit here stays as a second layer.
-func redeliverRow(ctx context.Context, q *db.Queries, id string, scope notify.Scope) (int64, error) {
+// redelivered makes the delivery id pending in the transaction of q. It reads the
+// stored delivery and its sink, and gives them to the Completion of ctx. A sink that
+// is gone or fails its checks refuses nothing here: the attempt then stops the
+// delivery and records why. A delivery to a contact goes to a person, so it names no
+// sink, also when its row holds the ID of one.
+func (k NotificationStore) redelivered(
+	ctx context.Context, q *db.Queries, id string, scope notify.Scope,
+) (notifystore.Redelivery, error) {
+	var none notifystore.Redelivery
+
+	if err := redeliverRow(ctx, q, id, scope); err != nil {
+		return none, err
+	}
+
+	row, err := q.GetNotificationDelivery(ctx, id)
+	if err != nil {
+		return none, fmt.Errorf("select the stored delivery: %w", err)
+	}
+
+	d, err := notifystore.Delivery(deliveryRow(&row))
+	if err != nil {
+		return none, fmt.Errorf("delivery %s: %w", id, err)
+	}
+
+	out := notifystore.Redelivery{Delivery: d, Sink: none.Sink}
+
+	if d.Sink != "" && d.Contact == "" {
+		out.Sink, _, err = k.claimedSink(ctx, q, scope, d.Sink)
+		if err != nil && !errors.Is(err, notify.ErrPermanent) {
+			return none, err
+		}
+	}
+
+	return out, finishCompletion(ctx, q, out)
+}
+
+// redeliverRow runs the update of a redeliver of the delivery id in scope. The
+// update alone refuses a delivery that is pending or that has MaxAttempts
+// redeliveries, with notify.ErrConflict. The caller has checked this in Go too;
+// the limit here stays as a second layer.
+func redeliverRow(ctx context.Context, q *db.Queries, id string, scope notify.Scope) error {
 	n, err := q.RedeliverNotificationDelivery(ctx, db.RedeliverNotificationDeliveryParams{
 		ID: id, Scope: scope.ID().String(), MaxRedeliveries: notify.MaxAttempts,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("update delivery: %w", err)
+		return fmt.Errorf("redeliver: update delivery: %w", err)
 	}
 
-	return n, nil
+	if n == 0 {
+		return fmt.Errorf(
+			"redeliver %s: %w: the delivery is pending or has no redeliveries left", id, notify.ErrConflict,
+		)
+	}
+
+	return nil
+}
+
+// lockSubscription locks the row of the subscription id FOR SHARE until the
+// transaction ends. An empty id and a subscription that is gone have no row.
+func lockSubscription(ctx context.Context, q *db.Queries, id string) error {
+	if id == "" {
+		return nil
+	}
+
+	_, err := q.GetNotificationSubscriptionVersionForShare(ctx, id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock subscription: %w", err)
+	}
+
+	return nil
 }
 
 // checkRedeliver returns the refusal of a redeliver of d at now, or nil. The
@@ -1525,12 +1734,12 @@ func checkRedeliver(d notify.Delivery, now time.Time) error {
 	}
 }
 
-// checkSubscriptionSends returns notify.ErrConflict when d belongs to a
-// subscription that no longer sends it, so a delivery from before a change of
-// the sink or of the subscription never goes to the new place.
-func checkSubscriptionSends(ctx context.Context, q *db.Queries, d notify.Delivery) error {
+// subscriptionSends reports whether the stored subscription of d still sends it,
+// so a delivery from before a change of the sink or of the subscription never
+// goes to the new place. A delivery with no subscription passes.
+func subscriptionSends(ctx context.Context, q *db.Queries, d notify.Delivery) (bool, error) {
 	if d.Subscription == "" {
-		return nil
+		return true, nil
 	}
 
 	var sub notify.Subscription
@@ -1545,19 +1754,15 @@ func checkSubscriptionSends(ctx context.Context, q *db.Queries, d notify.Deliver
 			CreatedBy: row.CreatedBy, Version: row.Version,
 		}})
 		if convErr != nil {
-			return convErr
+			return false, convErr
 		}
 
 		sub = subs[0]
 	case !errors.Is(err, pgx.ErrNoRows):
-		return fmt.Errorf("select subscription: %w", err)
+		return false, fmt.Errorf("select subscription: %w", err)
 	default:
 		// The subscription is gone, and the zero subscription sends nothing.
 	}
 
-	if !notify.SendsFor(sub, d) {
-		return fmt.Errorf("redeliver %s: %w: the subscription no longer sends it", d.ID, notify.ErrConflict)
-	}
-
-	return nil
+	return notify.SendsFor(sub, d), nil
 }

@@ -12,6 +12,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -54,14 +55,18 @@ type stepSecrets struct{ session.SecretSealer }
 // errStepProvidersDown is the error of a provider store that cannot answer.
 var errStepProvidersDown = errors.New("provider store is down")
 
-// storedProvider returns an enabled stored provider id in mode.
+// storedProvider returns a stored provider id in mode. It is sound in the mode
+// ModeOIDC. The other modes are for a read by ID, which looks at the mode only.
 func storedProvider(id string, mode session.ProviderMode, enabled bool) session.ProviderConfig {
 	return session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Mode: mode, Issuer: "", DisplayName: id,
-		ClientID: "", SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
+		CreatedAt: time.Unix(1, 0), UpdatedAt: time.Unix(1, 0), ID: id, Mode: mode,
+		Issuer: "https://" + id + ".idp.example", DisplayName: id,
+		ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version:    1,
 		AutoCreate: false, Enabled: enabled,
 	}
@@ -79,6 +84,8 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: configs, Secrets: stepSecrets{SecretSealer: nil},
 		Now: f.sessions.Now, Static: nil, Guard: nil, Logger: slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -99,24 +106,25 @@ func stepCheckStored(t *testing.T, configs stepConfigs, provider string, kind se
 }
 
 // TestFreshStepStoredProviders proves the rule of a stored sign-in provider:
-// an OIDC provider gives the SSO step, and a password counts while no stored
-// provider is enabled.
+// an OIDC or a CAS provider gives the SSO step, and a password counts while no
+// stored provider is enabled.
 func TestFreshStepStoredProviders(t *testing.T) {
 	t.Parallel()
 
-	oidc := storedProvider("beta", session.ModeOIDC, true)
+	for _, mode := range []session.ProviderMode{session.ModeOIDC, session.ModeCAS} {
+		t.Run("an SSO fact of a stored provider in the mode "+string(mode), func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("an SSO fact of a stored OIDC provider", func(t *testing.T) {
-		t.Parallel()
-
-		configs := stepConfigs{
-			ProviderConfigStore: nil, byID: map[string]session.ProviderConfig{"beta": oidc}, list: nil,
-			getErr: nil, listErr: nil,
-		}
-		if err := stepCheckStored(t, configs, "beta", session.FreshSSO); err != nil {
-			t.Fatalf("check = %v, want nil", err)
-		}
-	})
+			configs := stepConfigs{
+				ProviderConfigStore: nil,
+				byID:                map[string]session.ProviderConfig{"beta": storedProvider("beta", mode, true)},
+				list:                nil, getErr: nil, listErr: nil,
+			}
+			if err := stepCheckStored(t, configs, "beta", session.FreshSSO); err != nil {
+				t.Fatalf("check = %v, want nil", err)
+			}
+		})
+	}
 
 	t.Run("a password while the stored providers are all disabled", func(t *testing.T) {
 		t.Parallel()
@@ -139,6 +147,8 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 	t.Parallel()
 
 	oidc := storedProvider("beta", session.ModeOIDC, true)
+	damaged := storedProvider("beta", session.ModeOIDC, true)
+	damaged.Unreadable = []string{session.SettingScopes}
 	none := stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: nil}
 
 	cases := []struct {
@@ -162,6 +172,13 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 			noFactorText,
 		},
 		{
+			"a password while the only stored provider is damaged",
+			stepConfigs{
+				ProviderConfigStore: nil, byID: nil, list: []session.ProviderConfig{damaged}, getErr: nil, listErr: nil,
+			},
+			localuser.ProviderID, session.FreshPassword, noFactorText,
+		},
+		{
 			"a password when the stored providers cannot be read",
 			stepConfigs{ProviderConfigStore: nil, byID: nil, list: nil, getErr: nil, listErr: errStepProvidersDown},
 			localuser.ProviderID, session.FreshPassword, errStepProvidersDown.Error(),
@@ -183,6 +200,21 @@ func TestFreshStepStoredProvidersHostile(t *testing.T) {
 				listErr: nil,
 			},
 			"hub",
+			session.FreshSSO,
+			noFactorText,
+		},
+		{
+			"an SSO fact of a stored provider of a trusted header",
+			stepConfigs{
+				ProviderConfigStore: nil,
+				byID: map[string]session.ProviderConfig{
+					"iap": storedProvider("iap", session.ModeHeader, true),
+				},
+				list:    nil,
+				getErr:  nil,
+				listErr: nil,
+			},
+			"iap",
 			session.FreshSSO,
 			noFactorText,
 		},

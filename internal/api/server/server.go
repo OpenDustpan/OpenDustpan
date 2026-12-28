@@ -316,13 +316,15 @@ type Handler struct {
 	auditSinks     AuditSinkSource
 	workers        WorkerSource
 	signIn         *signInState
-	consoleSignIn  consolesignin.Condition
-	kind           installation.Kind
-	stateWrite     stategate.Effective
-	preferences    *preferences.Service
-	gitHostLinks   *forgelinksvc.Service
-	localUsers     *localusersvc.Service
-	firstAdmin     FirstAdministratorService
+	// headers are the trusted headers of the enabled header providers.
+	headers       *headerRuleCache
+	consoleSignIn consolesignin.Condition
+	kind          installation.Kind
+	stateWrite    stategate.Effective
+	preferences   *preferences.Service
+	gitHostLinks  *forgelinksvc.Service
+	localUsers    *localusersvc.Service
+	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
@@ -431,20 +433,25 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+		passkeys:         nil,
+		passkeyBegins:    newBeginLimiter(),
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
 
-		settings:  cfg.Settings,
-		gitHost:   cfg.GitHost,
-		idem:      cfg.Idempotency,
-		instances: cfg.Instances, agreement: cfg.Agreement, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
-		proxyRules: cfg.ProxyRules,
-		agent:      cfg.Agent,
-		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
-		mux:        newPatternMux(),
-		routes:     nil,
+		settings:    cfg.Settings,
+		gitHost:     cfg.GitHost,
+		idem:        cfg.Idempotency,
+		instances:   cfg.Instances,
+		agreement:   cfg.Agreement,
+		storeChecks: cfg.StoreChecks,
+		cursors:     cfg.Cursors,
+		proxyRules:  cfg.ProxyRules,
+		agent:       cfg.Agent,
+		freshGuard:  newFreshGuard(freshstep.PolicyFunc(nil)),
+		mux:         newPatternMux(),
+		headers:     newHeaderRuleCache(),
+		routes:      nil,
 	}
 
 	if h.now == nil {
@@ -757,6 +764,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 		// check of a member add wraps it too, and its text names the disabled
 		// principals that count.
 		return keptForbidden(err, access.RefusalText(err)), true
+	case errors.Is(err, access.ErrProtectionUnreadable):
+		// The refusal wraps the failed read, which may hold driver detail. The
+		// text is the text of the sentinel.
+		return keptForbidden(err, access.ErrProtectionUnreadable.Error()), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller
@@ -937,7 +948,7 @@ func classifyNamespace(err error) (failure, bool) {
 
 // classifyMaintenance maps the maintenance errors to their status and
 // message: an invalid state value answers 400, active work answers 409
-// naming each update and run, a leave while a change of the audit chain
+// naming each update, run and job, a leave while a change of the audit chain
 // holds maintenance mode answers 409, a refused approval of an audit chain
 // change answers 409 or, without a fresh MFA step or when a service
 // principal approves turning the chain off, 403, an approval while the
@@ -1003,7 +1014,7 @@ func belowMinimumText(err error) (string, []errcode.Value) {
 }
 
 // activeWorkArgs returns the arguments of maintenance.active-work: the number
-// of units with active work and the number of units that a forced enter
+// of units and jobs with active work and the number of units that a forced enter
 // canceled. An error that does not carry the units gives zero for both.
 func activeWorkArgs(err error) []errcode.Value {
 	var work, canceled int

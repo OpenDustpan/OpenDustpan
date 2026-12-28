@@ -779,6 +779,7 @@ func (v versionHistory) VersionHistory(
 			BaseVersionID:   "sv-base",
 			ClaimID:         "clm-b",
 			JobID:           "job-b",
+			StrictCase:      "data-source",
 			FinalizedAtMs:   atTime(4).UnixMilli(),
 		},
 	}, nil
@@ -791,7 +792,7 @@ func TestHistoryShowsClaimPerMergedVersion(t *testing.T) {
 	if rec.Code != http.StatusOK || len(got.Units) != 1 || got.Units[0].UnitID != "ws-b" {
 		t.Fatalf("view = %d %s", rec.Code, rec.Body)
 	}
-	for _, field := range []string{`"parent":"sv-a"`, `"base":"sv-base"`, `"claim":"clm-b"`, `"job":"job-b"`} {
+	for _, field := range []string{`"parent":"sv-a"`, `"base":"sv-base"`, `"claim":"clm-b"`, `"job":"job-b"`, `"strictCase":"data-source"`} {
 		if !strings.Contains(rec.Body.String(), field) {
 			t.Errorf("missing %s", field)
 		}
@@ -851,7 +852,7 @@ func (c *countingVersions) VersionHistory(
 	}
 
 	return []coreinventory.VersionRecord{{
-		VersionID: "sv-" + id, ParentVersionID: "", BaseVersionID: "", ClaimID: "", JobID: "",
+		VersionID: "sv-" + id, ParentVersionID: "", BaseVersionID: "", ClaimID: "", JobID: "", StrictCase: "",
 		FinalizedAtMs: at.UnixMilli(),
 	}}, nil
 }

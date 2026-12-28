@@ -114,7 +114,11 @@ func (f *fakeStateStore) LeaveMaintenance(ctx context.Context) error {
 	return f.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
 }
 
-func (f *fakeStateStore) SetStateIf(_ context.Context, expected, next maintenance.State) error {
+func (f *fakeStateStore) SetStateIf(ctx context.Context, expected, next maintenance.State) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("set state: %w", err)
+	}
+
 	if expected != maintenance.StateNormal && expected != maintenance.StateMaintenance {
 		return fmt.Errorf("%w: expected %q", maintenance.ErrInvalidState, expected)
 	}
@@ -232,17 +236,8 @@ type fakeUpdates struct {
 	updates map[stack.UpdateID]stack.Update
 }
 
-func (*fakeUpdates) CreateUpdate(
-	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
-) error {
-	item, err := key.RefFor(u.Ref.Namespace, "stk-maintenance", u.ID)
-	if err != nil {
-		return err
-	}
-
-	_, err = key.NewKey(ctx, nil, item, fence)
-
-	return err
+func (*fakeUpdates) CreateUpdate(context.Context, stack.Update, secret.PreparedItemKey, namespace.Fence) error {
+	return nil
 }
 
 func (f *fakeUpdates) GetUpdate(_ context.Context, _ stack.Ref, id stack.UpdateID) (stack.Update, error) {
@@ -732,6 +727,7 @@ func newFixtureWith(
 		Stacks:     stacks,
 		Updates:    updates,
 		Workspaces: workspaces,
+		Jobs:       nil,
 		Hold:       nil,
 	})
 	if err != nil {
@@ -915,6 +911,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 		Stacks:     stacks,
 		Updates:    updates,
 		Workspaces: workspaces,
+		Jobs:       nil,
 		Hold:       nil,
 	}
 
@@ -996,6 +993,7 @@ func TestLeaveRefusedWhileHeld(t *testing.T) {
 		Stacks:     f.stackSvc,
 		Updates:    f.updateSvc,
 		Workspaces: f.workspaceSvc,
+		Jobs:       nil,
 		Hold: func(context.Context) (bool, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1745,6 +1743,7 @@ func TestTwoInstancesKeepForceEnter(t *testing.T) {
 		Stacks:     f.stackSvc,
 		Updates:    f.updateSvc,
 		Workspaces: f.workspaceSvc,
+		Jobs:       nil,
 		Hold:       nil,
 	})
 	if err != nil {

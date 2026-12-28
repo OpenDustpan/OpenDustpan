@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
@@ -40,7 +41,7 @@ func TestTriggerLimitSettings(t *testing.T) {
 
 func TestTriggerLimitSettingsRefuseStaticOverrides(t *testing.T) {
 	t.Parallel()
-	for _, key := range []string{triggerlimit.UnitKey, triggerlimit.SourceKey} {
+	for _, key := range []string{triggerlimit.UnitKey, triggerlimit.SourceKey, principal.SettingFullSync} {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 			p := newPorts(t)

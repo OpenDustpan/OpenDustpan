@@ -96,6 +96,7 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 		Namespaces:     svc.namespaces,
 		Units:          cfg.inventoryReader,
 		Service:        service,
+		Collections:    svc.collections,
 		Suggestions:    nil,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,

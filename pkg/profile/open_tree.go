@@ -25,6 +25,11 @@ type profileTree struct {
 // only the paths under it.
 type treeNode struct {
 	leaf *mergeLeaf
+	// record holds the marks of the computed values that decide if the path has a leaf.
+	// An expression can see that a path is not there, so the marks count for a read of
+	// the path and of each map above it. A record stays when its path has no leaf. It is
+	// nil for a path that depends on no marked leaf.
+	record *leafMarks
 	// order is the count of the tree when it stored leaf.
 	order    int
 	children map[string]*treeNode
@@ -72,7 +77,7 @@ func (b *pathBudget) take() error {
 }
 
 // newTreeNode returns a node with no leaf and no path under it.
-func newTreeNode() *treeNode { return &treeNode{leaf: nil, order: 0, children: nil} }
+func newTreeNode() *treeNode { return &treeNode{leaf: nil, record: nil, order: 0, children: nil} }
 
 // inOrder returns the nodes at and under n that have a leaf, in the order in
 // which the tree stored the leaves. For the own values of a profile this is the
@@ -180,7 +185,21 @@ func (t *profileTree) leafAt(segments []string) *mergeLeaf {
 //
 // A merge ends when ctx ends: one import can bring many thousands of leaves, and
 // neither the time limit of an open nor a canceled request may wait for them.
+//
+// The records of src go in before its leaves, so that they mark the values of t that
+// the leaves replace, and once more after them, because a leaf of src can remove a
+// record of its own tree.
 func (t *profileTree) merge(ctx context.Context, src *profileTree, current Profile) error {
+	records := src.root.appendRecords(nil, nil)
+
+	for _, rec := range records {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("merge the values of %s: %w", current.Name, err)
+		}
+
+		t.touch(rec.segments, rec.marks)
+	}
+
 	// The order counts: a document that sets one part of a map and removes
 	// another part first replaces a computed map of an import, and then removes
 	// nothing from it.
@@ -190,6 +209,16 @@ func (t *profileTree) merge(ctx context.Context, src *profileTree, current Profi
 		}
 
 		if err := t.mergeLeaf(n.leaf, current); err != nil {
+			return err
+		}
+	}
+
+	for _, rec := range records {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("merge the values of %s: %w", current.Name, err)
+		}
+
+		if err := t.record(rec.segments, rec.marks); err != nil {
 			return err
 		}
 	}
@@ -223,10 +252,28 @@ func (t *profileTree) mergeLeaf(leaf *mergeLeaf, current Profile) error {
 		}
 	}
 
+	return t.replace(leaf)
+}
+
+// replace stores leaf in the place of the leaves at, under and above it, and updates the
+// records.
+func (t *profileTree) replace(leaf *mergeLeaf) error {
+	// A value removes the leaves above it, and a null does not. When a secret decides
+	// which one leaf is, it decides if these leaves are there.
+	varies := leaf.computed && leaf.marks() != noMarks()
+	if varies {
+		t.touchAbove(leaf.segments, leaf.marks())
+	}
+
 	// A leaf above is a scalar or a list, never a map, so a map under it
 	// replaces it. A null removes nothing from a scalar.
-	if leaf.value != nil && len(above) > 0 {
+	if leaf.value != nil {
 		t.clearAbove(leaf.segments)
+	}
+
+	// The value is there whatever the secrets are, so each path above it is a map.
+	if leaf.value != nil && !varies && !leaf.optional {
+		t.clearRecordsAbove(leaf.segments)
 	}
 
 	n, err := t.set(leaf)
@@ -234,9 +281,154 @@ func (t *profileTree) mergeLeaf(leaf *mergeLeaf, current Profile) error {
 		return err
 	}
 
-	n.children = nil
+	if leaf.optional {
+		// Without leaf, the other leaves stay. The merge marked them.
+		n.dropLeavesUnder()
+
+		return nil
+	}
+
+	// The leaf is there whatever the secrets are, and a null hides the old values at and
+	// under its path as a value does.
+	n.children, n.record = nil, nil
 
 	return nil
+}
+
+// dropLeavesUnder removes the leaves under n, and keeps the paths with a record.
+func (n *treeNode) dropLeavesUnder() {
+	for key, child := range n.children {
+		child.leaf = nil
+		child.dropLeavesUnder()
+
+		if child.record == nil && len(child.children) == 0 {
+			delete(n.children, key)
+		}
+	}
+}
+
+// treeRecord is one record of a tree with its path.
+type treeRecord struct {
+	segments []string
+	marks    leafMarks
+}
+
+// appendRecords appends the records at and under n to records, in no order: the marks of
+// a merge are the same for each order. segments is the path of n.
+func (n *treeNode) appendRecords(records []treeRecord, segments []string) []treeRecord {
+	if n.record != nil {
+		records = append(records, treeRecord{segments: slices.Clone(segments), marks: *n.record})
+	}
+
+	for key, child := range n.children {
+		records = child.appendRecords(records, append(segments, key))
+	}
+
+	return records
+}
+
+// record adds marks to the record at segments.
+func (t *profileTree) record(segments []string, marks leafMarks) error {
+	n, err := t.node(segments)
+	if err != nil {
+		return err
+	}
+
+	n.addRecord(marks)
+
+	return nil
+}
+
+// addRecord adds marks to the record of n.
+func (n *treeNode) addRecord(marks leafMarks) {
+	if n.record != nil {
+		marks = marks.and(*n.record)
+	}
+
+	n.record = &marks
+}
+
+// touch adds marks to each leaf and record at, under and above segments, and gives each
+// of these leaves a record with marks. A leaf that is at segments for one value of the
+// secret, and not for another one, removes those leaves. So their presence tells
+// something about the secret, and the record stays when the leaf is gone.
+func (t *profileTree) touch(segments []string, marks leafMarks) {
+	if at := t.touchAbove(segments, marks); at != nil {
+		at.touchUnder(marks)
+	}
+}
+
+// touchAbove is touch for the leaves and records above segments only. It returns the
+// node at segments, or nil.
+func (t *profileTree) touchAbove(segments []string, marks leafMarks) *treeNode {
+	at := t.root
+
+	for _, seg := range segments {
+		at.touchHere(marks)
+
+		at = at.children[seg]
+		if at == nil {
+			return nil
+		}
+	}
+
+	return at
+}
+
+// touchHere is touch for n only.
+func (n *treeNode) touchHere(marks leafMarks) {
+	if n.leaf != nil {
+		n.leaf = n.leaf.with(marks)
+	}
+
+	if n.leaf != nil || n.record != nil {
+		n.addRecord(marks)
+	}
+}
+
+// touchUnder is touch for n and the nodes under it.
+func (n *treeNode) touchUnder(marks leafMarks) {
+	n.touchHere(marks)
+
+	for _, child := range n.children {
+		child.touchUnder(marks)
+	}
+}
+
+// neverStoreAt reports whether the value at segments is a never-store value, or whether
+// a never-store value decides if there is a value.
+func (t *profileTree) neverStoreAt(segments []string) bool {
+	at, above := t.root, false
+
+	for _, seg := range segments {
+		above = above || at.neverStore()
+
+		at = at.children[seg]
+		if at == nil {
+			return above
+		}
+	}
+
+	return at.neverStore() || (at.leaf == nil && above)
+}
+
+// neverStore reports whether the leaf or the record of n has the never-store mark.
+func (n *treeNode) neverStore() bool {
+	return n.leaf != nil && n.leaf.never || n.record != nil && n.record.never
+}
+
+// clearRecordsAbove removes each record above segments.
+func (t *profileTree) clearRecordsAbove(segments []string) {
+	at := t.root
+
+	for _, seg := range segments {
+		at.record = nil
+
+		at = at.children[seg]
+		if at == nil {
+			return
+		}
+	}
 }
 
 // clearAbove removes each leaf above segments.
@@ -278,24 +470,42 @@ type treeRead struct {
 	marks  leafMarks
 }
 
-// leafMarks are the marks of the leaves of a read.
+// leafMarks are the marks of a value: of one leaf, or of all the leaves of a read.
 type leafMarks struct {
 	secret bool
 	never  bool
+	reach  reach
 }
 
-// add adds the marks of leaf.
-func (m *leafMarks) add(leaf *mergeLeaf) {
-	m.secret, m.never = m.secret || leaf.secret, m.never || leaf.never
+// noMarks returns the marks of a plain value.
+func noMarks() leafMarks { return leafMarks{secret: false, never: false, reach: everyJob()} }
+
+// and returns the marks of a value that is made from a value of m and a value of o.
+func (m leafMarks) and(o leafMarks) leafMarks {
+	return leafMarks{secret: m.secret || o.secret, never: m.never || o.never, reach: m.reach.and(o.reach)}
 }
 
-// at returns the values at reads and nothing else, with the marks of each leaf
-// at, under or above a read. When a read has no value, it returns that read.
+// marks returns the marks of one leaf.
+func (l *mergeLeaf) marks() leafMarks {
+	return leafMarks{secret: l.secret, never: l.never, reach: l.reach}
+}
+
+// with returns a copy of l with the marks m too, for a secret that decides if the tree
+// has l. Another tree can hold l, so l stays as it is.
+func (l *mergeLeaf) with(m leafMarks) *mergeLeaf {
+	both, out := l.marks().and(m), *l
+	out.secret, out.never, out.reach, out.optional = both.secret, both.never, both.reach, true
+
+	return &out
+}
+
+// at returns the values at reads and nothing else, with the marks of each leaf and
+// record at, under or above a read. When a read has no value, it returns that read.
 //
 // One function gives the values and their marks, so a value cannot come without
 // its mark.
 func (t *profileTree) at(reads [][]string) (treeRead, []string) {
-	got := treeRead{values: map[string]any{}, marks: leafMarks{secret: false, never: false}}
+	got := treeRead{values: map[string]any{}, marks: noMarks()}
 
 	// A read sorts directly before the reads under it, and holds them. So each
 	// value is copied once, for any number of reads.
@@ -334,17 +544,22 @@ func (t *profileTree) at(reads [][]string) (treeRead, []string) {
 	return got, nil
 }
 
-// read returns a copy of the value at ref, and adds the marks of the leaves at,
-// under and above it to marks. A leaf above ref is a computed map that ref reads
-// a part of.
+// read returns a copy of the value at ref, and adds its marks to marks. A leaf at or
+// above ref gives the whole value, so only its marks count. A leaf above ref is a
+// computed map that ref reads a part of. With no such leaf, the marks of each leaf under
+// ref count, and of each record at, under and above it.
 func (t *profileTree) read(ref []string, marks *leafMarks) (any, bool) {
-	at := t.root
+	at, records := t.root, noMarks()
 
 	for n, seg := range ref {
 		if at.leaf != nil {
-			marks.add(at.leaf)
+			*marks = marks.and(at.leaf.marks())
 
 			return valueUnder(at.leaf.value, ref[n:])
+		}
+
+		if at.record != nil {
+			records = records.and(*at.record)
 		}
 
 		at = at.children[seg]
@@ -353,9 +568,13 @@ func (t *profileTree) read(ref []string, marks *leafMarks) (any, bool) {
 		}
 	}
 
-	for _, n := range at.appendLeaves(nil) {
-		marks.add(n.leaf)
+	if at.leaf != nil {
+		*marks = marks.and(at.leaf.marks())
+
+		return at.value()
 	}
+
+	*marks = marks.and(at.addMarks(records))
 
 	value, ok := at.value()
 	if !ok && len(ref) == 0 {
@@ -363,6 +582,23 @@ func (t *profileTree) read(ref []string, marks *leafMarks) (any, bool) {
 	}
 
 	return value, ok
+}
+
+// addMarks returns marks with the marks of each leaf and record at and under n.
+func (n *treeNode) addMarks(marks leafMarks) leafMarks {
+	if n.leaf != nil {
+		marks = marks.and(n.leaf.marks())
+	}
+
+	if n.record != nil {
+		marks = marks.and(*n.record)
+	}
+
+	for _, child := range n.children {
+		marks = child.addMarks(marks)
+	}
+
+	return marks
 }
 
 // value returns the value of n: its leaf, or a map of the values under it. A

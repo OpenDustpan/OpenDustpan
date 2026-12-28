@@ -99,6 +99,12 @@ func (r permissiveRunner) Write(
 	return fn(r.tx)
 }
 
+func (r permissiveRunner) WriteUnit(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	return r.Write(ctx, fence, fn)
+}
+
 func (r permissiveRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
 	return r.Write(ctx, namespace.Fence{Namespace: "", FailoverVersion: 0}, fn)
 }
@@ -183,6 +189,7 @@ func layerTx(state selfservice.RevisionState) *permissiveTx {
 			UnitTool:        "",
 			UnitID:          "",
 			UnitCurrentName: "",
+			UnitRevision:    0,
 			QuotaScopesJSON: "[]",
 			LastRevision:    1,
 			AppliedRevision: 0,
@@ -230,6 +237,38 @@ func TestGetByIDChecksTheRow(t *testing.T) {
 	for _, id := range []selfservice.RequestID{"", "req-", "req-1/2", "req-%", "x"} {
 		if _, err := closed.GetByID(t.Context(), "payments", id); !errors.Is(err, selfservice.ErrNotFound) {
 			t.Errorf("GetByID(%q) = %v, want ErrNotFound and no transaction", id, err)
+		}
+	}
+}
+
+// TestRequestStoreChecksTheUnitRevision proves that the shared code alone refuses
+// a row whose unit and unit revision do not agree.
+func TestRequestStoreChecksTheUnitRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		id string
+		n  int64
+		ok bool
+	}{
+		{"", 0, true},
+		{"ws-1", 1, true},
+		{"", 1, false},
+		{"ws-1", 0, false},
+		{"ws-1", 2, false},
+		{"ws-1", -1, false},
+	} {
+		tx := layerTx(selfservice.StateRunning)
+		tx.req.UnitID, tx.req.UnitRevision = tc.id, tc.n
+
+		if tc.id != "" {
+			tx.req.UnitTool = "opentofu"
+			tx.req.UnitName = "databases-orders-db"
+		}
+
+		_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: tx}).GetByID(t.Context(), "payments", "req-1")
+		if (err == nil) != tc.ok {
+			t.Errorf("GetByID(unit %q of revision %d) = %v, want ok %v", tc.id, tc.n, err, tc.ok)
 		}
 	}
 }
@@ -444,9 +483,17 @@ func TestEachRecordCanEnd(t *testing.T) {
 
 	hostile := selfservice.Failure{Input: "", Code: selfservice.FailurePolicy, Message: strings.Repeat("\x01", 1<<20)}
 	change := selfservice.RevisionChange{
-		Ref: layerRef(), To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "failed", Applied: nil,
-		Failures: slices.Repeat([]selfservice.Failure{hostile}, 100),
-		Unit:     identity.Object{}, Number: 1, Version: 1,
+		Ref:        layerRef(),
+		To:         selfservice.StateFailed,
+		Job:        "",
+		JobVersion: 0,
+		Reason:     "failed",
+		Applied:    nil,
+		Provision:  nil,
+		Failures:   slices.Repeat([]selfservice.Failure{hostile}, 100),
+		Unit:       identity.Object{},
+		Number:     1,
+		Version:    1,
 	}
 
 	_, err := selfservicestore.NewRequestStore(permissiveRunner{tx: largest()}).
@@ -493,10 +540,10 @@ func TestEachRecordCanBeApplied(t *testing.T) {
 				JobVersion: 1,
 				Reason:     "",
 				Failures:   nil,
-				Applied:    applied,
-				Unit:       identity.Object{},
-				Number:     1,
-				Version:    1,
+				Applied:    applied, Provision: nil,
+				Unit:    identity.Object{},
+				Number:  1,
+				Version: 1,
 			}, layerFence(), e)
 		if err != nil {
 			t.Errorf("Change(the largest record, the largest facts) = %v, want nil", err)
@@ -516,7 +563,7 @@ func TestAppliedFactsAreCheckedFirst(t *testing.T) {
 	_, err := selfservicestore.NewRequestStore(txRunner{endedTx{tx}}).
 		Change(t.Context(), selfservice.RevisionChange{
 			Ref: layerRef(), To: selfservice.StateApplied, Job: "", JobVersion: 0, Reason: "", Failures: nil,
-			Applied: nil, Unit: identity.Object{}, Number: 1, Version: 1,
+			Applied: nil, Provision: nil, Unit: identity.Object{}, Number: 1, Version: 1,
 		}, layerFence(), layerEntries())
 	if !errors.Is(err, selfservice.ErrInvalid) {
 		t.Errorf("Change(applied with no facts) = %v, want ErrInvalid", err)
@@ -591,6 +638,12 @@ func (r txRunner) Write(_ context.Context, _ namespace.Fence, fn func(selfservic
 	return fn(r.tx)
 }
 
+func (r txRunner) WriteUnit(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	return r.Write(ctx, fence, fn)
+}
+
 func (r txRunner) Read(_ context.Context, fn func(selfservicestore.RequestTx) error) error {
 	return fn(r.tx)
 }
@@ -615,8 +668,17 @@ func TestHostileNamesStayQuoted(t *testing.T) {
 	_, _, documentErr := store.Submit(t.Context(), document, layerFence())
 
 	_, changeErr := store.Change(t.Context(), selfservice.RevisionChange{
-		Ref: bad, To: selfservice.StateFailed, Job: "", JobVersion: 0, Reason: "", Failures: nil, Applied: nil,
-		Unit: identity.Object{}, Number: 1, Version: 1,
+		Ref:        bad,
+		To:         selfservice.StateFailed,
+		Job:        "",
+		JobVersion: 0,
+		Reason:     "",
+		Failures:   nil,
+		Applied:    nil,
+		Provision:  nil,
+		Unit:       identity.Object{},
+		Number:     1,
+		Version:    1,
 	}, layerFence(), layerEntries())
 	_, extendErr := store.Extend(t.Context(), selfservice.DeadlineChange{
 		Ref: bad, Deadline: time.UnixMilli(1_900_000_000_000).UTC(), Number: 1, Version: 1,
@@ -647,7 +709,7 @@ func (*otherToolTx) Request(context.Context, selfservice.RequestRef) (selfservic
 func (*otherToolTx) CountRequests(context.Context, namespace.Name) (int64, error) { return 0, nil }
 func (*otherToolTx) CountInFlight(context.Context, namespace.Name) (int64, error) { return 0, nil }
 
-func (*otherToolTx) Provision(_ context.Context, p selfservice.Provision) (identity.Object, error) {
+func (*otherToolTx) Provision(_ context.Context, p *selfservice.Provision) (identity.Object, error) {
 	u, err := identity.UnitObject("pulumi", p.Ref.Namespace, p.Unit)
 	if err != nil {
 		return identity.Object{}, err
@@ -658,7 +720,11 @@ func (*otherToolTx) Provision(_ context.Context, p selfservice.Provision) (ident
 
 type otherToolRunner struct{ permissiveRunner }
 
-func (otherToolRunner) Write(_ context.Context, _ namespace.Fence, fn func(selfservicestore.RequestTx) error) error {
+func (otherToolRunner) WriteUnit(
+	_ context.Context,
+	_ namespace.Fence,
+	fn func(selfservicestore.RequestTx) error,
+) error {
 	return fn(&otherToolTx{permissiveTx: *layerTx(selfservice.StateFailed)})
 }
 
@@ -670,10 +736,9 @@ func TestRequestStoreRefusesAUnitOfAnotherTool(t *testing.T) {
 
 	s := layerSubmission()
 	s.Request.Home.Kind = selfservice.HomeOpenDustpan
-	s.Provision = &selfservice.Provision{
-		Request: "", Tool: "opentofu", Unit: s.Request.UnitName, Ref: s.Request.Ref,
-		Blueprint: selfservice.BlueprintRef{Namespace: "payments", Name: "postgres"}, Version: 1,
-	}
+	s.Provision = new(selfservice.Provision)
+	s.Provision.Tool, s.Provision.Unit, s.Provision.Ref = "opentofu", s.Request.UnitName, s.Request.Ref
+	s.Provision.Blueprint, s.Provision.Version = selfservice.BlueprintRef{Namespace: "payments", Name: "postgres"}, 1
 
 	store := selfservicestore.NewRequestStore(otherToolRunner{permissiveRunner{tx: nil}})
 	if _, _, err := store.Submit(t.Context(), s, layerFence()); !errors.Is(err, selfservice.ErrInvalid) {

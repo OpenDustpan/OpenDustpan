@@ -488,8 +488,14 @@ func TestUnsupportedAssignments(t *testing.T) {
 			}, launcher.ExitSource, "a source snapshot and a file set",
 		},
 		{
-			"variables", func(f *fakeServer) { f.assignment.Variables = true }, launcher.ExitOK,
-			"cannot use run variables",
+			"variables with no plan step", func(f *fakeServer) { f.assignment.Variables = true }, launcher.ExitOK,
+			"no step that runs tofu plan",
+		},
+		{
+			"variables of a Pulumi job", func(f *fakeServer) {
+				f.assignment.Tool, f.assignment.Variables = "pulumi", true
+				f.assignment.Steps = []protocol.Step{tofuPlanStep()}
+			}, launcher.ExitOK, "no step that runs tofu plan",
 		},
 		{
 			"variables in an apply phase", func(f *fakeServer) {

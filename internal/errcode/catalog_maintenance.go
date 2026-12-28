@@ -3,7 +3,8 @@ package errcode
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
-	// MaintenanceActiveWork means that updates or runs are active, so the installation cannot enter maintenance mode.
+	// MaintenanceActiveWork means that updates, runs or jobs that change resources are active, so the installation
+	// cannot enter maintenance mode.
 	MaintenanceActiveWork = "maintenance.active-work"
 	// MaintenanceBusy means that the writes in flight did not end within the wait of the store, so the installation
 	// did not enter maintenance mode.
@@ -23,7 +24,7 @@ func maintenanceSpecs() []Spec {
 	return []Spec{
 		{
 			Code:    MaintenanceActiveWork,
-			Meaning: "updates or runs are active, so the installation cannot enter maintenance mode",
+			Meaning: "updates, runs or jobs that change resources are active, so the installation cannot enter maintenance mode",
 			Args: []Arg{
 				{Name: "workCount", Kind: KindQuantity},
 				{Name: "canceledCount", Kind: KindQuantity},

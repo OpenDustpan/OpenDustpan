@@ -274,7 +274,7 @@ _Avoid_: Pull request, merge request (except when naming the feature of one forg
 _Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
 **Apply timing**:
-The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace can set it for its units and forbid another value. In code: `unitsettings.ApplyTiming`.
+The setting that says when an apply of a review request can run. `post-merge` applies from the default branch. `pre-merge` can apply from the branch of the review request. A namespace and a collection can set it for their units and forbid another value. In code: `unitsettings.ApplyTiming`.
 _Avoid_: Apply mode, merge mode, deploy strategy
 
 **Merge state**:
@@ -511,7 +511,7 @@ A stored rule that makes each matching external principal a principal of the kin
 _Avoid_: Bot rule, mapping rule, auto-assignment
 
 **Principal of a namespace**:
-A principal whose home is one namespace. It can only hold grants on its namespace or on an object inside it. It can be a member of a group of its namespace only. A service principal of a namespace is made by a holder of `namespace:manage-principals` (ADR 67). With `identity.principalHome: namespace`, a person who signs in through the identity provider of a namespace is a principal of that namespace (ADR 215). A holder of `namespace:manage-principal-tokens` on the namespace makes the tokens of its service principals.
+A principal whose home is one namespace. It can only hold grants on its namespace or on an object inside it. It can be a member of a group of its namespace only. A service principal of a namespace is made by a holder of `namespace:manage-principals` (ADR 67). With `identity.principalHome: namespace`, a person who signs in through the identity provider of a namespace is a principal of that namespace (ADR 215). A holder of `namespace:manage-principal-tokens` on the namespace makes the tokens of its service principals. The server makes the subject of such a service principal from its ID. Its short name is unique in the namespace only, and is a label for people (ADR 449).
 _Avoid_: Namespace service account, local principal
 
 **Principal home**:
@@ -519,10 +519,10 @@ The place where a principal, a group or a custom role belongs: the installation 
 _Avoid_: Principal scope, tenant, realm
 
 **Principal source**:
-Where a principal comes from. The API makes a `local` principal. The first sign-in of a person through an OpenID Connect provider makes an `oidc` principal, and through a plain OAuth 2.0 provider an `oauth` principal. A directory sync keeps an `ldap` or `scim` principal. The subject of an `oidc` principal is the provider ID and the subject of the identity provider, separated by a colon. So a provider ID must never change after its first sign-in.
+Where a principal comes from. The API makes a `local` principal. The first sign-in of a person through an OpenID Connect provider makes an `oidc` principal, and through a plain OAuth 2.0 provider an `oauth` principal. A first sign-in through a CAS server makes a `cas` principal, and through the trusted header of a proxy a `header` principal. A directory sync keeps an `ldap` or `scim` principal. The subject of an `oidc` principal is the provider ID and the subject of the identity provider, separated by a colon. So a provider ID must never change after its first sign-in.
 
 **Sign-in provider**:
-A configured identity provider through which persons sign in to the console. Its mode is `oidc` or `oauth`, and the adapters of ADR 321 add `saml`, `cas`, `ldap` and `header`. A plain OAuth 2.0 provider identifies a person by a claim of its user-info answer. A provider of the flags or the configuration file has the source `static`, and the API cannot change it. A provider that the API creates has the source `api`. Each provider has an ID that is part of the subject of each person who signs in through it.
+A configured identity provider through which persons sign in to the console. Its mode is `oidc`, `oauth`, `cas` or `header`, and the adapters of ADR 321 add `saml` and `ldap`. A plain OAuth 2.0 provider identifies a person by the `sub` claim of its user-info answer. A CAS server identifies a person by the attribute that the provider names. A header provider identifies a person by the `sub` claim of the signed token that a proxy sends. A provider of the flags or the configuration file has the source `static`, and the API cannot change it. A provider that the API creates has the source `api`. Each provider has an ID that is part of the subject of each person who signs in through it.
 _Avoid_: Identity source, IdP connection
 
 **Installation scope**:
@@ -626,7 +626,7 @@ A WebAuthn credential of a person. For a local user it is a sign-in of its own, 
 _Avoid_: Security key (a security key is one kind of authenticator that holds a passkey), FIDO key
 
 **Pending sign-in**:
-The state after a first method, such as a password, and before the second factor. It holds no rights, lives 300 seconds, and becomes void after 5 wrong factors.
+The state after a first method, such as a password, and before the second factor. It holds no rights and lives 300 seconds. Only a sealed cookie keeps it (ADR 297). The factor lockout limits the wrong factors.
 _Avoid_: Half session, partial login
 
 **Factor lockout**:
@@ -749,7 +749,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider or full sync is on.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -880,6 +880,10 @@ The reservation of the resource instances that one saved plan changes and reads.
 _Avoid_: Claim (alone: a claim is also the durable claim of a phase, the claim of a runner and the job-ID claim), resource lock, reservation
 _Copy says_: "claim" on a page that is only about applies.
 
+**Strict claim**:
+An apply claim that takes turns with every other apply claim of its workspace, whatever its addresses are. The claim names its case: the plan reads a data source, or the server cannot read the plan. Its base is the current state version.
+_Avoid_: Exclusive claim, full lock, workspace lock (a lock holds the workspace against each write)
+
 **Lineage**:
 The identifier that all state versions of one state history share.
 _Avoid_: History ID
@@ -968,7 +972,7 @@ _Avoid_: Notification target, notification channel
 _Copy says_: "notification destination", and for a chat webhook "Slack channel" or the same pattern for another platform. Never write "sink" in copy.
 
 **Signing key**:
-The secret of a webhook sink. The server makes it when a person creates the sink: 32 random bytes, written as 64 hex digits. The server answers it once, in the answer of the create. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
+The secret of a webhook sink. The server makes it when a person creates the sink or adds a second key: 32 random bytes, written as 64 hex digits. The server answers it once, in that answer. A sink has one or two keys, and with two keys each request has one signature of each key. It signs each request to the webhook with the key (HMAC-SHA256). The receiver checks the signature with the same key. No route answers the key again.
 _Avoid_: Webhook secret, signing secret (the code uses "signing secret" for the value of a key)
 
 **Test message**:
@@ -1119,6 +1123,14 @@ _Avoid_: Diff (a state diff compares two versions of one unit), delta
 **Job**:
 Work that OpenDustpan asks an executor to do on one unit (ADR 100 decision 19). Its unit is a unit reference with the stable unit ID set, so a rename of the unit keeps its jobs. A change to many units is many jobs. A job has one of four tool-neutral operations: `plan`, `apply`, `destroy` or `refresh`. Each tool maps them to its own commands, and user-facing text keeps the words of the tool. A job is a list of phases. The server fixes the spec of a job at start. A later change of the unit settings or of the branch does not change it.
 _Avoid_: Task, deployment, run (without a tool), operation (alone: name the operation of the job or the durable operation)
+
+**Remote run**:
+A run that the OpenTofu CLI starts on the server with `tofu plan` or `tofu apply`. It plans one configuration version. Its ID is the ID of its job with the prefix `run-`, so a remote run and its job always name each other. A remote run whose job did not start holds the reason itself.
+_Avoid_: Run (alone), cloud run
+
+**Configuration version**:
+One upload of the configuration of a workspace from the OpenTofu CLI, for remote runs. It waits for its upload, and it takes one content. It belongs to one workspace, and only a remote run of that workspace can plan it. Its files are a file set.
+_Avoid_: Upload (alone), state version (that is the state of a workspace)
 
 **Job purpose**:
 The field `purpose` of the job spec. It says why a job runs when its operation alone does not say. `drift-check` is the only value. The server fixes it at start, and it selects the phase list of the operation: a drift check has the one phase `plan`. A job with no purpose has the phases of its operation. The purpose never changes what the policy sees: the policy gets the spec with the purpose.
