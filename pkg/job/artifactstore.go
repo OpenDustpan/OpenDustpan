@@ -94,14 +94,14 @@ func NewArtifactStore(c ArtifactStoreConfig) (*ArtifactStores, error) {
 }
 
 // ReplaceLog implements ArtifactStore. The order is the order of the recorder:
-// reserve the version, write its sealed chunks, commit it. A failure after the
-// reserve leaves a version that is not current, and the current log does not
-// change.
+// write the wrapped item key of the version to the blob store, reserve the
+// version, write its sealed chunks, commit it. A failure after the reserve leaves
+// a version that is not current, and the current log does not change.
 //
 // A retry finishes without a new version. When the current version of the step
-// replaces r.From already, the earlier call committed, so the call writes no
-// blob, skips the conflict of From, and returns that version. The caller then
-// redacts r.From only.
+// replaces r.From already, the earlier call committed, so the call discards the
+// item key blob that it wrote, writes no chunk, skips the conflict of From, and
+// returns that version. The caller then redacts r.From only.
 func (a *ArtifactStores) ReplaceLog(ctx context.Context, r LogReplacement) (LogRef, error) {
 	err := ctx.Err()
 	if err != nil {
@@ -129,16 +129,31 @@ func (a *ArtifactStores) ReplaceLog(ctx context.Context, r LogReplacement) (LogR
 		return LogRef{}, err
 	}
 
+	// The wrapped key goes to the blob store before the transaction, so a slow
+	// blob store never holds the namespace.
+	key, err := a.sealer.PrepareItemKey(ctx, ref, n)
+	if err != nil {
+		return LogRef{}, fmt.Errorf("item key of the log version after %s: %w", r.From, err)
+	}
+
 	reserved, err := a.redactions.ReserveLogVersion(ctx, LogVersionReserve{
-		Namespace: r.Namespace, Fence: r.Fence, Job: rec.Job, From: r.From, ID: next, Ref: ref,
-		NewKey: a.sealer.NewItemKey,
+		Namespace: r.Namespace, Fence: r.Fence, Job: rec.Job, From: r.From, ID: next, Key: key,
 	})
 	if err != nil {
+		// After an error that does not prove a rollback the commit can be
+		// unknown, so the key blob stays. Nothing deletes it now.
+		if keyUnused(err) {
+			a.sealer.DiscardItemKey(ctx, key)
+		}
+
 		return LogRef{}, fmt.Errorf("reserve log version after %s: %w", r.From, err)
 	}
 
 	if reserved.ID != next {
-		// The retry rule of the port: the version that replaces r.From exists.
+		// The retry rule of the port: the version that replaces r.From exists,
+		// and the store did not use the new key.
+		a.sealer.DiscardItemKey(ctx, key)
+
 		return reserved, nil
 	}
 
@@ -450,7 +465,7 @@ func (a *ArtifactStores) checkLogItem(ctx context.Context, r *history.Redaction)
 		return nil
 	}
 
-	return CheckLogRedaction(v, isCurrentLog(&j, r.Item.Item), r.Cause)
+	return CheckLogRedaction(v, j.State, isCurrentLog(&j, r.Item.Item), r.Cause)
 }
 
 // checkPlanItem applies CheckPlanRedaction to the plan that r names.

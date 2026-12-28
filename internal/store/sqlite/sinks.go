@@ -245,6 +245,54 @@ func (k NotificationStore) SinkSecrets(
 	return out, nil
 }
 
+// claimedSink returns the sink id of scope with its sealed secret items. It
+// returns notify.ErrPermanent when the scope holds none or the row fails its
+// checks.
+func (k NotificationStore) claimedSink(
+	ctx context.Context, q *db.Queries, scope notify.Scope, id string,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var none notify.Sink
+
+	row, err := q.GetNotificationSink(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Namespace != scope.ID().String() {
+		return none, nil, fmt.Errorf("sink %s is gone: %w", id, notify.ErrPermanent)
+	}
+
+	if err != nil {
+		return none, nil, fmt.Errorf("select sink: %w", err)
+	}
+
+	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
+		Namespace: scope.ID().String(), SinkID: id,
+	})
+	if err != nil {
+		return none, nil, fmt.Errorf("select sink secrets: %w", err)
+	}
+
+	refs := make([]string, 0, len(rows))
+	sealed := make([]notify.SealedSecret, 0, len(rows))
+
+	for _, r := range rows {
+		refs = append(refs, r.Ref)
+		sealed = append(sealed, notify.StoredSecret(scope.Name(), id, r.Ref, r.Ciphertext))
+	}
+
+	s, err := sinkstore.Sink(sinkstore.Row{
+		ID: row.ID, Scope: row.Namespace, ScopeName: row.ScopeName, Kind: row.Kind, Name: row.Name,
+		Platform: row.Platform, Target: row.Target, CreatedBy: row.CreatedBy, Version: row.Version,
+	}, refs)
+	if err != nil {
+		// As in Sinks: the text of the check can hold a target, so it stays out of
+		// the log and out of the error.
+		k.s.logger.WarnContext(ctx, "notification destination left out: it fails its checks",
+			slog.String("id", row.ID), slog.String("namespace", scope.String()))
+
+		return none, nil, fmt.Errorf("sink %s fails its checks: %w", id, notify.ErrPermanent)
+	}
+
+	return s, sealed, nil
+}
+
 // Sinks implements notify.SinkStore. A row that fails its checks is left out.
 func (k NotificationStore) Sinks(ctx context.Context, scope notify.Scope) ([]notify.Sink, error) {
 	k.s.mu.RLock()

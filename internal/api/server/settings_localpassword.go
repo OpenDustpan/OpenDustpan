@@ -95,7 +95,7 @@ func (h *Handler) hasIdentityProvider(ctx context.Context) (bool, error) {
 	}
 
 	for i := range stored {
-		if stored[i].Enabled {
+		if stored[i].CanSignIn() {
 			return true, nil
 		}
 	}
@@ -190,7 +190,7 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 	removes := false
 
 	for i := range stored {
-		if !stored[i].Enabled {
+		if !stored[i].CanSignIn() {
 			continue
 		}
 
@@ -207,8 +207,9 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 // localPasswordOff reports whether the effective value of the password
 // sign-in setting is "false". With no settings service, or with no
 // declaration of the setting, the value is empty: the password sign-in is
-// then on when the installation has no identity provider, so no lock-out can
-// follow.
+// then on when the installation has no enabled identity provider. A damaged
+// provider that is enabled still counts there, so next to one the password
+// sign-in stays off. The ways in are then a passkey and the host command.
 func (h *Handler) localPasswordOff(ctx context.Context) (bool, error) {
 	if h.settings == nil {
 		return false, nil

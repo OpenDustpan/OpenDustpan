@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -30,16 +31,18 @@ var _ setting.Store = SettingStore{s: nil}
 // settingTx is the SQL of a change of settings inside a transaction. The
 // rules are in setting.Change. entryScope is the audit scope that an entry of
 // the transaction must name. srv is the locked transaction that appends an
-// entry of the scope @server, and it is nil for an entry of a namespace.
+// entry of the scope @server, and it is nil for an entry of a namespace, which
+// locked appends.
 type settingTx struct {
 	q          *db.Queries
+	locked     auditlock.Tx
 	srv        *serverAuditTx
 	entryScope namespace.Name
 	digestID   string
 	inherited  int64
 }
 
-var _ setting.Tx = settingTx{q: nil, srv: nil, entryScope: "", digestID: "", inherited: 0}
+var _ setting.Tx = settingTx{q: nil, locked: auditlock.Tx{}, srv: nil, entryScope: "", digestID: "", inherited: 0}
 
 // serverScopeID is the scope_id of the settings of the installation.
 const serverScopeID = string(audit.ServerScope)
@@ -75,17 +78,23 @@ func loadSettings(ctx context.Context, q *db.Queries, scope setting.Scope) (sett
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, err
 	}
 
-	rows, err := q.ListSettings(ctx, id)
+	rows, err := q.ListSettingsWithState(ctx, id)
 	if err != nil {
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, fmt.Errorf("select settings: %w", err)
 	}
 
-	values := make(map[string]string, len(rows))
+	stored := setting.Stored{Values: make(map[string]string, len(rows)), Revision: 0, Digest: ""}
+
 	for _, row := range rows {
-		values[row.Key] = row.Value
+		// A scope that never changed has no state: its revision is 0.
+		stored.Revision, stored.Digest = row.Revision.Int64, row.StaticDigest.String
+
+		if row.Key.Valid {
+			stored.Values[row.Key.String] = row.Value.String
+		}
 	}
 
-	return settingsState(ctx, q, id, values)
+	return stored, nil
 }
 
 func settingsState(ctx context.Context, q *db.Queries, id string, values map[string]string) (setting.Stored, error) {
@@ -192,7 +201,7 @@ func (t settingTx) Append(ctx context.Context, e audit.Entry) error {
 		return fmt.Errorf("%w: entry names %q, want the scope %q", audit.ErrInvalidEntry, e.Namespace, t.entryScope)
 	}
 
-	if _, err := appendAnyEntry(ctx, t.q, t.srv, e); err != nil {
+	if _, err := appendAnyEntry(ctx, t.locked, t.srv, e); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 
@@ -205,7 +214,7 @@ func (st SettingStore) Load(ctx context.Context, scope setting.Scope) (setting.S
 	if err != nil {
 		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, err
 	}
-	tx := settingTx{q: st.s.queries, entryScope: "", digestID: "", inherited: offset, srv: nil}
+	tx := settingTx{q: st.s.queries, locked: auditlock.Tx{}, entryScope: "", digestID: "", inherited: offset, srv: nil}
 	return tx.Load(ctx, scope)
 }
 
@@ -224,8 +233,13 @@ func (st SettingStore) Update(
 	var result setting.Result
 
 	change := func(q *db.Queries, srv *serverAuditTx) error {
+		var locked auditlock.Tx
+
 		if !scope.IsInstallation() {
-			if fenceErr := checkFenceForUpdate(ctx, q, fence); fenceErr != nil {
+			var fenceErr error
+
+			locked, fenceErr = auditlock.Fence(ctx, q, fence)
+			if fenceErr != nil {
 				return fenceErr
 			}
 		}
@@ -234,7 +248,7 @@ func (st SettingStore) Update(
 		if offsetErr != nil {
 			return offsetErr
 		}
-		tx := settingTx{q: q, digestID: "", inherited: offset, srv: srv, entryScope: entryScope}
+		tx := settingTx{q: q, locked: locked, digestID: "", inherited: offset, srv: srv, entryScope: entryScope}
 		res, changeErr := setting.Change(ctx, tx, scope, in)
 		if changeErr != nil {
 			return changeErr
@@ -328,7 +342,16 @@ func (st SettingStore) syncDigest(ctx context.Context, run txRunner, id, digest 
 		var syncErr error
 
 		revision, changed, syncErr = setting.Sync(
-			ctx, settingTx{q: tx.q, srv: &tx, entryScope: audit.ServerScope, digestID: id, inherited: 0}, digest,
+			ctx,
+			settingTx{
+				q:          tx.q,
+				locked:     auditlock.Tx{},
+				srv:        &tx,
+				entryScope: audit.ServerScope,
+				digestID:   id,
+				inherited:  0,
+			},
+			digest,
 		)
 
 		return syncErr

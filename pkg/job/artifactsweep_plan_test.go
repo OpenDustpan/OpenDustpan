@@ -50,6 +50,8 @@ func planPhase() job.Phase {
 		StartedAt:    time.Time{},
 		FinishedAt:   time.Time{},
 		Refusals:     nil,
+		Waits:        0,
+		HeldToken:    0,
 	}
 }
 

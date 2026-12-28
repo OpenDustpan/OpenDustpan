@@ -418,12 +418,13 @@ func newEnv(t *testing.T, actions []identity.Action) *testEnv {
 	auditLog := &auditStore{mu: sync.Mutex{}, entries: nil}
 
 	svc, err := selfservicesvc.New(selfservicesvc.Config{
-		Store:      store,
-		Authorizer: selfserviceapi.NewNamespaceAuthorizer(authz),
-		Evaluator:  evaluator{},
-		Clock:      clock,
-		Audit:      auditLog,
-		Fences:     fences{},
+		Store:       store,
+		Authorizer:  selfserviceapi.NewNamespaceAuthorizer(authz),
+		Evaluator:   evaluator{},
+		Clock:       clock,
+		Audit:       auditLog,
+		Fences:      fences{},
+		Collections: collections{},
 	})
 	if err != nil {
 		t.Fatalf("new blueprint service: %v", err)
@@ -494,6 +495,12 @@ func (a *authorizer) Authorize(
 		if identity.NamespaceObject(ns) == obj && slices.Contains(actions, action) {
 			return nil
 		}
+
+		// A grant of collection:read of the tests covers one collection.
+		if obj.IsCollection() && obj.Namespace() == ns && obj.CollectionName() == "databases" &&
+			slices.Contains(actions, action) {
+			return nil
+		}
 	}
 
 	return identity.ErrDenied
@@ -561,14 +568,22 @@ func (s *blueprintStore) Draft(_ context.Context, ref selfservice.BlueprintRef) 
 }
 
 func (s *blueprintStore) Publish(
-	_ context.Context, _ selfservice.Publication, _ namespace.Fence, _ []audit.Entry,
+	_ context.Context, p selfservice.Publication, _ namespace.Fence, _ []audit.Entry,
 ) (selfservice.Version, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.calls++
 
-	return selfservice.Version{}, selfservice.ErrAlreadyPublished
+	// Version 1 of the fixture is the publication of draft version 1.
+	if p.DraftVersion == 1 {
+		return selfservice.Version{}, selfservice.ErrAlreadyPublished
+	}
+
+	return selfservice.Version{
+		PublishedAt: p.At, Blueprint: p.Blueprint, Namespace: p.Ref.Namespace, PublishedBy: p.By,
+		Number: 2, DraftVersion: p.DraftVersion, Retired: false,
+	}, nil
 }
 
 func (s *blueprintStore) Version(_ context.Context, ref selfservice.BlueprintRef, n int) (selfservice.Version, error) {

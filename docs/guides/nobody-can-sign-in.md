@@ -415,6 +415,13 @@ temp_api "$SERVER/api/server/sign-in-providers/<provider>" |
   jq '{id, enabled}'
 ```
 
+The answer can be 403 because the people of the provider hold actions that you
+do not hold. This occurs when `access.installationGrantsReachNamespaces` is
+`false` and a person of the provider has a role in a namespace. Use the
+bootstrap administrator token for this command, or set the value to `true`
+until the provider is enabled. See
+[Grants on the installation and namespaces](roles-and-grants.md#grants-on-the-installation-and-namespaces).
+
 The error `access.last-site-administrator` says that no person of the provider
 is a site administrator. The provider would then lock out the new administrator.
 [Create a person of the provider and give it the role](console-sign-in.md#set-providers-through-the-api)

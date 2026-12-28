@@ -147,12 +147,15 @@ func driftScenario(t *testing.T, env *e2e.Env) {
 	readsUnknownBeforeAnyCheck(ctx, t, env, &routes)
 	contextReadsUnknown(ctx, t, env, base)
 
+	// Exercise planner refusals before a successful start takes the key
+	// for this unit and minute. A different request with that key is a
+	// drift.start-conflict before the planner sees the pool or the location.
+	refusesBadChecks(ctx, t, env, &routes)
 	started := startsACheck(ctx, t, env, &routes)
 
 	readsTheJobOfTheCheck(ctx, t, env, started)
 	readsUnknownAfterTheStart(ctx, t, env, &routes)
 	aManualLockQueuesACheck(ctx, t, env)
-	refusesBadChecks(ctx, t, env, &routes)
 	unknownUnitsAnswerNotFound(ctx, t, env)
 	memberReadsNothing(ctx, t, env, &routes)
 

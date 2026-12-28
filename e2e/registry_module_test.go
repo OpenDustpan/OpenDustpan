@@ -93,12 +93,21 @@ func moduleTarGz(t *testing.T, greeting string) []byte {
 func (r registryAPI) publishModule(ctx context.Context, t *testing.T, path string, data []byte) e2e.APIResponse {
 	t.Helper()
 
+	return r.publishModuleAt(ctx, t, r.base, path, data)
+}
+
+func (r registryAPI) publishModuleAt(
+	ctx context.Context, t *testing.T, target, path string, data []byte,
+) e2e.APIResponse {
+	t.Helper()
 	body, err := json.Marshal(map[string]string{"upload": r.stage(ctx, t, data)})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
 
-	return r.call(ctx, t, http.MethodPut, "/modules/"+path, string(body))
+	publisher := r
+	publisher.base = target
+	return publisher.call(ctx, t, http.MethodPut, "/modules/"+path, string(body))
 }
 
 // TestRegistryModuleTofuInit proves the private registry with the real OpenTofu
@@ -171,7 +180,7 @@ func runRegistryModulesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	env := e2e.NewEnv(ctx, t, cli, store)
 	api := registryAPI{env: env, base: "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/registry"}
 
-	publishModules(ctx, t, api)
+	publishModules(ctx, t, api, api.base)
 	refuseHostileModules(ctx, t, api)
 
 	if list := api.call(ctx, t, http.MethodGet, "/modules", ""); list.Status != http.StatusOK ||
@@ -189,7 +198,14 @@ func runRegistryModulesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 
 	const name = "registry module init"
 
-	env.StepIn(ctx, t, dir, step(name, checkModuleInit(env, name, dir), "init", "-input=false", "-no-color"))
+	env.StepIn(
+		ctx,
+		t,
+		dir,
+		step(name, checkModuleInit(env, name, dir, e2e.Namespace), "init", "-input=false", "-no-color"),
+	)
+
+	installTeamModules(ctx, t, env)
 
 	missing := env.WriteRegistryProject(t, "project-missing-module",
 		fmt.Sprintf(moduleConfig, address, "9.9.9", address, "~> 2.0"))
@@ -201,27 +217,27 @@ func runRegistryModulesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 // publishModules publishes a module as a zip file and a module as a tar.gz
 // file, and proves the repeat and the conflict. A module needs no signing key:
 // the namespace has none here.
-func publishModules(ctx context.Context, t *testing.T, api registryAPI) {
+func publishModules(ctx context.Context, t *testing.T, api registryAPI, target string) {
 	t.Helper()
 
-	zipped := api.publishModule(ctx, t, vpcPath, moduleZip(t, "from the zip file", nil))
+	zipped := api.publishModuleAt(ctx, t, target, vpcPath, moduleZip(t, "from the zip file", nil))
 	if zipped.Status != http.StatusOK || !strings.Contains(zipped.Body, `"name":"vpc-aws-1.0.0.zip"`) {
 		t.Fatalf("publish the zip module = %d %s", zipped.Status, zipped.Body)
 	}
 
-	tarred := api.publishModule(ctx, t, netPath, moduleTarGz(t, "from the tar.gz file"))
+	tarred := api.publishModuleAt(ctx, t, target, netPath, moduleTarGz(t, "from the tar.gz file"))
 	if tarred.Status != http.StatusOK || !strings.Contains(tarred.Body, `"name":"net-aws-2.1.0.tar.gz"`) {
 		t.Fatalf("publish the tar.gz module = %d %s", tarred.Status, tarred.Body)
 	}
 
 	// The same files again are a repeat.
-	again := api.publishModule(ctx, t, vpcPath, moduleZip(t, "from the zip file", nil))
+	again := api.publishModuleAt(ctx, t, target, vpcPath, moduleZip(t, "from the zip file", nil))
 	if again.Status != http.StatusOK {
 		t.Fatalf("repeat of the publish = %d %s", again.Status, again.Body)
 	}
 
 	// Other files for the version are a conflict.
-	other := api.publishModule(ctx, t, vpcPath, moduleZip(t, "changed", nil))
+	other := api.publishModuleAt(ctx, t, target, vpcPath, moduleZip(t, "changed", nil))
 	if other.Status != http.StatusConflict {
 		t.Fatalf("publish of other files for a published version = %d %s, want 409", other.Status, other.Body)
 	}
@@ -283,7 +299,7 @@ func refuseHostileModules(ctx context.Context, t *testing.T, api registryAPI) {
 
 // checkModuleInit proves that init downloaded both modules from the registry,
 // and unpacked the files that the team published.
-func checkModuleInit(env *e2e.Env, name, dir string) func(e2e.Result) error {
+func checkModuleInit(env *e2e.Env, name, dir, segment string) func(e2e.Result) error {
 	return func(r e2e.Result) error {
 		for module, greeting := range map[string]string{"vpc": "from the zip file", "net": "from the tar.gz file"} {
 			path := filepath.Join(dir, ".terraform", "modules", module, "main.tf")
@@ -299,10 +315,10 @@ func checkModuleInit(env *e2e.Env, name, dir string) func(e2e.Result) error {
 		}
 
 		for _, path := range []string{
-			"/v1/modules/" + e2e.Namespace + "/vpc/aws/versions",
-			"/v1/modules/" + e2e.Namespace + "/vpc/aws/1.0.0/download",
-			"/v1/modules/" + e2e.Namespace + "/net/aws/versions",
-			"/v1/modules/" + e2e.Namespace + "/net/aws/2.1.0/download",
+			"/v1/modules/" + segment + "/vpc/aws/versions",
+			"/v1/modules/" + segment + "/vpc/aws/1.0.0/download",
+			"/v1/modules/" + segment + "/net/aws/versions",
+			"/v1/modules/" + segment + "/net/aws/2.1.0/download",
 		} {
 			if !env.Requested(name, http.MethodGet, path) {
 				return fmt.Errorf("%w: init never asked for %s", errUnexpected, path)
@@ -311,4 +327,15 @@ func checkModuleInit(env *e2e.Env, name, dir string) func(e2e.Result) error {
 
 		return nil
 	}
+}
+
+func installTeamModules(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+	ns := createRegistryTeam(ctx, t, env)
+	api := registryAPI{env: env, base: "/api/dustpan/v1/namespaces/" + ns.Name + "/registry"}
+	publishModules(ctx, t, api, "/api/dustpan/v1/namespaces/"+ns.ID+"/registry")
+	address := env.Host() + "/" + ns.ID
+	dir := env.WriteRegistryProject(t, "team-modules", fmt.Sprintf(moduleConfig, address, "1.0.0", address, "~> 2.0"))
+	const name = "registry module init by ID"
+	env.StepIn(ctx, t, dir, step(name, checkModuleInit(env, name, dir, ns.ID), "init", "-input=false", "-no-color"))
 }

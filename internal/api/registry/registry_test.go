@@ -21,12 +21,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/pagetoken"
@@ -41,6 +43,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/pgpverify"
 )
@@ -77,6 +80,36 @@ func grantsOf(subject string) []identity.Action {
 	default:
 		return nil
 	}
+}
+
+// fixturePrincipals answers one principal record for each subject. subjects
+// maps the ID of a record that it answered to its subject.
+type fixturePrincipals struct{ subjects *sync.Map }
+
+func (f fixturePrincipals) GetPrincipal(_ context.Context, id string) (principal.Principal, error) {
+	var p principal.Principal
+
+	subject, ok := f.subjects.Load(id)
+	if !ok {
+		return p, principal.ErrNotFound
+	}
+
+	p.ID, p.Kind = id, principal.KindPerson
+	p.Subject, ok = subject.(string)
+
+	if !ok {
+		return p, principal.ErrInvalid
+	}
+
+	return p, nil
+}
+
+func (f fixturePrincipals) GetPrincipalBySubject(ctx context.Context, s string) (principal.Principal, error) {
+	sum := sha256.Sum256([]byte(s))
+	id := "prn-" + hex.EncodeToString(sum[:10])
+	f.subjects.Store(id, s)
+
+	return f.GetPrincipal(ctx, id)
 }
 
 type testAuthn struct{}
@@ -275,6 +308,11 @@ func newFixtureWithAuthorizers(
 func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz) fixture {
 	t.Helper()
 
+	return fixtureWithIDs(t, signer, authz, nil)
+}
+
+func fixtureWithIDs(t *testing.T, signer *pluginurl.Signer, authz fixtureAuthz, lookup *publishLookup) fixture {
+	t.Helper()
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -334,6 +372,8 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
 		PluginURLs:                  signer,
 		GrantNames:                  fixtureGrants{},
+		Principals:                  fixturePrincipals{subjects: &sync.Map{}},
+		TempAdmins:                  nil,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
@@ -347,12 +387,26 @@ func newFixtureWithSigner(t *testing.T, signer *pluginurl.Signer, authz fixtureA
 		t.Fatalf("idempotency middleware: %v", err)
 	}
 
+	var ids apiregistry.NamespaceIDs = store.Issuer()
+	var reverse refusal.Namespaces = namespaces
+	if lookup != nil {
+		lookup.namespaces = namespaces
+		ids, reverse = lookup, lookup
+	}
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
-		Grants:      testGrants{},
-		AddressGate: nil,
-		Service:     svc, Authenticator: testAuthn{}, Authorizer: authz.handler, Audit: store,
-		Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: idem,
-		Logger: authz.logger(),
+		Grants:         testGrants{},
+		AddressGate:    nil,
+		Service:        svc,
+		Authenticator:  testAuthn{},
+		Authorizer:     authz.handler,
+		Audit:          store,
+		Namespaces:     reverse,
+		NamespaceIDs:   ids,
+		OnAuditFailure: nil,
+		DenialLimiter:  nil,
+		Sessions:       nil,
+		Idempotency:    idem,
+		Logger:         authz.logger(),
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -529,7 +583,13 @@ func (f fixture) trust(t *testing.T, ns string, sg pgpfixture.Signer) {
 func (f fixture) stage(t *testing.T, data []byte) string {
 	t.Helper()
 
-	got := f.call(t, "admin", http.MethodPost, base+"/uploads", data)
+	return f.stageAt(t, base, data)
+}
+
+func (f fixture) stageAt(t *testing.T, path string, data []byte) string {
+	t.Helper()
+
+	got := f.call(t, "admin", http.MethodPost, path+"/uploads", data)
 	wantCode(t, "stage", got, http.StatusCreated)
 
 	var doc struct {
@@ -568,24 +628,30 @@ func (f fixture) publishBodyFor(t *testing.T, s archiveSet, name string) []byte 
 func (f fixture) publishBodyVersion(t *testing.T, s archiveSet, name, version string) []byte {
 	t.Helper()
 
+	return f.publishBodyAt(t, base, s, name, version)
+}
+
+func (f fixture) publishBodyAt(t *testing.T, path string, s archiveSet, name, version string) []byte {
+	t.Helper()
+
 	files := make([]map[string]string, 0, 2+len(s.names))
 	files = append(
 		files,
 		map[string]string{
 			"role":   "sums",
 			"name":   releasecheck.SumsName(name, version),
-			"upload": f.stage(t, s.sums),
+			"upload": f.stageAt(t, path, s.sums),
 		},
 		map[string]string{
 			"role":   "signature",
 			"name":   releasecheck.SignatureName(name, version),
-			"upload": f.stage(t, s.sig),
+			"upload": f.stageAt(t, path, s.sig),
 		},
 	)
 
 	for _, n := range s.names {
 		files = append(files, map[string]string{
-			"role": "archive", "name": n, "upload": f.stage(t, s.archive[n]),
+			"role": "archive", "name": n, "upload": f.stageAt(t, path, s.archive[n]),
 		})
 	}
 
@@ -1398,7 +1464,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	_, err := apiregistry.NewHandler(apiregistry.Config{
 		Grants:      nil,
 		AddressGate: nil,
-		Service:     nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil,
+		Service:     nil, Authenticator: nil, Authorizer: nil, Audit: nil, Namespaces: nil, NamespaceIDs: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: nil, Logger: nil,
 	})
 	if err == nil {
@@ -1769,5 +1835,176 @@ func TestPublishRepeatReplaysTheFirstRelease(t *testing.T) {
 	replay := f.do(t, repeat)
 	if replay.code != http.StatusOK || replay.body != live.body {
 		t.Fatalf("replay of the repeat = %d %s, want the live answer %s", replay.code, replay.body, live.body)
+	}
+}
+
+func TestPublishByNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	namespaces, err := namespace.NewService(namespace.Config{Store: f.store, Now: nil, Installation: "test-region"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec, err := namespaces.Create(t.Context(), "Team_A")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	byName := strings.Replace(base, "acme", "Team_A", 1)
+	byID := strings.Replace(base, "acme", rec.ID.String(), 1)
+	unknown := strings.Replace(base, "acme", "ns-aaaaaaaaaaaaaaaaaaaa", 1)
+	signer := pgpfixture.NewSigner(t)
+	f.trust(t, "Team_A", signer)
+
+	for suffix, body := range map[string][]byte{
+		"/providers/payments/versions/1.0.0":  f.publishBodyAt(t, byName, buildSet(t, signer), providerName, providerVersion),
+		"/modules/network/aws/versions/1.0.0": js(t, map[string]string{"upload": f.stageAt(t, byName, plainModule(t))}),
+	} {
+		put := func(path string) response { return f.call(t, "admin", http.MethodPut, path+suffix, body) }
+		wantCode(t, "unsafe name", put(byName), http.StatusBadRequest)
+		wantCode(t, "unknown ID", put(unknown), http.StatusForbidden)
+		wantCode(t, "before publication", f.call(t, "admin", http.MethodGet, byName+suffix, nil), http.StatusNotFound)
+		wantCode(t, "ID publication", put(byID), http.StatusOK)
+		wantCode(t, "read by canonical name", f.call(t, "admin", http.MethodGet, byName+suffix, nil), http.StatusOK)
+	}
+}
+
+func TestPublishIDDenials(t *testing.T) {
+	t.Parallel()
+	for suffix, pattern := range map[string]string{
+		"/providers/payments/versions/1.0.0":  "/providers/{name}/versions/{version}",
+		"/modules/network/aws/versions/1.0.0": "/modules/{name}/{system}/versions/{version}",
+	} {
+		f := newFixture(t)
+		rec, err := f.store.GetNamespace(t.Context(), "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		put := func(id string) response {
+			return f.call(t, "reader", http.MethodPut, strings.Replace(base, "acme", id, 1)+suffix, []byte("{}"))
+		}
+		const unknown = "ns-zzzzzzzzzzzzzzzzzzzz"
+		denied, missing := put(string(rec.ID)), put(unknown)
+		wantCode(t, "known", denied, http.StatusForbidden)
+		wantCode(t, "unknown", missing, http.StatusForbidden)
+		if strings.Contains(missing.body, unknown) || strings.Contains(denied.body, "acme") {
+			t.Error("unknown ID disclosed")
+		}
+		if denied.body != missing.body || strings.Contains(denied.body, string(rec.ID)) {
+			t.Error("denial disclosed namespace identity or existence")
+		}
+		checkPublishScopes(t, f, pattern, unknown)
+	}
+}
+
+func checkPublishScopes(t *testing.T, f fixture, pattern, unknown string) {
+	t.Helper()
+	for _, scope := range []namespace.Name{"acme", audit.ServerScope} {
+		entries := deniedEntriesIn(t, f, scope, "")
+		want := "denied by policy on PUT /api/dustpan/v1/namespaces/{namespace}/registry" + pattern
+		if len(entries) != 1 {
+			t.Errorf("scope %q: got %d denials", scope, len(entries))
+			continue
+		}
+		e := entries[0]
+		if e.Namespace != scope || e.Action != string(pub) || e.Reason != want ||
+			strings.Contains(entryText(e), unknown) {
+			t.Errorf("wrong denial in %q: %q, %q", scope, e.Action, e.Reason)
+		}
+	}
+}
+
+type publishLookup struct {
+	namespaces *namespace.Service
+	reverseErr error
+	rec        namespace.Namespace
+	err        error
+}
+
+func (l *publishLookup) NamespaceByID(context.Context, namespace.ID) (namespace.Namespace, error) {
+	return l.rec, l.err
+}
+
+var errPrivateCanary = errors.New("private-canary")
+
+func TestPublishIDResolution(t *testing.T) {
+	t.Parallel()
+	const id = "ns-zzzzzzzzzzzzzzzzzzzz"
+	for _, suffix := range []string{"/providers/payments/versions/1.0.0", "/modules/network/aws/versions/1.0.0"} {
+		lookup := new(publishLookup)
+		f := fixtureWithIDs(t, nil, fixtureAuthorizers(nil, nil, nil), lookup)
+		rec, err := f.store.GetNamespace(t.Context(), "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		put := func(value string, code int) {
+			got := f.call(t, "admin", http.MethodPut, strings.Replace(base, "acme", value, 1)+suffix, []byte("{}"))
+			wantCode(t, "resolution", got, code)
+			for _, canary := range []string{"private-canary", "acme", value, string(rec.ID)} {
+				if strings.Contains(got.body, canary) {
+					t.Error("identity or error in refusal")
+				}
+			}
+		}
+		lookup.rec = rec
+		put(id, http.StatusForbidden)
+		lookup.rec.ID = id
+		put(id, http.StatusForbidden)
+		lookup.rec = rec
+		lookup.rec.Name = "private-canary!"
+		put(string(rec.ID), http.StatusForbidden)
+		lookup.rec = rec
+		lookup.err = errPrivateCanary
+		put(string(rec.ID), http.StatusInternalServerError)
+		wantCode(t, "no release", f.call(t, "admin", http.MethodGet, base+suffix, nil), http.StatusNotFound)
+	}
+}
+
+func (l *publishLookup) Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	if l.reverseErr != nil {
+		return namespace.Namespace{}, l.reverseErr
+	}
+
+	return l.namespaces.Get(ctx, name)
+}
+
+func TestPublishIDReplayChecksBinding(t *testing.T) {
+	t.Parallel()
+	lookup := new(publishLookup)
+	f := fixtureWithIDs(t, nil, fixtureAuthorizers(nil, nil, nil), lookup)
+	rec, err := f.store.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := pgpfixture.NewSigner(t)
+	f.trust(t, "acme", signer)
+	for suffix, body := range map[string][]byte{
+		"/providers/payments/versions/1.0.0":  f.publishBody(t, buildSet(t, signer)),
+		"/modules/network/aws/versions/1.0.0": js(t, map[string]string{"upload": f.stageAt(t, base, plainModule(t))}),
+	} {
+		lookup.rec = rec
+		req := request{
+			token: "admin", method: http.MethodPut, body: body,
+			target:  strings.Replace(base, "acme", rec.ID.String(), 1) + suffix,
+			headers: map[string]string{"Idempotency-Key": "repeat" + strings.ReplaceAll(suffix, "/", "-")},
+		}
+		live := f.do(t, req)
+		wantCode(t, "publish", live, http.StatusOK)
+		if replay := f.do(t, req); replay.code != http.StatusOK || replay.body != live.body {
+			t.Fatal("ID replay differs from publication")
+		}
+		lookup.rec.Name = "beta"
+		wantCode(t, "stale binding", f.do(t, req), http.StatusForbidden)
+		lookup.rec = rec
+		lookup.reverseErr = errPrivateCanary
+		got := f.do(t, req)
+		wantCode(t, "reverse lookup failure", got, http.StatusInternalServerError)
+		if strings.Contains(got.body, "private-canary") || strings.Contains(got.body, rec.ID.String()) ||
+			strings.Contains(got.body, "acme") || strings.Contains(got.body, "published_by") {
+			t.Fatal("lookup failure disclosed private data")
+		}
+		lookup.reverseErr = nil
 	}
 }

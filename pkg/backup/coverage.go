@@ -54,6 +54,9 @@ var ControlTables = []string{
 	TableInstallation,
 	TableMaintenanceRevocations,
 	TableInstanceVersions,
+	TableAuditSigningKeys,
+	TableBootstrapTokens,
+	TableBootstrapTokenHashing,
 	TableStoreChecks,
 	TableBlobDeleteLeases,
 	"runner_claims",
@@ -124,6 +127,8 @@ var EmptiedTables = []string{
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,
+	// A wait refers to a refused claim and its holder. Neither survives a restore.
+	TableWorkspaceClaimWaits,
 	TableWorkspaceClaims,
 }
 

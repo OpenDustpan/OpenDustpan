@@ -136,7 +136,7 @@ func TestCopyManifestBlobsChecksTheWholeManifestFirst(t *testing.T) {
 		ManifestBlob{Key: "audit-checkpoints/epochs/0001/6163/abc", Size: 1, MD5: "", Sealed: false},
 	)
 
-	err := s.copyManifestBlobs(t.Context(), noFence(), keyInput(), manifest)
+	err := s.copyManifestBlobs(t.Context(), noFence(), keyInput(), checkedManifest{Manifest: manifest})
 	if !errors.Is(err, ErrProtectedKey) {
 		t.Fatalf("copyManifestBlobs: err = %v, want ErrProtectedKey", err)
 	}
@@ -183,7 +183,8 @@ func TestManifestDigestCoversTheBlobList(t *testing.T) {
 // manifestWith returns a manifest that holds blobs and nothing else.
 func manifestWith(blobs ...ManifestBlob) Manifest {
 	return Manifest{
-		CreatedAt: time.Time{}, ID: "bkp-1", Attempt: "", Dialect: "", PrimaryInstallations: nil, WrapperIDs: nil,
+		LeftOutJobs: nil,
+		CreatedAt:   time.Time{}, ID: "bkp-1", Attempt: "", Dialect: "", PrimaryInstallations: nil, WrapperIDs: nil,
 		Blobs: blobs, Version: "", SQLSHA256: "", Format: 0, SchemaVersion: 0, SQLSize: 0, RowCounts: nil,
 		SQLFormat: "", SQLFiles: nil, InstallationKind: "", Unverified: nil, Damaged: nil, RegistryFiles: nil,
 	}

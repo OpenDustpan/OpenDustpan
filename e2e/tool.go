@@ -83,7 +83,11 @@ func Pulumi() Tool {
 		checksums: func(version string) string { return "pulumi-" + version + "-checksums.txt" },
 		// sha256 sums copied from https://get.pulumi.com/releases/sdk/pulumi-<version>-checksums.txt.
 		pinned: map[string]string{
-			// The journal tests (make e2e-journal) run this version.
+			// The journal tests (make e2e-journal) run 3.283.0 and 3.268.0.
+			"pulumi-v3.283.0-darwin-arm64.tar.gz": "fe65cbb4641b1562882e3878cc807d38eb8f66d3389d8045ff57e2b07475c354",
+			"pulumi-v3.283.0-darwin-x64.tar.gz":   "2f5fe0406a7918c016e1baf6bbf5c16861738c8e6458d01674025ae74d4e8ef2",
+			"pulumi-v3.283.0-linux-arm64.tar.gz":  "d1dd36430d08b408d4564651e412d0ba81b57c1ebc9db2dbffb89d6fab6e609c",
+			"pulumi-v3.283.0-linux-x64.tar.gz":    "4b7eb35ecf9491ef3bb8f61a2c84f28ebdef07b8a04c53140f4550e364039125",
 			"pulumi-v3.268.0-darwin-arm64.tar.gz": "ef509a84f0ad8f4ed0ec04be957e6688f094eb9a1cdc676a4864103d66d8a4e9",
 			"pulumi-v3.268.0-darwin-x64.tar.gz":   "b0c4e37e9fd9573d3e09b65606124486ef2c2049db1237ca6037c4204c6a99a8",
 			"pulumi-v3.268.0-linux-arm64.tar.gz":  "47c1b9283b7997337b0a373d240f771a6aeb42ee5dd2e213c14604247c7ff15a",
@@ -108,7 +112,7 @@ func Pulumi() Tool {
 		binary:        "pulumi/pulumi",
 		archiveBinary: nil,
 		defaults:      []string{"3.262.0", "3.250.0", "3.200.0"},
-		journal:       []string{"3.268.0", "3.262.0", "3.250.0"},
+		journal:       []string{"3.283.0", "3.268.0", "3.262.0", "3.250.0"},
 	}
 }
 

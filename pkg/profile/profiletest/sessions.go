@@ -53,6 +53,7 @@ func RunSessions(t *testing.T, newStore Factory) {
 		{"a stale fence refuses the delete, with the row and no entry", testSessionDeleteFenced},
 		{"delete writes its entry and a session that is not found writes none", testSessionDeleteAudit},
 		{"delete removes the session of its owner, ended or not", testSessionDelete},
+		{"the number of live sessions of an owner has no limit", testSessionNoCap},
 		{"sweep with a limit below 1 is invalid", testSessionSweepInvalid},
 		{"sweep deletes the ended sessions and keeps the live ones", testSessionSweep},
 		{"sweep deletes at most the limit", testSessionSweepLimit},
@@ -591,6 +592,26 @@ func testSessionDelete(t *testing.T, s Store) {
 	}
 
 	f.wantGone(t, s, "pos-live", subject)
+}
+
+// testSessionNoCap puts one session more than 100 for one owner, and reads the
+// first and the last one.
+func testSessionNoCap(t *testing.T, s Store) {
+	t.Helper()
+
+	const live = 100
+
+	f := newOpenFixture(t, s)
+	ids := make([]string, 0, live+1)
+
+	for range live + 1 {
+		sess := f.session(t, profile.NewSessionID(), subject)
+		f.put(t, s, sess)
+		ids = append(ids, sess.ID())
+	}
+
+	f.wantFound(t, s, ids[0])
+	f.wantFound(t, s, ids[live])
 }
 
 func testSessionSweepInvalid(t *testing.T, s Store) {

@@ -57,16 +57,20 @@ func (s *Store) GetTempAdmin(ctx context.Context, principalID string) (tempadmin
 
 // GetTempAdminBySubject implements tempadmin.Store.
 func (s *Store) GetTempAdminBySubject(ctx context.Context, subject string) (tempadmin.TempAdmin, error) {
-	row, subjectErr := s.queries.GetTempAdminBySubject(ctx, subject)
-	if errors.Is(subjectErr, pgx.ErrNoRows) {
+	rows, err := s.queries.GetTempAdminBySubject(ctx, subject)
+
+	switch {
+	case err != nil:
+		return tempadmin.TempAdmin{}, fmt.Errorf("select temporary administrator: %w", err)
+	case len(rows) == 0:
 		return tempadmin.TempAdmin{}, tempadmin.ErrNotFound
+	case len(rows) > 1:
+		// Defense in depth: the unique index on the subject refuses a second
+		// principal. This read does not rely on it.
+		return tempadmin.TempAdmin{}, fmt.Errorf("select temporary administrator: %w", principal.ErrAmbiguousSubject)
 	}
 
-	if subjectErr != nil {
-		return tempadmin.TempAdmin{}, fmt.Errorf("select temporary administrator: %w", subjectErr)
-	}
-
-	return tempAdminOf(row), nil
+	return tempAdminOf(rows[0]), nil
 }
 
 // ListLastSiteAdministratorExpiries implements tempadmin.LastAdministratorReader.
@@ -192,15 +196,16 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 		return false, fmt.Errorf("read temporary administrator: %w", err)
 	}
 
-	at := codec.Millis(e.At)
-
-	ended, err := q.EndTempAdmin(ctx, db.EndTempAdminParams{EndedAtMs: nullMillis(at), PrincipalID: principalID})
+	// The locks of the namespaces come before the row of the principal.
+	locks, err := lockGrantNamespaces(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, *e)
 	if err != nil {
-		return false, fmt.Errorf("end temporary administrator: %w", err)
+		return false, err
 	}
 
-	if ended == 0 {
-		return false, tempadmin.ErrExpired
+	at := codec.Millis(e.At)
+
+	if endErr := markTempAdminEnded(ctx, q, principalID, at); endErr != nil {
+		return false, endErr
 	}
 
 	disable := db.DisablePrincipalForExpiryParams{DisabledAtMs: at, ID: principalID}
@@ -226,7 +231,7 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 		}
 	}
 
-	if err := revokeGrantsOf(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, *e); err != nil {
+	if err := revokeGrantsOf(ctx, q, locks, *e); err != nil {
 		return false, err
 	}
 
@@ -240,6 +245,21 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 	}
 
 	return false, expiryDisableNotice(ctx, q, principalID, e, disabled)
+}
+
+// markTempAdminEnded marks the record of principalID as ended at the time at. It
+// returns ErrExpired when the record ended already.
+func markTempAdminEnded(ctx context.Context, q *db.Queries, principalID string, at int64) error {
+	ended, err := q.EndTempAdmin(ctx, db.EndTempAdminParams{EndedAtMs: nullMillis(at), PrincipalID: principalID})
+	if err != nil {
+		return fmt.Errorf("end temporary administrator: %w", err)
+	}
+
+	if ended == 0 {
+		return tempadmin.ErrExpired
+	}
+
+	return nil
 }
 
 // tempAdminOf converts a row into its domain record.

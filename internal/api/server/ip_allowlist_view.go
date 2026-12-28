@@ -21,11 +21,12 @@ const (
 	ipAllowlistGroup settingsGroup = "ipAllowlist."
 )
 
-// settingsTarget is the object of a settings route and the group that the
-// route shows.
+// settingsTarget is the object of a settings route, the group that the route
+// shows, and the settings that the caller may not read.
 type settingsTarget struct {
-	obj   identity.Object
-	group settingsGroup
+	obj    identity.Object
+	group  settingsGroup
+	hidden map[string]bool
 }
 
 // of returns body with the settings of the group only, and the same revision.

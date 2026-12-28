@@ -68,7 +68,7 @@ func signInWrites() []signInWrite {
 				return h.Providers.CreateProviderConfig(
 					t.Context(),
 					corpProvider(true),
-					by.change("sign-in-provider:corp"),
+					by.change("sign-in-provider:corp"), allowReach,
 				)
 			},
 		},
@@ -146,7 +146,7 @@ func RunLastingAdministratorSignIn(t *testing.T, newHarness func(t *testing.T) L
 		other.Issuer = "https://other.idp.example"
 
 		err := h.Providers.CreateProviderConfig(
-			t.Context(), other, storetest.ServerChange(caseTime(), "sign-in-provider:corp"),
+			t.Context(), other, storetest.ServerChange(caseTime(), "sign-in-provider:corp"), allowReach,
 		)
 		if err != nil {
 			t.Fatalf("create with another issuer after the refusal: %v", err)
@@ -193,7 +193,7 @@ func updateCorp(enabled bool) func(*testing.T, LastingAdministratorHarness, writ
 		t.Helper()
 
 		return h.Providers.UpdateProviderConfig(
-			t.Context(), nextCorp(enabled), by.change("sign-in-provider:corp"), nil,
+			t.Context(), nextCorp(enabled), by.change("sign-in-provider:corp"), nil, allowReach,
 		)
 	}
 }
