@@ -592,17 +592,17 @@ func issueExpiryCases() []issueExpiryCase {
 			mutate: func(req *jobtoken.IssueRequest) {
 				req.Job.Spec.Steps = maxResourceSteps()
 				req.ExpiresAt = testNow().Add(
-					runner.LimitsFor(req.Job.Spec.Steps).Deadline + time.Millisecond,
+					runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline + time.Millisecond,
 				)
 			},
-			wantText:   "the expiry is above the deadline of the phase",
+			wantText:   "the expiry is after the longest time that the steps can take",
 			wantIssues: 0,
 		},
 		{
 			name: "at the deadline of the phase",
 			mutate: func(req *jobtoken.IssueRequest) {
 				req.Job.Spec.Steps = maxResourceSteps()
-				req.ExpiresAt = testNow().Add(runner.LimitsFor(req.Job.Spec.Steps).Deadline)
+				req.ExpiresAt = testNow().Add(runner.LimitsFor(req.Job.Spec.Steps, 0).Deadline)
 			},
 			wantText:   "",
 			wantIssues: 1,

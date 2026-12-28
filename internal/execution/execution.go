@@ -29,9 +29,6 @@ var (
 const (
 	// MaxBytes is the largest text of a file and of a block.
 	MaxBytes = 64 << 10
-	// MinPhaseTimeout and MaxPhaseTimeout bound the timeout of a phase.
-	MinPhaseTimeout = time.Minute
-	MaxPhaseTimeout = 24 * time.Hour
 	// minStepTimeout is the smallest timeout of a step. The runner protocol counts in
 	// milliseconds and reads zero as the default, so a smaller value could become an hour.
 	minStepTimeout = time.Second

@@ -512,6 +512,10 @@ type Assignment struct {
 	// at PathSessionVariables.
 	Variables bool   `json:"variables,omitempty"`
 	Steps     []Step `json:"steps"`
+	// TimeLimit is the longest time for all steps of the phase, or zero for no
+	// limit. The launcher stops the running step at the limit and starts no
+	// other step.
+	TimeLimit Duration `json:"timeLimit,omitempty"`
 	// Plan is the plan of an apply phase, with the hashes of its parts.
 	Plan *Plan `json:"plan,omitempty"`
 	// GitCredentials is the git credential mode of the pool, and Helper
