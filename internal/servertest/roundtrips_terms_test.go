@@ -384,6 +384,8 @@ func restoreTerms() []tripTerm {
 		// earlier tables of state versions are gone. The measured runs at 3 and at 30 units both
 		// hold these 5 round trips, so the count does not grow with the units.
 		{"unitState", 5},
+		// The finish step reads the restore row for the unproven key once.
+		{"unprovenKeyRead", 1},
 		// The number of round trips of the statement that expires the lease of every running
 		// update in the swap transaction. It is one statement for the restore, not one for each
 		// stack or update, so the count does not grow with the units.

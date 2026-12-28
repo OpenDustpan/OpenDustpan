@@ -266,7 +266,11 @@ func (st SettingStore) Update(
 	// takes the scope lock after a namespace row, so two writes cannot
 	// deadlock.
 	if entryScope == audit.ServerScope {
-		err = runServerAuditTx(ctx, st.s.inTx, func(tx serverAuditTx) error {
+		// Defense in depth: the guard of a sign-in path refuses "false" with no
+		// identity provider, and beside a provider no password counts. This check
+		// stays so that a caller with no guard cannot take the last site
+		// administrator, and it does not rely on that guard.
+		err = st.s.inGuardedServerAuditTx(ctx, func(tx serverAuditTx) error {
 			return change(tx.q, &tx)
 		})
 	} else {

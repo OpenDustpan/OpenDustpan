@@ -185,10 +185,21 @@ suffix" for each reason that gets this text.
   - The person of the dev sign-in of `opendustpan dev` never counts.
   - Each other person needs the identity provider that the subject names: a
     provider of the configuration, or an enabled stored provider.
+  This rule also covers a change that takes only the way to sign in: the
+  create, the change and the disable of a stored provider, the removal of a
+  passkey, and a change of the installation settings. For these changes, the
+  audit entry has the outcome `denied`.
+  One caller has an exception: a temporary administrator that did not end, with
+  its own live access token, can disable a stored provider. The change can hold
+  nothing else. The audit entry then has the outcome `success` and the reason
+  `sign-in-provider.no-administrator-left`, and the answer has a warning. This is
+  the way back when the provider is broken or in wrong hands. In maintenance mode
+  the exception holds too.
 - In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not
   refuse a change when the count is already 0 before the change. The refusal
+  of the end of a principal, a membership, a group or a grant
   writes an audit entry with the outcome `failure` and the reason
   `access.last-site-administrator`
   ([Delete a principal](../guides/principals-and-groups.md#delete-a-principal)).
@@ -223,8 +234,8 @@ suffix" for each reason that gets this text.
     restore replays it with the same rule. It writes the audit entry in the
     same transaction.
   - The server warns before a temporary administrator expires as the last site
-    administrator who can sign in. A job on a schedule looks for such an expiry each 5 minutes,
-    from 30 minutes before it. Each time, it writes one audit entry
+    administrator who can sign in. A job on a schedule looks for such an
+    expiry each 5 minutes, from 30 minutes before it. Each time, it writes one audit entry
     `temp-admin:expiry-warning`. The first time, it also records one
     notification `site-administrator.last-expiring`. The job runs as the
     service principal `housekeeping:temp-admin-expiry`, with its stored grant.

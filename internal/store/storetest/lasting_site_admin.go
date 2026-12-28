@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -30,6 +31,7 @@ import (
 type LastingAdministratorHarness struct {
 	Store     storetest.BreakGlassWriteStore
 	Providers session.ProviderConfigStore
+	Settings  setting.Store
 	// Classification is the port that makes a person a service principal.
 	Classification serviceclass.Store
 	// SetFacts gives the store the values of the configuration.
@@ -243,11 +245,11 @@ func lastingLocalCases() []lastingCase {
 		},
 		{
 			name: "a local user with a password while a provider turns the password sign-in off", refused: true,
-			seed: seeds(password, seedProvider(true)),
+			seed: seeds(seedProvider(true), password),
 		},
 		{
 			name: "a local user with a password while the password sign-in is on beside a provider", refused: true,
-			seed: seeds(password, seedProvider(true), seedPasswordSignIn("true")),
+			seed: seeds(seedProvider(true), password, seedPasswordSignIn("true")),
 		},
 		{
 			name: "a local user with a password beside a provider of the configuration", refused: true,
@@ -805,7 +807,7 @@ func seedAdministrator(t *testing.T, h LastingAdministratorHarness, id, subject 
 
 	grant := access.Grant{
 		ExpiresAt: nil, CreatedAt: caseTime(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
-		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
+		Role: access.RoleSiteAdministrator, CreatedBy: adminSubject,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	}
 	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
@@ -873,22 +875,26 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 
 // seedCASProvider stores the identity provider corp in the CAS mode.
 func seedCASProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
-	return seedProviderIn(enabled, func(p *session.ProviderConfig) {
-		p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeCAS, "", "", nil, nil
-		p.CASServerURL, p.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
-	})
+	return seedProviderIn(enabled, setCASProvider)
+}
+
+func setCASProvider(p *session.ProviderConfig) {
+	p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeCAS, "", "", nil, nil
+	p.CASServerURL, p.CASSubjectAttribute = "https://cas.example/cas", "employeeNumber"
 }
 
 // seedHeaderProvider stores the identity provider corp in the header mode.
 func seedHeaderProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
-	return seedProviderIn(enabled, func(p *session.ProviderConfig) {
-		p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeHeader, "", "", nil, nil
-		p.HeaderPreset, p.HeaderName = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data"
-		p.HeaderIssuer, p.HeaderClientID = "https://idp.example", "app"
-		p.HeaderKeyURL = "https://public-keys.auth.elb.eu-west-1.amazonaws.com/"
-		p.HeaderSignerARN = "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
-		p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}
-	})
+	return seedProviderIn(enabled, setHeaderProvider)
+}
+
+func setHeaderProvider(p *session.ProviderConfig) {
+	p.Mode, p.Issuer, p.ClientID, p.SealedSecret, p.Scopes = session.ModeHeader, "", "", nil, nil
+	p.HeaderPreset, p.HeaderName = session.HeaderPresetAWSALB, "X-Amzn-Oidc-Data"
+	p.HeaderIssuer, p.HeaderClientID = "https://idp.example", "app"
+	p.HeaderKeyURL = "https://public-keys.auth.elb.eu-west-1.amazonaws.com/"
+	p.HeaderSignerARN = "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/app/test/50dc6c495c0c9188"
+	p.HeaderTrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32")}
 }
 
 // seedProviderIn stores the identity provider corp with the settings of its
@@ -899,43 +905,57 @@ func seedProviderIn(
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
 
-		const id = "corp"
-
-		p := session.ProviderConfig{
-			CreatedAt:    caseTime(),
-			UpdatedAt:    caseTime(),
-			ID:           id,
-			Mode:         session.ModeOIDC,
-			Issuer:       "https://" + id + ".idp.example",
-			DisplayName:  id,
-			ClientID:     "dustpan",
-			SealedSecret: []byte("sealed"),
-			Scopes:       []string{"profile"},
-			OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
-				EmailClaim: "",
-			},
-			CASServerURL:        "",
-			CASSubjectAttribute: "",
-			HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "",
-			HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
-			Version:    1,
-			AutoCreate: true,
-			Enabled:    enabled,
-		}
+		p := corpProvider(enabled)
 		set(&p)
 
 		if err := p.Validate(); err != nil {
-			t.Fatalf("the provider %q: %v", id, err)
+			t.Fatalf("the provider %q: %v", p.ID, err)
 		}
 
 		err := h.Providers.CreateProviderConfig(
 			t.Context(),
 			p,
-			storetest.ServerChange(caseTime(), "sign-in-provider:"+id), allowReach,
+			storetest.ServerChange(caseTime(), "sign-in-provider:"+p.ID), allowReach,
 		)
 		if err != nil {
-			t.Fatalf("create the provider %q: %v", id, err)
+			t.Fatalf("create the provider %q: %v", p.ID, err)
 		}
 	}
+}
+
+// corpProvider returns the identity provider corp.
+func corpProvider(enabled bool) session.ProviderConfig {
+	const id = "corp"
+
+	return session.ProviderConfig{
+		CreatedAt:    caseTime(),
+		UpdatedAt:    caseTime(),
+		ID:           id,
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://" + id + ".idp.example",
+		DisplayName:  id,
+		ClientID:     "dustpan",
+		SealedSecret: []byte("sealed"),
+		Scopes:       []string{"profile"},
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
+			EmailClaim: "",
+		},
+		CASServerURL:        "",
+		CASSubjectAttribute: "",
+		HeaderPreset:        "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "",
+		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: true,
+		Enabled:    enabled,
+	}
+}
+
+// createCorp stores the identity provider corp.
+func createCorp(t *testing.T, h LastingAdministratorHarness, enabled bool) error {
+	t.Helper()
+
+	return h.Providers.CreateProviderConfig(
+		t.Context(), corpProvider(enabled), storetest.ServerChange(caseTime(), "sign-in-provider:corp"), allowReach,
+	)
 }
