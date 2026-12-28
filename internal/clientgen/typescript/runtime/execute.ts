@@ -11,6 +11,7 @@ export interface CallInput {
   readonly query?: Readonly<Record<string, QueryInput>>;
   readonly body?: unknown;
   readonly ifMatch?: string;
+  readonly createOnly?: boolean;
   readonly idempotencyKey?: string;
   readonly signal?: AbortSignal;
 }
@@ -61,6 +62,12 @@ function callOf(op: Operation<unknown>, input: CallInput): OperationCall {
   if (input.ifMatch !== undefined && spec.ifMatch === "none") {
     throw requestError(`${spec.id}: the operation does not take If-Match`);
   }
+  if (input.createOnly === true && !spec.createOnly) {
+    throw requestError(`${spec.id}: the operation does not take If-None-Match`);
+  }
+  if (input.createOnly === true && input.ifMatch !== undefined) {
+    throw requestError(`${spec.id}: a call takes ifMatch or createOnly, not both`);
+  }
   // Defense in depth: the input type requires the value too, and a JavaScript
   // caller does not get that check.
   if (input.ifMatch === undefined && spec.ifMatch === "required") {
@@ -88,6 +95,7 @@ function callOf(op: Operation<unknown>, input: CallInput): OperationCall {
     query,
     body: input.body,
     ifMatch: input.ifMatch,
+    createOnly: input.createOnly === true,
     idempotencyKey: input.idempotencyKey,
     signal: input.signal,
   };

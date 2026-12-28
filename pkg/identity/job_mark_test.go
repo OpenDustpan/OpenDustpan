@@ -25,10 +25,7 @@ func TestJobMark(t *testing.T) {
 	}{
 		{"a job token", jobToken(), true, "job-1"},
 		{"a person", person, false, ""},
-		{
-			"a job ID with an access token", withCredential(jobToken(), identity.CredentialAccessToken), true,
-			"invalid-job-token",
-		},
+		{"a job ID with an access token", withCredential(jobToken(), identity.CredentialAccessToken), true, "invalid-job-token"},
 		{"a job token with no job ID", onlyCredential, true, "invalid-job-token"},
 	} {
 		if got := tc.p.ClaimsJob(); got != tc.claims {

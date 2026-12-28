@@ -4,6 +4,17 @@ version: 1
 
 Issue: #5941.
 
+## Integration with main
+
+The evidence below describes the original branch. The job token rule now
+refuses the forced action in each phase. The service too refuses each
+force-unlock of a job with `ErrJobWrite` before it reads the lock
+(`job-token-authorization`). Keep that refusal and its audit entry.
+An ordinary TFE-compatible unlock compares the job before the service
+call. It uses the holder name of `job-token-names-no-person`, never the
+name of a person. The HTTP backend treats an unlock of another lock by a
+job as a forced action before it compares the lock ID.
+
 ## Problem
 
 **Persona: developer.** A developer takes the lock of a workspace, for example to repair a state by hand. A job on the same workspace fails with a lock conflict, which is correct. But a job in its apply phase can also end this lock with a force-unlock. The next write of the developer then fails, and the infrastructure and the state can differ.

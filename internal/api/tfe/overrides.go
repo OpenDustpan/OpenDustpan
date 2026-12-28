@@ -148,7 +148,7 @@ func (h *Handler) readOverrideSwitches(
 // It answers 200 with the switches as stored. A body that is empty, null, lacks
 // either switch, or has an unknown field answers 400 and changes no switch.
 func (h *Handler) writeOverrideSwitches(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
@@ -169,7 +169,9 @@ func (h *Handler) writeOverrideSwitches(
 		return
 	}
 
-	ws, err := h.workspaces.SetOverrides(ctx, workspace.ID(r.PathValue("id")), ov)
+	entry := changeEntry(r, p, obj, identity.ActionUnitSetOverrides)
+
+	ws, err := h.workspaces.SetOverrides(ctx, workspace.ID(r.PathValue("id")), ov, entry)
 	if err != nil {
 		h.writeError(ctx, w, err)
 

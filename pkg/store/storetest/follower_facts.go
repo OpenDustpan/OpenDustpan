@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/graph/unitfacts"
@@ -27,6 +28,7 @@ var errPrivateContext = errors.New("private context canary")
 type factReads struct {
 	unitfacts.Store
 
+	refs        []objectcontext.Ref
 	follower    graph.Unit
 	fail, stale bool
 }
@@ -47,12 +49,21 @@ func (r *factReads) ReviewUnits(
 }
 
 func (r *factReads) Entries(ctx context.Context, refs []objectcontext.Ref) ([]objectcontext.Entry, error) {
+	r.refs = append(r.refs, refs...)
 	for _, ref := range refs {
 		if r.fail && ref == objectcontext.UnitRef(r.follower) {
 			return nil, errPrivateContext
 		}
 	}
 	return r.Store.Entries(ctx, refs)
+}
+
+func (r *factReads) checkRefs(t *testing.T, want ...objectcontext.Ref) {
+	t.Helper()
+	if !slices.Equal(r.refs, want) {
+		t.Fatalf("owner lookups: got %v, want %v", r.refs, want)
+	}
+	r.refs = nil
 }
 
 type checkedFacts struct {
@@ -106,7 +117,7 @@ func testFollowerFacts(t *testing.T, store, other Store) {
 		source:   {Name: "web/prod", Collection: "", Owners: []string{"group:default"}, Deleted: false},
 		follower: {Name: "private-app", Collection: col, Owners: []string{"group:collection"}, Deleted: false},
 	}}
-	reads := &factReads{Store: s, follower: follower, fail: false, stale: false}
+	reads := &factReads{Store: s, refs: nil, follower: follower, fail: false, stale: false}
 	sources := graph.Sources{
 		Edges:  s,
 		Access: reader,
@@ -129,17 +140,23 @@ func testFollowerFacts(t *testing.T, store, other Store) {
 	reads.stale = true
 	checkDependents(t, sources, tr, 0, 0)
 	reads.stale = false
+	reads.refs = nil
 	checkReadableFollower(t, sources, tr, facts)
+	parent := objectcontext.NamespaceRef(ns.Name)
+	reads.checkRefs(t, objectcontext.UnitRef(source), parent,
+		objectcontext.UnitRef(follower), objectcontext.CollectionRef(ns.Name, col), parent)
 	revokeFollowerGrant(t, other, grant)
 	visible := sources.Units
 	onlySource := followerFacts{t: t, allowed: map[graph.Unit]graph.Facts{source: facts.allowed[source]}}
 	sources.Units = checkedFacts{reader: unitfacts.New(reads), expected: onlySource}
 	checkDependents(t, sources, tr, 0, 1)
+	reads.checkRefs(t, objectcontext.UnitRef(source), parent)
 	denied, err := graph.Dependents(ctx, sources, follower)
 	if !errors.Is(err, graph.ErrNotFound) || err.Error() != graph.ErrNotFound.Error() ||
 		!reflect.DeepEqual(denied, empty) {
 		t.Fatalf("denied: %+v, %v", denied, err)
 	}
+	reads.checkRefs(t)
 
 	checkDeletedSource(t, s, ns, sources, source)
 	sources.Units = visible

@@ -47,10 +47,12 @@ const (
 //     their values.
 //   - helper-bad: send a line that is not a request to the helper socket, and
 //     print helper-closed when the launcher closes the connection.
+//   - helper-git: ask the git helper for the repository acme/infra, for
+//     another repository and with no path, and print each answer.
 func stepProgram(mode string) {
 	switch mode {
-	case "helper-bad":
-		badHelperRequest()
+	case "helper-bad", "helper-git":
+		helperProgram(mode)
 	case "pid-wait":
 		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
 			return
@@ -119,6 +121,36 @@ func badHelperRequest() {
 	}
 }
 
+// helperProgram runs the programs of the helper socket tests.
+func helperProgram(mode string) {
+	if mode == "helper-git" {
+		gitHelperRequests()
+
+		return
+	}
+
+	badHelperRequest()
+}
+
+// gitHelperRequests runs the git helper for three requests and prints whether
+// each one got a credential.
+func gitHelperRequests() {
+	for _, path := range []string{"path=acme/infra.git\n", "path=acme/other.git\n", ""} {
+		var out strings.Builder
+
+		err := helper.Run(context.Background(), &helper.Call{
+			Mode: launcher.ModeGitHelper, Args: []string{"get"},
+			Stdin:  strings.NewReader("protocol=https\nhost=git.example.test\n" + path),
+			Stdout: &out, Socket: os.Getenv(launcher.EnvHelperSocket), Dial: helper.UnixDialer,
+		})
+
+		line := fmt.Sprintf("credential=%v refused=%v\n", out.Len() > 0, errors.Is(err, helper.ErrRefused))
+		if _, err = os.Stdout.WriteString(line); err != nil {
+			return
+		}
+	}
+}
+
 // sweepProgram runs the programs of the sweep tests: the launcher harness,
 // the nested step, and the signals that end the program.
 func sweepProgram(mode string) {
@@ -171,6 +203,8 @@ type fakeServer struct {
 	// credentials answers the request for the credentials of a step when it
 	// is not nil. The default answer holds the token stubBearer.
 	credentials func(step string) *session.Response
+	// variables answers the request for the run variables when it is not nil.
+	variables func() *session.Response
 	// credentialCalls holds the step of each request for credentials.
 	credentialCalls []string
 	renewals        int
@@ -179,19 +213,44 @@ type fakeServer struct {
 	ends            map[string]protocol.StepEnd
 	finish          *protocol.Finish
 	finishes        int
+	// planParts holds the uploaded parts, and the parts that a launcher reads.
+	planParts map[string]string
+	// code is the pack that the launcher downloads.
+	code []byte
+	// commits holds each commit of a plan.
+	commits []protocol.PlanCommit
+	// commitAnswer replaces the answer to a commit when it is not nil.
+	commitAnswer *session.Response
+	// streamAnswer replaces the answer to the call number n of a plan part,
+	// from 1, when it returns a non-nil answer or an error.
+	streamAnswer func(n int, req *session.StreamRequest) (*session.Response, error)
+	streams      int
 }
 
 func newFake(steps ...protocol.Step) *fakeServer {
 	return &fakeServer{
 		mu: sync.Mutex{}, version: 1,
 		assignment: protocol.Assignment{
-			Namespace: "acme", Unit: "opentofu/acme/net", Tool: "opentofu", Job: "job-1", Phase: "plan", Sweep: "",
-			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
-			Profile: "",
+			Namespace: "acme",
+			Unit:      "opentofu/acme/net",
+			Tool:      "opentofu",
+			Job:       "job-1",
+			Phase:     "plan",
+			Sweep:     "",
+			ServerURL: server,
+			Source:    nil,
+			FileSet:   nil,
+			Variables: false,
+			TimeLimit: 0, Steps: steps,
+			Plan:           nil,
+			GitCredentials: "none",
+			GitHelper:      "",
+			Profile:        "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
-		begun: nil, credentials: nil, credentialCalls: nil,
+		begun: nil, credentials: nil, variables: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		planParts: map[string]string{}, code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
 }
 
@@ -260,26 +319,41 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 			}
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: false, SessionOpen: false}), nil
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    false,
+				SessionOpen: false,
+			},
+		), nil
 	case protocol.PathSessionCredentials:
 		return f.credentialsAnswer(req), nil
+	case protocol.PathSessionPlanCommit:
+		return f.commitPlan(req), nil
 	case protocol.PathSessionFinish:
-		f.finishes++
-		if f.finishAnswer != nil {
-			return f.finishAnswer, nil
-		}
-
-		var fin protocol.Finish
-		if !decode(req.Body, &fin) {
-			return refusal(400, protocol.ErrorInvalid), nil
-		}
-
-		f.finish = &fin
-
-		return noBody(), nil
+		return f.finishPhase(req), nil
 	default:
 		return f.step(req)
 	}
+}
+
+// finishPhase stores the finish of req. The caller holds the lock.
+func (f *fakeServer) finishPhase(req *session.Request) *session.Response {
+	f.finishes++
+	if f.finishAnswer != nil {
+		return f.finishAnswer
+	}
+
+	var fin protocol.Finish
+	if !decode(req.Body, &fin) {
+		return refusal(400, protocol.ErrorInvalid)
+	}
+
+	f.finish = &fin
+
+	return noBody()
 }
 
 // credentialExpiry is the expiry of the job token that the fake server gives.
@@ -309,8 +383,13 @@ func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
 
 // runBegin runs the begin hook for req and returns its answer, or nil when
 // there is no hook and no answer. The hook runs without the lock, so that a
-// renewal is answered while it waits.
+// renewal is answered while it waits. It also answers the request for the run
+// variables.
 func (f *fakeServer) runBegin(req *session.Request) *session.Response {
+	if req.Path == protocol.PathSessionVariables && f.variables != nil {
+		return f.variables()
+	}
+
 	name, ok := beginName(req.Path)
 	if !ok {
 		return nil
@@ -377,7 +456,18 @@ func (f *fakeServer) log(step string) string {
 
 	// The first line is the note of the cleanup mode. TestRunWritesTheCleanupMode
 	// checks it; the other tests compare the output of the step.
-	return strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+	log := strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+
+	// TestNoSource and TestCodeDirectory check the line on missing code.
+	return strings.TrimPrefix(strings.TrimPrefix(log, run.NoCodeLine), noSubmodule)
+}
+
+// stepLog returns the stored log of the step with the notes of the launcher.
+func (f *fakeServer) stepLog(step string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return string(bytes.Join(f.logs[step], nil))
 }
 
 // lockedBuffer is a buffer that the logger of a run writes to.
@@ -528,11 +618,11 @@ func config(t *testing.T, f *fakeServer) runConfig {
 	cfg := &run.Config{
 		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil, StepUser: nil},
 		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
-		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
+		Logger: slog.New(slog.NewTextHandler(messages, nil)), LogMask: nil,
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),
-		Capabilities: noCapabilities,
+		Capabilities: noCapabilities, Clock: nil,
 	}
 
 	// The tests run steps in parallel in one process: a sweep of one run
@@ -546,7 +636,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 func step(name string, args ...string) protocol.Step {
 	return protocol.Step{
 		Name: name, Role: "hook", Args: args, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, Outputs: nil,
+		ChangesResources: false, CountResources: false, Outputs: nil,
 	}
 }
 

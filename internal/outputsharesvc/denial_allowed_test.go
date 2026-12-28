@@ -15,7 +15,7 @@ func TestAllowedReadWritesNoDenial(t *testing.T) {
 	f := newJobReadFixture(t)
 	ctx := deniedReadContext(t, readRecorder(t, f.checkerRig), "192.0.2.9:8080", "reader", "req-a")
 	source := &recordingSource{
-		outputs: []outputshare.Output{{Name: "count", Secret: false, Value: json.RawMessage("42")}},
+		outputs: []outputshare.Output{{Name: "count", Secret: false, Value: json.RawMessage("42"), HoldsSecret: false}},
 		err:     nil,
 		reads:   0,
 		gotID:   "",

@@ -70,6 +70,15 @@ func (s *gateWrites) BeginStep(context.Context, job.PhaseClaim, string) error {
 	return nil
 }
 
+func (s *gateWrites) BeginCommit(context.Context, job.PhaseClaim, job.DeliveryIntent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.writes++
+
+	return nil
+}
+
 func (s *gateWrites) ReserveLogChunk(
 	context.Context, job.PhaseClaim, string, job.ChunkReserve, *job.NewLog,
 ) (job.ChunkPlan, error) {
@@ -232,7 +241,7 @@ func (g *gateRig) write(t *testing.T, op string) error {
 
 		return g.recorder.EndStepChecked(ctx, g.claim, rec, job.LogExpectation{Chunks: 0, SHA256: ""})
 	case "finish":
-		return g.claimer.Finish(ctx, g.claim, job.Outcome{Succeeded: true, Message: ""})
+		return g.claimer.Finish(ctx, g.claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	}
 
 	t.Fatalf("unknown write %q", op)
@@ -336,7 +345,7 @@ func TestClaimerWithoutApplyGateDeniesApplyFinish(t *testing.T) {
 
 	claimer := job.NewClaimer(rig.jobs, nil, gateNamespaces{NamespaceReader: nil}, jobtest.NoGates{})
 
-	err := claimer.Finish(t.Context(), rig.claim, job.Outcome{Succeeded: true, Message: ""})
+	err := claimer.Finish(t.Context(), rig.claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 	if !errors.Is(err, job.ErrApplyClaimRequired) {
 		t.Fatalf("Finish = %v, want %v", err, job.ErrApplyClaimRequired)
 	}

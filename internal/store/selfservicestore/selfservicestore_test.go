@@ -22,7 +22,8 @@ func blueprint(name string) selfservice.Blueprint {
 	}
 
 	return selfservice.Blueprint{
-		Program: selfservice.Program{Module: &module, Component: nil},
+		CollectionID: "",
+		Program:      selfservice.Program{Module: &module, Component: nil},
 		Platform: selfservice.Platform{
 			Values: map[string]json.RawMessage{"backup_retention_days": json.RawMessage(`14`)}, Profile: "", Pool: "",
 		},

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -60,10 +59,19 @@ func bindingCases() []bindingCase {
 		bindRow("another job of the same subject", jobA, [2]string{"", "job-b"}, "alice", mismatch),
 		bindRow("an access token under a job lock", jobA, tokA, "alice", mismatch),
 		bindRow("a job token under an access token lock", tokA, jobA, "alice", mismatch),
-		// A lock with no stored token and no job keeps the subject rule, but not
-		// for a job: that lock is the lock of the person who started it.
+		// A lock with no stored token and no job keeps the subject rule.
 		bindRow("any token under a lock with no binding", [2]string{"", ""}, [2]string{"tok-b", ""}, "alice", nil),
-		bindRow("a job token under a lock with no binding", [2]string{"", ""}, jobA, "alice", mismatch),
+		// A job acts as the person who started it. The lock of that person is not its lock.
+		bindRow("a job under a lock with no binding", [2]string{"", ""}, jobA, "alice", mismatch),
+		unnamed(
+			bindRow(
+				"a job that names no token under a lock with no binding",
+				[2]string{"", ""},
+				jobA,
+				"alice",
+				mismatch,
+			),
+		),
 		bindRow("the token of a lock of another subject", tokA, tokA, "bob", workspace.ErrLockedByOther),
 	}
 }
@@ -91,7 +99,7 @@ func lockFor(t *testing.T, f fixture, tc bindingCase) string {
 func callerContext(t *testing.T, tc bindingCase) context.Context {
 	t.Helper()
 
-	ctx := workspace.WithJob(t.Context(), tc.job)
+	ctx := asJob(t.Context(), tc.job)
 	if tc.named {
 		ctx = workspace.WithLockToken(ctx, tc.token)
 	}
@@ -182,7 +190,7 @@ func TestStreamedWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 // restore of a state version. The restore under the lock of its subject makes
 // a forced version, so only the token or the job that took the lock restores.
 // The service runs alone here. It fails when the restore stops comparing the
-// binding of the lock.
+// binding of the lock. A job restores nothing, also under its own lock.
 func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 	t.Parallel()
 
@@ -201,6 +209,14 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 			lockFor(t, f, tc)
 
 			_, err := f.svc.Restore(callerContext(t, tc), f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
+			if tc.job != "" {
+				if !errors.Is(err, workspace.ErrJobWrite) {
+					t.Fatalf("restore of a job = %v, want ErrJobWrite", err)
+				}
+
+				return
+			}
+
 			checkBindingErr(t, tc, err)
 		})
 	}
@@ -308,121 +324,6 @@ func lockWithIDFor(t *testing.T, tc bindingCase) fixture {
 	}
 
 	return f
-}
-
-// releaseCase is one row of the hostile table of a release. The lock has the
-// ID clientLockID, and the caller names this ID.
-type releaseCase struct {
-	name string
-	// holder and lockJob are the subject and the job of the lock.
-	holder, lockJob string
-	// job is the job of the caller, whose subject is alice.
-	job  string
-	want error
-}
-
-// brokenJobToken returns a principal with the credential of a job token and no
-// job ID.
-func brokenJobToken() identity.Principal {
-	var p identity.Principal
-
-	p.Credential = identity.CredentialJobToken
-
-	return p
-}
-
-// checkRelease takes the lock of tc, releases it with release as the caller of
-// tc and proves the answer. After a refusal the lock is the same.
-func checkRelease(t *testing.T, tc releaseCase, release func(ctx context.Context, f fixture) error) {
-	t.Helper()
-
-	f := lockWithIDFor(t, bindRow(tc.name, [2]string{"", tc.lockJob}, [2]string{"", tc.job}, tc.holder, tc.want))
-
-	before, err := f.svc.GetByID(t.Context(), f.ws.ID)
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-
-	if err = release(workspace.WithJob(t.Context(), tc.job), f); !errors.Is(err, tc.want) {
-		t.Fatalf("release = %v, want %v", err, tc.want)
-	}
-
-	after, err := f.svc.GetByID(t.Context(), f.ws.ID)
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-
-	if tc.want == nil && after.Lock.Locked() {
-		t.Fatalf("lock = %+v, want free", after.Lock)
-	}
-
-	if tc.want != nil && after.Lock != before.Lock {
-		t.Fatalf("lock = %+v, want %+v", after.Lock, before.Lock)
-	}
-}
-
-// TestUnlockLockByAJobNeedsItsOwnLock releases a lock by its ID, with no token
-// named, as the HTTP backend does. A job releases only its own lock. A person
-// releases each lock of the same subject. The service runs alone here. It
-// fails when the release stops comparing the job.
-func TestUnlockLockByAJobNeedsItsOwnLock(t *testing.T) {
-	t.Parallel()
-
-	mismatch := workspace.ErrLockTokenMismatch
-
-	for _, tc := range []releaseCase{
-		{name: "the job of the lock", holder: "alice", lockJob: "job-a", job: "job-a", want: nil},
-		{name: "another job", holder: "alice", lockJob: "job-a", job: "job-b", want: mismatch},
-		{name: "a job and the lock of its person", holder: "alice", lockJob: "", job: "job-b", want: mismatch},
-		{name: "a job and the lock of another person", holder: "bob", lockJob: "", job: "job-b", want: mismatch},
-		{
-			name: "a broken job token and a lock of no job", holder: "alice", lockJob: "", job: brokenJobToken().JobMark(),
-			want: mismatch,
-		},
-		{name: "the person of the job", holder: "alice", lockJob: "job-a", job: "", want: nil},
-		{name: "a person and a lock of no job", holder: "alice", lockJob: "", job: "", want: nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			checkRelease(t, tc, func(ctx context.Context, f fixture) error {
-				_, err := f.svc.UnlockLock(ctx, f.ws.ID, clientLockID, "alice")
-
-				return err
-			})
-		})
-	}
-}
-
-// TestForceUnlockByAJobKeepsTheLockOfAnotherJob is the same table for the
-// force-unlock, the way out of a person. The service runs alone here. It fails
-// when the force-unlock stops comparing the job.
-func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
-	t.Parallel()
-
-	mismatch := workspace.ErrLockTokenMismatch
-
-	for _, tc := range []releaseCase{
-		{name: "the job of the lock", holder: "alice", lockJob: "job-a", job: "job-a", want: nil},
-		{name: "another job", holder: "alice", lockJob: "job-a", job: "job-b", want: mismatch},
-		{name: "a job of another person", holder: "bob", lockJob: "job-a", job: "job-b", want: mismatch},
-		{name: "a job and the lock of its person", holder: "alice", lockJob: "", job: "job-b", want: mismatch},
-		{name: "a job and the lock of another person", holder: "bob", lockJob: "", job: "job-b", want: mismatch},
-		{
-			name: "a broken job token and a lock of no job", holder: "alice", lockJob: "", job: brokenJobToken().JobMark(),
-			want: mismatch,
-		},
-		{name: "a person", holder: "bob", lockJob: "job-a", job: "", want: nil},
-		{name: "a person and a lock of no job", holder: "bob", lockJob: "", job: "", want: nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			checkRelease(t, tc, func(ctx context.Context, f fixture) error {
-				_, _, err := f.svc.ForceUnlock(ctx, f.ws.ID, "alice", noOverrides(), nil, forceEntry())
-
-				return err
-			})
-		})
-	}
 }
 
 // TestLockWithIDForJobRepeatsOnlyForItsJob sends a lock request again with the

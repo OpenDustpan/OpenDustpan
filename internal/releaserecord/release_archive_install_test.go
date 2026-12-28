@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/listentest"
 )
 
 // installTestVersion is the version of the archives that the install tests
@@ -81,29 +82,6 @@ func installDirectory(t *testing.T, set, name string) string {
 	return dir
 }
 
-// freePort answers a loopback port that no process holds now.
-func freePort(t *testing.T) string {
-	t.Helper()
-
-	var lc net.ListenConfig
-
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err = l.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	return port
-}
-
 // binaryVersion runs the unpacked binary with --version. The command takes an
 // argument list, so no argument passes through a shell.
 func binaryVersion(t *testing.T, dir string) string {
@@ -133,51 +111,38 @@ func randomText(t *testing.T, n int, encode func([]byte) string) string {
 	return encode(raw)
 }
 
-// serveInstance is a running server: its loopback port and the directory of
-// its log file serve.log.
+// serveStartLimit bounds each wait for the started server.
+const serveStartLimit = 60 * time.Second
+
+// serveInstance is a running server: its loopback port and its output.
 type serveInstance struct {
-	port   string
-	logDir string
+	out  *listentest.Output
+	port string
 }
 
-// startServe starts serve of the unpacked binary on a free loopback port, with
-// a generated key, a SQLite database in a temporary directory and an admin
-// token. It answers the port and the directory of the log file serve.log.
-// Cleanup stops the process.
+// startServe starts serve of the unpacked binary on a loopback port that the
+// system chooses, with a generated key, a SQLite database in a temporary
+// directory and an admin token. It waits until the server listens and answers
+// the port and the output. Cleanup stops the process.
 func startServe(t *testing.T, dir string) serveInstance {
 	t.Helper()
 
-	port := freePort(t)
-	logDir := t.TempDir()
-
-	logRoot := openRootOf(t, logDir)
-	defer closeRoot(t, logRoot)
-
-	logFile, err := logRoot.Create("serve.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if closeErr := logFile.Close(); closeErr != nil {
-			t.Logf("close the server log: %v", closeErr)
-		}
-	})
+	out := new(listentest.Output)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(ctx, "./opendustpan", "serve")
 	cmd.Dir = dir
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	cmd.Stdout = out
+	cmd.Stderr = out
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
-		"DUSTPAN_LISTEN=127.0.0.1:" + port,
+		"DUSTPAN_LISTEN=127.0.0.1:0",
 		"DUSTPAN_DATABASE=sqlite:" + filepath.Join(t.TempDir(), "dustpan.db"),
 		"DUSTPAN_KEY_ENCRYPTION_KEY=" + randomText(t, 32, base64.StdEncoding.EncodeToString),
 		"DUSTPAN_ADMIN_TOKEN=" + randomText(t, 32, hex.EncodeToString),
 	}
 
-	if err = cmd.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
@@ -190,7 +155,7 @@ func startServe(t *testing.T, dir string) serveInstance {
 		}
 	})
 
-	return serveInstance{port: port, logDir: logDir}
+	return serveInstance{port: listentest.BoundPort(t.Context(), t, serveStartLimit, out), out: out}
 }
 
 // readyStatus asks GET /health/ready once and answers the status, or 0.
@@ -226,7 +191,7 @@ func waitReady(t *testing.T, server serveInstance) {
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	t.Cleanup(client.CloseIdleConnections)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), serveStartLimit)
 	defer cancel()
 
 	for readyStatus(t, client, server.port) != http.StatusOK {
@@ -237,7 +202,7 @@ func waitReady(t *testing.T, server serveInstance) {
 			pause.Stop()
 			t.Fatalf(
 				"GET /health/ready did not answer 200 in time; server output:\n%s",
-				readIn(t, server.logDir, "serve.log"),
+				server.out.String(),
 			)
 		case <-pause.C:
 		}

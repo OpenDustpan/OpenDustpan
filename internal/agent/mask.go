@@ -2,14 +2,14 @@ package agent
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/textmask"
 )
 
 // RevealedMarker replaces a revealed secret value in text that a run
@@ -18,14 +18,10 @@ import (
 const RevealedMarker = "[secret value]"
 
 // MaskText returns s with each value of revealed replaced by
-// RevealedMarker. It replaces the longest value first, so a value that
-// holds another value is masked whole. An empty value masks nothing.
+// RevealedMarker. It hides each byte of each place where a value occurs, so
+// values that overlap leave no part. An empty value masks nothing.
 func MaskText(s string, revealed []string) string {
-	for _, v := range longestFirst(revealed) {
-		s = strings.ReplaceAll(s, v, RevealedMarker)
-	}
-
-	return s
+	return textmask.Replace(s, RevealedMarker, revealed)
 }
 
 // MaskJSON returns raw with each value of revealed masked in each string of
@@ -45,7 +41,7 @@ func MaskJSON(raw json.RawMessage, revealed []string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("%w: mask a document that is not JSON", ErrInvalid)
 	}
 
-	out, err := json.Marshal(maskValue(doc, longestFirst(revealed)))
+	out, err := json.Marshal(maskValue(doc, revealed))
 	if err != nil {
 		return nil, fmt.Errorf("mask a document: %w", err)
 	}
@@ -106,14 +102,6 @@ func maskValue(v any, revealed []string) any {
 	default:
 		return v
 	}
-}
-
-// longestFirst returns the non-empty values of revealed, longest first.
-func longestFirst(revealed []string) []string {
-	out := slices.DeleteFunc(slices.Clone(revealed), func(v string) bool { return v == "" })
-	slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-
-	return out
 }
 
 // SealedReveal holds the result of one tool call with secret values in

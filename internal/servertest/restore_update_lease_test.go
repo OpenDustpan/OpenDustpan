@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -156,7 +157,7 @@ func TestRestoreExpiresLeaseOfRunningUpdate(t *testing.T) {
 
 	// Back up while the update runs.
 	backupID := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, backupID, restoreLimit); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, 0, backupID, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup %s = %q (%s), want succeeded", backupID, got.State, got.Error)
 	}
 
@@ -192,13 +193,13 @@ func TestRestoreForceExpiresLeaseOfRunningUpdate(t *testing.T) {
 	update := startRunningUpdate(t, c)
 
 	backupID := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, backupID, restoreLimit); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, 0, backupID, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup %s = %q (%s), want succeeded", backupID, got.State, got.Error)
 	}
 
 	// The update still runs when the restore starts.
 	id := startRestoreBody(t, c, `{"backupID":"`+backupID+`","force":true}`)
-	if got := waitRestoreEnd(t, c, id); got.State != string(backup.RestoreSucceeded) {
+	if got := waitRestoreEnd(t, c, id, stucktest.Start(t)); got.State != string(backup.RestoreSucceeded) {
 		t.Fatalf("forced restore = %q (%s), want succeeded", got.State, got.Error)
 	}
 

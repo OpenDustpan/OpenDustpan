@@ -1,6 +1,9 @@
 package job
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // State is the life-cycle state of a job.
 type State string
@@ -28,8 +31,9 @@ const (
 	// state version that closes it.
 	StateSucceeded State = "succeeded"
 	// StateFailed: a phase failed, or its executor stopped during a step
-	// that changes resources. A failure during a cancel also ends here, so
-	// the job never hides that a change began.
+	// that changes resources. A failure during a cancel also ends here when
+	// a change began, so the job never hides that change.
+	// The cancel of a job whose record nobody can read ends here too.
 	StateFailed State = "failed"
 	// StateCanceled: a principal canceled the job.
 	StateCanceled State = "canceled"
@@ -74,10 +78,11 @@ func (s State) live() bool {
 	return s == StateDispatched || s == StateRunning || s == StateCanceling
 }
 
-// WaitReason tells why a queued job does not dispatch now.
+// WaitReason tells why a queued job does not dispatch now, or why no executor
+// claims a dispatched job now.
 type WaitReason string
 
-// The reasons that hold a queued job.
+// The reasons that hold a job. Each one but WaitGitHostBudget holds a queued job.
 const (
 	// WaitNone: nothing holds the job. The next dispatch takes it.
 	WaitNone WaitReason = ""
@@ -93,7 +98,51 @@ const (
 	// defaults of the unit before the dispatch of a phase that changes. The
 	// job stays queued, and each later run reads the defaults again.
 	WaitApprovalDefaults WaitReason = "approval-defaults"
+	// WaitGitHostBudget: the deliver phase of a dispatched write-back job waits
+	// for its share of the calls to the Git host. The executor gave the phase
+	// back with Claimer.Postpone, and takes it again after the wait.
+	WaitGitHostBudget WaitReason = "git-host-budget"
 )
+
+// maxWaitsForLen is the longest holder that a wait can name.
+const maxWaitsForLen = 128
+
+// WaitHold is what keeps a queued job from its dispatch.
+type WaitHold struct {
+	// Reason is the wait reason.
+	Reason WaitReason
+	// For names what holds the job (Job.WaitsFor), or is empty when the server
+	// does not know it.
+	For string
+}
+
+// Validate returns ErrInvalid for a hold with no known wait reason, and for a
+// holder that is not valid (ValidWaitsFor).
+func (h WaitHold) Validate() error {
+	switch h.Reason {
+	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitApprovalDefaults:
+	case WaitNone:
+		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
+	case WaitGitHostBudget:
+		return fmt.Errorf("%w: only a dispatched job waits for the calls to the Git host", ErrInvalid)
+	default:
+		return fmt.Errorf("%w: unknown wait reason", ErrInvalid)
+	}
+
+	if !ValidWaitsFor(h.For) {
+		return fmt.Errorf("%w: the holder of a wait is not valid", ErrInvalid)
+	}
+
+	return nil
+}
+
+// ValidWaitsFor reports whether id is empty or can name a holder: at most 128 ASCII letters,
+// digits, '-' and '_'.
+func ValidWaitsFor(id string) bool {
+	return len(id) <= maxWaitsForLen && !strings.ContainsFunc(id, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
+	})
+}
 
 // Event is something that happens to a job.
 type Event string
@@ -121,6 +170,10 @@ const (
 	// phase began a step that changes resources (AfterLostClaim). The
 	// operation waits for the next claim.
 	EventRelease Event = "release"
+	// EventHold: a change freeze or a manual lock stops the claim of a phase
+	// that changes. No step ran under that claim. The job goes back to queued,
+	// and the phase dispatches again when the freeze or the lock ends.
+	EventHold Event = "hold"
 	// EventReplan: the plan of the next apply phase is stale. The job goes
 	// back to the plan phase, which plans again and asks for approval again.
 	EventReplan Event = "replan"
@@ -129,7 +182,8 @@ const (
 	// of the unit at or after the merge, it also applies
 	// EventStateObserved in the same transaction (Job.ClosedBy).
 	EventMerged Event = "merged"
-	// EventPhaseDone: the current phase succeeded, and more phases follow.
+	// EventPhaseDone: the current phase succeeded, and more phases follow. It is also the
+	// end of the last phase of a canceling job when no change began (Job.ChangeBegan).
 	EventPhaseDone Event = "phase-done"
 	// EventLastPhaseDone: the last phase of a runner job succeeded.
 	EventLastPhaseDone Event = "last-phase-done"
@@ -163,6 +217,7 @@ func Events() []Event {
 		EventRejected,
 		EventClaim,
 		EventRelease,
+		EventHold,
 		EventReplan,
 		EventPhaseDone,
 		EventLastPhaseDone,
@@ -206,6 +261,7 @@ var transitions = map[State]map[Event]State{
 	},
 	StateDispatched: {
 		EventClaim:  StateRunning,
+		EventHold:   StateQueued,
 		EventCancel: StateCanceled,
 		EventExpire: StateExpired,
 		// The durable operation can end failed with no claim that the job
@@ -218,6 +274,7 @@ var transitions = map[State]map[Event]State{
 		// A takeover after a lost claim: the same operation, a new token.
 		EventClaim:         StateRunning,
 		EventRelease:       StateDispatched,
+		EventHold:          StateQueued,
 		EventPhaseDone:     StateQueued,
 		EventLastPhaseDone: StateSucceeded,
 		EventDelivered:     StateAwaitingState,
@@ -233,11 +290,12 @@ var transitions = map[State]map[Event]State{
 		// (AfterLostClaim), so it never ends canceled.
 		EventRelease:   StateCanceled,
 		EventPhaseDone: StateCanceled,
-		// A failure is never hidden behind the cancel: a step can have
-		// changed resources before it stopped.
+		// A change is never hidden behind the cancel. A failure before any
+		// change is EventRelease instead (Job.ChangeBegan).
 		EventPhaseFailed: StateFailed,
 		// The last phase finished before the executor saw the cancel. The
-		// change happened, so the job tells the truth.
+		// change happened, so the job tells the truth. With no change, the
+		// event is EventPhaseDone instead.
 		EventLastPhaseDone: StateSucceeded,
 		// A push cannot be undone. The job waits for the state version, as
 		// without the cancel.
@@ -252,6 +310,24 @@ var transitions = map[State]map[Event]State{
 		EventCancel:        StateCanceled,
 		EventExpire:        StateExpired,
 	},
+}
+
+// SetsReason reports whether the change from the state from to the state to with the event
+// ev writes its reason to the job. A terminal state records why the job ended, and a
+// replan records why the job plans again while it stays queued. A dispatch ends each wait,
+// so the reason of the wait goes. A cancel of a running job records who canceled it. A job
+// that then ends canceled keeps this reason: a later event does not know the person.
+func SetsReason(from, to State, ev Event) bool {
+	switch {
+	case from == StateCanceling:
+		// Awaiting-state too: the change happened, so the job does not keep the
+		// reason of a cancel that came too late.
+		return to != StateCanceling && to != StateCanceled
+	case to == StateCanceling:
+		return true
+	default:
+		return to.Terminal() || ev == EventReplan || ev == EventDispatch
+	}
 }
 
 // Next returns the state of a job in the state from after the event ev. It returns an error

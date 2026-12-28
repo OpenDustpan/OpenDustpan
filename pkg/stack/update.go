@@ -29,6 +29,15 @@ var (
 	ErrWrongUpdateState = errors.New("update does not allow this in its current state")
 	// ErrLeaseInvalid reports a lease token that does not belong to the update.
 	ErrLeaseInvalid = errors.New("invalid update lease token")
+	// ErrJobClaimEnded reports a lease request for an update whose job lost the
+	// claim that it had when it started the update: the job ended, it runs
+	// another phase, another runner took the phase over, or the claim expired.
+	// It wraps ErrLeaseInvalid, because the lease ends with that claim.
+	ErrJobClaimEnded = fmt.Errorf("%w: the job phase that started the update ended", ErrLeaseInvalid)
+	// ErrJobNotLive reports the start of an update by a job that holds no live
+	// claim on a phase of the stack. It wraps identity.ErrJobTokenEnded, so
+	// that the start answers as for a job token that ended.
+	ErrJobNotLive = fmt.Errorf("%w: the job has no live claim on the stack", identity.ErrJobTokenEnded)
 	// ErrAccessTokenUnchecked reports a lease request for an update that an access
 	// token started, when no token checker is wired (fail closed).
 	ErrAccessTokenUnchecked = errors.New("access token of update cannot be checked")
@@ -229,13 +238,15 @@ type Lease struct {
 	Digest    token.Digest
 }
 
-// check reports whether tok holds the lease at now.
+// check reports whether tok holds the lease at now, the time of the database.
+// A zero now is an expired lease: it means that the store gave no time, and
+// each lease would be live before it.
 func (l Lease) check(tok token.Token, now time.Time) error {
 	if !l.Digest.Matches(tok) {
 		return ErrLeaseInvalid
 	}
 
-	if !now.Before(l.ExpiresAt) {
+	if now.IsZero() || !now.Before(l.ExpiresAt) {
 		return fmt.Errorf("%w at %s", ErrLeaseExpired, l.ExpiresAt.Format(time.RFC3339))
 	}
 
@@ -253,11 +264,16 @@ type Update struct {
 	CreatedAt time.Time
 	StartedAt time.Time
 	EndedAt   time.Time
-	Lease     Lease
-	ID        UpdateID
-	Kind      UpdateKind
-	Status    UpdateStatus
-	Ref       Ref
+	// ReadAt is the time of the database when GetUpdate read the update, from
+	// the statement that read the row. Each decision about the lease uses it,
+	// so the clock of an instance cannot end a lease early or keep it. It is
+	// not stored, and it is zero in an update from any other read.
+	ReadAt time.Time
+	Lease  Lease
+	ID     UpdateID
+	Kind   UpdateKind
+	Status UpdateStatus
+	Ref    Ref
 	// DryRun marks a preview of any kind. See Mutates.
 	DryRun bool
 	// Version is the stack version this update produces, assigned by the store
@@ -277,6 +293,10 @@ type Update struct {
 	// checkpoint write of the update records it as the origin job of the
 	// state version it publishes, and so does the end of the update.
 	JobID string
+	// JobClaim is the claim that the job JobID had when the update started.
+	// StartUpdate of the store reads it and sets it. It is the zero value for
+	// an update with no JobID.
+	JobClaim JobClaim
 	// GitHead is the commit the client reported with the update, or empty.
 	// Every checkpoint write of the update records it as the origin commit
 	// of the state version it publishes, and so does the end of the update.
@@ -302,12 +322,39 @@ type Update struct {
 	CheckpointBytes int64
 }
 
+// JobClaim names one claim of a job on the durable operation of one of its
+// phases. Another phase of the job has another operation, and a runner that
+// takes the phase over has a higher token, so the operation and the token name
+// one runner that runs one phase.
+type JobClaim struct {
+	// Operation is the ID of the durable operation of the phase.
+	Operation string
+	// Token is the claim token of the claim. The first claim of an operation
+	// has the token 1.
+	Token int64
+	// Fence is the failover version of the namespace when the update started. A
+	// restore can bring back an operation with a claim token that a runner took
+	// before the restore, so the first two fields do not tell the two claims
+	// apart. A restore and a failover raise this version.
+	Fence int64
+}
+
 // Mutates reports whether the update may change the stack's state: neither a
 // "preview" nor a dry run of another kind. Only one mutating update runs per
 // stack at a time; previews never block or wait, take no version and are not
 // history.
 func (u Update) Mutates() bool {
-	return !u.DryRun && u.Kind != KindPreview
+	return mutates(u.Kind, u.DryRun)
+}
+
+// Mutates reports whether an update of the plan may change the state of the
+// stack, as Update.Mutates does.
+func (p Plan) Mutates() bool {
+	return mutates(p.Kind, p.DryRun)
+}
+
+func mutates(kind UpdateKind, dryRun bool) bool {
+	return !dryRun && kind != KindPreview
 }
 
 // Origin is the writer that every state version of the update records: the
@@ -317,41 +364,43 @@ func (u Update) Origin() identity.StateOrigin {
 	return identity.StateOrigin{Job: u.JobID, Commit: u.GitHead}
 }
 
-// start moves a not-started update to running under lease.
-func (u Update) start(now time.Time, lease Lease) (Update, error) {
+// start moves a not-started update to running under a lease of DefaultLease
+// from the time of its read.
+func (u Update) start(digest token.Digest) (Update, error) {
 	if u.Status != StatusNotStarted {
 		return Update{}, fmt.Errorf("%w: start %s update", ErrWrongUpdateState, u.Status)
 	}
 
 	u.Status = StatusRunning
-	u.StartedAt = now
-	u.Lease = lease
+	u.StartedAt = u.ReadAt
+	u.Lease = Lease{ExpiresAt: u.ReadAt.Add(DefaultLease), Digest: digest}
 	u.Revision++
 
 	return u, nil
 }
 
-// authorize reports whether tok may write to the update at now.
-func (u Update) authorize(tok token.Token, now time.Time) error {
+// authorize reports whether tok may write to the update at the time of its
+// read.
+func (u Update) authorize(tok token.Token) error {
 	if u.Status != StatusRunning {
 		return fmt.Errorf("%w: write to %s update", ErrWrongUpdateState, u.Status)
 	}
 
-	return u.Lease.check(tok, now)
+	return u.Lease.check(tok, u.ReadAt)
 }
 
-// renew extends the lease to now+d. The token stays the same, so writes in
+// renew extends the lease to d after the time of the read. The token stays the same, so writes in
 // flight during a renewal do not fail.
-func (u Update) renew(tok token.Token, now time.Time, d time.Duration) (Update, error) {
+func (u Update) renew(tok token.Token, d time.Duration) (Update, error) {
 	if d < time.Second || d > MaxLease {
 		return Update{}, fmt.Errorf("%w: lease duration %s, want 1s to %s", ErrInvalidUpdate, d, MaxLease)
 	}
 
-	if err := u.authorize(tok, now); err != nil {
+	if err := u.authorize(tok); err != nil {
 		return Update{}, err
 	}
 
-	u.Lease.ExpiresAt = now.Add(d)
+	u.Lease.ExpiresAt = u.ReadAt.Add(d)
 	u.Revision++
 
 	return u, nil
@@ -363,7 +412,7 @@ func (u Update) renew(tok token.Token, now time.Time, d time.Duration) (Update, 
 // carries the lease token: it must match the digest kept at completion, so a
 // wrong token cannot observe success for an update it never held. The digest
 // stays after the update ends; the expiry does not, so the check ignores it.
-func (u Update) complete(tok token.Token, now time.Time, status UpdateStatus) (Update, error) {
+func (u Update) complete(tok token.Token, status UpdateStatus) (Update, error) {
 	if !status.Terminal() {
 		return Update{}, fmt.Errorf("%w: %q is not a final status", ErrInvalidUpdate, status)
 	}
@@ -376,17 +425,17 @@ func (u Update) complete(tok token.Token, now time.Time, status UpdateStatus) (U
 		return u, nil
 	}
 
-	if err := u.authorize(tok, now); err != nil {
+	if err := u.authorize(tok); err != nil {
 		return Update{}, err
 	}
 
-	return u.end(now, status), nil
+	return u.end(status), nil
 }
 
 // cancel ends an update on a user's request, without its lease: this is how a
 // stack locked by a crashed client is released.
 // Canceling a canceled update succeeds and changes nothing, for retries.
-func (u Update) cancel(now time.Time) (Update, error) {
+func (u Update) cancel() (Update, error) {
 	if u.Status == StatusCanceled {
 		return u, nil
 	}
@@ -395,12 +444,12 @@ func (u Update) cancel(now time.Time) (Update, error) {
 		return Update{}, fmt.Errorf("%w: cancel %s update", ErrWrongUpdateState, u.Status)
 	}
 
-	return u.end(now, StatusCanceled), nil
+	return u.end(StatusCanceled), nil
 }
 
-func (u Update) end(now time.Time, status UpdateStatus) Update {
+func (u Update) end(status UpdateStatus) Update {
 	u.Status = status
-	u.EndedAt = now
+	u.EndedAt = u.ReadAt
 	// The digest stays so a retried completion can still prove it held the
 	// lease. The expiry goes, so no later write can use it.
 	u.Lease = Lease{ExpiresAt: time.Time{}, Digest: u.Lease.Digest}

@@ -18,6 +18,7 @@
 
 ## 3. Definition of done
 
+- [ ] 3.0 Accept pre-merge: set `PreMergeApply` of the unit settings service in `pkg/dustpan/unitsettings.go` in the same pull request that starts the apply, and remove the text of the refusal from `docs/reference/unit-settings-api.md`. Check: the e2e step writes pre-merge and the API shows it as the effective value. A restored backup can hold pre-merge already: before this step, decide how the server treats such a value and write it in the docs page.
 - [ ] 3.1 Implement the read of the effective applyTiming, wiring, the job start route with its authorization actions and preMergeGuard. Check: `GET /api/dustpan/v1/namespaces/{namespace}/units` shows the effective value.
 - [ ] 3.2 Add e2e step in NEW file e2e/pre_merge_apply_test.go. The step calls the job start route and uses the access token credential of the fake forge. It is BLOCKED until the route open question fixes the route and the token. Check: BLOCKED by the route open question.
 - [ ] 3.3 Write the docs page in NEW file docs/guides/pre-merge-apply.md in the same pull request. Check: Docs page states the project does not recommend pre-merge apply. `make docs-lint` passes on each edited guide.

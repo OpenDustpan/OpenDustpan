@@ -24,9 +24,8 @@ const BackupTooManyUnverified = "backup.too-many-unverified"
 // argLimit is the name of the argument that carries a limit.
 const argLimit = "limit"
 
-// BackupRegistryFilesTooLarge is a backup whose registry files are above the
-// limit that a restore applies: one file, or all files of one namespace. The
-// backup writes no manifest.
+// BackupRegistryFilesTooLarge is a backup with a registry file above the limit
+// that a restore applies. The backup writes no manifest.
 const BackupRegistryFilesTooLarge = "backup.registry-files-too-large"
 
 // backupSpecs are the codes of the backups of the installation.
@@ -48,9 +47,8 @@ func backupSpecs() []Spec {
 			Args:    nil,
 		},
 		{
-			Code: BackupRegistryFilesTooLarge,
-			Meaning: "a registry file, or the registry files of one namespace, are above the limit " +
-				"that a restore applies, so the backup wrote no manifest",
+			Code:    BackupRegistryFilesTooLarge,
+			Meaning: "a registry file is above the limit that a restore applies, so the backup wrote no manifest",
 			Args: []Arg{
 				{Name: "size", Kind: KindQuantity},
 				{Name: argLimit, Kind: KindQuantity},

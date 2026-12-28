@@ -5,6 +5,13 @@ that the first release notes must hold.
 
 ## Breaking changes
 
+### A job can release only its own lock
+
+An ordinary unlock of a lock that does not name the job now returns 403
+instead of 409 through the TFE-compatible API. Do not retry it with a job
+token or run `tofu force-unlock` in a job. Ask a person to check the
+resources and release the lock outside the job.
+
 ### One baseline migration for each database
 
 - The 64 numbered migrations of each store dialect are now one baseline
@@ -55,6 +62,17 @@ that the first release notes must hold.
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
 
+### The runner protocol ignores unknown fields
+
+- Each path of `/runner/v1` ignores a field of a request that the server does
+  not know. Earlier builds answered 400 `invalid`. A wrong name of a field now
+  reads as a missing field. A body can have at most 256 unknown fields,
+  with values of 64 KiB together.
+- `POST /runner/v1/session/steps/{step}/end` answers 400 `invalid` when the body
+  has no `exitCode`. Earlier builds read a missing `exitCode` as 0.
+- What to do: send `exitCode` in each step end. The launcher of this build
+  always sends it.
+
 ### The reason of a claim release is checked
 
 - `POST /runner/v1/claims/{operation}/release` checks a reason that is not
@@ -65,28 +83,35 @@ that the first release notes must hold.
   character, or a longer reason, now answers 400 `invalid`, and the claim
   stays.
 - A release with another reason writes the audit entry `claim-released`.
+- The reasons `image-pull-failed`, `sandbox-start-failed` and `work-refused`
+  are now refusals, as `step-user-refused` is. The third refusal of a phase
+  fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
-  the launcher of this build send only the two refusal reasons.
+  the launcher of this build send only `step-user-refused` and `launcher-exit`.
 
-### A lock of the HTTP backend stores its job
+### The end of a passkey sign-in needs the cookie of its start
 
-- A job token that takes the lock of a workspace through the OpenTofu HTTP
-  backend now stores its job on the lock. A job token writes state only under
-  a lock that names its job.
-- A job ends only a lock that names its job. Before, a job in its apply phase
-  could end a lock of another person when its grant had `unit:write-forced`. Now
-  the answer is 403. What to do: if a job runs `tofu force-unlock` for a lock
-  that it did not take, remove this step. A person ends that lock.
-- A lock from an earlier build names no job. A job that holds such a lock
-  during the upgrade cannot write its state or end the lock. OpenTofu shows
-  `Error saving state: HTTP error: 423`, and then
-  `Error releasing the state lock` with
-  `Unexpected HTTP response code 403`.
-- OpenTofu then writes the state to the file `errored.tfstate` in the working
-  directory of the command. The server does not have this state. If the runner
-  deletes the directory, the state is lost.
-- What to do: wait until each job that uses the HTTP backend ends, and then
-  upgrade. If a job failed in this way, do these steps as the person who
-  started the job. Run `tofu force-unlock <lock-id>`, and then
-  `tofu state push errored.tfstate`. The next `LOCK` that fails shows the lock
-  ID.
+- `POST /api/dustpan/v1/sign-in/passkey/begin` stores no challenge. It sets the
+  sealed cookie `__Host-dustpan_passkey`, and
+  `POST /api/dustpan/v1/sign-in/passkey/finish` refuses a request without it.
+- The counts of open sign-in challenges for each source address, each site
+  group and the installation are gone, with the error code
+  `mfa.sign-in-source-limit`. The budgets of each source address stay.
+- The schema baseline of both databases changes.
+- What to do: a browser needs no change. A client that is not a browser must
+  send the cookie back. For a `dev` database, run `opendustpan dev reset`.
+
+### A stored secret of a profile is bound to its entry
+
+- The save writes an ID into each entry and each block of `providers`. A
+  `$sealed` text counts as the same secret only with the same `$id` and the same
+  `$access`.
+- These actions now need `profile:open` as well as `profile:write`: a rollback or
+  a tag move to another value of a secret, a new tag on a revision with a secret,
+  a save of a `$sealed` text without its `$id`, and the first change of a profile
+  that has a secret and no IDs. A retract that moves a tag to another value,
+  another ID or another access of a secret needs `profile:open` as well as `profile:manage`.
+- A `$sealed` text that is not canonical base64 answers 400 with
+  `profile.invalid`.
+- What to do: read the profile again before you edit it, and keep the `$id`
+  lines. Give `profile:open` to a principal that moves tags to new secrets.

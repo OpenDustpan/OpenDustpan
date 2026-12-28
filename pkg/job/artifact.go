@@ -194,9 +194,9 @@ type LogRef struct {
 	// or the zero time.
 	RedactedAt time.Time
 	// ReplacedBy is the subject that wrote this version by a redaction, or
-	// empty for the first version. Matches is the number of matches that
-	// the redaction replaced. The server never keeps the text that it
-	// replaced.
+	// empty for the first version. Matches is the number of places that
+	// the redaction replaced; matches that overlap are one place. The server
+	// never keeps the text that it replaced.
 	ReplacedBy string
 	Matches    int
 	// Replaces is the ID of the version that this version replaced, or
@@ -229,17 +229,18 @@ func CheckPlanRedaction(s State) error {
 }
 
 // CheckLogRedaction returns the error of a redaction with the cause c of
-// the log version v. current is true when no later version of the log
-// exists. It returns:
-//   - history.ErrInProgress for a version that is open (the step runs),
-//     for every cause,
+// the log version v of a job in the state s. current is true when no later
+// version of the log exists. It returns:
+//   - history.ErrInProgress for a version that is open (the step runs). A
+//     version stays open for ever when its runner was lost, so
+//     history.CauseRetention may expire an open version of a job that ended,
 //   - history.ErrLatest for the current version, except with
 //     history.CauseRetention: the end of the retention period may expire
 //     the current version, a request may not,
 //   - nil otherwise.
-func CheckLogRedaction(v *LogRef, current bool, c history.Cause) error {
+func CheckLogRedaction(v *LogRef, s State, current bool, c history.Cause) error {
 	switch {
-	case v.ClosedAt.IsZero():
+	case v.ClosedAt.IsZero() && (c != history.CauseRetention || !s.Terminal()):
 		return fmt.Errorf("%w: log version %s is open", history.ErrInProgress, v.ID)
 	case current && c != history.CauseRetention:
 		return fmt.Errorf("%w: log version %s is the current version", history.ErrLatest, v.ID)
