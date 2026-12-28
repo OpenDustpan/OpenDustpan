@@ -518,7 +518,7 @@ func TestMarkRestoredCopiesRefusesAChangedManifest(t *testing.T) {
 
 	var dev devRun
 
-	raw, err := encodeStageResult(in, area, pinned, &dev)
+	raw, err := encodeStageResult(in, area, pinned, nil, &dev)
 	if err != nil {
 		t.Fatalf("encode the stage result: %v", err)
 	}
