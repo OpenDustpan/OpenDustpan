@@ -159,12 +159,17 @@ type ClaimFinalize struct {
 	Now time.Time
 }
 
-// ClaimTx is the view of one workspace inside WithClaims.
-type ClaimTx interface {
+// ClaimWaitTx reads and appends waits under the workspace claim lock.
+type ClaimWaitTx interface {
 	// Waits returns all positions in workspace FIFO order under the claim lock.
 	Waits(ctx context.Context) ([]ClaimWait, error)
 	// InsertWait records the latest refusal or replays an identical position.
 	InsertWait(ctx context.Context, row ClaimWait) error
+}
+
+// ClaimTx is the view of one workspace inside WithClaims.
+type ClaimTx interface {
+	ClaimWaitTx
 	// Workspace reads the workspace as the transaction sees it, under the
 	// claim lock: its lock columns are the ones that a claim must respect. It
 	// returns ErrNotFound for a workspace that is gone.

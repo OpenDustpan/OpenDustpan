@@ -13,6 +13,7 @@ package profile
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,9 +36,10 @@ var (
 	ErrSchemaVersion = errors.New("profile document schema version is too high")
 	// ErrLimit reports a write above a limit. The message names the limit.
 	ErrLimit = errors.New("profile limit reached")
-	// ErrUnknownObject reports a stack or a workspace that does not exist, or
-	// that the caller cannot see.
-	ErrUnknownObject = errors.New("the stack or the workspace does not exist, or you cannot see it")
+	// ErrUnknownObject reports a stack, a workspace or a collection that does
+	// not exist, or that the caller cannot see. An attachment gets it for an
+	// object that is not live in the namespace under the stable ID of the call.
+	ErrUnknownObject = errors.New("the stack, the workspace or the collection does not exist, or you cannot see it")
 	// ErrProvider reports a profile that holds a provider block: the open
 	// cannot run it yet. The message names the block.
 	ErrProvider = errors.New("profile needs a provider")
@@ -86,6 +88,11 @@ func (e *RoutingError) Error() string {
 	}
 
 	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
+
+	if slices.Contains(e.Changes, topExecution) {
+		text += ": a command of the execution block can send the secrets of its job to another place"
+	}
+
 	if len(e.MissingIDs) == 0 {
 		return text
 	}

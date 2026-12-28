@@ -687,7 +687,7 @@ func (t *workspaceClaimTx) InsertWait(ctx context.Context, r workspace.ClaimWait
 	if add, err := workspace.CheckWaitAppend(ctx, t, r, t.pending); err != nil || !add {
 		return err
 	}
-	err := t.q.InsertWorkspaceClaimWait(ctx, db.InsertWorkspaceClaimWaitParams{
+	n, err := t.q.InsertWorkspaceClaimWait(ctx, db.InsertWorkspaceClaimWaitParams{
 		NamespaceID: r.NamespaceID.String(),
 		WorkspaceID: r.WorkspaceID.String(),
 		Seq:         r.Seq,
@@ -704,5 +704,9 @@ func (t *workspaceClaimTx) InsertWait(ctx context.Context, r workspace.ClaimWait
 	if err != nil {
 		return fmt.Errorf("insert claim wait: %w", err)
 	}
+	if n != 1 {
+		return workspace.ErrInvalidWait
+	}
+
 	return nil
 }

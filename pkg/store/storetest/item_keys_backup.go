@@ -19,6 +19,7 @@ import (
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // ItemKeyBackupRig is everything RunItemKeyBackup needs: a store that keeps
@@ -26,9 +27,8 @@ import (
 // as the server wires them.
 type ItemKeyBackupRig struct {
 	Store interface {
-		namespace.Store
 		secret.KeyStore
-		secret.ItemKeyStore
+		secrettest.ItemKeyStore
 	}
 	Backups  *backup.Service
 	Restores *backup.RestoreService
@@ -250,7 +250,8 @@ func itemKeySealerOf(
 	}
 
 	sealer, err := secret.NewItemKeySealer(secret.ItemSealerConfig{
-		Index: rig.Store, Blobs: blobs, Wrapper: wrapper, Namespaces: rig.Store, Now: now,
+		// The store checks the deadline of a prepared key on the real clock.
+		Index: rig.Store, Blobs: blobs, Wrapper: wrapper, Namespaces: rig.Store, Now: nil,
 	})
 	if err != nil {
 		t.Fatalf("sealer: %v", err)
@@ -283,25 +284,13 @@ func mustItemRef(t *testing.T, scope secret.Scope, item string) secret.ItemRef {
 	return ref
 }
 
-// newItemKeyIn makes the item key of ref in one fenced transaction.
+// newItemKeyIn makes the item key of ref and seeds its record.
 func newItemKeyIn(
 	t *testing.T, rig *ItemKeyBackupRig, sealer secret.ItemSealer, ns namespace.Namespace, ref secret.ItemRef,
 ) secret.ItemKey {
 	t.Helper()
 
-	var k secret.ItemKey
-
-	err := rig.Store.InItemKeyTx(t.Context(), ns.Fence(), func(tx secret.ItemKeyTx) error {
-		got, newErr := sealer.NewItemKey(t.Context(), tx, ref, ns.Fence())
-		k = got
-
-		return newErr
-	})
-	if err != nil {
-		t.Fatalf("new item key %s: %v", ref, err)
-	}
-
-	return k
+	return secrettest.StoreNewKey(t, rig.Store, sealer, ref, ns)
 }
 
 // itemKeyBlobKey returns the blob key of the wrapped key of k.

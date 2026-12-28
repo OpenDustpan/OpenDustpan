@@ -26,8 +26,8 @@ the namespace `acme`. The token needs these actions on the namespace:
 ## Make a pool
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
+  -H @- \
   -d '{"name":"jobs","purpose":"jobs"}'
 ```
 
@@ -72,15 +72,15 @@ concurrency and isolation separated by one tab, sorted by name. Add
 To list the pools with curl, use `GET` on the same path:
 
 ```sh
-curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
+  -H @-
 ```
 
 ## Make a join token
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/jobs/join-tokens \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/jobs/join-tokens \
+  -H @-
 ```
 
 The answer is `201`. The field `token` holds the secret, and the field `command`
@@ -95,8 +95,8 @@ secret. To revoke a token that no runner used, send `POST` to
 ## List the runners of a pool
 
 ```sh
-curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/jobs/runners \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools/jobs/runners \
+  -H @-
 ```
 
 The list holds the runners that are not retired. Each entry has the fields
@@ -111,8 +111,8 @@ Set `runner` to the `id` from the runner list. Drain and retire each return
 A draining runner claims no new work. It keeps the work that it has.
 
 ```sh
-curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/drain" \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/drain" \
+  -H @-
 ```
 
 You can send a drain again after a lost answer. See
@@ -124,8 +124,8 @@ A retired runner authenticates nothing. The retire ends the claims of the
 runner in the same transaction.
 
 ```sh
-curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/retire" \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/retire" \
+  -H @-
 ```
 
 ## Retry a change
@@ -137,8 +137,8 @@ and on the retry. Use a new random key for each change:
 ```sh
 key=$(uuidgen)
 
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
+  -H @- \
   -H "Idempotency-Key: $key" \
   -d '{"name":"jobs","purpose":"jobs"}'
 ```
@@ -182,8 +182,8 @@ also claims it. The server adds no label of its own: a job without the field
 `requiredLabels` has no required labels.
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs \
+  -H @- \
   -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"plan","pool":"jobs","location":{"repository":"acme/infra","ref":"main","directory":"net"},"requiredLabels":{"gpu":"a100"},"reason":"needs a GPU"}'
 ```
 
@@ -209,8 +209,8 @@ A job stays queued when no runner of its pool holds each required label. Read
 the job. Replace `{job}` with the `id` from the start response.
 
 ```sh
-curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/{job} \
-  -H "Authorization: Bearer $TOKEN"
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/{job} \
+  -H @-
 ```
 
 For a job that waits for a label, the answer has these fields:
@@ -252,8 +252,8 @@ A runner of OpenDustpan joins a pool with a one-use join token. The server
 makes no TFE agent token. A request to make one gets an error:
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/v2/agent-pools/{pool-id}/authentication-tokens \
-  -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -X POST https://dustpan.example.com/api/v2/agent-pools/{pool-id}/authentication-tokens \
+  -H @- \
   -H "Content-Type: application/vnd.api+json" \
   -d '{"data":{"type":"authentication-tokens","attributes":{"description":"runner"}}}'
 ```

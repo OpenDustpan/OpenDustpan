@@ -327,7 +327,8 @@ func readInTime(r *http.Request, b stateRead) ([]byte, error) {
 // lock ID that is empty, that names no lock, or that names the lock of
 // another holder meets the gates here all the same.
 func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
-	return lockID != "" && ws.Lock.Locked() && ws.Lock.ID == lockID && ws.Lock.Holder == holder
+	return lockID != "" && ws.Lock.Locked() && !ws.Lock.SetByRestore() && ws.Lock.ID == lockID &&
+		ws.Lock.Holder == holder
 }
 
 // lockTakenByOtherToken reports whether the subject of p holds the lock of
@@ -341,6 +342,12 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
+	if l.SetByRestore() {
+		return true
 	}
 
 	// A lock that is not bound is the lock of a person. A job writes only under the

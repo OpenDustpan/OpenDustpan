@@ -545,3 +545,13 @@ func TestStrictWaitStore(t *testing.T) {
 		t.Fatal("corrupt tail exposed queue")
 	}
 }
+
+func TestStrictWaitSuppressedInsert(t *testing.T) {
+	t.Parallel()
+
+	s, path := openClaimsStoreAt(t, time.Unix(1_800_000_000, 0).UTC())
+	execRawSQL(t, path, `CREATE FUNCTION skip_wait() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`)
+	execRawSQL(t, path, `CREATE TRIGGER skip_wait BEFORE INSERT ON workspace_claim_waits
+		FOR EACH ROW EXECUTE FUNCTION skip_wait()`)
+	workspacetest.CheckWaitInsertRollback(t, claimBackend{Store: s})
+}

@@ -46,7 +46,7 @@ The change needs these three things:
 Send the request with no body:
 
 ```sh
-curl -s -X PUT -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PUT -H @- \
   https://dustpan.example.com/api/server/groups/grp-.../trust
 ```
 
@@ -71,7 +71,7 @@ trust.
 ## End the trust
 
 ```sh
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X DELETE -H @- \
   https://dustpan.example.com/api/server/groups/grp-.../trust
 ```
 
@@ -108,10 +108,10 @@ Read the revision of the settings from the `ETag` header, then send it in
 `If-Match`:
 
 ```sh
-curl -s -D - -o /dev/null -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -D - -o /dev/null -H @- \
   https://dustpan.example.com/api/dustpan/v1/settings
 
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -X PATCH -H @- \
   -H 'Content-Type: application/merge-patch+json' \
   -H 'If-Match: "4"' -H "Idempotency-Key: $(uuidgen)" \
   -d '{"principal.fullSync": true}' \

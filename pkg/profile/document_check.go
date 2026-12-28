@@ -1,12 +1,16 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"opendustpan.org/opendustpan/internal/execution"
+	"opendustpan.org/opendustpan/internal/ident"
 )
 
 // checkKeys refuses a key that is not text, a merge key and a duplicate key
@@ -29,7 +33,7 @@ func checkKeys(n *yaml.Node) error {
 		}
 
 		if keys[k.Value] {
-			return fmt.Errorf("%w: line %d: key %q is twice in one map", ErrInvalid, k.Line, k.Value)
+			return fmt.Errorf("%w: line %d: key %s is twice in one map", ErrInvalid, k.Line, ident.Echo(k.Value))
 		}
 
 		keys[k.Value] = true
@@ -44,7 +48,7 @@ func checkKeys(n *yaml.Node) error {
 // of each key, so 1.1 and 1.10 are two keys there.
 func decodeValue(n *yaml.Node, out *any) error {
 	if err := n.Decode(out); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
+		return fmt.Errorf("%w: %s", ErrInvalid, ident.Brief(err))
 	}
 
 	if keysOfNode(n) != keysOfValue(*out) {
@@ -119,6 +123,25 @@ func checkPlain(n *yaml.Node) error {
 	return nil
 }
 
+// checkExecution checks the execution block. A stored profile thus never holds a block
+// that a start would refuse.
+func checkExecution(n *yaml.Node) error {
+	if n == nil {
+		return nil
+	}
+
+	_, err := execution.ParseNode(n)
+	if errors.Is(err, execution.ErrLimit) {
+		return fmt.Errorf("%w: %w", ErrLimit, err)
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return nil
+}
+
 func checkSchemaVersion(n *yaml.Node) error {
 	if n == nil {
 		return fmt.Errorf("%w: schemaVersion is required: add \"schemaVersion: %d\"", ErrInvalid, SchemaVersion)
@@ -162,7 +185,7 @@ func checkImports(n *yaml.Node) error {
 
 		base, _, _ := strings.Cut(name, "@")
 		if _, err := ParseName(base); err != nil {
-			return fmt.Errorf("%w: imports: %q is not a profile name", ErrInvalid, name)
+			return fmt.Errorf("%w: imports: %s is not a profile name", ErrInvalid, ident.Echo(name))
 		}
 	}
 
@@ -201,7 +224,12 @@ func checkBlocks(n *yaml.Node, key string, limit int) error {
 		block := n.Content[i+1]
 
 		if use := useOf(block); use == nil || use.Kind != yaml.ScalarNode || use.ShortTag() == tagNull {
-			return fmt.Errorf("%w: %s.%s must be a map with a \"use\" key", ErrInvalid, key, n.Content[i].Value)
+			return fmt.Errorf(
+				"%w: %s.%s must be a map with a \"use\" key",
+				ErrInvalid,
+				key,
+				pathKey(n.Content[i].Value),
+			)
 		}
 	}
 
@@ -269,13 +297,13 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 		return walkChildren(n, path, depth, count, visit)
 	}
 
-	if err := noEntryKeys(n, joinPath(topValues, path)); err != nil {
+	if err := noEntryKeys(n, joinPath(topValues, pathText(path))); err != nil {
 		return err
 	}
 
 	e := newEntry(path)
 	if err := decodeValue(n, &e.Value); err != nil {
-		return fmt.Errorf("value at %s: %w", path, err)
+		return fmt.Errorf("value at %s: %w", pathText(path), err)
 	}
 
 	return leaf(e, n, count, visit)
@@ -332,7 +360,7 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 		}
 
 		if err != nil {
-			return Entry{}, fmt.Errorf("%s: %w", path, err)
+			return Entry{}, fmt.Errorf("%s: %w", pathText(path), err)
 		}
 
 		if form {
@@ -342,17 +370,17 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 
 	if forms != 1 {
 		return Entry{}, fmt.Errorf("%w: %s: an entry holds exactly one of %s, %s and %s",
-			ErrInvalid, path, keyValue, keySecret, keySealed)
+			ErrInvalid, pathText(path), keyValue, keySecret, keySealed)
 	}
 
 	if e.NeverStore && !e.Secret {
 		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because a %s is stored in the document",
-			ErrInvalid, path, keyNeverStore, keySecret, keyValue)
+			ErrInvalid, pathText(path), keyNeverStore, keySecret, keyValue)
 	}
 
 	if e.Access != "" && !e.Secret {
 		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because each job gets a %s",
-			ErrInvalid, path, keyEntryAccess, keySecret, keyValue)
+			ErrInvalid, pathText(path), keyEntryAccess, keySecret, keyValue)
 	}
 
 	if err := e.checkFlags(); err != nil {
@@ -458,8 +486,8 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 
 		return err
 	default:
-		return fmt.Errorf("%w: %q is not an entry key, and an entry map holds only keys that start with \"$\"",
-			ErrInvalid, key)
+		return fmt.Errorf("%w: %s is not an entry key, and an entry map holds only keys that start with \"$\"",
+			ErrInvalid, ident.Echo(key))
 	}
 }
 

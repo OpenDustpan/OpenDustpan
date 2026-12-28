@@ -106,6 +106,11 @@ JSON. Every request has the header `Dustpan-Release` with the release of the
 sender. Every answer has it with the release of the server. A runner may be up
 to two minor releases older than the server. A newer release gets 426 with the
 code `version-ahead`, and an older one gets 426 with `version-unsupported`.
+The answer `version-unsupported` has the range of releases that the server
+accepts in the field `supported`, for example `1.6.x to 1.8.x`. The runner
+shows a valid range in its error, `the server answered 426 version-unsupported,
+and accepts the releases 1.6.x to 1.8.x`, before the message of the server, and
+in the attribute `error.supported` of its log record.
 
 The rules of a request body apply to each JSON body of `/runner/v1`. The body
 is one JSON object and nothing after it, apart from whitespace. Each member
@@ -371,11 +376,17 @@ claim after a third of the lease.
 Before a poll gives a phase of a job to a runner, the server checks the gates
 of the unit of the job again, as at the start of the job. An enforced gate at
 `change.propose` or `state.write`, also one saved after the start, refuses the
-claim. A gate in evaluate mode refuses nothing. When the server cannot read
+claim. An enforced gate at `change.planned` or `change.apply` refuses the claim of a job
+that changes resources or state. A gate in evaluate mode refuses nothing. When the server cannot read
 the gates, it refuses the claim too. A refused claim fails the phase and the
 job, with a reason that names each gate. The job does not wait for the gate
-to go: a person deletes the gate and starts a new run. The runner gets no
-phase from it,
+to go: a person deletes the gate and starts a new run.
+
+The server also refuses the claim of a job that changes resources or state while a part
+of the server is missing: the code of the job for the runner, or the check of the claim
+on the resources. The reason names each missing part. No change of a gate helps.
+
+The runner gets no phase from a refused claim,
 and the poll looks for other work of the pool. The refusal writes an audit
 entry with the action `runner:claim`, the outcome `denied`, the runner, the
 unit, the job ID and the reason.
@@ -710,7 +721,7 @@ one quarter of the room at most.
 Read the entries of a failed sweep with:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: token %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- \
   "$SERVER/api/audit/entries?organization=acme&pageSize=50"
 ```
 
@@ -873,7 +884,7 @@ outcome `denied` and one of these reasons:
 | `git-connection-refused` | The connection does not exist, or the server may not use it for the namespace. |
 | `git-token-not-scoped` | The connection cannot give a token for one repository that expires within one hour. A connection that authenticates with its own token is such a connection. |
 | `git-address-invalid` | The git address of the repository is not an `https` address with a host, no user and the path of the repository. |
-| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. |
+| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. Or the outbound address rules of the server refused the API address of the Git host. |
 
 When the Git host does not answer, the server issues no job token, writes an
 audit entry with the outcome `failure`, and answers 5xx. The launcher asks
@@ -1047,7 +1058,8 @@ sweep has no steps, no logs, no plan, no credentials and no finish.
 ## Errors of the protocol
 
 Each answer with a status of 400 or more has the body
-`{"code": "...", "message": "..."}`.
+`{"code": "...", "message": "..."}`. The answer `version-unsupported` also has
+the field `supported`.
 
 | Code | Status | Meaning |
 | --- | --- | --- |

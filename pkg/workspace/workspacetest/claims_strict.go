@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/claimplan"
 	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -18,6 +19,7 @@ import (
 
 // Values of the strict cases.
 const (
+	otherWaitValue = "other"
 	// claimDataJob is the job whose plan reads a data source, and claimBlindJob
 	// the job whose plan the server cannot read.
 	claimDataJob  = "job-data"
@@ -346,8 +348,8 @@ func strictHostileRecords(t *testing.T, w *claimWorld) {
 	}
 
 	cases := map[string]func(c *workspace.Claim){
-		"unknown strict case":                       func(c *workspace.Claim) { c.StrictCase = "other" },
-		"unknown refusal case":                      func(c *workspace.Claim) { refused(c); c.RefusalCase = "other" },
+		"unknown strict case":                       func(c *workspace.Claim) { c.StrictCase = otherWaitValue },
+		"unknown refusal case":                      func(c *workspace.Claim) { refused(c); c.RefusalCase = otherWaitValue },
 		"a claim of a job with no plan and no case": func(c *workspace.Claim) { c.PlanID = "" },
 		"a data source claim with no plan": func(c *workspace.Claim) {
 			c.PlanID, c.StrictCase = "", workspace.StrictDataSource
@@ -656,7 +658,7 @@ func strictWaitStore(t *testing.T, w *claimWorld) {
 	t.Helper()
 	head := seedWaits(t, w)
 	req := w.request(claimJob2, "aws_instance.b")
-	req.Trigger = "other"
+	req.Trigger = otherWaitValue
 	if _, err := w.registry.Register(t.Context(), req, w.acme); !errors.Is(err, workspace.ErrInvalidWait) {
 		t.Fatalf("changed retry: %v", err)
 	}
@@ -702,18 +704,18 @@ func strictWaitStore(t *testing.T, w *claimWorld) {
 func checkWaitBindings(ctx context.Context, t *testing.T, tx workspace.ClaimTx, row workspace.ClaimWait) {
 	t.Helper()
 	for name, change := range map[string]func(*workspace.ClaimWait){
-		"owner":       func(r *workspace.ClaimWait) { r.Principal = "other" },
-		"trigger":     func(r *workspace.ClaimWait) { r.Trigger = "other" },
-		"namespace":   func(r *workspace.ClaimWait) { r.NamespaceID = "other" },
-		"workspace":   func(r *workspace.ClaimWait) { r.WorkspaceID = "other" },
+		"owner":       func(r *workspace.ClaimWait) { r.Principal = otherWaitValue },
+		"trigger":     func(r *workspace.ClaimWait) { r.Trigger = otherWaitValue },
+		"namespace":   func(r *workspace.ClaimWait) { r.NamespaceID = otherWaitValue },
+		"workspace":   func(r *workspace.ClaimWait) { r.WorkspaceID = otherWaitValue },
 		"position":    func(r *workspace.ClaimWait) { r.Seq++ },
-		"claim":       func(r *workspace.ClaimWait) { r.ClaimID = "other" },
-		"job":         func(r *workspace.ClaimWait) { r.JobID = "other" },
-		"plan":        func(r *workspace.ClaimWait) { r.PlanID = "other" },
-		"holder":      func(r *workspace.ClaimWait) { r.HolderID = "other" },
+		"claim":       func(r *workspace.ClaimWait) { r.ClaimID = otherWaitValue },
+		"job":         func(r *workspace.ClaimWait) { r.JobID = otherWaitValue },
+		"plan":        func(r *workspace.ClaimWait) { r.PlanID = otherWaitValue },
+		"holder":      func(r *workspace.ClaimWait) { r.HolderID = otherWaitValue },
 		"case":        func(r *workspace.ClaimWait) { r.StrictCase = workspace.StrictDataSource },
 		"holder case": func(r *workspace.ClaimWait) { r.HolderCase = workspace.StrictNone },
-		"successor":   func(r *workspace.ClaimWait) { r.SuccessorID = "other" },
+		"successor":   func(r *workspace.ClaimWait) { r.SuccessorID = otherWaitValue },
 	} {
 		bad := row
 		change(&bad)
@@ -721,4 +723,34 @@ func checkWaitBindings(ctx context.Context, t *testing.T, tx workspace.ClaimTx, 
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+}
+
+// CheckWaitInsertRollback runs against a store that suppresses the wait insert.
+// The refusal and its audit entry must roll back with the missing wait.
+func CheckWaitInsertRollback(t *testing.T, b ClaimBackend) {
+	t.Helper()
+
+	w := newClaimWorld(t, b)
+	w.useStrictPlans(t)
+	w.register(t, claimDataJob, "aws_instance.a")
+	page := audit.Page{Size: audit.MaxPageSize, Before: 0}
+	before, err := w.backend.List(t.Context(), w.acme.Namespace, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := w.request(claimJob2, "aws_instance.b")
+	if _, err = w.registry.Register(t.Context(), req, w.acme); !errors.Is(err, workspace.ErrInvalidWait) {
+		t.Errorf("missing wait: %v, want invalid-wait", err)
+	}
+
+	after, err := w.backend.List(t.Context(), w.acme.Namespace, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Entries) != len(before.Entries) {
+		t.Error("audit entry survived a missing wait")
+	}
+
+	w.wantCount(t, w.wsAcme, 1)
 }

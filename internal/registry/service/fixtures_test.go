@@ -695,7 +695,8 @@ func (e *env) stage(t *testing.T, ns namespace.Name, s *set) service.PublishRequ
 	}
 
 	return service.PublishRequest{
-		Namespace: ns, Name: s.name, Version: s.version, Protocols: []string{"5.0"}, Files: files,
+		NamespaceID: "",
+		Namespace:   ns, Name: s.name, Version: s.version, Protocols: []string{"5.0"}, Files: files,
 	}
 }
 

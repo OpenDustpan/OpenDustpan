@@ -208,8 +208,8 @@ func TestCASCallbackRefusals(t *testing.T) {
 	})
 }
 
-// jsonField returns the JSON field name with the value "x".
-func jsonField(name string) string { return `"` + name + `":"x"` }
+// secretField is a client secret in a request body.
+const secretField = `"clientSecret":"x"`
 
 // TestCASProviderRequests proves that the provider routes refuse a CAS
 // provider that is not complete or that has a setting of another mode, store
@@ -231,9 +231,9 @@ func TestCASProviderRequests(t *testing.T) {
 		"metadata server": `{"id":"campus","mode":"cas","cas":{"serverURL":"https://169.254.169.254/cas","subjectAttribute":"a"}}`,
 		"localhost":       `{"id":"campus","mode":"cas","cas":{"serverURL":"https://localhost/cas","subjectAttribute":"a"}}`,
 		"unknown field":   `{"id":"campus","mode":"cas","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a","user":"b"}}`,
-		"client secret":   `{"id":"campus","mode":"cas",` + jsonField("clientSecret") + `,"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
+		"client secret":   `{"id":"campus","mode":"cas",` + secretField + `,"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
 		"client ID":       `{"id":"campus","mode":"cas","clientID":"x","cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
-		"cas object of OIDC": `{"id":"campus","issuer":"https://idp.example","clientID":"x",` + jsonField("clientSecret") + `,` +
+		"cas object of OIDC": `{"id":"campus","issuer":"https://idp.example","clientID":"x",` + secretField + `,` +
 			`"cas":{"serverURL":"https://cas.example/cas","subjectAttribute":"a"}}`,
 	} {
 		if rec := e.adminDo(t, http.MethodPost, path, body); rec.Code != http.StatusBadRequest {
@@ -262,7 +262,7 @@ func TestCASProviderRequests(t *testing.T) {
 	}{
 		"empty attribute":        {`{"version":1,"cas":{"subjectAttribute":""}}`, http.StatusBadRequest},
 		"empty cas object":       {`{"version":1,"cas":{}}`, http.StatusBadRequest},
-		"client secret":          {`{"version":1,` + jsonField("clientSecret") + `}`, http.StatusBadRequest},
+		"client secret":          {`{"version":1,` + secretField + `}`, http.StatusBadRequest},
 		"another mode":           {`{"version":1,"mode":"oidc"}`, http.StatusBadRequest},
 		"private server":         {`{"version":1,"cas":{"serverURL":"https://10.0.0.5/cas"}}`, http.StatusBadRequest},
 		"another attribute":      {`{"version":1,"cas":{"subjectAttribute":"mail"}}`, http.StatusConflict},

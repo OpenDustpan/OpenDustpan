@@ -526,10 +526,10 @@ func (m applyMode) apply(ctx context.Context, l *restoreServiceLive) (backup.Kee
 	}
 
 	l.mu.Lock()
-	expired, runners := l.dev.expiredLeases, l.dev.runners
+	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging over the applies of the
@@ -668,11 +668,11 @@ func (m *restoreServiceMaintenance) EnterWith(
 	m.mu.Unlock()
 
 	if enterErr != nil {
-		return maintenance.EnterResult{Canceled: nil}, enterErr
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, enterErr
 	}
 
 	if state == maintenance.StateMaintenance {
-		return maintenance.EnterResult{Canceled: nil}, nil
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: m.left}, nil
 	}
 
 	var canceled []string
@@ -682,15 +682,15 @@ func (m *restoreServiceMaintenance) EnterWith(
 
 		canceled, err = script.run(ctx, opts.Writer)
 		if err != nil {
-			return maintenance.EnterResult{Canceled: nil}, err
+			return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, err
 		}
 	}
 
 	if err := opts.Writer.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance); err != nil {
-		return maintenance.EnterResult{Canceled: nil}, fmt.Errorf("enter: %w", err)
+		return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, fmt.Errorf("enter: %w", err)
 	}
 
-	return maintenance.EnterResult{Canceled: canceled}, nil
+	return maintenance.EnterResult{Entered: true, Canceled: canceled, Left: m.left}, nil
 }
 
 // RecheckWith implements backup.RestoreMaintenance: no work is active.
@@ -700,7 +700,7 @@ func (m *restoreServiceMaintenance) RecheckWith(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return maintenance.EnterResult{Canceled: nil}, m.enterErr
+	return maintenance.EnterResult{Entered: false, Canceled: nil, Left: nil}, m.enterErr
 }
 
 // LeaveWith implements backup.RestoreMaintenance.

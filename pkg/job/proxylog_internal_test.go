@@ -367,7 +367,7 @@ func TestLateRecordsNeedNoApplyClaim(t *testing.T) {
 	} {
 		var l ProxyLog
 
-		l.Session, l.Token, l.EndedAt = "rps-1", 3, tt.ended
+		l.Session, l.Token, l.EndedAt, l.EndedPhase = "rps-1", 3, tt.ended, !tt.ended.IsZero()
 		j := applyJob(t)
 		j.Phases[0].ProxyLogs = []ProxyLog{l}
 

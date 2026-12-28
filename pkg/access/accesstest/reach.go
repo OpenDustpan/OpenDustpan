@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
@@ -163,11 +164,11 @@ func mustCreateService(t *testing.T, s reachStore, id, subject string) {
 func mustCreateBot(t *testing.T, s reachStore, id, subject string, ns namespace.Name) {
 	t.Helper()
 
-	p := principal.Principal{
+	p := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at(0), UpdatedAt: at(0), ID: id, Subject: subject, DisplayName: "",
 		Kind: principal.KindService, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0,
 		DisabledAt: time.Time{}, BreakGlass: false,
-	}
+	})
 
 	fence := fenceOf(t, s, ns)
 	if err := s.CreateNamespacePrincipal(t.Context(), p, fence, scoped(entry(), ns)); err != nil {
@@ -1237,6 +1238,7 @@ func dataActionProtects() map[identity.Action]bool {
 		identity.ActionCollectionRead:                    false,
 		identity.ActionCollectionReadAccess:              false,
 		identity.ActionCollectionSetContext:              true,
+		identity.ActionCollectionSetUnitDefaults:         true,
 		identity.ActionCollectionUpdate:                  true,
 		identity.ActionJobApprove:                        true,
 		identity.ActionJobCancel:                         true,
@@ -1708,8 +1710,9 @@ func checkCause(t *testing.T, tc *causeCase, got causeAnswer) {
 
 // checkProtectedGroups reads the protected flag of every group of cases
 // with one ProtectedGroups call, and checks that it answers the flag that
-// Protected answers for each group alone.
-func checkProtectedGroups(t *testing.T, cfg access.ReachConfig, cases []protectedCase) {
+// Protected answers for each group alone. It checks the same for one
+// ProtectedGroupsIn call in the transaction of a write.
+func checkProtectedGroups(t *testing.T, s reachStore, cfg access.ReachConfig, cases []protectedCase) {
 	t.Helper()
 
 	ids := make([]string, 0, len(cases))
@@ -1722,15 +1725,81 @@ func checkProtectedGroups(t *testing.T, cfg access.ReachConfig, cases []protecte
 		t.Fatalf("protected groups: %v", err)
 	}
 
+	checkFlags(t, "protected groups", got, cases)
+
+	in, err := protectedInWrite(t, s, ids)
+	if err != nil {
+		t.Fatalf("protected groups in a write: %v", err)
+	}
+
+	checkFlags(t, "protected groups in a write", in, cases)
+}
+
+// checkFlags checks the flags got, which the call named call answered, against
+// cases.
+func checkFlags(t *testing.T, call string, got map[string]bool, cases []protectedCase) {
+	t.Helper()
+
 	for i := range cases {
 		tc := &cases[i]
 
 		flag, ok := got[tc.group]
 		if !ok || flag != tc.want {
-			t.Errorf("%s: protected groups answers %t (present %t) for group %q, want %t",
-				tc.name, flag, ok, tc.group, tc.want)
+			t.Errorf("%s: %s answers %t (present %t) for group %q, want %t",
+				tc.name, call, flag, ok, tc.group, tc.want)
 		}
 	}
+}
+
+// errStopWrite refuses the write of protectedInWrite after its check ran.
+var errStopWrite = errors.New("the test stops the write")
+
+// protectedInWrite answers ProtectedGroupsIn of ids in the transaction of a
+// member add, which it then refuses. The batch read of the grants and the
+// settings of the service fail, so a call that uses the ports of the service
+// in place of the reads of the transaction gives an error.
+func protectedInWrite(t *testing.T, s reachStore, ids []string) (map[string]bool, error) {
+	t.Helper()
+
+	const person, group = "prn-in-write", "grp-in-write"
+
+	if _, err := s.GetPrincipal(t.Context(), person); errors.Is(err, principal.ErrNotFound) {
+		mustCreatePerson(t, s, person, "in-write")
+		mustCreatePerson(t, s, "prn-in-write-first", "in-write-first")
+		mustCreateMemberGroup(t, s, group, "in-write", "prn-in-write-first")
+	}
+
+	reach := reachConfig(s)
+	reach.Grants = failingGrants{GrantLookups: s, err: errGrantsDown}
+	reach.Settings = failedReach{}
+
+	svc, err := access.NewService(access.ServiceConfig{
+		Store: s, Directory: s, Namespaces: s, Reach: reach, Settings: reach.Settings,
+		Authorizer: installationAuthorizer(t, s, true).WithSettingsPort(failedReach{}),
+		Now:        nil, NewID: nil, BootstrapAdmins: nil, LimitGroups: nil,
+	})
+	if err != nil {
+		t.Fatalf("access service: %v", err)
+	}
+
+	var (
+		flags    map[string]bool
+		checkErr error
+	)
+
+	err = s.AddMember(t.Context(), principal.Membership{
+		AddedAt: at(2), SuspendedAt: time.Time{}, GroupID: group, PrincipalID: person,
+		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
+	}, entry(), func(ctx context.Context, r principal.GroupReads) error {
+		flags, checkErr = svc.ProtectedGroupsIn(ctx, r, ids)
+
+		return errStopWrite
+	}, nil)
+	if !errors.Is(err, errStopWrite) {
+		t.Fatalf("member add = %v, want the error of its check", err)
+	}
+
+	return flags, checkErr
 }
 
 // checkProtectedGroupsErrors proves that ProtectedGroups fails closed as
@@ -2001,7 +2070,7 @@ func testGroupProtected(t *testing.T, s access.Store) {
 		}
 	}
 
-	checkProtectedGroups(t, cfg, cases)
+	checkProtectedGroups(t, rs, cfg, cases)
 	checkProtectionCauses(t, cfg, append(dataCauses, []causeCase{
 		{group: none.ID, grant: "", object: "", action: ""},
 		{group: data.ID, grant: "", object: "", action: ""},

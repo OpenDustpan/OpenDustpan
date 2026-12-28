@@ -1,6 +1,7 @@
 package tempadmintest
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -148,10 +149,13 @@ func mustProvider(t *testing.T, s Store) {
 			EmailClaim: "",
 		},
 		CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "",
+		HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		Version: 1, AutoCreate: true, Enabled: true,
 	}
 
-	if err := s.CreateProviderConfig(t.Context(), p, entry("sign-in-provider:corp")); err != nil {
+	allowReach := func(context.Context, principal.GroupReads, []string, []string) error { return nil }
+	if err := s.CreateProviderConfig(t.Context(), p, entry("sign-in-provider:corp"), allowReach); err != nil {
 		t.Fatalf("create the identity provider: %v", err)
 	}
 }

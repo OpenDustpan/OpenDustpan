@@ -331,8 +331,9 @@ func errorSchemaObject(codes []string) object {
 			keyMessage:   object{keyType: typeString, keyDescription: "A text for a person."},
 			keyErrorCode: errorCode,
 			keyErrorArgs: object{
-				keyType:                typeObject,
-				keyDescription:         "The arguments of the text of the error.",
+				keyType: typeObject,
+				keyDescription: "The arguments of the text of the error. The code job.damaged can have unit " +
+					"(id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.",
 				"additionalProperties": true,
 			},
 		},

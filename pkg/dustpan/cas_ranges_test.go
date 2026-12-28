@@ -168,3 +168,30 @@ func TestCASProviderNeedsAnHTTPSPublicURL(t *testing.T) {
 		t.Fatalf("create = %d %s, want 400 with the setting that helps", rec.Code, rec.Body.String())
 	}
 }
+
+// TestCASAllowedRangesOpenNoKeyURL proves that a range of the CAS servers does not
+// let a provider of a trusted header read its keys from a private address.
+func TestCASAllowedRangesOpenNoKeyURL(t *testing.T) {
+	t.Parallel()
+
+	srv := wideCASServer(t)
+
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/api/server/sign-in-providers",
+		strings.NewReader(
+			`{"id":"iap","mode":"header","header":{"name":"X-Proxy-Jwt","issuer":"https://proxy.example",`+
+				`"audience":"dustpan","keyURL":"https://10.20.0.5/jwks.json","trustedProxies":["10.20.0.6"]}}`,
+		),
+	)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "the key URL") {
+		t.Fatalf("create = %d %s, want 400 for the key URL", rec.Code, rec.Body.String())
+	}
+}

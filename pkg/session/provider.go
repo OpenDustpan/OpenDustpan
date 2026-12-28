@@ -58,6 +58,9 @@ func (issuerChangedError) Unwrap() error { return ErrIssuerChanged }
 // its people instead. For an LDAP provider, Issuer is empty and DirectoryURL,
 // the URL of its directory, identifies its people. For a CAS provider, only
 // CASServerURL and CASSubjectAttribute are set, and both identify its people.
+// For a header provider, only HeaderIssuer and HeaderKeySource are set: the
+// issuer of the signed token, and the key URL. The ARN of the load balancer and
+// a "#" come before the key URL of an AWS load balancer.
 type Provider struct {
 	ID                  string
 	Issuer              string
@@ -65,6 +68,8 @@ type Provider struct {
 	DirectoryURL        string
 	CASServerURL        string
 	CASSubjectAttribute string
+	HeaderIssuer        string
+	HeaderKeySource     string
 }
 
 // directoryBindingPrefix starts the binding of an LDAP provider, so that the
@@ -81,8 +86,13 @@ const subjectBindingSuffix = "#sub"
 // "ldap:" and the directory URL in the form of NormalizeDirectoryURL.
 // BindProviders checks the directory URL before it calls binding, so the
 // fallback to the raw text is not reachable there. For a CAS provider it is
-// "cas:", the server URL, "#" and the subject attribute.
+// "cas:", the server URL, "#" and the subject attribute. For a header provider
+// it is "header:", the issuer, "#" and the source of the keys.
 func (p Provider) binding() string {
+	if p.hasHeader() {
+		return headerBinding(p.HeaderIssuer, p.HeaderKeySource)
+	}
+
 	if p.hasCAS() {
 		return casBinding(p.CASServerURL, p.CASSubjectAttribute)
 	}
@@ -125,7 +135,8 @@ func (p Provider) matches(recorded string) bool {
 // change of the case of the scheme or the host, or a trailing slash, is
 // the same issuer.
 func BindProviders(ctx context.Context, store ProviderStore, providers []Provider, at time.Time) error {
-	for _, p := range providers {
+	for i := range providers {
+		p := providers[i]
 		if err := checkProviderText(p); err != nil {
 			return err
 		}
@@ -137,6 +148,10 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 
 		if p.matches(recorded) {
 			continue
+		}
+
+		if p.hasHeader() {
+			return headerChangedError{id: p.ID, recorded: recorded, configured: p.binding()}
 		}
 
 		if p.hasCAS() {
@@ -157,13 +172,21 @@ func BindProviders(ctx context.Context, store ProviderStore, providers []Provide
 	return nil
 }
 
-// checkProviderText refuses a provider whose directory URL, issuer or CAS
-// settings have a form that the server never records.
+// checkProviderText refuses a provider whose directory URL, issuer, CAS
+// settings or header settings have a form that the server never records.
 func checkProviderText(p Provider) error {
 	// Defense in depth: ProviderConfig.Validate checks the CAS settings of a
 	// stored provider. This check stays so that a caller of the session layer
 	// cannot bind a provider to a CAS server URL with user information or to
 	// no subject attribute. It does not rely on that check.
+	// The same is true for the issuer and the source of the keys of a header
+	// provider.
+	if p.hasHeader() {
+		if err := checkHeaderBinding(p); err != nil {
+			return fmt.Errorf("sign-in provider %q: %w", p.ID, err)
+		}
+	}
+
 	if p.hasCAS() {
 		if err := validateCAS(p.CASServerURL, p.CASSubjectAttribute); err != nil {
 			return fmt.Errorf("sign-in provider %q: %w", p.ID, err)

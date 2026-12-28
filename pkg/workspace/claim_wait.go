@@ -77,7 +77,7 @@ func checkWaitRows(w *Workspace, byID map[string]*Claim, waits []ClaimWait, pend
 	for i := range waits {
 		row := &waits[i]
 		c, h := byID[row.ClaimID], byID[row.HolderID]
-		if jobs[row.JobID] || !validWaitPair(w, c, h) {
+		if c == nil || h == nil || jobs[row.JobID] || !validWaitPair(w, c, h) {
 			return ErrInvalidWait
 		}
 		if pending != "" && row.ClaimID == pending && h.State != ClaimAccepted {
@@ -91,12 +91,8 @@ func checkWaitRows(w *Workspace, byID map[string]*Claim, waits []ClaimWait, pend
 	return nil
 }
 
-func waitClaimIn(w *Workspace, c *Claim) bool {
-	return c != nil && c.WorkspaceID == w.ID
-}
-
 func validWaitPair(w *Workspace, c, h *Claim) bool {
-	if w.NamespaceID == "" || !waitClaimIn(w, c) || !waitClaimIn(w, h) ||
+	if w.NamespaceID == "" || c.WorkspaceID != w.ID || h.WorkspaceID != w.ID ||
 		c.JobID == h.JobID {
 		return false
 	}
@@ -164,8 +160,12 @@ func (t *memoryClaimTx) InsertWait(ctx context.Context, row ClaimWait) error {
 func checkWaitRetry(waits []ClaimWait, stored *Claim, call *registerCall) error {
 	for i := range waits {
 		row := &waits[i]
-		if row.JobID == call.req.JobID && (stored.ID != row.ClaimID || row.Trigger != call.req.Trigger ||
-			row.StrictCase != call.proof.strict || stored.BlockerID != row.HolderID || stored.State != ClaimRefused) {
+		if row.JobID != call.req.JobID {
+			continue
+		}
+		// A wait for this job must have a matching refusal even if its holder ended.
+		if stored == nil || stored.ID != row.ClaimID || row.Trigger != call.req.Trigger ||
+			row.StrictCase != call.proof.strict || stored.BlockerID != row.HolderID || stored.State != ClaimRefused {
 			return ErrInvalidWait
 		}
 	}

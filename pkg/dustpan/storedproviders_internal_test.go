@@ -107,7 +107,9 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
-	})
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -129,6 +131,8 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: nil, Version: 1,
 	})
 
@@ -144,6 +148,8 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: &disabled, Version: 2,
 	})
 
@@ -154,7 +160,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 func (f storedFixture) update(t *testing.T, c session.ProviderChange) {
 	t.Helper()
 
-	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c); err != nil {
+	if _, err := f.admin.Update(t.Context(), adminEntry(), "beta", c, allowReach); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 }
@@ -188,7 +194,9 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 			UserinfoURL:      "https://api.hub.example/user", NameClaim: "",
 			UsernameClaim: "login", EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
-	})
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -218,9 +226,11 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
 	}
 
-	if _, err := f.admin.Create(ctx, adminEntry(), in); err != nil {
+	if _, err := f.admin.Create(ctx, adminEntry(), in, allowReach); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -234,7 +244,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 
 	in.AutoCreate, in.ClientSecret = false, "another-secret"
-	if _, createErr := f.admin.Create(ctx, adminEntry(), in); createErr != nil {
+	if _, createErr := f.admin.Create(ctx, adminEntry(), in, allowReach); createErr != nil {
 		t.Fatalf("create again: %v", createErr)
 	}
 
@@ -290,8 +300,12 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 
 	f := newStoredFixture(t)
 
-	for _, mode := range []session.ProviderMode{
-		session.ModeSAML, session.ModeLDAP, session.ModeHeader, "", "kerberos",
+	// The header mode has a method, and the build refuses a record with no header
+	// settings.
+	for mode, want := range map[session.ProviderMode]error{
+		session.ModeSAML: session.ErrInvalidProvider, session.ModeLDAP: session.ErrInvalidProvider,
+		session.ModeHeader: session.ErrInvalidProvider, "": session.ErrInvalidProvider,
+		"kerberos": session.ErrInvalidProvider,
 	} {
 		p := session.ProviderConfig{
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
@@ -300,11 +314,13 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
 			}, CASServerURL: "", CASSubjectAttribute: "",
+			HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+			HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil, Unreadable: nil,
 		}
 
 		got, err := f.lookup.build(t.Context(), &p)
-		if !errors.Is(err, session.ErrInvalidProvider) || got.Method != nil {
-			t.Fatalf("build of mode %q = %+v, %v, want ErrInvalidProvider", mode, got, err)
+		if !errors.Is(err, want) || got.Method != nil || got.Header != nil {
+			t.Fatalf("build of mode %q = %+v, %v, want %v", mode, got, err, want)
 		}
 	}
 }
@@ -324,7 +340,9 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, CASServerURL: "", CASSubjectAttribute: "",
-	})
+		HeaderPreset: "", HeaderName: "", HeaderIssuer: "", HeaderAudience: "",
+		HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "", HeaderTrustedProxies: nil,
+	}, allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -344,10 +362,45 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		}, CASServerURL: nil, CASSubjectAttribute: nil,
+		HeaderPreset: nil, HeaderName: nil, HeaderIssuer: nil, HeaderAudience: nil,
+		HeaderKeyURL: nil, HeaderSignerARN: nil, HeaderClientID: nil, HeaderTrustedProxies: nil,
 		Enabled: &off, Version: 1,
 	})
 
 	if on, err := f.lookup.enabled("beta")(ctx); on || err != nil {
 		t.Fatalf("switch of a disabled provider = %v, %v, want off", on, err)
+	}
+}
+
+// damagedScopes is a store that shows each provider with scopes that it cannot
+// decode.
+type damagedScopes struct{ providerStores }
+
+func (s damagedScopes) GetProviderConfig(ctx context.Context, id string) (session.ProviderConfig, error) {
+	p, err := s.providerStores.GetProviderConfig(ctx, id)
+	p.Scopes, p.Unreadable = []string{}, []string{session.SettingScopes}
+
+	return p, err
+}
+
+// TestStoredProviderWithDamagedScopesIsOff proves that the lookup builds no
+// client for a provider with a list that the store cannot decode.
+func TestStoredProviderWithDamagedScopesIsOff(t *testing.T) {
+	t.Parallel()
+
+	f := newStoredFixtureWith(t, func(st providerStores) providerStores { return damagedScopes{st} })
+
+	var in session.ProviderInput
+
+	in.ID, in.Mode, in.Issuer, in.DisplayName = "beta", session.ModeOIDC, "https://beta.example", "Beta"
+	in.ClientID, in.ClientSecret, in.Enabled = "dustpan", "secret", true
+
+	if _, err := f.admin.Create(t.Context(), adminEntry(), in, allowReach); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, found, err := f.lookup.Provider(t.Context(), "beta")
+	if !errors.Is(err, session.ErrMethodUnavailable) || found || got.Method != nil {
+		t.Fatalf("lookup = %+v, %t, %v; want ErrMethodUnavailable and no method", got, found, err)
 	}
 }

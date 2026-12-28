@@ -3,6 +3,7 @@ package accesstest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -347,6 +349,18 @@ func testCollectionDeleteRevokes(t *testing.T, s access.Store) {
 		identity.CollectionObject("acme", "payments").WithCollectionID("col-old"))
 	mustCreateGrant(t, s, grant)
 
+	service := principaltest.AsNamespaceService(principal.Principal{
+		CreatedAt: at(0), UpdatedAt: at(0), ID: "prn-col-bot", Subject: "ci-deploy", DisplayName: "",
+		Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme", GroupCount: 0,
+		DisabledAt: time.Time{}, BreakGlass: false,
+	})
+	if err := ms.CreateNamespacePrincipal(t.Context(), service, ns.Fence(), scoped(entry(), "acme")); err != nil {
+		t.Fatalf("create principal: %v", err)
+	}
+
+	held := newGrant("grt-bot-old", principalSubject(service.ID), access.RoleViewer, grant.Object)
+	mustCreateGrant(t, s, held)
+
 	if err := cs.DeleteCollection(t.Context(), ref, ns.Fence(), scoped(entry(), "acme")); err != nil {
 		t.Fatalf("delete collection: %v", err)
 	}
@@ -367,11 +381,30 @@ func testCollectionDeleteRevokes(t *testing.T, s access.Store) {
 		t.Fatalf("list audit: %v", err)
 	}
 
-	for i := range listing.Entries {
-		if listing.Entries[i].ObjectID == grant.ID {
-			return
+	checkCollectionRevoke(t, listing.Entries, grant, "")
+	checkCollectionRevoke(t, listing.Entries, held, "ci-deploy")
+}
+
+// checkCollectionRevoke fails unless entries hold the end of g with the whole
+// grant as the object and with name as the name of its service principal.
+func checkCollectionRevoke(t *testing.T, entries []audit.Entry, g access.Grant, name string) {
+	t.Helper()
+
+	i := slices.IndexFunc(entries, func(e audit.Entry) bool { return e.ObjectID == g.ID })
+	if i < 0 {
+		t.Fatalf("the delete of the collection left no entry of the grant %q", g.ID)
+	}
+
+	got := ""
+
+	for _, c := range entries[i].Changes {
+		if c.Key == access.EntryNameKey {
+			got = c.New
 		}
 	}
 
-	t.Fatalf("no audit entry names the revoked grant %s", grant.ID)
+	if entries[i].Object != access.GrantRef(g) || got != name {
+		t.Errorf("entry of the end of the grant = %q with the name %q, want %q with %q",
+			entries[i].Object, got, access.GrantRef(g), name)
+	}
 }

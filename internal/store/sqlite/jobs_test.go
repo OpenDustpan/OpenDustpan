@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -616,6 +618,30 @@ BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`
 	})
 }
 
+// TestJobMaintenanceRace runs the race of a claim and the start of maintenance
+// mode. SQLite allows one server process on a database, so both use one store.
+func TestJobMaintenanceRace(t *testing.T) {
+	t.Parallel()
+
+	jobtest.RunMaintenanceRace(t, func(t *testing.T) (jobtest.Harness, job.Store, maintenance.Store) {
+		t.Helper()
+
+		s := open(t)
+		j := s.Jobs()
+		setFreshSettingOff(t, j)
+
+		ops := s.DurableOperationsPort()
+		d := &jobDomain{s: s}
+
+		return jobtest.Harness{
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(), Claims: s, Outbox: s.Notifications(),
+			FailAudit: nil, AgeJob: nil,
+		}, j, s
+	})
+}
+
 // TestJobStartFailsClosedOnUnitReadFailure proves that a start fails closed when
 // the read of the namespace of the unit fails in the SQLite store.
 func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
@@ -858,6 +884,25 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 
 		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
 			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+	})
+}
+
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s, _ := openDrift(t)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, t: t, mu: sync.Mutex{}, path: "", closed: false},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

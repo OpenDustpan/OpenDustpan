@@ -195,18 +195,18 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
-	wsID, unit, fence := target.id, target.unit, target.fence
-
 	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
 	}
 
-	h.noteIgnored(ctx, slog.String("workspace", string(wsID)), ignored)
+	h.noteIgnored(ctx, slog.String("workspace", string(target.id)), ignored)
 
 	// The job comes after the action: a caller without the action learns
-	// nothing about the workspace from a refusal of its job.
+	// nothing about the workspace from a refusal of its job. The fence above is
+	// older than the read of the job, so a restore after it refuses the claim by
+	// the fence.
 	if jobErr := h.checkClaimJob(r, &caller, &target, req.JobID); jobErr != nil {
 		h.writeError(ctx, w, jobErr)
 
@@ -214,7 +214,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	claim, err := h.claims.Register(ctx, &workspace.RegisterClaimRequest{
-		WorkspaceID: wsID,
+		WorkspaceID: target.id,
 		Base:        workspace.StateVersionID(req.Base),
 		Addresses:   req.Addresses,
 		Replace:     req.Replace,
@@ -222,11 +222,11 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		JobID:       req.JobID,
 		Trigger:     req.Trigger,
 		ViaJobToken: caller.viaJobToken(),
-		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
-	}, fence)
+		Audit:       h.claimEntry(r, target.fence.Namespace, caller.principal, target.unit),
+	}, target.fence)
 	if err != nil {
 		h.recordJobDenial(r, &caller, &target, err)
-		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, fence))
+		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, target.fence))
 
 		return
 	}
@@ -234,12 +234,43 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
-// checkClaimJob refuses the register call of a job token that names another job, and
-// of one whose job has no apply phase. It writes the denied entry.
+// checkRestoredClaim refuses the claim of a job that a restore ended or
+// removed, and writes the denied entry. For an error of the job store it
+// returns the error and writes no entry.
+//
+// Defense in depth: a restore ends each job token and each operation of such
+// a job, so its token does not pass. This check stays so that a job that a
+// restore ended or removed gets no claim, whatever base it names, also with a
+// token that passed before the restore. It does not rely on the token or on
+// the operation.
+func (h *Handler) checkRestoredClaim(
+	r *http.Request, caller *claimCaller, target *claimTarget, jobID string,
+) error {
+	err := h.afterRestore(r.Context(), jobID)
+	if lateResult(err) {
+		why := lateReason(err)
+
+		h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
+			Action: identity.ActionUnitClaimRegister, Object: target.unit,
+			Reason: "claim refused: reason " + why + "; job " + caller.principal.JobID, ReasonWithin: nil, Window: 0,
+		}, refusal.KeyHint{Code: why, ByClient: false})
+	}
+
+	return err
+}
+
+// checkClaimJob refuses the register call of a job token that names another job, of a
+// job that a restore ended or removed, and of a job token whose job has no apply phase.
+// It writes the denied entry. The restore comes before the phase, so the answer to a job
+// that a restore removed says so.
 func (h *Handler) checkClaimJob(r *http.Request, caller *claimCaller, target *claimTarget, jobID string) error {
 	if err := caller.bindJob(jobID); err != nil {
 		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonOtherJob)
 
+		return err
+	}
+
+	if err := h.checkRestoredClaim(r, caller, target, jobID); err != nil {
 		return err
 	}
 

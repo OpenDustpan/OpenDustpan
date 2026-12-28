@@ -702,7 +702,11 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read registration waits: %w", err)
 	}
 	stored, ok := findClaimRetry(claims, call)
-	if err := checkWaitRetry(waits, &stored, call); err != nil {
+	var retry *Claim
+	if ok {
+		retry = &stored
+	}
+	if err := checkWaitRetry(waits, retry, call); err != nil {
 		return Claim{}, err
 	}
 	if ok {

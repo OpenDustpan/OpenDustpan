@@ -1230,7 +1230,7 @@ func TestClaimNeedsAnApplyPhase(t *testing.T) {
 		},
 		{
 			"a missing job", func(runnerapi.JobReader) runnerapi.JobReader { return brokenJobs{err: job.ErrNotFound} },
-			http.StatusForbidden, "the job of the token cannot register the claim",
+			http.StatusConflict, "claim refused: reason job-gone",
 		},
 		{
 			"a job that the store cannot read",

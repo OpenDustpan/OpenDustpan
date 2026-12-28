@@ -49,6 +49,9 @@ type target struct {
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
+	// damagedState is the state column of the row of a damaged job, or "" when
+	// the job is not damaged.
+	damagedState job.State
 	// deletedUnit is the stable ID of the unit of a damaged job when the unit
 	// is deleted, else empty. The object of the request is then the namespace.
 	deletedUnit string
@@ -358,6 +361,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 		job:          noJob,
 		obj:          identity.NamespaceObject(ns.Name),
 		damaged:      false,
+		damagedState: "",
 		deletedUnit:  "",
 	}, nil
 }
@@ -442,11 +446,7 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		sessionOwner: nil,
 		signIn:       nil,
 		proof:        nil,
-		ns:           ns,
-		job:          j,
-		obj:          j.Spec.Unit,
-		damaged:      false,
-		deletedUnit:  "",
+		ns:           ns, job: j, obj: j.Spec.Unit, damaged: false, damagedState: "", deletedUnit: "",
 	}, nil
 }
 
@@ -510,11 +510,7 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 		sessionOwner: nil,
 		signIn:       nil,
 		proof:        nil,
-		ns:           ns,
-		job:          stub,
-		obj:          unit,
-		damaged:      true,
-		deletedUnit:  deleted,
+		ns:           ns, job: stub, obj: unit, damaged: true, damagedState: row.State, deletedUnit: deleted,
 	}, nil
 }
 
@@ -556,7 +552,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		// The caller may read the unit, so the answer may tell the damage. Only
 		// the route that cancels serves a damaged job.
 		if t.damaged && !rt.ServesDamaged {
-			h.writeError(ctx, w, errDamaged)
+			h.writeError(ctx, w, h.damagedRefusal(ctx, p, &t))
 
 			return
 		}

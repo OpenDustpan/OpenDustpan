@@ -216,7 +216,8 @@ func (r *workerRig) addBackupRows(t *testing.T, table string, rows ...map[string
 	fileKey := mustBlobKey(t, dir+path)
 
 	sum := backup.Summary{
-		Dialect: "", PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: manifest.RowCounts, Blobs: nil,
+		LeftOutJobs: backup.LeftOutJobs{Count: 0, Jobs: nil},
+		Dialect:     "", PrimaryInstallations: nil, WrapperIDs: nil, RowCounts: manifest.RowCounts, Blobs: nil,
 		RegistryFiles: nil, Unverified: nil, SchemaVersion: 0,
 	}
 

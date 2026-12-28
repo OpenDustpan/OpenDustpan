@@ -41,6 +41,11 @@ func (s *readAuthorityStore) SubjectsOf(_ context.Context, subject string) ([]ac
 	return []access.Subject{s.grant.Subject}, nil
 }
 
+// EnabledSubjectsOf serves the checks that read the callers again.
+func (s *readAuthorityStore) EnabledSubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {
+	return s.SubjectsOf(ctx, subject)
+}
+
 func (s *readAuthorityStore) GrantsOn(
 	_ context.Context,
 	subjects []access.Subject,

@@ -11,6 +11,8 @@ job.log-gone
 job.log-not-available
 job.log-other-redaction
 job.no-requirement
+job.no-resource-claim
+job.no-source
 job.not-awaiting-approval
 job.not-found
 job.plan-changed

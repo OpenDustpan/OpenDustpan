@@ -113,7 +113,25 @@ The check also reads each row of the `jobs` table of the backup, with the same r
 damaged job job-dmg1 of unit ws-1: the body is not JSON: backup data is corrupt
 ```
 
-A restore refuses the same backup with the same text, with or without `--check-only`, and changes nothing. The server that made the backup still holds the damaged row, so a second backup holds it too. To get a backup that restores, cancel each damaged job on that server with `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel`, run `opendustpan backup` again, and restore the new backup. The list of jobs of the namespace shows each damaged row, and its `damaged` count says how many there are. Or restore another backup.
+A restore refuses the same backup with the same text, with or without `--check-only`, and changes nothing. The server that made the backup still holds the damaged row. While the job is not ended, a second backup holds the damaged row too. The command `opendustpan backup` succeeds for such a backup, and only the check and the restore refuse it. So run `opendustpan backup check` after each backup. To get a backup that restores:
+
+1. Find each damaged row in the list of jobs of the namespace. See [Damaged jobs](jobs.md#damaged-jobs).
+2. Cancel each damaged job on that server with `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel`. The server ends the damaged job with the state `failed`.
+3. Run `opendustpan backup` again, and restore the new backup. Or restore another backup.
+
+A backup leaves out the body of a job that ended and whose row the server cannot read. It never leaves out the body of a job that did not end, and it never leaves out state. The backup keeps the ID, the unit, the state and the times of the job. The job history of the restored installation then still has the line of the job. The job stays a damaged job there, with the reason `a backup left out the body, because the server could not read it`. The check and the restore still refuse such a line when its job ID or its unit ID is not valid. The original row stays as it is on the server that made the backup. If you need its text, copy the row from that database before you delete the installation.
+
+A newer version can write a value that an older version does not know. The older version then cannot read the job. During a rolling deploy, a server of the older version can run the backup. It then leaves out the body of such an ended job. The reason then starts with `the body holds a value that this version does not know` or `the body holds a unit reference that this version does not know`. It tells you to run the backup again. The row on the server stays as it is. Run `opendustpan backup` again when each server has the new version. Do not use the first backup as a complete one.
+
+The backup, the check and the restore each name every such job:
+
+```text
+warning: the backup left out the unreadable record of ended jobs: job job-dmg1 of unit ws-1 in namespace acme, failed at 2026-12-01T10:00:00Z (the body is not JSON)
+```
+
+- `opendustpan backup`, `opendustpan backup check` and `opendustpan restore` print these lines.
+- The field `leftOutJobs` of the manifest, of the check answer and of the restore answer holds the count and the jobs. It lists at most 1000 jobs, each with the reason. The manifest is a file in the backup target. Only a check or a restore proves the list, because they compare it with the rows of the backup. The rows do not hold the reasons, so nothing proves a reason. The commands, the check answer and the restore answer show a text that the server does not know as `a reason that this version does not know`. The restore answer also has the warning `jobs-left-out`.
+- The audit log of the installation has entries for the backup and for the restore that name the jobs. A restore with `--check-only` writes no such entry.
 
 A backup that is still running, or that ended with an error, is not corrupt. For such a backup, the command prints the text that says so, and exits with status 1.
 
@@ -128,6 +146,43 @@ and then `applying`, so maintenance mode is on for a time while the state is
 still `checking`. Use the same key-encryption key and the same schema version as the backup
 source. The database may differ: a backup of SQLite restores into PostgreSQL
 and a backup of PostgreSQL restores into SQLite.
+
+**Before you restore a copy into a second installation:** the copy has the Git
+host connections of the first installation, so it can clean up after the
+write-backs of the first installation. It then closes a good review request that
+waits for its merge, and deletes the branch. This occurs for a job whose commit
+had started when the backup was made. It also occurs later, when a job that waits
+in the copy for its merge reaches its time limit. To prevent this, do these steps
+in the second installation:
+
+1. Enter maintenance mode before the restore. The mode stays on after the
+   restore, and the cleanup waits while it is on:
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/dustpan/v1/maintenance/enter
+   ```
+
+2. Restore the backup.
+3. In each namespace, revoke the grant of `housekeeping:write-back-cleanup`. The
+   list of the grants shows it with the role `housekeeping-write-back-cleanup`.
+   This works in maintenance mode:
+
+   ```sh
+   curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/server/namespaces/<namespace>/grants
+   curl -X DELETE -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/server/namespaces/<namespace>/grants/<grantID>
+   ```
+
+4. Leave maintenance mode (see
+   [Console sessions after a restore](#console-sessions-after-a-restore)). The
+   cleanup then calls no Git host, and the field `cleanup` of each such job says
+   that the grant is missing.
+
+The copy then cleans up after none of its write-backs. To start the cleanup
+again, grant the role again (see
+[Housekeeping principals](../explanation/housekeeping-principals.md)).
 
 | Restore error | Cause | What to do |
 | --- | --- | --- |
@@ -247,8 +302,10 @@ would be lost. Reads of the installation API, the maintenance routes and the
 backup and restore routes stay available. The server leaves maintenance mode
 when the restore ends, also after a failure or a cancel. A maintenance mode
 that an operator entered before the restore stays. The server does not enter
-maintenance mode while an update or a run is active, unless the request sets
-`--force`, which cancels them first and names them. If work starts during a
+maintenance mode while an update, a run or a job that changes resources is
+active, unless the request sets `--force`. With `--force`, the server cancels
+the updates and the runs first and names them. It does not stop the jobs. See
+[Jobs and maintenance mode](#jobs-and-maintenance-mode). If work starts during a
 forced enter, the server tries again and cancels that work too, up to three
 attempts. If work keeps starting, the server answers 409 and stays in normal
 mode. The answer names the work that blocked the enter and, in `canceled`, the
@@ -271,14 +328,73 @@ The audit log keeps its entries in maintenance mode: an entry that records a
 refusal, a sign-in or a restore is never dropped. A console session that
 exists stays valid until a restore swaps in the backup, but its last-use time
 does not change. A new sign-in is not possible until the server leaves
-maintenance mode.
+maintenance mode. A server that starts in maintenance mode after a restore has
+no session key until the mode ends: see
+[Session keys](session-keys.md#after-a-restore).
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
-the backup holds. A client that holds a lock from before the restore must take
-a new lock and read the restored state before it writes.
+the backup holds, except a lock that an earlier restore set. A client that holds
+a lock from before the restore must take a new lock and read the restored state
+before it writes.
+
+The restore ends each open job of the backup that can change resources or the
+code in git: an apply, a destroy and a write-back. The backup cannot show if a
+person canceled such a job later, so the server never starts it again. Start a
+new job to make a new plan. A plan, a refresh and a drift check stay open. A
+write-back that made its commit and waits for its state version stays open too.
+
+The state and the reason of an ended job describe the job when the backup was
+made. A job that waited in the backup can have run after the backup, and the
+restored data does not show it. The field `restored` of each job that had not
+ended in the backup names the restore, its time and the state of the job in the
+backup.
+
+- A job with the state `canceled` had changed nothing when the backup was made.
+- A job that was running in the backup has the state `failed`. If its change had
+  not started, it had changed nothing when the backup was made.
+- A job whose change had started has the state `failed`, and its reason says that the
+  result is not known. The state of the backup does not hold what that job did.
+  When the job worked on an OpenTofu workspace, the restore locks the workspace.
+  The reason of the lock names the restore and the job.
+
+After each restore, examine each stack and workspace whose job ran after the
+backup. For a write-back, examine the branch in git too: a direct push stays, and
+a review request that the job opened after the backup can still be open.
+
+A write-back whose commit had started when the backup was made, with a review
+request as its delivery, gets the usual cleanup after the restore. The server
+closes the review request and deletes the branch. For each other write-back, the
+paragraph before this one applies. The cleanup changes nothing when a person
+merged the review request. When a person pushed to the branch, the server closes
+the review request and keeps the branch, and the person can open the review
+request again. The field `cleanup` of the job shows the result.
+
+To continue on a workspace that a restore locked, compare its resources with its
+state. Then run `tofu force-unlock` with the lock ID that the refused command
+prints. This needs the action `unit:write-forced`. If the client encrypted the state, the
+workspace must also permit forced writes (`allowForcedWrites`). No other unlock ends the
+lock, and a later restore keeps it. The same rules apply when you restore the
+backup into another installation.
+
+The answer of `GET /api/dustpan/v1/restores/{id}` gives the counts in `jobs`,
+and the command prints them. The audit log has one entry for each job. A runner
+that still works on such a job gets a refusal. The audit log keeps the exit code
+or the outcome that it reports. If the restore retired the runner, or does not
+hold it, the refusal does not keep them.
+
+A restore does not stop a pipeline outside the server that runs `pulumi up
+--yes` or `tofu apply -auto-approve`, and such a pipeline can then change real
+resources from the older state: stop these pipelines before you restore. After
+the restore, look at a plan of each stack and workspace before you start them
+again.
+
+A forced restore can cut an apply that the backup does not hold, or that it
+holds only as queued. The restore cannot lock the workspace of that apply. If an
+apply ran when you started the restore, examine its workspace before the next
+apply.
 
 The restore also expires the lease of every Pulumi update that was running when
 the backup was made. The update stays `running` and its stack stays locked. The
@@ -289,6 +405,65 @@ cancel ends the update as canceled and builds its checkpoint from the journal,
 as for any update whose lease ran out. When the restore expired at least one
 lease, the audit log holds one entry of the restore that gives the count of the
 expired leases.
+
+### Jobs and maintenance mode
+
+In maintenance mode, a runner cannot renew the claim of its job and cannot send
+a result. When the claim ends, the launcher stops the tool of the job at once.
+An apply that stops in this way can leave resources that are not in the state,
+and the job loses its result.
+
+So an enter without force, and a restore without `--force`, stop while a job
+changes resources. The answer is 409 with the error code
+`maintenance.active-work`. A restore ends as failed with the same text. The text
+names each job with its unit and its phase:
+
+```text
+cannot enter maintenance mode while work is active: job job-abc of opentofu:acme/network (phase apply); wait until each job ends, or cancel it and wait for its end. With force, the server goes on while the jobs run, and a job can then lose its result and its state
+```
+
+These jobs count:
+
+- A job that a runner or the server has claimed, in a phase that changes
+  resources, the state or the code in git: `apply` or `deliver`.
+- Such a job while its cancel runs, and after its runner stopped. It counts until
+  the server stores the end of the job.
+- A running job whose record the server cannot read. The answer has only its ID. Such a job stays until a person cancels it. See [Damaged jobs](jobs.md#damaged-jobs).
+
+A plan and a job that no runner has claimed do not count. They change nothing, and
+no runner gets a job in maintenance mode.
+
+To enter maintenance mode with no risk for a job:
+
+1. Stop new changes. Create a [change freeze](freeze.md) on each namespace that
+   has jobs. A phase that runs already goes on to its end. As an alternative,
+   [drain each runner](runner-pools.md#drain-a-runner). A drain does not stop
+   the `deliver` phases, which run in the server. There is no one switch for all
+   namespaces.
+2. Wait until the running jobs end. Or [cancel](jobs.md#cancel-a-job) a job, and
+   wait until the job has ended.
+3. Enter maintenance mode, or start the restore, without force. If the answer
+   still names a job, do step 2 again.
+4. After you leave maintenance mode, end each freeze or each drain.
+
+Use `force` only when a job hangs and nobody can cancel it. The server then goes
+on while the job runs. The answer names each such job in `jobsLeft`, and the audit
+log has an entry in `@server` that names them. Examine the infrastructure and the
+state of each named unit before you start a new job on it. When the server
+cannot read the jobs, `jobsLeft` says that the jobs are unknown.
+
+The server refuses only when it starts maintenance mode. While maintenance mode
+is on already, a second enter answers 200 and names the running jobs in
+`jobsLeft`. A restore goes on too, names the jobs in the audit log, and replaces
+the data of a job that still runs. So examine `jobsLeft` before you start a
+restore. If it names a job, leave maintenance mode, wait until the job ends, and
+enter it again without `force`.
+
+An enter that fails after it started maintenance mode moves back to normal mode. If the database does not answer
+at that moment, maintenance mode can stay on after the error. Read
+`GET /api/dustpan/v1/maintenance` before you try again.
+
+### Limits of a restore
 
 The server checks the key that it started with before it writes anything. The
 `opendustpan restore` command does not read `DUSTPAN_KEY_ENCRYPTION_KEY`. When
@@ -374,7 +549,8 @@ does not add the missing data. If you ran such a restore:
    maintenance mode during that restore. See
    [Find the entries that a restore replaced](#find-the-entries-that-a-restore-replaced).
 2. Upgrade the server.
-3. Enter maintenance mode. A write between the backup and the restore of the
+3. Enter maintenance mode. The server refuses while
+   [a job changes resources](#jobs-and-maintenance-mode). A write between the backup and the restore of the
    next step is lost, and maintenance mode refuses such a write.
 4. Make a new backup and restore it. The restore makes the missing data again,
    and you keep the writes from before this backup.
@@ -423,7 +599,7 @@ server leaves maintenance mode:
   the action `server:maintenance`, for example a bootstrap admin token:
 
   ```sh
-  curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+  printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
     https://dustpan.example/api/dustpan/v1/maintenance/leave
   ```
 
@@ -460,7 +636,7 @@ A runner that joined after the backup is not in the data after the restore. When
 
 **A restore into an empty installation is the exception.** The server is empty when it holds no namespace and no earlier restore replaced its data. It cannot know what ended after the backup, so each runner and each open join token of the backup is active again. The restore then has the warning `restored-runners-active`, and `activeRunners` and `openJoinTokens` give the counts. The audit log has one entry `restore:keep-runners-active`. Do these steps:
 
-1. Enter maintenance mode before you start the restore. A runner gets no job while it is on, and the restore does not end it.
+1. Enter maintenance mode before you start the restore. A runner gets no job while it is on, and the restore does not end it. The server refuses while [a job changes resources](#jobs-and-maintenance-mode).
 2. Find what ended after the backup. Read the audit log of the old server, or the copy at your audit sink. Look for the entries of `namespace:manage-runners` after the start of the backup. When you have neither, treat each runner as ended.
 3. List the runners and the join tokens of each pool.
 4. Retire each runner that ended after the backup. Drain again each runner that somebody drained after it. Retire also each runner that got another key after it, because its old key works again. Revoke each open join token.
@@ -534,7 +710,7 @@ command cancels a restore. Send the request to the installation API with a
 token that has the action `server:restore`:
 
 ```sh
-curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -X POST -H @- \
   https://dustpan.example/api/dustpan/v1/restores/rst-aaa/cancel
 ```
 
@@ -607,6 +783,13 @@ DROP SCHEMA "restore_prev_<id>" CASCADE;
 
 This command deletes the data from before the restore. Make sure that you do not
 need it, and that the restore ended.
+
+On SQLite, the swap step first makes a copy of the staged database file, next
+to the live database file, and swaps in the copy. When the swap step fails or
+stops, a worker runs it again from the staged file, which did not change. Thus
+the disk needs free space for two more files of the size of the restored
+database: the staged file and its copy. The copy does not block a write. In one
+run, the copy of a file of 491 MiB took 0.8 s to 1.4 s.
 
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end
