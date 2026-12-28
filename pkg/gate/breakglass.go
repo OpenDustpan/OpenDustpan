@@ -3,6 +3,8 @@ package gate
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,7 +36,7 @@ const (
 	// BreakGateErrorAction is the action of a break-glass for the gates in
 	// error of a change in a namespace. The audit entries of the issue and
 	// of the use of a pass name it.
-	BreakGateErrorAction = "namespace:break-gate-error"
+	BreakGateErrorAction = string(identity.ActionNamespaceBreakGateError)
 )
 
 // NewPassID returns a new random pass ID: "bgp-" and 20 lowercase letters
@@ -81,6 +83,12 @@ type BreakGlassPass struct {
 	key      BreakGlassKey
 	record   RecordID
 	issuedAt time.Time
+	// finalGates is true for a pass that also passes a final gate of the
+	// installation in error.
+	finalGates bool
+	// unanswered is true for a pass that also passes a gate that nobody
+	// evaluated.
+	unanswered bool
 }
 
 // NewBreakGlassPass returns a new pass with a new ID, for key, that names the
@@ -116,7 +124,29 @@ func LoadBreakGlassPass(id, reason string, key BreakGlassKey, record RecordID, a
 		return BreakGlassPass{}, fmt.Errorf("%w: a break-glass pass needs the time of its issue", ErrInvalid)
 	}
 
-	return BreakGlassPass{id: id, reason: reason, key: key, record: record, issuedAt: at}, nil
+	return BreakGlassPass{
+		id: id, reason: reason, key: key, record: record, issuedAt: at, finalGates: false,
+		unanswered: false,
+	}, nil
+}
+
+// WithFinalGates returns a copy of p that also passes a final gate of the
+// installation in error. The issue calls it only for a person who holds
+// installation:break-gate-error. A pass without it never passes such a gate.
+func (p BreakGlassPass) WithFinalGates() BreakGlassPass {
+	p.finalGates = true
+
+	return p
+}
+
+// WithUnansweredGates returns a copy of p that also passes a gate that nobody
+// evaluated, because the engine did not answer. The issue calls it only for a
+// write that such a gate refused. So a pass for one gate with a broken text
+// never passes every gate when the engine stops before its use.
+func (p BreakGlassPass) WithUnansweredGates() BreakGlassPass {
+	p.unanswered = true
+
+	return p
 }
 
 // NewBreakGlassKey returns the key of holder, the stable ID of unit and kind.
@@ -159,6 +189,13 @@ func checkBreakGlassKey(k BreakGlassKey) error {
 	return nil
 }
 
+// CheckBreakGlassReason returns nil for a reason that a pass can hold: 1 to 500
+// characters of valid UTF-8 with no control or hidden character. It returns an
+// error that wraps ErrInvalid otherwise.
+func CheckBreakGlassReason(reason string) error {
+	return checkBreakGlassText("the reason", reason, breakGlassReasonMax)
+}
+
 // checkBreakGlassText refuses an empty text, a text of more than max
 // characters and a text with a control character.
 func checkBreakGlassText(what, s string, limit int) error {
@@ -193,6 +230,14 @@ func validOperationKind(k OperationKind) bool {
 	}
 }
 
+// FinalGates is true when the pass also passes a final gate of the
+// installation in error.
+func (p BreakGlassPass) FinalGates() bool { return p.finalGates }
+
+// UnansweredGates is true when the pass also passes a gate that nobody
+// evaluated.
+func (p BreakGlassPass) UnansweredGates() bool { return p.unanswered }
+
 // ID returns the ID of the pass.
 func (p BreakGlassPass) ID() string { return p.id }
 
@@ -225,8 +270,10 @@ func (p BreakGlassPass) Valid() bool {
 
 // BreakGlassUseEntry returns the audit entry of the use of the pass that rec
 // names, by the write of rec with key: the kind override, the action of a
-// break-glass, the unit of the record, and the changes pass.id, record.id and
-// operation.kind. A store appends it in the transaction of the use.
+// break-glass, the unit of the record, and the changes pass.id, record.id,
+// operation.kind, gates, which names each gate in error that the pass let
+// the write through, and gates.unanswered, which names each of them that nobody
+// evaluated. A store appends it in the transaction of the use.
 func BreakGlassUseEntry(rec Record, key BreakGlassKey) audit.Entry {
 	object := ""
 	if len(rec.Units) > 0 {
@@ -240,12 +287,67 @@ func BreakGlassUseEntry(rec Record, key BreakGlassKey) audit.Entry {
 			{Key: "pass.id", Old: nil, New: rec.BreakGlass, Layer: "", TakesEffect: ""},
 			{Key: "record.id", Old: nil, New: string(rec.ID), Layer: "", TakesEffect: ""},
 			{Key: "operation.kind", Old: nil, New: string(key.Kind), Layer: "", TakesEffect: ""},
+			{Key: changeKeyGates, Old: nil, New: gateList(rec.GatesInError()), Layer: "", TakesEffect: ""},
+			{Key: changeKeyUnanswered, Old: nil, New: gateList(rec.UnansweredGates()), Layer: "", TakesEffect: ""},
 		},
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindOverride,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: key.UnitID, PrevHash: "", Hash: "",
 		Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindPerson, JobID: "", Reason: "",
 		Origin: nil,
 	}
+}
+
+// BreakGlassIssueEntry returns the audit entry of the issue of p for the
+// refused write of rec. e holds the facts of the request: the time, the
+// subject, the client and the channel. The entry has the kind override, the
+// reason of p, and the changes pass.id, record.id, operation.kind,
+// pass.expiresAt, pass.finalGates, pass.unansweredGates, gates, which names each gate in error of
+// rec, and gates.unanswered, which names each of them that nobody evaluated.
+func BreakGlassIssueEntry(e audit.Entry, p BreakGlassPass, rec Record) audit.Entry {
+	e.Namespace = p.key.Namespace
+	e.Action = BreakGateErrorAction
+	e.Object = ""
+	e.ObjectID = p.key.UnitID
+	e.Kind = audit.KindOverride
+	e.Outcome = audit.OutcomeSuccess
+	e.Reason = p.reason
+	e.Changes = []audit.Change{
+		{Key: "pass.id", Old: nil, New: p.id, Layer: "", TakesEffect: ""},
+		{Key: "record.id", Old: nil, New: string(p.record), Layer: "", TakesEffect: ""},
+		{Key: "operation.kind", Old: nil, New: string(p.key.Kind), Layer: "", TakesEffect: ""},
+		{Key: "pass.expiresAt", Old: nil, New: p.ExpiresAt().UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
+		{Key: "pass.finalGates", Old: nil, New: strconv.FormatBool(p.finalGates), Layer: "", TakesEffect: ""},
+		{Key: "pass.unansweredGates", Old: nil, New: strconv.FormatBool(p.unanswered), Layer: "", TakesEffect: ""},
+		{Key: changeKeyGates, Old: nil, New: gateList(rec.GatesInError()), Layer: "", TakesEffect: ""},
+		{Key: changeKeyUnanswered, Old: nil, New: gateList(rec.UnansweredGates()), Layer: "", TakesEffect: ""},
+	}
+
+	if len(rec.Units) > 0 {
+		e.Object = rec.Units[0].Unit.String()
+	}
+
+	return e
+}
+
+// changeKeyGates is the key of the audit change that lists the gates in error.
+const changeKeyGates = "gates"
+
+// changeKeyUnanswered is the key of the audit change that lists the gates in
+// error that nobody evaluated.
+const changeKeyUnanswered = "gates.unanswered"
+
+// gateList returns the policy ID of each gate, one on each line. A gate of
+// two units is in the list once.
+func gateList(gates []PolicyResult) string {
+	ids := make([]string, 0, len(gates))
+
+	for i := range gates {
+		ids = append(ids, gates[i].Policy.String())
+	}
+
+	slices.Sort(ids)
+
+	return strings.Join(slices.Compact(ids), "\n")
 }
 
 // BreakGlassStore keeps the passes of break-glass for gates in error.
@@ -259,7 +361,8 @@ type BreakGlassStore interface {
 	// ErrInvalid for a pass that NewBreakGlassPass did not make and for an
 	// entry or a fence of another namespace, ErrConflict for a used ID, and
 	// the fence errors of Objects. A failed call keeps nothing and appends
-	// nothing.
+	// nothing. When ctx carries an idempotency.Completion, the last step of the
+	// transaction finishes it with pass.
 	IssueBreakGlassPass(ctx context.Context, pass BreakGlassPass, fence namespace.Fence, e audit.Entry) error
 	// UseBreakGlassPass uses the pass that rec.BreakGlass names, for the
 	// write of rec with key, in one transaction that checks fence. The pass

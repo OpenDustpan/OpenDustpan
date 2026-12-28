@@ -3,24 +3,40 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobwritestest"
+	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// jobPort is the port that answers whether a job may write a workspace.
-type jobPort = jobwritestest.Port[workspace.ID]
+// jobPort is the port that answers whether a job may write a workspace or take its
+// lock.
+type jobPort interface {
+	jobwritestest.Port[workspace.ID]
+	jobwritestest.LockPort[workspace.ID]
+}
 
 // TestJobWritesConformance runs the suite of the port on the adapter in
 // memory.
 func TestJobWritesConformance(t *testing.T) {
 	t.Parallel()
 
-	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[workspace.ID]) jobPort {
+	type (
+		oneJob   = jobwritestest.Job[workspace.ID]
+		lockPort = jobwritestest.LockPort[workspace.ID]
+	)
+
+	jobwritestest.RunSuite(t, func(_ *testing.T, j oneJob) jobwritestest.Port[workspace.ID] {
+		return jobwritestest.Jobs[workspace.ID]{j}
+	})
+	jobwritestest.RunLockSuite(t, func(_ *testing.T, j oneJob) lockPort {
 		return jobwritestest.Jobs[workspace.ID]{j}
 	})
 }
@@ -35,12 +51,18 @@ func (brokenJobs) CheckStateWrite(context.Context, string, workspace.ID) error {
 	return errJobStoreDown
 }
 
+func (brokenJobs) CheckLock(context.Context, string, workspace.ID) error {
+	return errJobStoreDown
+}
+
 // jobWriter is the job that writes state in the tests of the port.
 const jobWriter = "job-a"
 
 // jobStateWrite is one method of the service that writes state.
 type jobStateWrite struct {
-	name  string
+	name string
+	// never says that no job makes the write, also with the yes of the port.
+	never bool
 	write func(ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID) error
 }
 
@@ -49,14 +71,14 @@ func jobStateWrites() []jobStateWrite {
 	record := func(workspace.Override) error { return nil }
 
 	return []jobStateWrite{
-		{name: "declare", write: func(
+		{name: "declare", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			_, err := svc.BeginState(ctx, f.ws.ID, "alice", newState("l1", 9, "{}"), authority(allow, record))
 
 			return err
 		}},
-		{name: "declare in a collection", write: func(
+		{name: "declare in a collection", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			_, err := svc.BeginStateInCollection(
@@ -69,7 +91,7 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "streamed write", write: func(
+		{name: "streamed write", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -84,14 +106,14 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "restore", write: func(
+		{name: "restore", never: true, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, from workspace.StateVersionID,
 		) error {
 			_, err := svc.Restore(ctx, f.ws.ID, from, "alice", restoreTemplate(f.ws))
 
 			return err
 		}},
-		{name: "force-unlock", write: func(
+		{name: "force-unlock", never: false, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -126,11 +148,14 @@ func checkJobStateWrite(
 
 	svc := newServiceWithJobs(t, f, f.blobs, jobs(f.ws.ID))
 
-	if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+	// Another service takes the lock, so that only the write can refuse the job.
+	locker := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+
+	if _, err := locker.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 
-	err := method.write(workspace.WithJob(t.Context(), jobWriter), f, svc, first.ID)
+	err := method.write(asJob(t.Context(), jobWriter), f, svc, first.ID)
 	if want == nil {
 		if err != nil {
 			t.Fatalf("write = %v, want success", err)
@@ -161,7 +186,7 @@ func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
 
 	jobOf := func(id workspace.ID, passed, ended bool) jobPort {
 		return jobwritestest.Jobs[workspace.ID]{
-			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
+			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false, StepRuns: false},
 		}
 	}
 
@@ -194,7 +219,12 @@ func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
 			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				checkJobStateWrite(t, method, tc.jobs, tc.want)
+				want := tc.want
+				if method.never {
+					want = workspace.ErrJobWrite
+				}
+
+				checkJobStateWrite(t, method, tc.jobs, want)
 			})
 		}
 	}
@@ -280,5 +310,237 @@ func TestTheLockOfTheHTTPBackendRecordsTheJob(t *testing.T) {
 				t.Fatalf("lock = %+v, %v, want the job %q", w.Lock, err, jobID)
 			}
 		})
+	}
+}
+
+// endingBody is a state body that ends the job while the server reads it.
+type endingBody struct {
+	io.Reader
+
+	jobs jobwritestest.Jobs[workspace.ID]
+}
+
+func (b endingBody) Read(p []byte) (int, error) {
+	b.jobs[0].Ended = true
+
+	return keepRead(b.Reader.Read(p))
+}
+
+// keepRead returns the result of a read with its error as it is: io.EOF must not be
+// wrapped.
+func keepRead(n int, err error) (int, error) { return n, err }
+
+// stateSender sends a state body to the service in one of its ways. The context ctx names
+// a job, and plain does not.
+type stateSender func(ctx, plain context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error
+
+// bodyState is the state that a stateSender sends.
+const bodyState = `{"serial":9,"lineage":"l1"}`
+
+// streamState sends the state in one request.
+func streamState(ctx, _ context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
+	w, err := svc.GetByID(ctx, id)
+	if err != nil {
+		return fmt.Errorf("get: %w", err)
+	}
+
+	_, err = svc.WriteState(ctx, id,
+		workspace.StreamInput{Holder: "alice", LockID: w.Lock.ID, MD5: "", ExpectCurrent: nil},
+		streamAuthority(namespace.Overrides{Forced: false, Unlocked: false}, nil), body)
+
+	return err
+}
+
+// finishUpload is a method of the service that takes the body of a declared version.
+type finishUpload func(
+	svc *workspace.Service, ctx context.Context, id workspace.StateVersionID, tok token.Token, body io.Reader,
+) (workspace.StateVersion, error)
+
+// uploadState declares the version for the job, and sends the body with no job, as the
+// upload URL does. finish is the method of the service that takes the body.
+func uploadState(finish finishUpload) stateSender {
+	return func(ctx, plain context.Context, svc *workspace.Service, id workspace.ID, body io.Reader) error {
+		pending, err := svc.BeginState(ctx, id, "alice", newState("l1", 9, bodyState),
+			authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
+		if err != nil {
+			return fmt.Errorf("declare: %w", err)
+		}
+
+		_, err = finish(svc, plain, pending.Version.ID, pending.Upload, body)
+
+		return err
+	}
+}
+
+// TestAJobThatEndsDuringTheBodyWritesNoState proves that a slow body gives a job no
+// more time: the job may write when the request starts, and may not when the body ends.
+func TestAJobThatEndsDuringTheBodyWritesNoState(t *testing.T) {
+	t.Parallel()
+
+	for name, write := range map[string]stateSender{
+		"streamed write": streamState,
+		"upload":         uploadState((*workspace.Service).Upload),
+		"merge upload":   uploadState((*workspace.Service).MergeStateUpload),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+
+			jobs := jobwritestest.Jobs[workspace.ID]{
+				{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false, StepRuns: false},
+			}
+			svc := newServiceWithJobs(t, f, f.blobs, jobs)
+
+			if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			ctx := asJob(t.Context(), jobWriter)
+
+			err := write(ctx, t.Context(), svc, f.ws.ID, endingBody{Reader: strings.NewReader(bodyState), jobs: jobs})
+			if !errors.Is(err, workspace.ErrJobWrite) {
+				t.Fatalf("write = %v, want ErrJobWrite", err)
+			}
+
+			if got, curErr := svc.Current(t.Context(), f.ws.ID); !errors.Is(curErr, workspace.ErrNoState) {
+				t.Fatalf("current = %s, %v, want no state", got.ID, curErr)
+			}
+
+			jobs[0].Ended = false
+
+			if err = write(ctx, t.Context(), svc, f.ws.ID, strings.NewReader(bodyState)); err != nil {
+				t.Fatalf("write of a live job = %v, want success", err)
+			}
+		})
+	}
+}
+
+// TestAnUploadOfAnEndedJobStoresNothing proves that the upload URL of a job is of no use
+// after the job ended: the server does not read the body.
+func TestAnUploadOfAnEndedJobStoresNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	jobs := jobwritestest.Jobs[workspace.ID]{
+		{ID: jobWriter, Holds: f.ws.ID, PassedApply: true, Ended: false, Canceling: false, StepRuns: false},
+	}
+	svc := newServiceWithJobs(t, f, f.blobs, jobs)
+
+	if _, err := svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "apply", jobWriter); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	const state = `{"serial":9,"lineage":"l1"}`
+
+	pending, err := svc.BeginState(asJob(t.Context(), jobWriter), f.ws.ID, "alice",
+		newState("l1", 9, state), authority(namespace.Overrides{Forced: false, Unlocked: false}, nil))
+	if err != nil {
+		t.Fatalf("declare: %v", err)
+	}
+
+	jobs[0].Ended = true
+	body := strings.NewReader(state)
+
+	_, err = svc.Upload(t.Context(), pending.Version.ID, pending.Upload, body)
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("upload = %v, want ErrJobWrite", err)
+	}
+
+	if body.Len() != len(state) {
+		t.Errorf("the server read %d bytes of the body, want 0", len(state)-body.Len())
+	}
+}
+
+// TestAJobRepeatsOnlyItsOwnLock sends a lock request with the ID and the holder of the
+// lock that the workspace holds, and another job. The request is no repeat: it gets
+// ErrLocked, and the lock stays.
+func TestAJobRepeatsOnlyItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, held, asks string
+		want             error
+	}{
+		{"a job on the lock of the person", "", jobWriter, workspace.ErrLocked},
+		{"a person on the lock of the job", jobWriter, "", workspace.ErrLocked},
+		{"a job on the lock of another job", "job-b", jobWriter, workspace.ErrLocked},
+		{"a job on its lock", jobWriter, jobWriter, nil},
+		{"a person on their lock", "", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			svc := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+			req := workspace.LockRequest{Holder: "alice", Reason: "", LockID: "lock-a", JobID: tc.held}
+
+			if _, err := svc.LockWithIDForJob(t.Context(), f.ws.ID, req); err != nil {
+				t.Fatalf("first lock: %v", err)
+			}
+
+			req.JobID = tc.asks
+
+			if _, err := svc.LockWithIDForJob(t.Context(), f.ws.ID, req); !errors.Is(err, tc.want) {
+				t.Fatalf("second lock = %v, want %v", err, tc.want)
+			}
+
+			if w, err := svc.GetByID(t.Context(), f.ws.ID); err != nil || w.Lock.JobID != tc.held {
+				t.Fatalf("lock of the job %q, %v, want %q", w.Lock.JobID, err, tc.held)
+			}
+		})
+	}
+}
+
+// TestAJobWithNoAttemptWritesNoState proves that a request that names a job, and that
+// no job token of this job authenticated, writes no state. The port allows the job, so
+// the check of the attempt is the only one that can refuse.
+func TestAJobWithNoAttemptWritesNoState(t *testing.T) {
+	t.Parallel()
+
+	for name, request := range map[string]func(ctx context.Context) context.Context{
+		"no place for the attempt": func(ctx context.Context) context.Context { return ctx },
+		"no attempt":               jobattempt.WithRequest,
+		"the attempt of another job": func(ctx context.Context) context.Context {
+			return asJob(ctx, "job-b")
+		},
+		"an attempt with no name": func(ctx context.Context) context.Context {
+			return asAttempt(ctx, jobWriter, identity.StoredJobAttempt(""))
+		},
+	} {
+		for _, method := range jobStateWrites() {
+			t.Run(method.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFixture(t)
+				putInCollection(f)
+				mustLock(t, f, "alice")
+
+				first := pushVersion(t, f, 1, "{\"v\":1}")
+				current := pushVersion(t, f, 2, "{\"v\":2}")
+
+				setJobLock(f, jobWriter)
+				err := method.write(workspace.WithJob(request(t.Context()), jobWriter), f, f.svc, first.ID)
+				method.checkUnboundWrite(t, err)
+
+				if got, err := f.svc.Current(t.Context(), f.ws.ID); err != nil || got.ID != current.ID {
+					t.Fatalf("current version = %s, %v, want %s", got.ID, err, current.ID)
+				}
+			})
+		}
+	}
+}
+
+func (method jobStateWrite) checkUnboundWrite(t *testing.T, err error) {
+	t.Helper()
+	// Restore refuses every job before it asks about an attempt.
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("write = %v, want ErrJobWrite", err)
+	}
+	if !method.never && !errors.Is(err, jobattempt.ErrNotBound) {
+		t.Fatalf("write = %v, want ErrJobWrite with ErrNotBound", err)
 	}
 }

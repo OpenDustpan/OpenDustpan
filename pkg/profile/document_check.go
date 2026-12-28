@@ -319,6 +319,8 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 		}
 
 		child := joinPath(path, n.Content[i].Value)
+		// The check comes before the walk of the children: each leaf holds its whole
+		// path, so one long key would else be copied once for each leaf under it.
 		if len(child) > MaxPathBytes {
 			return fmt.Errorf("%w: line %d: the path of a value that starts with %.40q is longer than %d bytes",
 				ErrLimit, n.Content[i].Line, child, MaxPathBytes)

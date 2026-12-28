@@ -157,6 +157,36 @@ type ClaimFinalize struct {
 	ClaimID string
 	// Now is the time of the check on the clock of the caller.
 	Now time.Time
+	// Addresses are the resource instances that the merge changed. The store
+	// records them as a touch of the version in the transaction of the commit, so
+	// no version commits without its touch. It is empty for an upload that holds
+	// what the claim already stored: the touch of that version names the addresses.
+	Addresses []string
+	// AllAddresses records a touch of every address. Addresses is empty then.
+	AllAddresses bool
+}
+
+// Touch returns the touch of the version id that committed at the time at, and
+// whether there is one. It returns ErrClaimInvalid for a touch that
+// ValidateClaimTouch refuses.
+func (c *ClaimFinalize) Touch(id StateVersionID, at time.Time) (ClaimTouch, bool, error) {
+	touch := ClaimTouch{
+		Version: id, FinalizedAt: at, Addresses: NormalizeClaimAddresses(c.Addresses), All: c.AllAddresses,
+	}
+
+	if len(c.Addresses) == 0 && !c.AllAddresses {
+		return touch, false, nil
+	}
+
+	if touch.Addresses == nil {
+		touch.Addresses = []string{}
+	}
+
+	if err := ValidateClaimTouch(&touch); err != nil {
+		return touch, false, err
+	}
+
+	return touch, true, nil
 }
 
 // ClaimTx is the view of one workspace inside WithClaims.
@@ -176,13 +206,27 @@ type ClaimTx interface {
 	ManualLocks(ctx context.Context) ([]manuallock.Lock, error)
 	// Claims returns every claim of the workspace in accept order.
 	Claims(ctx context.Context) ([]Claim, error)
+	// CurrentVersion returns the ID of the current state version of the
+	// workspace, or empty for a workspace with none, as the transaction reads it
+	// under the claim lock. It returns ErrNotFound for a workspace that is gone.
+	CurrentVersion(ctx context.Context) (StateVersionID, error)
 	// Touches returns every recorded touch of the workspace, oldest first.
 	Touches(ctx context.Context) ([]ClaimTouch, error)
 	// Insert stores the accepted claim c and appends the audit entry in the
 	// same transaction, so no claim goes without its entry. An entry that
 	// fails validation or names another namespace than the fence changes
-	// nothing and returns audit.ErrInvalidEntry.
+	// nothing and returns audit.ErrInvalidEntry. It does not check that the job
+	// of c has an apply phase: ClaimRegistry.Register is the last layer that
+	// does, so each caller stores a claim through the registry.
 	Insert(ctx context.Context, c Claim, entry audit.Entry) error
+	// EndSuperseded ends the accepted claim claimID of the workspace at the time
+	// at, for the cause ClaimEndedByNewPlan, and appends its ClaimEndEntry in the
+	// same transaction. planID is the plan that replaces the plan of the claim. A
+	// claim that is not an accepted claim of a job on the workspace changes
+	// nothing and returns ErrClaimNotFound. It reads the job in the transaction:
+	// when planID is not the newest plan of the job of the claim, it changes
+	// nothing and returns ErrClaimPlanChanged.
+	EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error
 }
 
 // MemoryClaimStore is the ClaimStore that keeps claims in memory. A restart
@@ -198,6 +242,11 @@ type MemoryClaimStore struct {
 	// manualLocks returns the manual locks that cover a workspace. Nil means
 	// that none does.
 	manualLocks func(ctx context.Context, ws ID) []manuallock.Lock
+	// current returns the current state version of a workspace. Nil means that
+	// no workspace has one.
+	current func(ctx context.Context, ws ID) StateVersionID
+	// newestPlan returns the ID of the newest plan of a job.
+	newestPlan func(ns namespace.Name, jobID string) string
 	// workspaces resolves the namespace of a workspace, so a fence of
 	// another namespace is refused as an adapter with a workspaces table
 	// refuses it.
@@ -215,6 +264,8 @@ func NewMemoryClaimStore(workspaces ClaimWorkspaces) *MemoryClaimStore {
 		fences:      make(map[namespace.Name]int64),
 		workspaces:  workspaces,
 		manualLocks: nil,
+		current:     nil,
+		newestPlan:  nil,
 	}
 }
 
@@ -226,6 +277,25 @@ func (m *MemoryClaimStore) SetManualLocks(covering func(ctx context.Context, ws 
 	defer m.mu.Unlock()
 
 	m.manualLocks = covering
+}
+
+// SetCurrentVersions sets the function that returns the current state version
+// of a workspace, or empty for none. Call it before the first use.
+func (m *MemoryClaimStore) SetCurrentVersions(current func(ctx context.Context, ws ID) StateVersionID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.current = current
+}
+
+// SetNewestPlans sets the function that returns the ID of the newest plan of a
+// job of the namespace ns, or empty for none. Without it, EndSuperseded ends no claim. Call it
+// before the first use.
+func (m *MemoryClaimStore) SetNewestPlans(newest func(ns namespace.Name, jobID string) string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.newestPlan = newest
 }
 
 // Entries returns a copy of the audit entries that the store appended.
@@ -278,15 +348,16 @@ func (m *MemoryClaimStore) WithClaims(
 		return fmt.Errorf("%w: workspace %s is not in namespace %q", ErrNotFound, ws, fence.Namespace)
 	}
 
-	tx := &memoryClaimTx{store: m, ws: ws, fence: fence, pending: nil, entry: nil}
+	tx := &memoryClaimTx{store: m, ws: ws, fence: fence, pending: nil, entry: nil, ended: map[string]time.Time{}}
 
 	if err := fn(tx); err != nil {
 		return err
 	}
 
 	// The transaction commits only when fn returns nil.
-	for i := range tx.pending {
-		m.claims[ws] = append(m.claims[ws], tx.pending[i])
+	m.claims[ws] = tx.view()
+
+	for i := range tx.entry {
 		m.entries = append(m.entries, *tx.entry[i])
 	}
 
@@ -406,6 +477,25 @@ func (m *MemoryClaimStore) RenewClaim(
 	}
 
 	return Claim{}, fmt.Errorf("%w: claim %s", ErrClaimNotFound, r.ClaimID)
+}
+
+// RecordClientSerial records serial as the last client serial of the accepted
+// claim claimID of the workspace ws, as the commit of a merge does in a SQL
+// store. It returns ErrClaimEnded, and records nothing, for any other claim.
+func (m *MemoryClaimStore) RecordClientSerial(ws ID, claimID string, serial int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	list := m.claims[ws]
+	for i := range list {
+		if list[i].ID == claimID && list[i].State == ClaimAccepted {
+			list[i].LastClientSerial = &serial
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: claim %s", ErrClaimEnded, claimID)
 }
 
 // CheckRenewed checks a claim that a renewal returned, against the renewal
@@ -557,6 +647,8 @@ type memoryClaimTx struct {
 	fence   namespace.Fence
 	pending []Claim
 	entry   []*audit.Entry
+	// ended holds the time of each claim that the transaction ends.
+	ended map[string]time.Time
 }
 
 // Workspace implements ClaimTx.
@@ -575,7 +667,16 @@ func (t *memoryClaimTx) ManualLocks(ctx context.Context) ([]manuallock.Lock, err
 
 // Claims implements ClaimTx.
 func (t *memoryClaimTx) Claims(context.Context) ([]Claim, error) {
-	return cloneClaims(append(slices.Clone(t.store.claims[t.ws]), t.pending...)), nil
+	return t.view(), nil
+}
+
+// CurrentVersion implements ClaimTx.
+func (t *memoryClaimTx) CurrentVersion(ctx context.Context) (StateVersionID, error) {
+	if t.store.current == nil {
+		return "", nil
+	}
+
+	return t.store.current(ctx, t.ws), nil
 }
 
 // Touches implements ClaimTx.
@@ -613,6 +714,59 @@ func (t *memoryClaimTx) Insert(_ context.Context, c Claim, entry audit.Entry) er
 	t.entry = append(t.entry, &entry)
 
 	return nil
+}
+
+// EndSuperseded implements ClaimTx.
+func (t *memoryClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
+	jobID := ""
+
+	list := t.store.claims[t.ws]
+	for i := range list {
+		if c := &list[i]; c.ID == claimID && c.State == ClaimAccepted {
+			jobID = c.JobID
+		}
+	}
+
+	if _, done := t.ended[claimID]; jobID == "" || done {
+		return fmt.Errorf("%w: accepted claim %s", ErrClaimNotFound, claimID)
+	}
+
+	// A store that cannot read the plans of the job ends no claim.
+	if t.store.newestPlan == nil || planID == "" ||
+		t.store.newestPlan(t.fence.Namespace, jobID) != planID {
+		return fmt.Errorf("%w: job %s", ErrClaimPlanChanged, jobID)
+	}
+
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	entry, err := ClaimEndEntry(&ClaimEnd{
+		Namespace: t.fence.Namespace, Workspace: w.Ref.Name, ClaimID: claimID, JobID: jobID,
+		Cause: ClaimEndedByNewPlan, At: at,
+	})
+	if err != nil {
+		return err
+	}
+
+	t.ended[claimID] = at
+	t.entry = append(t.entry, &entry)
+
+	return nil
+}
+
+// view returns the claims as the transaction leaves them.
+func (t *memoryClaimTx) view() []Claim {
+	out := cloneClaims(append(slices.Clone(t.store.claims[t.ws]), t.pending...))
+
+	for i := range out {
+		if at, ended := t.ended[out[i].ID]; ended {
+			out[i].State, out[i].EndedAt = ClaimEnded, at
+		}
+	}
+
+	return out
 }
 
 // validateClaimEntry returns audit.ErrInvalidEntry when the entry fails
@@ -700,10 +854,12 @@ func checkClaimAddress(a string) error {
 // ValidateNewClaim checks a claim that a store is about to insert. It
 // returns ErrClaimTooLarge for a set over the bounds, and ErrClaimInvalid
 // for an empty ID, workspace, base or principal, a state other than
-// accepted or refused, a refused claim with no job, no blocker, no overlap
-// address of its set or a lease, or an address set that is empty or is not normalized (trimmed,
-// sorted and without duplicates). Each store calls it before the insert, as
-// the last layer under the registry.
+// accepted or refused, a renewal time, a client serial, an unknown strict
+// case, a plan that ValidClaimPlan refuses, a refused claim with no job, no
+// blocker or a lease, a refused claim that has not exactly one of an overlap
+// address of its set and a refusal case, or an address set that is empty or is
+// not normalized (trimmed, sorted and without duplicates). Each store calls it
+// before the insert, as the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
 	switch {
 	case c.ID == "" || c.WorkspaceID == "" || c.Base == "" || c.Principal == "":
@@ -727,17 +883,24 @@ func ValidateNewClaim(c Claim) error {
 	return validateNewClaimState(&c)
 }
 
-// validateNewClaimState checks the fields that depend on the state of a new
-// claim. An accepted claim has no blocker, and has a lease exactly when it has
-// no job. A refused claim has a job, a blocker and an address of its own set,
-// and no lease.
+// validateNewClaimState checks the client serial, which a new claim does not
+// have, and the fields that depend on the state of the claim. An accepted claim
+// has no blocker, and has a lease exactly when it has no job. A refused claim
+// has a job, a blocker and an address of its own set, and no lease.
 func validateNewClaimState(c *Claim) error {
+	if c.LastClientSerial != nil {
+		return fmt.Errorf("%w: a new claim has no client serial", ErrClaimInvalid)
+	}
+	if err := checkNewClaimCase(c); err != nil {
+		return err
+	}
+
 	if c.State == ClaimRefused {
 		return validateNewRefusedClaim(c)
 	}
 
 	switch {
-	case c.BlockerID != "" || c.OverlapAddress != "":
+	case c.BlockerID != "" || c.OverlapAddress != "" || c.RefusalCase != StrictNone:
 		return fmt.Errorf("%w: an accepted claim has no blocker", ErrClaimInvalid)
 	case (c.JobID == "") == c.LeaseEndsAt.IsZero():
 		return fmt.Errorf("%w: a claim of a job has no lease, and a claim with no job has one", ErrClaimInvalid)
@@ -747,11 +910,15 @@ func validateNewClaimState(c *Claim) error {
 }
 
 // validateNewRefusedClaim checks a new refused claim: it has a job, a blocker
-// and an address of its own set, and no lease.
+// and no lease, and either an address of its own set or a refusal case.
 func validateNewRefusedClaim(c *Claim) error {
+	atAddress := slices.Contains(c.Addresses, c.OverlapAddress) && c.RefusalCase == StrictNone
+	forCase := c.OverlapAddress == "" && c.RefusalCase != StrictNone
+
 	switch {
-	case c.JobID == "" || c.BlockerID == "" || !slices.Contains(c.Addresses, c.OverlapAddress):
-		return fmt.Errorf("%w: a refused claim has a job, a blocker and an address of its set", ErrClaimInvalid)
+	case c.JobID == "" || c.BlockerID == "" || (!atAddress && !forCase):
+		return fmt.Errorf("%w: a refused claim has a job, a blocker, and an address of its set or a strict case",
+			ErrClaimInvalid)
 	case !c.LeaseEndsAt.IsZero():
 		return fmt.Errorf("%w: a refused claim has no lease", ErrClaimInvalid)
 	default:

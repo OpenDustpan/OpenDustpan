@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
@@ -415,6 +416,34 @@ func ruleBody(groups, users string, owners bool) string {
 	return fmt.Sprintf(bodyRule, groups, users, owners)
 }
 
+func previewExemptionStripCase() devStripCase {
+	return devStripCase{
+		name:      "preview exemptions for dev creators and recipients",
+		approvers: nil, noDev: false, bodies: nil, after: nil,
+		add: func(t *testing.T, e *devExport) *devExport {
+			t.Helper()
+
+			out := e.withKeeper(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+			row := func(id, recipient, creator string) map[string]any {
+				return map[string]any{
+					"id": id, "namespace_id": string(namespace.NewID()), "unit_id": "ws-net",
+					"rule_id": "Rule", "revision": "v1", "class_id": "Class", "reason": "protected Canary",
+					"principal_id": recipient, "creator_id": creator, "expiry": "dated",
+					"created_at_ms": 100, "end_ms": 200, "revoked_at_ms": 0,
+				}
+			}
+
+			return out.with(t, backup.TablePreviewExemptions,
+				row("pex-abcdefghijklmnopqrst", "prn-dev", "prn-keeper"),
+				row("pex-bbcdefghijklmnopqrst", "prn-keeper", "prn-dev"))
+		},
+		classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedPreviewExemptions: 2},
+		principals: map[string]map[backup.DevRemovalClass]int64{
+			"dev:admin": {backup.RemovedPreviewExemptions: 1},
+		},
+	}
+}
+
 //nolint:exhaustruct_v5 // Each case names only the fields that it tests.
 func devStripBaseCases() []devStripCase {
 	return []devStripCase{
@@ -512,6 +541,7 @@ func devStripBaseCases() []devStripCase {
 			},
 			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedSessions: 2},
 		},
+		previewExemptionStripCase(),
 		{
 			name: "temp admins by principal ID and by subject in another case",
 			add: func(t *testing.T, e *devExport) *devExport {
@@ -1740,6 +1770,7 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 	}
 
 	report := backup.DevStripReport{
+		LeftOutJobs: nil,
 		Principals: []backup.DevRemoval{{
 			Subject: "dev:admin", SubjectCut: false,
 			Counts: map[backup.DevRemovalClass]int64{backup.RemovedGrants: 2},
@@ -1753,7 +1784,12 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 		Warnings:       []backup.RestoreWarningCode{backup.WarnDevBackupIntoProduction},
 		PreBackupFound: nil,
 		NotHeld:        nil,
-		ErrorCode:      "",
+		Jobs:           nil,
+		Runners: &backup.RunnerChanges{
+			RetiredRunners: 1, KeptRunnerKeys: 2, DrainingRunners: 6, EndedJoinTokens: 3,
+			ActiveRunners: 4, OpenJoinTokens: 5,
+		},
+		ErrorCode: "",
 	}
 
 	fence := restoreClaim(t, dst, record.ID).Step(backup.RestoreStepCheck)

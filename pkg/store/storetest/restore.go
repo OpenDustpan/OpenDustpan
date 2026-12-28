@@ -117,6 +117,10 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreStagingRefusesHostileTagValues,
 		},
 		{
+			name: "staging refuses a namespace name that no person could write",
+			test: testRestoreStagingRefusesHostileNamespaceNames,
+		},
+		{
 			name: "staging refuses a grant whose ID is not a grant ID",
 			test: testRestoreStagingRefusesGrantIDsThatAreNotGrantIDs,
 		},
@@ -133,6 +137,18 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{
 			name: "a restore drops the runner credentials of a runner that the backup predates",
 			test: testRestoreDropsRunnerCredentials,
+		},
+		{
+			name: "a restore keeps retired runners, ended join tokens and replaced runner keys ended",
+			test: testRestoreKeepsRunnersEnded,
+		},
+		{
+			name: "a restore keeps the live runner key also when its time is earlier",
+			test: testRestoreKeepsLiveRunnerKey,
+		},
+		{
+			name: "a restore into an empty installation keeps the runners of the backup",
+			test: testRestoreRunnersIntoEmpty,
 		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},
@@ -281,6 +297,7 @@ func mustFinishRestore(t *testing.T, s RestoreStore, finish restoreFinish) backu
 	end := backup.RestoreEnd{
 		ID: finish.ID, State: finish.State, Error: finish.Error, EndedAt: finish.EndedAt, DevReport: nil,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	got, err := restorePortsOf(t, s).ops.FinishRestore(t.Context(), claim.Step(backup.RestoreStepFinish), end)
@@ -376,6 +393,7 @@ func checkRestoreFinishPaths(t *testing.T, s RestoreStore, first backup.RestoreR
 	end := backup.RestoreEnd{
 		ID: first.ID, State: backup.RestoreSucceeded, Error: "", EndedAt: endedAt, DevReport: nil,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	finished, err := restorePortsOf(t, s).ops.FinishRestore(ctx, claim.Step(backup.RestoreStepFinish), end)

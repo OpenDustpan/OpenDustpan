@@ -255,7 +255,7 @@ func TestWriteEnterErrorDenialComesFirst(t *testing.T) {
 	t.Parallel()
 
 	active := &maintenance.ActiveWorkError{
-		Work: []string{"pulumi/acme/web/prod"}, Canceled: []string{"opentofu/acme/net"},
+		Work: []string{"pulumi/acme/web/prod"}, HasJobs: false, Canceled: []string{"opentofu/acme/net"},
 	}
 
 	rec := httptest.NewRecorder()

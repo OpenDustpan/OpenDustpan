@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -156,29 +156,34 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 // testServer returns a Server with only the fields that the job tests use.
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
-		notifyDispatcher:     nil,
-		writeBackExecutor:    nil,
-		profilePurger:        noProfilePurger(),
-		sourceFetches:        nil,
-		lockWatch:            nil,
-		tokenWarnings:        nil,
-		lastAdminWarnings:    nil,
-		sessionKeys:          nil,
-		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
-		tlsPolicy:            tlspolicy.Policy{},
-		claimSweeper:         nil,
-		grantExpiry:          nil,
-		kind:                 kindState{store: nil, principals: nil, kind: ""},
-		instances:            instanceState{store: nil, id: "", version: "", named: false, registered: nil},
-		ready:                nil,
-		polls:                nil,
-		drainPeriod:          0,
-		tempAdmins:           nil,
-		manualLocks:          nil,
-		reconciler:           nil,
-		artifactSweeper:      nil,
-		writeBackCleaner:     nil,
-		supersededSweeper:    nil,
+		agreement: agreementStart{
+			store: nil, audit: nil, signer: nil, tokens: nil, compared: nil, budgetKiB: 0,
+		},
+		notifyDispatcher:  nil,
+		writeBackExecutor: nil,
+		profilePurger:     noProfilePurger(),
+		sourceFetches:     nil,
+		sourceSweeper:     nil,
+		lockWatch:         nil,
+		tokenWarnings:     nil,
+		lastAdminWarnings: nil,
+		sessionKeys:       nil,
+		ipLock:            ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
+		tlsPolicy:         tlspolicy.Policy{},
+		claimSweeper:      nil,
+		grantExpiry:       nil,
+		historyExpiry:     nil,
+		kind:              kindState{store: nil, principals: nil, kind: ""},
+		instances:         instanceState{store: nil, id: "", version: "", named: false, registered: nil},
+		ready:             nil,
+		polls:             nil,
+		drainPeriod:       0,
+		tempAdmins:        nil,
+		manualLocks:       nil,
+		reconciler:        nil,
+		artifactSweeper:   nil,
+		writeBackCleaner:  nil,
+		writeBackReviews:  nil, reviewEnded: nil, supersededSweeper: nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,
@@ -213,8 +218,9 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		beforeServe:          nil,
 		deleted:              nil,
 		signInRequests:       nil,
+		usedTickets:          nil,
 		signInPruneEvery:     0,
-		signInProviders:      providerBinding{store: nil, providers: nil},
+		signInProviders:      providerBinding{store: nil, binds: nil, providers: nil},
 		durable:              durableStore,
 		durableOwner:         owner,
 		inactivityEvery:      scheduleTestEvery,
@@ -317,7 +323,7 @@ func TestJobSchedulesRunDeletedSweepOncePerTick(t *testing.T) {
 func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -342,7 +348,7 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 		}
 
 		begin := session.Begin{
-			State: state, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
+			State: state, Method: session.MethodOIDC, Provider: "corp", Nonce: "n-0S6_WzA2Mj-rG7k3QpL",
 			Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ReturnPath: "/", MaxAge: 0, HasMaxAge: false,
 		}
 		if beginErr := sessions.BeginRequest(t.Context(), begin); beginErr != nil {
@@ -380,7 +386,7 @@ func TestJobSchedulesRunSignInPruneOncePerTick(t *testing.T) {
 func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -531,7 +537,7 @@ func TestStartRecordsAChangedInterval(t *testing.T) {
 func TestJobScheduleReconcileRuns(t *testing.T) {
 	t.Parallel()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -543,6 +549,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 	})
 
 	reconciler, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -606,7 +613,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 func newArtifactSweepServer(t *testing.T) *Server {
 	t.Helper()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -756,7 +763,7 @@ func (dropRefusals) RecordOutOfScope(context.Context, namespace.ID, string, scop
 func TestJobScheduleNameLockPruneRuns(t *testing.T) {
 	t.Parallel()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

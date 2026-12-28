@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -35,9 +36,12 @@ type Case struct {
 // errBaseOpen is the error of the base opener that the suite makes fail.
 var errBaseOpen = errors.New("replayertest: the base cannot be opened")
 
+// errNoDeployment reports a recorded or replayed export with no deployment.
+var errNoDeployment = errors.New("replayertest: the export holds no deployment")
+
 // providerIDPattern matches the random IDs that the engine assigns, for
 // example to the default provider on every run. Each run mints its own, so
-// the comparison ignores them.
+// the comparison numbers them.
 var providerIDPattern = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // Run runs the conformance suite on the replayers that newReplayer returns,
@@ -176,39 +180,51 @@ func readFile(t *testing.T, corpus fs.FS, name string) []byte {
 	return raw
 }
 
-// Normalize returns the canonical form of a checkpoint or a stack export:
-// without the manifest, the metadata, the secrets state and the resource
-// times, with one fixed marker for each provider-assigned ID, and with the
-// resources sorted by URN. The checkpoint lists the resources in the order
-// the engine completed them, and a replay lists them in journal order.
+// Normalize returns the canonical form of a checkpoint or a stack export. It
+// leaves out only what differs between two runs of the same update, or between
+// the two ways to save one state. The version and the list of the features count:
+//
+//   - the manifest and the times of a resource, also in a pending operation;
+//   - an empty list of resources, and a property that depends on no resource.
+//     The CLI reads each of them like a member that is absent.
+//
+// It writes one numbered marker for each provider-assigned ID, and it sorts the
+// resources by URN: the checkpoint lists the resources in the order the engine
+// completed them, and a replay lists them in journal order. Resources with one
+// URN keep their order, because the engine reads them in that order.
 func Normalize(raw []byte) (string, error) {
-	var doc struct {
-		Version    int            `json:"version"`
-		Deployment map[string]any `json:"deployment"`
-	}
+	var doc map[string]any
 
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return "", fmt.Errorf("decode export: %w", err)
 	}
 
-	delete(doc.Deployment, "manifest")
-	delete(doc.Deployment, "metadata")
-
-	if providers, ok := doc.Deployment["secrets_providers"].(map[string]any); ok {
-		delete(providers, "state")
+	deployment, ok := doc["deployment"].(map[string]any)
+	if !ok {
+		return "", errNoDeployment
 	}
 
-	if resources, ok := doc.Deployment["resources"].([]any); ok {
-		for _, res := range resources {
-			if r, ok := res.(map[string]any); ok {
-				delete(r, "created")
-				delete(r, "modified")
-			}
+	delete(deployment, "manifest")
+
+	if resources, ok := deployment["resources"].([]any); ok {
+		texts, err := normalizeResources(resources)
+		if err != nil {
+			return "", err
 		}
 
-		slices.SortFunc(resources, func(a, b any) int {
-			return strings.Compare(resourceURN(a), resourceURN(b))
-		})
+		deployment["resources"] = texts
+
+		if len(texts) == 0 {
+			delete(deployment, "resources")
+		}
+	}
+
+	if pending, ok := deployment["pending_operations"].([]any); ok {
+		for _, v := range pending {
+			if operation, ok := v.(map[string]any); ok {
+				dropRunMembers(operation["resource"])
+			}
+		}
 	}
 
 	canonical, err := json.Marshal(doc, json.Deterministic(true))
@@ -216,7 +232,77 @@ func Normalize(raw []byte) (string, error) {
 		return "", fmt.Errorf("encode export: %w", err)
 	}
 
-	return providerIDPattern.ReplaceAllString(string(canonical), "provider-id"), nil
+	return numberProviderIDs(string(canonical)), nil
+}
+
+// numberProviderIDs replaces each provider-assigned ID in text with a marker
+// that holds its number, in the order in which the IDs first occur. So a
+// reference to a wrong provider still differs.
+func numberProviderIDs(text string) string {
+	numbers := map[string]int{}
+
+	return providerIDPattern.ReplaceAllStringFunc(text, func(id string) string {
+		n, ok := numbers[id]
+		if !ok {
+			n = len(numbers) + 1
+			numbers[id] = n
+		}
+
+		return fmt.Sprintf("provider-id-%d", n)
+	})
+}
+
+// normalizeResources returns the text of each resource without the members that
+// Normalize leaves out, sorted by URN. Two resources can have one URN, for
+// example after a replacement whose delete failed. They keep their order.
+func normalizeResources(resources []any) ([]string, error) {
+	slices.SortStableFunc(resources, func(a, b any) int {
+		return strings.Compare(resourceURN(a), resourceURN(b))
+	})
+
+	out := make([]string, 0, len(resources))
+
+	for i, res := range resources {
+		dropRunMembers(res)
+
+		text, err := json.Marshal(res, json.Deterministic(true))
+		if err != nil {
+			return nil, fmt.Errorf("encode resource %d: %w", i, err)
+		}
+
+		out = append(out, resourceURN(res)+" "+string(text))
+	}
+
+	return out, nil
+}
+
+// dropRunMembers removes from the resource res what Normalize leaves out.
+func dropRunMembers(res any) {
+	if r, ok := res.(map[string]any); ok {
+		delete(r, "created")
+		delete(r, "modified")
+		dropEmptyDependencies(r)
+	}
+}
+
+// dropEmptyDependencies removes each property of r that depends on no resource.
+func dropEmptyDependencies(r map[string]any) {
+	const member = "propertyDependencies"
+
+	properties, ok := r[member].(map[string]any)
+	if !ok {
+		return
+	}
+
+	maps.DeleteFunc(properties, func(_ string, urns any) bool {
+		list, ok := urns.([]any)
+
+		return ok && len(list) == 0
+	})
+
+	if len(properties) == 0 {
+		delete(r, member)
+	}
 }
 
 // Equal fails the test when the normalized forms of got and want differ.
@@ -375,8 +461,8 @@ func testNoBatches(t *testing.T, r stack.JournalReplayer, c Case) {
 		t.Fatalf("normalize the replay of no batches: %v", err)
 	}
 
-	// The base is a bare deployment, and the replay writes a checkpoint of
-	// version 3 that holds it.
+	// The base is a bare deployment, and the replay writes a checkpoint that
+	// holds it. No resource of the base has a feature that needs version 4.
 	checkpoint := slices.Concat([]byte(`{"version":3,"deployment":`), c.Base, []byte(`}`))
 
 	baseForm, err := Normalize(checkpoint)

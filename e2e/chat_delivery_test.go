@@ -216,7 +216,9 @@ func redeliver(t *testing.T, env *e2e.Env, path string) {
 			t.Fatalf("POST redeliver: %v", err)
 		}
 
-		if err == nil && status == http.StatusNoContent {
+		if err == nil && status == http.StatusOK {
+			checkRedelivery(t, body)
+
 			return
 		}
 
@@ -233,6 +235,24 @@ func redeliver(t *testing.T, env *e2e.Env, path string) {
 			t.Fatalf("redeliver was not accepted, last status %d", last)
 		case <-ticker.C:
 		}
+	}
+}
+
+// checkRedelivery checks that the answer of a redelivery shows the host of the
+// destination and no other part of its URL.
+func checkRedelivery(t *testing.T, body string) {
+	t.Helper()
+
+	var got struct {
+		State    string `json:"state"`
+		SinkHost string `json:"sinkHost"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode the redelivery: %v", err)
+	}
+
+	if got.State != "pending" || got.SinkHost == "" || strings.Contains(body, chatDeliveryMarker) {
+		t.Fatalf("answer of the redelivery = %s, want a pending delivery with a host and no secret", body)
 	}
 }
 

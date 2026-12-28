@@ -211,8 +211,8 @@ func GraceFor(s *job.Step) time.Duration {
 const SessionCancelBound = GraceChanges + ReportTime
 
 // SessionCancelSkew is the longest time that the time of a cancel may be later
-// than the time of a renewal. Both times come from the clock of the database,
-// so a gap is small: it comes from a clock step or a rounding of a timestamp.
+// than the time of a renewal. For a renewal, both times come from the clock of the
+// database. The check of a job token takes now from the clock of the server.
 // One minute is far over such a gap and far under SessionCancelBound. A cancel
 // later than now plus this time is not a valid time of a cancel, and a renewal
 // of it is refused.

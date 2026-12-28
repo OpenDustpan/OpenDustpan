@@ -17,12 +17,13 @@ A trigger starts a plan and nothing else. It cannot start an apply, a refresh or
 a destroy. The plan is a job like any other job, so the gates, the approval
 rules, the change freezes and the manual locks of the namespace apply to it.
 
-To save or fire a trigger, the namespace needs a runner pool with the purpose
-`jobs`. Without one, the server refuses the save or the fire with 409
-`runner.pool-required` and writes a denied audit entry with that code. Use the
-[command to make a pool](runner-pools.md#make-a-pool), then save or fire the
-trigger again. The fire checks the pool again, because a person can delete the
-last pool after the save.
+To save a trigger that is on, or to fire a trigger, the namespace needs a
+runner pool with the purpose `jobs`. Without one, the server refuses the save or
+the fire with 409 `runner.pool-required` and writes a denied audit entry with
+that code. Use the [command to make a pool](runner-pools.md#make-a-pool), then
+save or fire the trigger again. The fire checks the pool again, because a person
+can delete the last pool after the save. A save with `"enabled": false` needs no
+pool.
 
 ## What this version does
 
@@ -150,6 +151,10 @@ example `a//b` or `a/`, a pattern that is in the list twice, a pattern with one
 of the characters `[]{}!`, and a `**` that is not a whole part of the path. The
 refusal is 400 with the code `trigger.invalid`, and the message names the
 pattern.
+
+Git lists a submodule or a symbolic link as one name. A change of that name
+matters when it is a directory above a path, for example `modules` for the path
+`modules/net`. The names after the first `*` or `?` of a pattern do not count.
 
 If you send no `paths`, or an empty list, the trigger watches the working
 directory of the code location of the stack or workspace. It follows a later

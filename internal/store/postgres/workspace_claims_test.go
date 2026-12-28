@@ -12,9 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
@@ -33,7 +36,7 @@ func TestClaimStoreConformance(t *testing.T) {
 	workspacetest.RunClaimStore(t, func(t *testing.T) workspacetest.ClaimBackend {
 		t.Helper()
 
-		return open(t, base)
+		return claimBackend{Store: open(t, base)}
 	})
 }
 
@@ -66,7 +69,7 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 		})
 	}()
 
-	waitForLockWaiter(t, tx, done)
+	postgres.WaitUntilBlocked(t, tx, done)
 
 	select {
 	case <-entered:
@@ -85,44 +88,10 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 	}
 }
 
-// waitForLockWaiter asks the database, through tx, until a backend waits for
-// a row lock in the statement that locks a workspace for its claims. Each
-// round trip is the pause between two asks, so the test reads no clock; the
-// test timeout ends a wait that never comes.
-func waitForLockWaiter(t *testing.T, tx pgx.Tx, done <-chan error) {
-	t.Helper()
-
-	const ask = `SELECT count(*) FROM pg_stat_activity
-WHERE wait_event_type = 'Lock' AND query LIKE '%FROM workspaces WHERE id%FOR UPDATE%'`
-
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("WithClaims returned %v while another transaction held the workspace row lock", err)
-		default:
-		}
-
-		// The activity view is cached for the life of a transaction: drop the
-		// cache, or the first answer stays.
-		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatalf("clear the activity snapshot: %v", err)
-		}
-
-		var waiting int
-
-		if err := tx.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
-			t.Fatalf("ask for the lock waiters: %v", err)
-		}
-
-		if waiting > 0 {
-			return
-		}
-	}
-}
-
-// holdWorkspaceRowLock opens a second connection to the schema, takes the row
-// lock of the workspace ws in a transaction and returns the transaction. The
-// caller ends it.
+// holdWorkspaceRowLock opens a second connection to the schema, takes a row lock
+// of the workspace ws in a transaction and returns the transaction. The caller
+// ends it. The lock is FOR KEY SHARE, and only FOR UPDATE waits for it. So a
+// session that waits for it takes the lock that orders two claims.
 func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.Tx {
 	t.Helper()
 
@@ -142,7 +111,7 @@ func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.T
 		t.Fatalf("begin: %v", err)
 	}
 
-	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, ws.String()); err != nil {
+	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE`, ws.String()); err != nil {
 		t.Fatalf("lock the workspace row: %v", err)
 	}
 
@@ -166,7 +135,10 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -238,21 +210,82 @@ func TestClaimTableRefusesALeaseThatDisagreesWithItsJob(t *testing.T) {
 
 	const insert = `INSERT INTO workspace_claims
 (id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
- lease_ends_at_ms, renewed_at_ms)
-VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', $4, '', 'accepted', 1, 0, $5, 0)`
+ lease_ends_at_ms, renewed_at_ms, plan_id, strict_case)
+VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', $4, '', 'accepted', 1, 0, $5, 0, $6, $7)`
 
 	for i, c := range []struct {
-		name  string
-		job   string
-		lease int64
-		ok    bool
+		name   string
+		job    string
+		plan   string
+		strict string
+		lease  int64
+		ok     bool
 	}{
-		{"claim of a job with a lease", "job-1", 90, false},
-		{"claim with no job and no lease", "", 0, false},
-		{"claim of a job", "job-1", 0, true},
-		{"claim with no job and a lease", "", 90, true},
+		{"claim of a job with a lease", "job-1", "pln-1", "", 90, false},
+		{"claim with no job and no lease", "", "", "", 0, false},
+		{"claim of a job", "job-1", "pln-1", "", 0, true},
+		{"claim with no job and a lease", "", "", "", 90, true},
+		{"claim of a job with no plan and no case", "job-2", "", "", 0, false},
+		{"unproven claim of a job", "job-3", "", "data-source-unproven", 0, true},
+		{"unproven claim that names a plan", "job-4", "pln-1", "data-source-unproven", 0, true},
+		{"data source claim with no plan", "job-5", "", "data-source", 0, false},
+		{"claim with an unknown case", "job-6", "pln-1", "other", 0, false},
+		{"claim with no job and a plan", "", "pln-1", "", 90, false},
+		{"claim with no job and a case", "", "", "data-source-unproven", 90, false},
 	} {
-		_, execErr := conn.Exec(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.lease)
+		_, execErr := conn.Exec(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.lease, c.plan, c.strict)
+		if (execErr == nil) != c.ok {
+			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
+		}
+	}
+}
+
+// TestClaimTableRefusesADamagedRefusal sends refusals whose blocker, address and
+// case do not agree straight to the database. A good row of each kind goes in.
+func TestClaimTableRefusesADamagedRefusal(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	schemaURL := isolatedURL(t, base)
+	s := openURL(t, schemaURL)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			t.Errorf("close the connection: %v", closeErr)
+		}
+	})
+
+	const insert = `INSERT INTO workspace_claims
+(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
+ lease_ends_at_ms, renewed_at_ms, plan_id, blocker_id, overlap_address, refusal_case)
+VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', 'job-1', '', $4, 1, 0, 0, 0, 'pln-1', $5, $6, $7)`
+
+	for i, c := range []struct {
+		name, state, blocker, address, refusal string
+		ok                                     bool
+	}{
+		{"accepted claim", "accepted", "", "", "", true},
+		{"refused for an address", "refused", "clm-0", "a", "", true},
+		{"refused for a case", "refused", "clm-0", "", "data-source", true},
+		{"refused for nothing", "refused", "clm-0", "", "", false},
+		{"refused for an address and a case", "refused", "clm-0", "a", "data-source", false},
+		{"refused with no blocker", "refused", "", "", "data-source", false},
+		{"refused for an unknown case", "refused", "clm-0", "", "other", false},
+		{"accepted with a case", "accepted", "", "", "data-source", false},
+	} {
+		_, execErr := conn.Exec(
+			t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.state, c.blocker, c.address, c.refusal,
+		)
 		if (execErr == nil) != c.ok {
 			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
 		}
@@ -318,7 +351,10 @@ func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -395,7 +431,10 @@ func TestClaimsOnTwoWorkspacesOfOneNamespaceInParallel(t *testing.T) {
 	second := workspace.ID(first.String() + "-2")
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		Plans:         claimplantest.Managed,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -468,4 +507,15 @@ func wantRenewalsRefused(t *testing.T, q *db.Queries, claim *workspace.Claim, ok
 			t.Errorf("%s: statement = %v, want no rows", name, renewErr)
 		}
 	}
+}
+
+// claimBackend is a store that also creates a job for the claim suite.
+type claimBackend struct {
+	*postgres.Store
+}
+
+func (b claimBackend) CreatePlannedJob(ctx context.Context, j *job.Job, fence namespace.Fence) error {
+	_, _, err := b.Jobs().Create(ctx, *j, nil, fence, []audit.Entry{workspacetest.JobEntry(j)})
+
+	return err
 }

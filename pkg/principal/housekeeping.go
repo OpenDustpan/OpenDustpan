@@ -99,6 +99,10 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			installationRole: "", namespaceRole: "housekeeping-saved-view-cleanup",
 		},
 		{
+			name: "source-sweep", subject: "housekeeping:source-sweep",
+			installationRole: "housekeeping-source-sweep", namespaceRole: "",
+		},
+		{
 			name: "temp-admin-expiry", subject: "housekeeping:temp-admin-expiry",
 			installationRole: "housekeeping-temp-admin-expiry", namespaceRole: "",
 		},

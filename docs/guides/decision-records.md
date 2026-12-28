@@ -18,7 +18,7 @@ Set `SERVER` to the base URL of the server, `TOKEN` to an access token and
 `RECORD` to the record ID. Then send:
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/decision-records/$RECORD"
 ```
 
@@ -26,6 +26,14 @@ The answer is the stored record as JSON. It holds the record ID, the decision
 point, the outcome and the gates that the server evaluated. The record of a
 change decision point also holds the keys of the secret inputs of the change
 (`secretKeys`). A record never holds a secret value.
+
+When an access limit refuses a call on an object that is not a stack or a
+workspace, for example a namespace, the record has no unit. Its field `access`
+then holds the object, the SHA-256 of the facts and the result of each access
+limit. Refusals of the same principal and the same action by the same limits
+within 60 seconds share one record, and `object` names the first of them. The
+record of a call on a namespace that does not exist is a record of the
+installation.
 
 A record can say that no gate decided. The result is then `error`, and each unit
 has a `cause`, no gate and no `facts`. The change was refused. The cause is one
@@ -55,15 +63,15 @@ The caller needs these actions on the namespace:
 A record of an access limit on an installation object has its own route:
 
 ```sh
-curl -sS -H "Authorization: Bearer $TOKEN" \
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- \
   "$SERVER/api/dustpan/v1/decision-records/$RECORD"
 ```
 
 The caller needs the action `installation:read-gates` on the installation. The
 installation operator and site administrator roles hold it.
 
-No decision point of an installation object writes a record in this version.
-So each read of this route answers 404 until such a decision point ships.
+The server writes such a record when an access limit refuses an action on the
+installation, on a principal, or on a namespace that does not exist.
 
 ## Errors
 

@@ -235,27 +235,28 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 		ID: job.ID(
 			ident.NewID(job.IDPrefix),
 		),
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
-		WaitsFor:       "",
-		Reason:         "",
-		Current:        0,
-		StartedBy:      "al",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		NamespaceID:    "",
+		State:            job.StateQueued,
+		Wait:             job.WaitNone,
+		WaitsFor:         "",
+		Reason:           "",
+		Current:          0,
+		StartedBy:        "al",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		NamespaceID:      "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{
@@ -270,7 +271,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
-		StartedByID: "",
+		StartedByID: "", Restored: nil,
 	}
 
 	for i, kind := range phases {
@@ -734,14 +735,14 @@ func unitStatePulumiStart(
 
 	u := stack.Update{
 		JobClaim:  stack.JobClaim{Operation: "", Token: 0, Fence: 0},
-		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{},
+		CreatedAt: now, StartedAt: time.Time{}, EndedAt: time.Time{}, ReadAt: time.Time{},
 		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:    stack.UpdateID(ident.NewID("upd-")), Kind: stack.KindUpdate, Status: stack.StatusNotStarted,
 		Ref: ref, DryRun: false, Version: 0, Revision: 1, CreatedBy: "", TokenID: "", JobID: "",
 		GitHead: "", RestoredFrom: 0, JournalVersion: journal, CLIVersion: "", CheckpointBytes: 0,
 	}
 
-	if err = s.CreateUpdate(t.Context(), u, storetest.UnrecordedKey(), fence); err != nil {
+	if err = s.CreateUpdate(t.Context(), u, storetest.UpdateKey(t, s, u), fence); err != nil {
 		t.Fatalf("CreateUpdate = %v", err)
 	}
 

@@ -378,7 +378,7 @@ func TestStartOfAnEarlierJobPhasePasses(t *testing.T) {
 			locks.passJob = "job-1"
 			svc := withManualLocks(t, f, locks)
 
-			u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+			u, err := svc.Create(stack.WithJob(t.Context(), tc.jobID), f.ref, planOf(stack.KindUpdate, false))
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
@@ -421,7 +421,7 @@ func TestStartAfterARenamePassesTheLock(t *testing.T) {
 	locks.passJob = "job-1"
 	svc := withManualLocks(t, f, locks)
 
-	u, err := svc.Create(t.Context(), renamed, planOf(stack.KindUpdate, false))
+	u, err := svc.Create(stack.WithJob(t.Context(), "job-1"), renamed, planOf(stack.KindUpdate, false))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -709,7 +709,8 @@ func runStartOnUnreadableStack(t *testing.T, locks *fakeManualLocks) (bool, erro
 	stacks := unreadableCheckpointStacks{CheckpointStacks: f.store, err: errStackRead}
 	svc := withManualLocksAndStacks(t, f, locks, nil, stacks)
 
-	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	// The create reads the stack too, so it uses the service that can read it.
+	u, err := f.svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}

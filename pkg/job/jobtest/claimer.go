@@ -37,9 +37,20 @@ func claimerCases() []suiteCase {
 		{"claimer: release during a cancel ends canceled, or failed after a change", testReleaseCancel},
 		{"claimer: an unknown release reason is refused and releases nothing", testReleaseUnknownReason},
 		{"claimer: a give-back does not count a refusal", testReleaseGiveBackCountsNothing},
+		{"claimer: a postponed deliver phase waits and counts no try", testPostpone},
+		{"claimer: a postponed phase whose commit began needs the search", testPostponeBegun},
+		{"claimer: postpone during a cancel ends the job canceled", testPostponeCancel},
+		{"claimer: a wait is never shorter than asked", testPostponeRoundsUp},
+		{"claimer: a delayed release of a canceled operation does not delay it", testDelayedReleaseCanceled},
+		{"claimer: postpone refuses a bad wait, another phase and a lost claim", testPostponeRefused},
 		{"claimer: the third refusal fails the phase", testReleaseRefusalBound},
 		{"claimer: a refusal during a cancel keeps the cancel", testReleaseRefusalCancel},
 		{"claimer: the third refusal after a change keeps the warning", testReleaseRefusalAfterChange},
+		{"claimer: a refused phase goes to another runner first", testRefusalOtherRunnerFirst},
+		{"claimer: a refused phase with no other runner goes back at once", testRefusalNoOtherRunner},
+		{"claimer: a refusal ends the time of an earlier one", testRefusalEndsAnEarlierTime},
+		{"claimer: a give-back keeps the phase from no runner", testGiveBackAsksNoOtherRunner},
+		{"store: an end that avoids runners in a wrong way is refused", testAvoidOnOtherEnd},
 		{"store: a refusal on an event that is not a release or a failure is refused", testRefusalOnOtherEvent},
 		{"claimer: finish moves the job by the state machine", testFinish},
 		{"claimer: a success needs the end of each step under the claim", testFinishUnproven},
@@ -136,7 +147,7 @@ func changeSteps() []job.Step {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		},
 		{
-			Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{toolTofu, "apply"}, Env: nil,
+			Name: stepApply, Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{toolTofu, "apply"}, Env: nil,
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 		},
 	}
@@ -718,7 +729,7 @@ func testClaimerStaleFence(t *testing.T, h Harness) {
 		{"Renew", func(c job.PhaseClaim) error { _, err := h.Claimer.Renew(t.Context(), c, time.Minute); return err }},
 		{"Release", func(c job.PhaseClaim) error { return h.Claimer.Release(t.Context(), c, job.ReleaseGiveBack) }},
 		{"Finish", func(c job.PhaseClaim) error {
-			return h.Claimer.Finish(t.Context(), c, job.Outcome{Succeeded: true, Message: ""})
+			return h.Claimer.Finish(t.Context(), c, succeeded())
 		}},
 	}
 
@@ -850,8 +861,8 @@ func testReleaseUnknownReason(t *testing.T, h Harness) {
 		}
 	}
 
-	if got := jobOf(t, h, j.ID); got.State != job.StateRunning || got.Phases[0].Refusals != 0 {
-		t.Fatalf("job after refused reasons = %s, %d refusals; want running, 0", got.State, got.Phases[0].Refusals)
+	if got := jobOf(t, h, j.ID); got.State != job.StateRunning || len(got.Phases[0].Refusals) != 0 {
+		t.Fatalf("job after refused reasons = %s, %d refusals; want running, 0", got.State, len(got.Phases[0].Refusals))
 	}
 
 	if op := opState(t, h, a.Claim); op.State != durable.StateRunning {
@@ -873,8 +884,8 @@ func testReleaseGiveBackCountsNothing(t *testing.T, h Harness) {
 	}
 
 	got := jobOf(t, h, j.ID)
-	if got.State != job.StateDispatched || got.Phases[0].Refusals != 0 {
-		t.Fatalf("job after give-backs = %s, %d refusals; want dispatched, 0", got.State, got.Phases[0].Refusals)
+	if got.State != job.StateDispatched || len(got.Phases[0].Refusals) != 0 {
+		t.Fatalf("job after give-backs = %s, %d refusals; want dispatched, 0", got.State, len(got.Phases[0].Refusals))
 	}
 }
 
@@ -900,9 +911,9 @@ func testReleaseRefusalBound(t *testing.T, h Harness) {
 		want := "the runner refused this phase 3 times. The last reason is " + string(reason) + "."
 
 		if got.State != job.StateFailed || got.Reason != want ||
-			got.Phases[0].Refusals != job.MaxRefusals {
+			len(got.Phases[0].Refusals) != job.MaxRefusals {
 			t.Fatalf("job after %d refusals with %s = %s, %q, %d refusals; want failed, %q, %d", job.MaxRefusals,
-				reason, got.State, got.Reason, got.Phases[0].Refusals, want, job.MaxRefusals)
+				reason, got.State, got.Reason, len(got.Phases[0].Refusals), want, job.MaxRefusals)
 		}
 
 		if op := opState(t, h, a.Claim); op.State != durable.StateFailed {
@@ -925,9 +936,9 @@ func refuseBelowBound(t *testing.T, h Harness, j *job.Job, reason job.ReleaseRea
 		}
 
 		got := jobOf(t, h, j.ID)
-		if got.State != job.StateDispatched || got.Phases[0].Refusals != n {
+		if got.State != job.StateDispatched || len(got.Phases[0].Refusals) != n {
 			t.Fatalf("job after %d refusals with %s = %s, %d refusals; want dispatched, %d", n, reason,
-				got.State, got.Phases[0].Refusals, n)
+				got.State, len(got.Phases[0].Refusals), n)
 		}
 	}
 }
@@ -943,8 +954,8 @@ func testReleaseCancel(t *testing.T, h Harness) {
 		state   job.State
 		op      durable.State
 	}{
-		{"no change began", false, job.StateCanceled, durable.StateCanceled},
-		{"a change began", true, job.StateFailed, durable.StateCanceled},
+		{noChangeBegan, false, job.StateCanceled, durable.StateCanceled},
+		{changeBegan, true, job.StateFailed, durable.StateCanceled},
 	}
 
 	for i, tc := range tests {
@@ -990,22 +1001,22 @@ func testFinish(t *testing.T, h Harness) {
 	tests := []finishCase{
 		{
 			"a phase that is not the last", job.OperationApply,
-			job.Outcome{Succeeded: true, Message: ""},
+			succeeded(),
 			job.StateQueued, 1, durable.StateSucceeded,
 		},
 		{
 			"the last phase", job.OperationPlan,
-			job.Outcome{Succeeded: true, Message: ""},
+			succeeded(),
 			job.StateSucceeded, 1, durable.StateSucceeded,
 		},
 		{
 			"a phase that failed", job.OperationPlan,
-			job.Outcome{Succeeded: false, Message: "exit code 1"},
+			job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil},
 			job.StateFailed, 0, durable.StateFailed,
 		},
 		{
 			"a phase that failed with no message", job.OperationPlan,
-			job.Outcome{Succeeded: false, Message: ""},
+			job.Outcome{Succeeded: false, Message: "", ResourcesLeft: nil},
 			job.StateFailed, 0, durable.StateFailed,
 		},
 	}
@@ -1098,7 +1109,7 @@ func testFinishUnproven(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	done := job.Outcome{Succeeded: true, Message: ""}
+	done := succeeded()
 
 	for i, tc := range unprovenCases() {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: tc.steps})
@@ -1148,7 +1159,7 @@ func testFinishNotStarted(t *testing.T, h Harness, f fixture) {
 		record(t, h, &a, r)
 	}
 
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	err := h.Claimer.Finish(t.Context(), a.Claim, succeeded())
 	if !errors.Is(err, job.ErrUnprovenSuccess) {
 		t.Fatalf("Finish of an apply whose steps did not start = %v, want ErrUnprovenSuccess", err)
 	}
@@ -1169,7 +1180,7 @@ func testFinishOldRecords(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("claim after the lease = %v", err)
 	}
 
-	done := job.Outcome{Succeeded: true, Message: ""}
+	done := succeeded()
 	if err = h.Claimer.Finish(t.Context(), next.Claim, done); !errors.Is(err, job.ErrUnprovenSuccess) {
 		t.Fatalf("Finish with the records of the old claim = %v, want ErrUnprovenSuccess", err)
 	}
@@ -1198,7 +1209,7 @@ func testFinishAllowedFailure(t *testing.T, h Harness, f fixture) {
 	record(t, h, &a, r)
 	record(t, h, &a, endApply(&a))
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish after an allowed failure = %v", err)
 	}
 }
@@ -1217,7 +1228,7 @@ func testFinishLost(t *testing.T, h Harness) {
 		t.Fatalf("takeover = %v", err)
 	}
 
-	done := job.Outcome{Succeeded: true, Message: ""}
+	done := succeeded()
 	if err = h.Claimer.Finish(t.Context(), first.Claim, done); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("Finish by the replaced claim = %v, want ErrClaimLost", err)
 	}
@@ -1247,46 +1258,150 @@ func testFinishLost(t *testing.T, h Harness) {
 	}
 }
 
+// canceledBy is the reason that Service.Cancel writes to the job.
+const canceledBy = "canceled by al at 2026-12-22T10:00:00Z: wrong branch"
+
+// testFinishCancel checks a phase that finishes during a cancel. The job tells what
+// happened. A failed phase in which no change began ends canceled, with the reason of the
+// cancel, whatever the executor reports.
 func testFinishCancel(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
+	stopped := job.Outcome{Succeeded: false, Message: "step plan: exit code 1", ResourcesLeft: nil}
 
 	tests := []struct {
-		name string
-		op   job.Operation
-		out  job.Outcome
-		want job.State
+		name  string
+		op    job.Operation
+		steps []job.Step
+		// begin is the step that a phase that failed began, or empty for none. A phase
+		// that succeeded ended each step.
+		begin  string
+		out    job.Outcome
+		want   job.State
+		reason string
 	}{
-		{"a failed phase", job.OperationPlan, job.Outcome{Succeeded: false, Message: "stopped"}, job.StateFailed},
+		{"a failed phase with no step", job.OperationPlan, nil, "", stopped, job.StateCanceled, canceledBy},
 		{
-			"the last phase done before the cancel", job.OperationPlan,
-			job.Outcome{Succeeded: true, Message: ""},
-			job.StateSucceeded,
+			"a failed phase before the change", job.OperationRefresh, changeSteps(), "prepare",
+			stopped, job.StateCanceled, canceledBy,
 		},
 		{
-			"a phase that is not the last", job.OperationApply,
-			job.Outcome{Succeeded: true, Message: ""},
-			job.StateCanceled,
+			"a failed phase after a change began", job.OperationRefresh, changeSteps(), stepApply,
+			stopped, job.StateFailed, stopped.Message,
 		},
+		{
+			"a failed phase that can change resources, with no record", job.OperationRefresh, changeSteps(), "",
+			stopped, job.StateFailed, stopped.Message,
+		},
+		{"a plan that was complete", job.OperationPlan, nil, "", succeeded(), job.StateCanceled, canceledBy},
+		{
+			"the last phase done after a change", job.OperationRefresh, changeSteps(), "",
+			succeeded(), job.StateSucceeded, "",
+		},
+		{"a phase that is not the last", job.OperationApply, nil, "", succeeded(), job.StateCanceled, canceledBy},
 	}
 
-	for i, tc := range tests {
-		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: nil})
+	for i := range tests {
+		tc := &tests[i]
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: tc.steps})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
-		endSteps(t, h, &a)
-		cancelJob(t, h, f, j.ID)
+
+		if tc.out.Succeeded {
+			endSteps(t, h, &a)
+		} else if tc.begin != "" {
+			record(t, h, &a, begun(&a, tc.begin))
+		}
+
+		cancelWithReason(t, h, f, j.ID)
 
 		if err := h.Claimer.Finish(t.Context(), a.Claim, tc.out); err != nil {
 			t.Fatalf("Finish during a cancel, %s = %v", tc.name, err)
 		}
 
-		if got := jobOf(t, h, j.ID); got.State != tc.want {
-			t.Fatalf("job after Finish during a cancel, %s = %s, want %s", tc.name, got.State, tc.want)
+		if got := jobOf(t, h, j.ID); got.State != tc.want || got.Reason != tc.reason {
+			t.Fatalf("job after Finish during a cancel, %s = %s, %q; want %s, %q", tc.name, got.State, got.Reason,
+				tc.want, tc.reason)
 		}
 
 		if op := opState(t, h, a.Claim); op.State != durable.StateCanceled {
 			t.Fatalf("operation after Finish during a cancel, %s = %s, want canceled", tc.name, op.State)
+		}
+	}
+
+	checkFailedDeliverCancel(t, h, f)
+	checkReleasedDeliverCancel(t, h, f)
+}
+
+// cancelWithReason cancels the running job id with the reason canceledBy, two times. The
+// second cancel has another reason, which the job does not take.
+func cancelWithReason(t *testing.T, h Harness, f fixture, id job.ID) {
+	t.Helper()
+
+	for _, reason := range []string{canceledBy, "canceled by bob"} {
+		cur := jobOf(t, h, id)
+		c := change(&cur, job.EventCancel)
+		c.Reason = reason
+
+		if got := apply(t, h, f, c); got.State != job.StateCanceling || got.Reason != canceledBy {
+			t.Fatalf("job after a cancel = %s, %q; want canceling, %q", got.State, got.Reason, canceledBy)
+		}
+	}
+}
+
+// checkFailedDeliverCancel checks that a deliver phase that failed during a cancel ends
+// failed: a commit can be in git, although no step says so.
+func checkFailedDeliverCancel(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	j := deliverJob(t, h, f, "unit-deliver")
+	a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
+	cancelWithReason(t, h, f, j.ID)
+
+	refused := job.Outcome{Succeeded: false, Message: "push refused", ResourcesLeft: nil}
+	if err := h.Claimer.Finish(t.Context(), a.Claim, refused); err != nil {
+		t.Fatalf("Finish of a failed deliver phase during a cancel = %v", err)
+	}
+
+	if got := jobOf(t, h, j.ID); got.State != job.StateFailed || got.Reason != refused.Message {
+		t.Fatalf("job after a failed deliver phase during a cancel = %s, %q; want failed with the message", got.State,
+			got.Reason)
+	}
+}
+
+// checkReleasedDeliverCancel checks a deliver phase that the executor gives back during a
+// cancel. The job ends failed when the commit began, because it can be in git, and canceled
+// when no step began. A job that nobody canceled waits for the next claim.
+func checkReleasedDeliverCancel(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name, unit    string
+		began, cancel bool
+		want          job.State
+	}{
+		{"a commit that began", "unit-commit-began", true, true, job.StateFailed},
+		{"no step", "unit-no-commit", false, true, job.StateCanceled},
+		// The next claim looks for the commit, so the job goes on.
+		{"a commit that began and no cancel", "unit-commit-kept", true, false, job.StateDispatched},
+	} {
+		j := deliverJob(t, h, f, tc.unit)
+		a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
+
+		if tc.began {
+			record(t, h, &a, begun(&a, job.WriteBackStepCommit))
+		}
+
+		if tc.cancel {
+			cancelWithReason(t, h, f, j.ID)
+		}
+
+		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+			t.Fatalf("Release of a deliver phase with %s = %v", tc.name, err)
+		}
+
+		if got := jobOf(t, h, j.ID); got.State != tc.want {
+			t.Fatalf("job after a release with %s = %s, want %s", tc.name, got.State, tc.want)
 		}
 	}
 }
@@ -1320,7 +1435,7 @@ func testFinishDeliver(t *testing.T, h Harness) {
 	a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
 
 	// Delivered did not record a commit, so the phase cannot end well.
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	err := h.Claimer.Finish(t.Context(), a.Claim, succeeded())
 	if !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("Finish of a deliver phase with no delivery = %v, want ErrInvalid", err)
 	}
@@ -1334,7 +1449,7 @@ func testFinishDeliver(t *testing.T, h Harness) {
 	}
 
 	// A deliver phase that failed ends failed, with no delivery.
-	refused := job.Outcome{Succeeded: false, Message: "push refused"}
+	refused := job.Outcome{Succeeded: false, Message: "push refused", ResourcesLeft: nil}
 	if err = h.Claimer.Finish(t.Context(), a.Claim, refused); err != nil {
 		t.Fatalf("Finish of a failed deliver phase = %v", err)
 	}
@@ -1646,7 +1761,7 @@ func testFinishAfterSteps(t *testing.T, h Harness) {
 
 	endSteps(t, h, &a)
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish after the steps = %v", err)
 	}
 

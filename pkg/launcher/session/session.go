@@ -33,13 +33,19 @@ var (
 	// names.
 	ErrRefused = errors.New("the server refused the call")
 	// ErrClaimLost reports the code claim-lost: the claim ended. The
-	// launcher stops its work and reports nothing more.
+	// launcher stops its work. It reports at most the result of a change.
 	ErrClaimLost = errors.New("the claim of the session is lost")
 	// ErrVersionUnsupported reports the code version-unsupported.
 	ErrVersionUnsupported = errors.New("the server does not accept the release of the launcher")
 	// ErrVersionAhead reports the code version-ahead: the server is older
 	// than the launcher. The launcher retries with backoff.
 	ErrVersionAhead = errors.New("the release of the launcher is newer than the server")
+	// ErrSourceNotReady reports the code source-not-ready: the server still
+	// gets the code of the job. The launcher asks again.
+	ErrSourceNotReady = errors.New("the server does not have the source of the job yet")
+	// ErrWrite reports that the launcher could not keep the source that came. A
+	// retry does not help, for example on a full disk.
+	ErrWrite = errors.New("the source could not be written")
 	// ErrUnavailable reports a call that got no answer, or an answer of 429
 	// or 503. A retry can succeed.
 	ErrUnavailable = errors.New("the server is not available")
@@ -57,6 +63,9 @@ type Request struct {
 	Path   string
 	Body   []byte
 	Header map[string]string
+	// NewConn makes the transport use a new connection for this request, and
+	// close it after the answer.
+	NewConn bool
 }
 
 // Response is the answer to a Request.
@@ -91,17 +100,27 @@ type Error struct {
 	// for any other code. For an answer with no code it is "unavailable" with
 	// the status 429 or 5xx, and else empty.
 	Code string
+	// Supported is the range of the releases that the server accepts, for example
+	// "1.6.x to 1.8.x", when Code is version-unsupported and the answer has a
+	// range of exactly this form, else empty.
+	Supported string
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration
 }
 
-// Error returns the status and the code of the answer.
+// Error returns the status and the code of the answer, and the range of the
+// releases that the server accepts.
 func (e *Error) Error() string {
 	if e.Code == "" {
 		return fmt.Sprintf("the server answered %d", e.Status)
 	}
 
-	return fmt.Sprintf("the server answered %d %s", e.Status, e.Code)
+	text := fmt.Sprintf("the server answered %d %s", e.Status, e.Code)
+	if e.Supported != "" {
+		text += ", and accepts the releases " + e.Supported
+	}
+
+	return text
 }
 
 // Is matches the sentinel of the code of e.
@@ -115,6 +134,8 @@ func (e *Error) Is(target error) bool {
 		return target == ErrVersionAhead
 	case protocol.ErrorRateLimited, protocol.ErrorUnavailable:
 		return target == ErrUnavailable
+	case protocol.ErrorSourceNotReady:
+		return target == ErrSourceNotReady
 	default:
 		return target == ErrRefused
 	}
@@ -167,21 +188,16 @@ func (c *Client) Signed(
 		return nil, err
 	}
 
-	return c.Send(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	return c.Send(ctx, &Request{
+		Method: req.Method, Path: req.Path, Body: req.Body, Header: header, NewConn: req.NewConn,
+	})
 }
 
 // Send sends req with the release header and no proof. It returns an error
 // that wraps ErrUnavailable when the transport got no answer. The text of that
 // error holds the call and the safe text of the failure only.
 func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
-	header := maps.Clone(req.Header)
-	if header == nil {
-		header = map[string]string{}
-	}
-
-	header[protocol.HeaderRelease] = c.Release
-
-	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	resp, err := c.Transport.Do(ctx, c.released(req))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
@@ -218,6 +234,18 @@ func (c *Client) signedHeader(
 	}
 
 	return header, nil
+}
+
+// released returns req with the release header.
+func (c *Client) released(req *Request) *Request {
+	header := maps.Clone(req.Header)
+	if header == nil {
+		header = map[string]string{}
+	}
+
+	header[protocol.HeaderRelease] = c.Release
+
+	return &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header, NewConn: req.NewConn}
 }
 
 // now returns the time of a proof.
@@ -289,7 +317,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	tok := sha256.Sum256([]byte(handoff))
 
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
-		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
+		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader(), NewConn: false}, nil)
 	if err != nil {
 		return nil, withoutToken(err, handoff)
 	}
@@ -354,7 +382,12 @@ func check(resp *Response, want int) error {
 
 	var body protocol.Error
 	if resp.Status >= statusError && json.Unmarshal(resp.Body, &body) == nil && body.Code != "" {
-		return &Error{Status: resp.Status, Code: knownCode(body.Code), RetryAfter: resp.RetryAfter}
+		return &Error{
+			Status:     resp.Status,
+			Code:       knownCode(body.Code),
+			Supported:  body.SupportedRange(),
+			RetryAfter: resp.RetryAfter,
+		}
 	}
 
 	// A proxy or a load balancer in front of the server answers 429 and
@@ -365,7 +398,7 @@ func check(resp *Response, want int) error {
 		code = protocol.ErrorUnavailable
 	}
 
-	return &Error{Status: resp.Status, Code: code, RetryAfter: resp.RetryAfter}
+	return &Error{Status: resp.Status, Code: code, Supported: "", RetryAfter: resp.RetryAfter}
 }
 
 // unknownCode replaces a code that is not a code of the runner protocol.
@@ -375,12 +408,17 @@ const unknownCode = "unknown"
 // unknownCode. Any other code is text of the server.
 func knownCode(code string) string {
 	switch code {
-	case protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
+	case protocol.ErrorRequestAfterEnd,
+		protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
 		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
 		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
 		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
-		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone:
+		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone, protocol.ErrorIsolationRefused,
+		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimBadBase,
+		protocol.ErrorClaimEmptySet, protocol.ErrorClaimEnded, protocol.ErrorClaimLocked,
+		protocol.ErrorClaimOverlap, protocol.ErrorClaimRequired, protocol.ErrorClaimStaleBase,
+		protocol.ErrorClaimClosureUnproven, protocol.ErrorSourceFailed:
 		return code
 	default:
 		return unknownCode
@@ -444,25 +482,20 @@ func withoutToken(err error, token string) error {
 // Post sends a signed POST of the session with a JSON body (nil sends
 // none) and returns the answer of any status.
 func (s *Session) Post(ctx context.Context, path string, body any) (*Response, error) {
-	var raw []byte
-
-	if body != nil {
-		var err error
-
-		if raw, err = json.Marshal(body); err != nil {
-			return nil, fmt.Errorf("encode the body of %s: %w", path, err)
-		}
-	}
-
-	return s.client.Signed(ctx, s.key, s.ID, &Request{Method: methodPost, Path: path, Body: raw, Header: jsonHeader()},
-		nil)
+	return s.send(ctx, path, body, false)
 }
 
 // Get sends a signed GET of the session, for example the read of a plan part,
 // and returns the answer of any status. The proof signs the hash of the empty
 // body.
 func (s *Session) Get(ctx context.Context, path string) (*Response, error) {
-	return s.client.Signed(ctx, s.key, s.ID, &Request{Method: methodGet, Path: path, Body: nil, Header: nil}, nil)
+	return s.client.Signed(
+		ctx,
+		s.key,
+		s.ID,
+		&Request{Method: methodGet, Path: path, Body: nil, Header: nil, NewConn: false},
+		nil,
+	)
 }
 
 // PutLogChunk uploads one chunk of a log and returns the answer of any
@@ -474,7 +507,7 @@ func (s *Session) PutLogChunk(ctx context.Context, path string, chunk []byte) (*
 		Method: methodPut,
 		Path:   path,
 		Body:   chunk,
-		Header: map[string]string{headerContentType: contentBytes},
+		Header: map[string]string{headerContentType: contentBytes}, NewConn: false,
 	}, sum[:])
 }
 
@@ -548,6 +581,29 @@ func (s *Session) Credentials(ctx context.Context, step string) (protocol.Creden
 	return cr, nil
 }
 
+// Variables gets the run variables of the job. The answer holds secrets: the
+// caller must mask them before it starts a step. The error holds no part of the
+// answer.
+func (s *Session) Variables(ctx context.Context) (protocol.RunVariables, error) {
+	var none protocol.RunVariables
+
+	resp, err := s.Get(ctx, protocol.PathSessionVariables)
+	if err != nil {
+		return none, err
+	}
+
+	if err = check(resp, statusOK); err != nil {
+		return none, fmt.Errorf("get the run variables: %w", err)
+	}
+
+	var got protocol.RunVariables
+	if err = json.Unmarshal(resp.Body, &got); err != nil {
+		return none, fmt.Errorf("%w: the answer with the run variables is not valid", ErrRefused)
+	}
+
+	return got, nil
+}
+
 // EndStep records the end of the step.
 func (s *Session) EndStep(ctx context.Context, step string, end protocol.StepEnd) error {
 	if err := checkStep(step); err != nil {
@@ -575,9 +631,38 @@ func (s *Session) PutLog(ctx context.Context, step string, seq int, chunk []byte
 	return nil
 }
 
-// Finish ends the phase with its outcome.
+// Finish ends the phase with its outcome. It uses a new connection: a new
+// connection makes a job proxy start a send of the records that wait, and the server
+// takes no record after the end of the phase. The connection does not wait for that
+// send.
 func (s *Session) Finish(ctx context.Context, f protocol.Finish) error {
-	return s.noContent(ctx, "finish the phase", protocol.PathSessionFinish, f)
+	resp, err := s.send(ctx, protocol.PathSessionFinish, f, true)
+	if err != nil {
+		return err
+	}
+
+	if err = check(resp, statusNoContent); err != nil {
+		return fmt.Errorf("finish the phase: %w", err)
+	}
+
+	return nil
+}
+
+// send is Post, on a new connection when newConn is true.
+func (s *Session) send(ctx context.Context, path string, body any, newConn bool) (*Response, error) {
+	var raw []byte
+
+	if body != nil {
+		var err error
+
+		if raw, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("encode the body of %s: %w", path, err)
+		}
+	}
+
+	return s.client.Signed(ctx, s.key, s.ID, &Request{
+		Method: methodPost, Path: path, Body: raw, Header: jsonHeader(), NewConn: newConn,
+	}, nil)
 }
 
 // noContent sends a signed POST and wants 204.
