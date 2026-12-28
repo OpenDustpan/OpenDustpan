@@ -388,6 +388,9 @@ func restoreTerms() []tripTerm {
 		// update in the swap transaction. It is one statement for the restore, not one for each
 		// stack or update, so the count does not grow with the units.
 		{"updateLeaseExpire", 1},
+		// The restore keeps used_assertions to prevent a second use. As for
+		// used_tickets, this costs one round trip more than perOther.
+		{"usedAssertionTable", 1},
 	}
 }
 

@@ -4695,6 +4695,25 @@ func (q *Queries) DeleteDurableSteps(ctx context.Context, operationID string) er
 	return err
 }
 
+const deleteEndedAssertion = `-- name: DeleteEndedAssertion :execrows
+DELETE FROM used_assertions
+WHERE provider_id = ?1 AND assertion_digest = ?2 AND until_ms <= ?3
+`
+
+type DeleteEndedAssertionParams struct {
+	ProviderID string
+	Digest     string
+	UntilMs    int64
+}
+
+func (q *Queries) DeleteEndedAssertion(ctx context.Context, arg DeleteEndedAssertionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteEndedAssertion, arg.ProviderID, arg.Digest, arg.UntilMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteEndedProfileOpenSessions = `-- name: DeleteEndedProfileOpenSessions :execrows
 DELETE FROM profile_open_sessions
 WHERE (namespace_id, id) IN (
@@ -4738,17 +4757,18 @@ func (q *Queries) DeleteEndedRegistryBlobHolds(ctx context.Context, arg DeleteEn
 }
 
 const deleteEndedTicket = `-- name: DeleteEndedTicket :execrows
-DELETE FROM used_tickets WHERE provider_id = ? AND ticket_digest = ? AND until_ms <= ?
+DELETE FROM used_tickets
+WHERE provider_id = ?1 AND ticket_digest = ?2 AND until_ms <= ?3
 `
 
 type DeleteEndedTicketParams struct {
-	ProviderID   string
-	TicketDigest string
-	UntilMs      int64
+	ProviderID string
+	Digest     string
+	UntilMs    int64
 }
 
 func (q *Queries) DeleteEndedTicket(ctx context.Context, arg DeleteEndedTicketParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteEndedTicket, arg.ProviderID, arg.TicketDigest, arg.UntilMs)
+	result, err := q.db.ExecContext(ctx, deleteEndedTicket, arg.ProviderID, arg.Digest, arg.UntilMs)
 	if err != nil {
 		return 0, err
 	}
@@ -19553,18 +19573,19 @@ func (q *Queries) InsertSourceSnapshot(ctx context.Context, arg InsertSourceSnap
 }
 
 const insertTicket = `-- name: InsertTicket :execrows
-INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES (?, ?, ?)
+INSERT INTO used_tickets (provider_id, ticket_digest, until_ms)
+VALUES (?1, ?2, ?3)
 ON CONFLICT DO NOTHING
 `
 
 type InsertTicketParams struct {
-	ProviderID   string
-	TicketDigest string
-	UntilMs      int64
+	ProviderID string
+	Digest     string
+	UntilMs    int64
 }
 
 func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertTicket, arg.ProviderID, arg.TicketDigest, arg.UntilMs)
+	result, err := q.db.ExecContext(ctx, insertTicket, arg.ProviderID, arg.Digest, arg.UntilMs)
 	if err != nil {
 		return 0, err
 	}
@@ -19857,6 +19878,26 @@ func (q *Queries) InsertUploadAttempt(ctx context.Context, arg InsertUploadAttem
 		arg.ApplyKey,
 		arg.CreatedAtMs,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const insertUsedAssertion = `-- name: InsertUsedAssertion :execrows
+INSERT INTO used_assertions (provider_id, assertion_digest, until_ms)
+VALUES (?1, ?2, ?3)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUsedAssertionParams struct {
+	ProviderID string
+	Digest     string
+	UntilMs    int64
+}
+
+func (q *Queries) InsertUsedAssertion(ctx context.Context, arg InsertUsedAssertionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertUsedAssertion, arg.ProviderID, arg.Digest, arg.UntilMs)
 	if err != nil {
 		return 0, err
 	}
@@ -32251,6 +32292,18 @@ DELETE FROM sign_in_requests WHERE expires_at_ms <= ?
 
 func (q *Queries) PruneSignInRequests(ctx context.Context, expiresAtMs int64) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneSignInRequests, expiresAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneUsedAssertions = `-- name: PruneUsedAssertions :execrows
+DELETE FROM used_assertions WHERE until_ms <= ?
+`
+
+func (q *Queries) PruneUsedAssertions(ctx context.Context, untilMs int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneUsedAssertions, untilMs)
 	if err != nil {
 		return 0, err
 	}
