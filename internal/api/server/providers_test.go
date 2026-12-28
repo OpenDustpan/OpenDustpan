@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/proxytest"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -328,12 +329,17 @@ func newProviderEnvLockout(
 
 // adminDo sends a request as an administrator. A read uses the access token
 // of the administrator. A write uses a new console session, because an
-// access token never gives the fresh authentication that a write needs.
+// access token never gives the fresh authentication that a write needs. The
+// person of the session is a site administrator, unless the test gave the person
+// another role before.
 func (e providerEnv) adminDo(t *testing.T, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	if method != http.MethodGet {
-		return e.sendWithSession(t, method, e.freshSignIn(t), target, body)
+		sess := e.freshSignIn(t)
+		e.ensureRole(t, sess)
+
+		return e.sendWithSession(t, method, sess, target, body)
 	}
 
 	req := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
@@ -343,6 +349,29 @@ func (e providerEnv) adminDo(t *testing.T, method, target, body string) *httptes
 	e.handler.ServeHTTP(rec, req)
 
 	return rec
+}
+
+// ensureRole makes the person of the session sess a site administrator when the
+// person holds no grant. The create of a provider reads the grants of its caller
+// in the write, so the authorizer of the routes is not enough for it.
+func (e providerEnv) ensureRole(t *testing.T, sess *http.Cookie) {
+	t.Helper()
+
+	_, body := e.readSession(t, sess)
+
+	person, err := e.store.GetPrincipalBySubject(t.Context(), body.Subject)
+	if err != nil {
+		t.Fatalf("read the signed-in person: %v", err)
+	}
+
+	grants, err := e.store.GrantsOf(t.Context(), access.Subject{Kind: access.SubjectPrincipal, ID: person.ID})
+	if err != nil {
+		t.Fatalf("read the grants of the signed-in person: %v", err)
+	}
+
+	if len(grants) == 0 {
+		e.grantOnServer(t, person.ID, access.RoleSiteAdministrator)
+	}
 }
 
 // betaBody is the create body of the stored provider beta.
