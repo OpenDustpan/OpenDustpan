@@ -398,8 +398,6 @@ func swapRetryTerms() []tripTerm {
 		// The number of dev strip classes of the agent records (agent_record and agent_sponsor).
 		// The attempt of the swap counts the rows of each class once.
 		{"agentStripClass", 2},
-		// The dev strip counts external_principals once per attempt.
-		{"externalStripClass", 1},
 		// The number of round trips of the check of the working break-glass accounts in a failed
 		// attempt of the swap step: the read of the clock and the count before the swap. The
 		// count after the swap does not run.
@@ -409,6 +407,8 @@ func swapRetryTerms() []tripTerm {
 		// The data of this test holds no break-glass account in a namespace, so the list adds no
 		// count of a namespace. The list after the swap does not run.
 		{"breakGlassScopeListRetry", 1},
+		// The dev strip counts external_principals once per attempt.
+		{"externalStripClass", 1},
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},
