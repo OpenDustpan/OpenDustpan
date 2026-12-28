@@ -1955,7 +1955,7 @@ func (stubBackupRegistry) FinishBackup(
 }
 
 func (stubBackupRegistry) RecordBackupAttempt(
-	_ context.Context, _ durable.StepFence, _ backup.ID, _ string,
+	_ context.Context, _ durable.StepFence, _ backup.ID, _ string, _ []audit.Entry,
 ) error {
 	return nil
 }

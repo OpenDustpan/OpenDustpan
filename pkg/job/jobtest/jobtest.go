@@ -202,6 +202,7 @@ func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan:   false,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -292,7 +293,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
+	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
 		destroyResultCases())

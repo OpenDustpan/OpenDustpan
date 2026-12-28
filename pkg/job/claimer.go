@@ -1088,7 +1088,8 @@ const (
 	// whose gates the guard cannot read.
 	reasonGatesUnread = "the claim is refused: the gates of the unit cannot be read"
 	// reasonGateCovers starts the reason of a claim that an enforced gate
-	// covers. The text of the GateError follows it.
+	// covers, and of a job that needs a part that the server does not have. The
+	// text of the error follows it.
 	reasonGateCovers = "the claim is refused: "
 	// maxNamedGates is the most gates that the reason of a refused claim names.
 	maxNamedGates = 10
@@ -1100,8 +1101,8 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
-// the refused claim, when an enforced gate at change.propose or state.write covers
-// the unit, when the guard cannot answer, and when the claimer has no guard.
+// the refused claim, when an enforced gate covers the job, when the guard cannot answer, and when the claimer has no
+// guard.
 // The job token of the phase passes state.write with no evaluation, so this
 // check is the only one between a gate saved after the start and the run of
 // the phase. It fails closed: any answer but an empty list refuses.
@@ -1110,7 +1111,7 @@ var errGatesUnread = errors.New(reasonGatesUnread)
 // stays so that a gate saved after the start, or a job that some other path
 // stored, still stops at the claim, and it does not rely on the start check.
 func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
-	reason, refused, err := c.gateReason(ctx, j)
+	reason, refused, err := c.gateReason(ctx, op, j)
 	if err != nil {
 		return phaseEnd{}, false, err
 	}
@@ -1161,14 +1162,45 @@ func logText(s string) string {
 	}, s)
 }
 
+// claimChanges reports whether the claim op of a phase of j can change real resources
+// or state. A deliver phase belongs to the server, which claims it with the kind of a
+// write-back. A runner that claims one could run any step in it, so that claim counts
+// as a change.
+func claimChanges(op *durable.Operation, j *Job) bool {
+	deliver := slices.ContainsFunc(j.Phases, func(p Phase) bool { return p.Kind == PhaseDeliver })
+
+	return j.ChangesResources() || (deliver && op.Kind != KindWriteBack)
+}
+
+// missingReason returns the reason of the refusal of a claim that can change
+// resources while the server has a part missing, and an empty string when it has
+// each part.
+func (c *DurableClaimer) missingReason() string {
+	if err := c.gates.MissingParts(); err != nil {
+		return reasonGateCovers + err.Error()
+	}
+
+	return ""
+}
+
 // gateReason asks the guard for the enforced gates of the unit of j. It
 // returns the reason of the refusal and true when the claim must not run.
 // When the guard cannot read the gates, it logs the cause at error level and
 // returns an error: the claim must not run, and the job does not fail for an
 // error that a later poll may not meet.
-func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, error) {
+func (c *DurableClaimer) gateReason(ctx context.Context, op *durable.Operation, j *Job) (string, bool, error) {
 	if c.gates == nil {
 		return j.withPush(reasonNoGateGuard), true, nil
+	}
+
+	// Defense in depth: the start of the job refuses the same job. This check
+	// stays so that a job that some other path stored, for example a restore or
+	// a server of another version, never runs without the missing part. It does
+	// not rely on the start.
+	changes := claimChanges(op, j)
+
+	if missing := c.missingReason(); changes && missing != "" {
+		return missing, true, nil
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)
@@ -1180,6 +1212,10 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 			slog.String("error", logText(err.Error())))
 
 		return "", false, errGatesUnread
+	}
+
+	if !changes {
+		enforced = gatesOfPlan(enforced)
 	}
 
 	if len(enforced) > 0 {

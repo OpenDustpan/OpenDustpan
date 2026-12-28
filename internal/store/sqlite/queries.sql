@@ -2188,6 +2188,32 @@ SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
 WHERE principal_id = ?
 ORDER BY sponsor_id;
 
+-- name: InsertPreviewExemption :execrows
+INSERT INTO preview_exemptions (id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms)
+VALUES (sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(unit_id), sqlc.arg(rule_id), sqlc.arg(revision), sqlc.arg(class_id), sqlc.arg(principal_id), sqlc.arg(creator_id), sqlc.arg(reason), sqlc.arg(created_at_ms), sqlc.arg(expiry), sqlc.arg(end_ms), sqlc.arg(revoked_at_ms))
+ON CONFLICT DO NOTHING;
+
+-- name: ListPreviewExemptions :many
+SELECT * FROM preview_exemptions
+WHERE revoked_at_ms = 0 AND namespace_id = sqlc.arg(namespace_id) AND unit_id = sqlc.arg(unit_id)
+  AND rule_id = sqlc.arg(rule_id) AND revision = sqlc.arg(revision) AND class_id = sqlc.arg(class_id)
+ORDER BY principal_id;
+
+-- name: PreviewExemptionPrincipal :one
+SELECT id FROM principals WHERE id = sqlc.arg(id) AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND (namespace_id IS NULL OR namespace_id = sqlc.arg(scope_id));
+
+-- name: PreviewExemptionUnit :one
+SELECT count(*) FROM (
+    SELECT st.id FROM stacks st WHERE st.namespace = sqlc.arg(namespace) AND st.id = sqlc.arg(id) AND st.deleted_at_ms IS NULL
+    UNION ALL
+    SELECT ws.id FROM workspaces ws WHERE ws.namespace = sqlc.arg(namespace) AND ws.id = sqlc.arg(id) AND ws.deleted_at_ms IS NULL
+) AS units;
+
+-- name: RevokePreviewExemption :execrows
+UPDATE preview_exemptions SET revoked_at_ms = sqlc.arg(revoked_at_ms)
+WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id) AND revoked_at_ms = 0;
+
 -- name: CreatePrincipal :execrows
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass, name)
 VALUES (sqlc.arg('id'), sqlc.arg('subject'), sqlc.arg('display_name'), sqlc.arg('kind'), sqlc.arg('source'),
@@ -7900,6 +7926,48 @@ SET pool = sqlc.arg(pool), apply_timing = sqlc.arg(apply_timing),
     version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE version = CAST(sqlc.arg(expected) AS INTEGER)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: GetCollectionOfUnit :one
+-- The stable ID and the name of the collection that holds the unit now. The
+-- namespace is in the filter too, so a membership of another namespace is never read.
+SELECT c.id, c.name
+FROM collection_members AS m
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE m.unit_id = sqlc.arg(unit_id) AND m.namespace = sqlc.arg(namespace);
+
+-- name: GetCollectionDefaults :one
+SELECT d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
+FROM collection_defaults AS d
+JOIN collections AS c ON c.id = d.collection_id
+WHERE c.namespace = sqlc.arg(namespace) AND c.id = sqlc.arg(collection_id);
+
+-- name: InsertCollectionDefaults :execrows
+-- The caller checks the fence in the same transaction. A row that exists is
+-- not written: the count is 0.
+INSERT INTO collection_defaults (collection_id, apply_timing, forbid_timing_override, version, updated_at_ms)
+VALUES (
+    (SELECT c.id FROM collections AS c WHERE c.namespace = sqlc.arg(namespace) AND c.id = sqlc.arg(collection_id)),
+    sqlc.arg(apply_timing), sqlc.arg(forbid_timing_override), 1, sqlc.arg(updated_at_ms)
+)
+ON CONFLICT (collection_id) DO NOTHING;
+
+-- name: UpdateCollectionDefaults :execrows
+-- Replaces the row that the caller read: the version must be the one that the
+-- caller read. It sets the version one above.
+UPDATE collection_defaults
+SET apply_timing = sqlc.arg(apply_timing), forbid_timing_override = sqlc.arg(forbid_timing_override),
+    version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
+WHERE version = CAST(sqlc.arg(expected) AS INTEGER)
+  AND collection_id = (
+    SELECT c.id FROM collections AS c WHERE c.namespace = sqlc.arg(namespace) AND c.id = sqlc.arg(collection_id)
+  );
+
+-- name: DeleteCollectionDefaults :many
+-- Removes the defaults of a collection. The delete of the collection calls it in
+-- the same transaction, and writes the removed values into its audit entry.
+DELETE FROM collection_defaults
+WHERE collection_id = sqlc.arg(collection_id)
+RETURNING apply_timing, forbid_timing_override;
 
 -- name: CheckUploadWorkspace :one
 SELECT w.id FROM workspaces AS w

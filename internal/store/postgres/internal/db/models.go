@@ -330,6 +330,14 @@ type Collection struct {
 	CreatedAtMs int64
 }
 
+type CollectionDefault struct {
+	CollectionID         string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Version              int64
+	UpdatedAtMs          int64
+}
+
 type CollectionMember struct {
 	UnitID        string
 	Namespace     string
@@ -1219,6 +1227,22 @@ type PlanUploadAttempt struct {
 	DisplayKey  string
 	ApplyKey    string
 	CreatedAtMs int64
+}
+
+type PreviewExemption struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
 }
 
 type Principal struct {

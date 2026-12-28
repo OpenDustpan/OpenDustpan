@@ -376,11 +376,17 @@ claim after a third of the lease.
 Before a poll gives a phase of a job to a runner, the server checks the gates
 of the unit of the job again, as at the start of the job. An enforced gate at
 `change.propose` or `state.write`, also one saved after the start, refuses the
-claim. A gate in evaluate mode refuses nothing. When the server cannot read
+claim. An enforced gate at `change.planned` or `change.apply` refuses the claim of a job
+that changes resources or state. A gate in evaluate mode refuses nothing. When the server cannot read
 the gates, it refuses the claim too. A refused claim fails the phase and the
 job, with a reason that names each gate. The job does not wait for the gate
-to go: a person deletes the gate and starts a new run. The runner gets no
-phase from it,
+to go: a person deletes the gate and starts a new run.
+
+The server also refuses the claim of a job that changes resources or state while a part
+of the server is missing: the code of the job for the runner, or the check of the claim
+on the resources. The reason names each missing part. No change of a gate helps.
+
+The runner gets no phase from a refused claim,
 and the poll looks for other work of the pool. The refusal writes an audit
 entry with the action `runner:claim`, the outcome `denied`, the runner, the
 unit, the job ID and the reason.

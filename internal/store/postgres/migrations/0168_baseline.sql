@@ -242,6 +242,15 @@ CREATE TABLE checkpoint_supersedes (
     superseded_at_ms bigint NOT NULL
 );
 
+CREATE TABLE collection_defaults (
+    collection_id text NOT NULL,
+    apply_timing text NOT NULL,
+    forbid_timing_override boolean NOT NULL,
+    version bigint NOT NULL,
+    updated_at_ms bigint NOT NULL,
+    CONSTRAINT collection_defaults_version_check CHECK ((version >= 1))
+);
+
 CREATE TABLE collection_members (
     unit_id text NOT NULL,
     namespace text NOT NULL,
@@ -1355,6 +1364,26 @@ CREATE TABLE plan_upload_attempts (
     created_at_ms BIGINT NOT NULL CHECK (created_at_ms > 0)
 );
 
+CREATE TABLE preview_exemptions (
+    id             TEXT NOT NULL PRIMARY KEY,
+    namespace_id   TEXT NOT NULL,
+    unit_id        TEXT NOT NULL,
+    rule_id        TEXT NOT NULL,
+    revision       TEXT NOT NULL,
+    class_id       TEXT NOT NULL,
+    principal_id   TEXT NOT NULL,
+    creator_id     TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    created_at_ms  BIGINT NOT NULL,
+    expiry         TEXT NOT NULL,
+    end_ms         BIGINT NOT NULL,
+    revoked_at_ms  BIGINT NOT NULL
+);
+
+CREATE UNIQUE INDEX preview_exemptions_current ON preview_exemptions
+    (namespace_id, unit_id, rule_id, revision, class_id, principal_id)
+    WHERE revoked_at_ms = 0;
+
 CREATE TABLE principal_groups (
     id text NOT NULL,
     name text NOT NULL,
@@ -2422,6 +2451,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);
@@ -2476,6 +2506,9 @@ ALTER TABLE ONLY checkpoints
 
 ALTER TABLE ONLY checkpoint_supersedes
     ADD CONSTRAINT checkpoint_supersedes_pkey PRIMARY KEY (blob_key);
+
+ALTER TABLE ONLY collection_defaults
+    ADD CONSTRAINT collection_defaults_pkey PRIMARY KEY (collection_id);
 
 ALTER TABLE ONLY collection_members
     ADD CONSTRAINT collection_members_pkey PRIMARY KEY (unit_id);
@@ -3326,6 +3359,9 @@ ALTER TABLE ONLY checkpoint_supersedes
 
 ALTER TABLE ONLY checkpoint_supersedes
     ADD CONSTRAINT checkpoint_supersedes_update_fkey FOREIGN KEY (stack_id, update_id) REFERENCES updates(stack_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY collection_defaults
+    ADD CONSTRAINT collection_defaults_collection_id_fkey FOREIGN KEY (collection_id) REFERENCES collections(id);
 
 ALTER TABLE ONLY collection_members
     ADD CONSTRAINT collection_members_namespace_collection_key_fkey FOREIGN KEY (namespace, collection_key) REFERENCES collections(namespace, name_key);

@@ -346,7 +346,7 @@ func portableSpec() []PortableTable {
 				{Name: portColTool, Kind: KindText},
 				{Name: portColProject, Kind: KindText},
 				{Name: "stack", Kind: KindText},
-				{Name: "collection_id", Kind: KindText},
+				{Name: portColCollectionID, Kind: KindText},
 				{Name: "created_by", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 			},
@@ -913,6 +913,21 @@ func portableSpec() []PortableTable {
 		portablePreferenceTables(),
 		portableForgeLinkTables(),
 		portableFirstAdministratorTables(),
+		[]PortableTable{{Table: TablePreviewExemptions, OrderBy: []string{"id"}, Columns: []Column{
+			{Name: "id", Kind: KindText},
+			{Name: "namespace_id", Kind: KindText},
+			{Name: portColUnitID, Kind: KindText},
+			{Name: portColRuleID, Kind: KindText},
+			{Name: portColRevision, Kind: KindText},
+			{Name: "class_id", Kind: KindText},
+			{Name: portColPrincipalID, Kind: KindText},
+			{Name: portColCreatorID, Kind: KindText},
+			{Name: portColReason, Kind: KindText},
+			{Name: portColCreatedAtMs, Kind: KindTime},
+			{Name: "expiry", Kind: KindText},
+			{Name: "end_ms", Kind: KindTime},
+			{Name: portColRevokedAtMs, Kind: KindTime},
+		}}},
 		portableLocalUserTables(),
 		portableMFATables(),
 		portableSavedViewTables(),
@@ -1011,3 +1026,5 @@ const portColConsumerNamespace = "consumer_namespace"
 // portColConsumerID is the column of the stable ID of the consumer of a sharing
 // rule.
 const portColConsumerID = "consumer_id"
+
+const portColCreatorID = "creator_id"

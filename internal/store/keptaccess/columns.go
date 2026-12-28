@@ -31,6 +31,8 @@ const (
 	// GrantObject holds the object of a grant. The check reads its namespace
 	// as NamespaceName, and its unit, collection or profile by stable ID.
 	GrantObject
+	// PreviewTarget binds a unit to a stable namespace ID.
+	PreviewTarget
 )
 
 // Column is one column of a kept table.
@@ -157,6 +159,14 @@ func principalColumns() []Column {
 			none("the display settings of a person, such as the theme and the time zone; no field names an entity",
 				"document"),
 			none(timeText, "updated_at_ms"),
+		),
+		table(
+			backup.TablePreviewExemptions,
+			none(ownID, "id"),
+			refs(PreviewTarget, "the unit in its namespace", "namespace_id", "unit_id"),
+			kept(backup.TablePrincipals, "principal_id", "creator_id"),
+			none(timeText, "created_at_ms", "end_ms", "revoked_at_ms"),
+			none(ownData, "rule_id", "revision", "class_id", "reason", "expiry"),
 		),
 		table(
 			backup.TableFirstAdministrator,

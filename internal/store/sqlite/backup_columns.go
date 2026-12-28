@@ -497,6 +497,26 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqlitePreferenceBackupTables(),
 		sqliteForgeLinkBackupTables(),
 		sqliteFirstAdministratorBackupTables(),
+		[]sqliteBackupTable{
+			{
+				table: backup.TablePreviewExemptions,
+				columns: []string{
+					"id",
+					"namespace_id",
+					backupColUnitID,
+					"rule_id",
+					backupColRevision,
+					"class_id",
+					backupColPrincipalID,
+					backupColCreatorID,
+					backupColReason,
+					backupColCreatedAtMs,
+					"expiry",
+					"end_ms",
+					backupColRevokedAtMs,
+				},
+			},
+		},
 		sqliteLocalUserBackupTables(),
 		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
@@ -1317,6 +1337,8 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 		},
 	}
 }
+
+const backupColCreatorID = "creator_id"
 
 // sqliteRemoteRunBackupTables lists the columns of the tables of the remote runs and their
 // configuration versions, in the order of backup.Tables.

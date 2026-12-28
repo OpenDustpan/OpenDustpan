@@ -137,6 +137,7 @@ func RunBackup(t *testing.T, newStore BackupFactory) {
 		{name: "a start with a foreign key or kind stores no row", test: testBackupStartForeign},
 		{name: "finishing a backup records the step in the same call", test: testBackupFinishRecordsStep},
 		{name: "the write step records the attempt of the row", test: testBackupRecordAttempt},
+		{name: "the record of an attempt appends its audit entries one time", test: testBackupRecordAttemptAudit},
 		{name: "a finish of another attempt than the row is refused", test: testBackupFinishAttemptCompare},
 		{name: "a stale claim cannot finish a backup", test: testBackupFinishStaleClaim},
 		{name: "a canceled operation cannot finish a backup", test: testBackupFinishCanceled},
@@ -1896,7 +1897,8 @@ func mustFinishClaimed(t *testing.T, s BackupStore, claim durable.Claim, finish 
 	}
 
 	if finish.State == backup.StateSucceeded {
-		if err := s.RecordBackupAttempt(t.Context(), claim.Step(backup.StepWrite), finish.ID, attempt); err != nil {
+		err := s.RecordBackupAttempt(t.Context(), claim.Step(backup.StepWrite), finish.ID, attempt, nil)
+		if err != nil {
 			t.Fatalf("record the attempt of backup %s: %v", finish.ID, err)
 		}
 	}
@@ -2526,6 +2528,85 @@ func testBackupRecordAttempt(t *testing.T, newStore BackupFactory) {
 	refuseFinishedBackupAttempt(t, s, r.ID, attempt, live)
 }
 
+// attemptAuditEntry returns an entry of the installation for an attempt case.
+func attemptAuditEntry(scope namespace.Name, object string) audit.Entry {
+	return audit.Entry{
+		At: now(), Namespace: scope, Subject: "server", IDPSubject: "", TokenID: "", Action: "server:backup",
+		Object: object, Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
+		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "",
+		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "",
+		PrincipalKind: audit.PrincipalKindService, JobID: "", Origin: nil,
+	}
+}
+
+// attemptAuditObjects returns the objects of the backup entries of the audit
+// log of the installation, oldest first.
+func attemptAuditObjects(t *testing.T, s BackupStore) []string {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit log: %v", err)
+	}
+
+	objects := make([]string, 0, len(listing.Entries))
+	for i := range slices.Backward(listing.Entries) {
+		if listing.Entries[i].Action == "server:backup" {
+			objects = append(objects, listing.Entries[i].Object)
+		}
+	}
+
+	return objects
+}
+
+// testBackupRecordAttemptAudit proves that the entries of an attempt and the
+// attempt land together: a refused record and a repeat append nothing.
+func testBackupRecordAttemptAudit(t *testing.T, newStore BackupFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	r := newBackupRecord(backup.ID(ident.NewID("bkp-")), now())
+	mustStartBackup(t, s, r)
+
+	claim := claimBackupOperation(t, s, r.ID, "first", 10*time.Second)
+	attempt := backup.AttemptOf(claim.Token)
+	good := []audit.Entry{attemptAuditEntry(audit.ServerScope, "one"), attemptAuditEntry(audit.ServerScope, "two")}
+	stale := durable.StepFence{Operation: claim.Operation, Token: claim.Token - 1, Step: backup.StepWrite}
+	step := claim.Step(backup.StepWrite)
+
+	for _, tc := range []struct {
+		name    string
+		fence   durable.StepFence
+		entries []audit.Entry
+		want    error
+	}{
+		{"a stale fence", stale, good, durable.ErrClaimLost},
+		{"an entry of a namespace", step, []audit.Entry{good[0], attemptAuditEntry("acme", "three")}, audit.ErrInvalidEntry},
+		{
+			"an entry with a line break", step,
+			[]audit.Entry{good[0], attemptAuditEntry(audit.ServerScope, "a\r\nb")},
+			audit.ErrInvalidEntry,
+		},
+		{"the live claim", step, good, nil},
+		{"a repeat of the live claim", step, good, durable.ErrStepDone},
+	} {
+		before := mustGetBackup(t, s, r.ID).Attempt
+
+		err := s.RecordBackupAttempt(t.Context(), tc.fence, r.ID, attempt, tc.entries)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("%s: record = %v, want %v", tc.name, err, tc.want)
+		}
+
+		if got := mustGetBackup(t, s, r.ID).Attempt; tc.want != nil && got != before {
+			t.Fatalf("%s: the refused record changed the attempt to %q", tc.name, got)
+		}
+	}
+
+	if got := attemptAuditObjects(t, s); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("audit objects = %q, want each entry one time", got)
+	}
+}
+
 // recordFreshBackupAttempt stores the write attempt on the fresh running row
 // r and proves that a repeat of the same claim reports durable.ErrStepDone.
 // It returns the first claim and the recorded attempt.
@@ -2536,7 +2617,7 @@ func recordFreshBackupAttempt(t *testing.T, s BackupStore, r backup.Record) (dur
 	first := claimBackupOperation(t, s, r.ID, "first", backupLongLease)
 	attempt := backup.AttemptOf(first.Token)
 
-	if err := s.RecordBackupAttempt(t.Context(), first.Step(backup.StepWrite), r.ID, attempt); err != nil {
+	if err := s.RecordBackupAttempt(t.Context(), first.Step(backup.StepWrite), r.ID, attempt, nil); err != nil {
 		t.Fatalf("record the attempt of backup %s: %v", r.ID, err)
 	}
 
@@ -2550,7 +2631,7 @@ func recordFreshBackupAttempt(t *testing.T, s BackupStore, r backup.Record) (dur
 	}
 
 	// A second record of the same claim is refused and changes nothing.
-	if err := s.RecordBackupAttempt(t.Context(), first.Step(backup.StepWrite), r.ID, attempt); !errors.Is(
+	if err := s.RecordBackupAttempt(t.Context(), first.Step(backup.StepWrite), r.ID, attempt, nil); !errors.Is(
 		err, durable.ErrStepDone,
 	) {
 		t.Fatalf("record the attempt twice: err = %v, want durable.ErrStepDone", err)
@@ -2570,7 +2651,7 @@ func refuseOtherBackupAttempt(
 	// A stale fence records no step and no attempt.
 	stale := durable.StepFence{Operation: first.Operation, Token: first.Token - 1, Step: backup.StepWrite}
 
-	if err := s.RecordBackupAttempt(t.Context(), stale, id, "9"); !errors.Is(err, durable.ErrClaimLost) {
+	if err := s.RecordBackupAttempt(t.Context(), stale, id, "9", nil); !errors.Is(err, durable.ErrClaimLost) {
 		t.Fatalf("record with a stale fence: err = %v, want durable.ErrClaimLost", err)
 	}
 
@@ -2583,7 +2664,7 @@ func refuseOtherBackupAttempt(
 	// row compare would pass.
 	other := bareBackupClaim(t, s, backup.ID(ident.NewID("bkp-")))
 
-	if err := s.RecordBackupAttempt(t.Context(), other.Step(backup.StepWrite), id, attempt); !errors.Is(
+	if err := s.RecordBackupAttempt(t.Context(), other.Step(backup.StepWrite), id, attempt, nil); !errors.Is(
 		err, durable.ErrClaimLost,
 	) {
 		t.Fatalf("record with a fence of another backup: err = %v, want durable.ErrClaimLost", err)
@@ -2599,7 +2680,7 @@ func refuseOtherBackupAttempt(
 	// before the row check, as the runner never runs a recorded step again.
 	live := takeOverBackup(t, s, id, first, "second")
 
-	if err := s.RecordBackupAttempt(t.Context(), live.Step("probe"), id, "9"); !errors.Is(
+	if err := s.RecordBackupAttempt(t.Context(), live.Step("probe"), id, "9", nil); !errors.Is(
 		err, durable.ErrClaimLost,
 	) {
 		t.Fatalf("record another attempt over the stored one: err = %v, want durable.ErrClaimLost", err)
@@ -2613,7 +2694,7 @@ func refuseOtherBackupAttempt(
 	missing := backup.ID(ident.NewID("bkp-"))
 	missingFence := bareBackupClaim(t, s, missing).Step(backup.StepWrite)
 
-	if err := s.RecordBackupAttempt(t.Context(), missingFence, missing, "1"); !errors.Is(
+	if err := s.RecordBackupAttempt(t.Context(), missingFence, missing, "1", nil); !errors.Is(
 		err, backup.ErrNotFound,
 	) {
 		t.Fatalf("record the attempt of a missing backup: err = %v, want ErrNotFound", err)
@@ -2641,7 +2722,7 @@ func refuseInvalidBackupAttempt(
 	} {
 		step := "invalid-" + string(rune('0'+i))
 
-		if err := s.RecordBackupAttempt(t.Context(), live.Step(step), id, bad); !errors.Is(
+		if err := s.RecordBackupAttempt(t.Context(), live.Step(step), id, bad, nil); !errors.Is(
 			err, backup.ErrInvalidAttempt,
 		) {
 			t.Fatalf("record invalid attempt %q: err = %v, want ErrInvalidAttempt", bad, err)
@@ -2693,7 +2774,7 @@ func refuseFinishedBackupAttempt(
 	failed := mustCreateBackup(t, s, newBackupRecord(backup.ID(ident.NewID("bkp-")), now()))
 	failedClaim := bareBackupClaim(t, s, failed.ID)
 
-	if err := s.RecordBackupAttempt(t.Context(), failedClaim.Step(backup.StepWrite), failed.ID, "1"); err != nil {
+	if err := s.RecordBackupAttempt(t.Context(), failedClaim.Step(backup.StepWrite), failed.ID, "1", nil); err != nil {
 		t.Fatalf("record the attempt of a fresh row: %v", err)
 	}
 
@@ -2704,7 +2785,7 @@ func refuseFinishedBackupAttempt(
 		t.Fatalf("finish the failed row: %v", finishErr)
 	}
 
-	err := s.RecordBackupAttempt(t.Context(), failedClaim.Step("probe"), failed.ID, "2")
+	err := s.RecordBackupAttempt(t.Context(), failedClaim.Step("probe"), failed.ID, "2", nil)
 	if !errors.Is(err, backup.ErrNotRunning) {
 		t.Fatalf("record the attempt of a finished row: err = %v, want ErrNotRunning", err)
 	}
@@ -2722,7 +2803,7 @@ func testBackupFinishAttemptCompare(t *testing.T, newStore BackupFactory) {
 	claim := startBackupWithClaim(t, s, r)
 	attempt := backup.AttemptOf(claim.Token)
 
-	if err := s.RecordBackupAttempt(t.Context(), claim.Step(backup.StepWrite), r.ID, attempt); err != nil {
+	if err := s.RecordBackupAttempt(t.Context(), claim.Step(backup.StepWrite), r.ID, attempt, nil); err != nil {
 		t.Fatalf("record the attempt of backup %s: %v", r.ID, err)
 	}
 

@@ -208,6 +208,26 @@ CREATE TABLE agent_sponsor (
     PRIMARY KEY (principal_id, sponsor_id)
 ) STRICT;
 
+CREATE TABLE preview_exemptions (
+    id             TEXT NOT NULL PRIMARY KEY,
+    namespace_id   TEXT NOT NULL,
+    unit_id        TEXT NOT NULL,
+    rule_id        TEXT NOT NULL,
+    revision       TEXT NOT NULL,
+    class_id       TEXT NOT NULL,
+    principal_id   TEXT NOT NULL,
+    creator_id     TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    created_at_ms  INTEGER NOT NULL,
+    expiry         TEXT NOT NULL,
+    end_ms         INTEGER NOT NULL,
+    revoked_at_ms  INTEGER NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX preview_exemptions_current ON preview_exemptions
+    (namespace_id, unit_id, rule_id, revision, class_id, principal_id)
+    WHERE revoked_at_ms = 0;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -519,6 +539,14 @@ CREATE TABLE collections (
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (namespace, name_key),
     UNIQUE (namespace, id)
+) STRICT;
+
+CREATE TABLE collection_defaults (
+    collection_id          TEXT    NOT NULL PRIMARY KEY REFERENCES collections (id),
+    apply_timing           TEXT    NOT NULL,
+    forbid_timing_override INTEGER NOT NULL CHECK (forbid_timing_override IN (0, 1)),
+    version                INTEGER NOT NULL CHECK (version >= 1),
+    updated_at_ms          INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE collection_members (
@@ -2752,6 +2780,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-source-sweep', 'housekeeping:source-sweep', 'housekeeping:source-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);

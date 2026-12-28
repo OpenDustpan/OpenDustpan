@@ -324,7 +324,8 @@ type Store interface {
 	// returns it. When dispatch is not nil, the job starts dispatched and
 	// the store starts the durable operation in the same transaction, with
 	// the checks of a dispatch in Apply: ErrLocked, ErrUnitGone, ErrUnitBusy
-	// and ErrFrozen. Such an error stores nothing. Service.Start then calls
+	// and ErrFrozen, and ErrTransition for a gate that is not open. Such an error
+	// stores nothing. Service.Start then calls
 	// Create again with no dispatch and j.Wait set to WaitLocked for
 	// ErrLocked or WaitUnitBusy for ErrUnitBusy, and the reconcile schedule
 	// dispatches the job when the unit is free. A create with no dispatch
@@ -350,8 +351,9 @@ type Store interface {
 	// batch reader skips a damaged row: the server never dispatches, expires
 	// or closes it.
 	List(ctx context.Context, f Filter) (Page, error)
-	// CancelDamaged sets the state of the job id to canceled, with e, and
-	// reads no body: a row that a reader cannot decode can still be
+	// CancelDamaged ends the job id as failed, with e, and
+	// reads no body. The state is not canceled, because that state says that
+	// nothing changed: a row that a reader cannot decode can still be
 	// canceled by its ID, and a damaged row is not dispatched, expired or
 	// closed by any reader. It returns ErrNotFound for an unknown job and
 	// for a job of another namespace, ErrInvalid for a row that is not
@@ -398,6 +400,10 @@ type Store interface {
 	//     stays queued and keeps its queue timeout: EventExpire still
 	//     ends it. No other event is refused for a lock, so a phase that
 	//     runs when the lock arrives claims, writes and ends as before.
+	//   - EventApproved and EventDispatch of a phase with gates: ErrTransition
+	//     when the stored approvals, with the one of c, do not open every
+	//     gate. The store reads the setting freshAuthEnabled in the same
+	//     transaction. It applies no approver policy: the caller does.
 	//   - EventDispatch of a phase that changes resources: ErrUnitBusy when
 	//     another job holds the unit, and ErrFrozen when a freeze of the
 	//     namespace is active and the job has no break-glass.

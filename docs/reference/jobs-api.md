@@ -2,12 +2,18 @@
 
 A job is work that the server asks an executor to do on one stack or workspace: a plan, an
 apply, a destroy or a refresh. The jobs API lets a person or a client start a
-plan job, list jobs, read a job, its phases and the records of its phases, read
+job, list jobs, read a job, its phases and the records of its phases, read
 the log of a phase, and approve or reject a job that waits for approval.
 
-This version starts plan jobs of OpenTofu workspaces on runners. It does not accept an
-apply or a destroy yet: a start with the operation `apply` or `destroy` fails with 422 and
-the code `job.unsupported`. It does not start jobs of a Pulumi stack yet, because no
+This version starts plan jobs of OpenTofu workspaces on runners. It does not start an
+apply or a destroy yet, because two parts of the server are missing: the server cannot
+give the code of the job to a runner, and it cannot check the claim on the resources
+when a runner takes the apply phase. A start with the operation `apply` or `destroy` and no `edits`
+fails with 422 and the code `job.no-source`, and the server writes a denied audit entry.
+The message and the entry name each missing part. The server does the same check when a
+runner claims a phase, so an apply job that is in the database already fails at the
+claim. A start with the operation `refresh`
+fails with 422 and the code `job.unsupported`. This version does not start jobs of a Pulumi stack yet, because no
 runner runs the Pulumi CLI: a start for a stack fails with 422 and the code
 `job.unsupported`, and the server writes a denied audit entry. To cancel a
 job, see [Cancel a job](../guides/job-cancel.md). The [drift API](drift-api.md) starts a drift
@@ -69,7 +75,7 @@ steps or the profile of a job. The server sets them.
 | Field | Content |
 | --- | --- |
 | `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
-| `operation` | Use `plan`. The server checks the action for `apply`, `destroy` or `refresh` before it refuses an unsupported operation with 422. An unknown operation gives 400 `job.invalid`. |
+| `operation` | `plan`. The server checks the action for `apply`, `destroy` and `refresh` before it refuses them with 422. The code is `job.no-source` for `apply` and `destroy` with no `edits`, and `job.unsupported` for `refresh`. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
 | `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
@@ -78,7 +84,7 @@ steps or the profile of a job. The server sets them.
 
 The handler checks the action before it calls the job service.
 A caller with only the planner role can request a plan. The request must
-use the configured code location and pool. An apply or destroy request
+use the configured code location and pool. An apply or destroy request of that caller
 gives 403 `access.denied` and creates no job.
 
 | Operation | Action on the stack or workspace |
@@ -99,7 +105,11 @@ The job service checks the request in this order.
    namespace.
 3. The pool exists, runs jobs and belongs to the namespace. The connection of
    the location belongs to the namespace.
-4. No enforced gate covers the workspace at `change.propose` or `state.write`.
+4. The server has each part that the operation needs. A start of an `apply` or a
+   `destroy` with no `edits` that passes the checks above gets 422 `job.no-source` here, before any
+   gate. Then no enforced gate covers the workspace at `change.propose` or `state.write`. For an
+   apply and a destroy with no `edits`, this includes `change.planned` and `change.apply`.
+   A start with `edits` changes the code in git and no resource, so it needs no such part.
    The server cannot evaluate these gates for a job yet, so it refuses the
    start with 403 and the code `job.gate-enforced`, and never skips a gate. The
    message names the gate. A gate in evaluate mode does not stop the start.
@@ -120,7 +130,7 @@ an entry of the refusal: a refused action, the policy, the agent mode, a
 change freeze, the limit of open jobs, an enforced gate, a start that the
 server cannot do, a start with edits that the Git host refuses or that is above
 the limit of edits in one minute, and a code location whose repository the server refuses. The
-entry of a refused location has the action `unit:run-plan`, the stack or
+entry of a refused location has the action of the requested operation, the stack or
 workspace and the reason "the repository of the code location is not valid".
 It does not hold the repository. Another request that is not valid writes no
 entry of a refusal.
@@ -233,7 +243,7 @@ The answer has the header `Cache-Control: no-store`.
 | 403 | `gate.rule-failed` | The server cannot evaluate an access limit |
 | 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
 | 409 | `job.base-commit-gone` | The Git host does not have the base commit, or the connection cannot see the repository. Check the connection, then start a new job. |
-| 409 | `job.damaged` | The server cannot read the stored job |
+| 409 | `job.damaged` | The server cannot read the stored job. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
 | 429 | `job.too-many-edits` | The server reads the values of 5 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
@@ -300,13 +310,13 @@ The `errorCode` is a stable code for a program.
 | 403 | `gate.limited` | An access limit forbids the start |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
-| 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
+| 503 | `gate.unavailable` | An approval default lacks approver IDs, sets `freshAuthSeconds` to 0, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.check-unavailable` | The server cannot read the unit. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again. |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
 | 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
-| 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
+| 403 | `job.gate-enforced` | An enforced gate covers the workspace at a decision point that the job meets, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
 | 429 | `job.too-many-edits` | A namespace can start 5 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs`, and `feature=job-start` or, for a request with `edits`, `feature=write-back`. |
@@ -314,6 +324,8 @@ The `errorCode` is a stable code for a program.
 | 409 | `job.frozen` | A change freeze refuses the start |
 | 409 | `namespace.fenced` | The primary installation of the namespace changed while the request ran: send the request again |
 | 422 | `request.idempotency-key-reused` | The key names a job with another request |
+| 422 | `job.no-source` | The job can change resources, and the server cannot give the code of the job to a runner yet. The message also names the check of the resource claim when that part is missing too. |
+| 422 | `job.no-resource-claim` | The job can change resources, and the server cannot check the claim on the resources when a runner takes the apply phase yet |
 | 422 | `job.unsupported` | The operation or the tool is not available in this version. The namespace has more than one pool for jobs and the start selects none. The request names no code location. |
 | 429 | `job.limit` | The workspace has 16 open jobs, or the namespace has 1,000 |
 
@@ -340,7 +352,10 @@ the request, and the server writes nothing to the job.
 2. The job must wait for approval. A job that ended answers 409 with the code `job.finished`.
    A job in another state answers 409 with the code `job.not-awaiting-approval`.
 3. The approval of a `destroy` job needs a fresh MFA step of the caller, at most 15
-   minutes old. A rejection needs none.
+   minutes old. A gate with `freshAuthSeconds` needs an MFA or SSO step in its window.
+   The person who started the job and a person who approved the phase already get the
+   answer of rule 5 or 6 instead. A rejection needs no step. These rules apply only
+   while `freshAuthEnabled` is on.
 4. An agent cannot approve. An agent can reject.
 5. The person who started the job cannot approve it, also when an agent started it for that
    person, unless the gate has `allowSelf`. That person can reject.
@@ -374,7 +389,9 @@ With the setting `freshAuthEnabled` on, the approval of a destroy needs a recent
 console session. Without one, the server answers 403 with the code `mfa.fresh-step-required` and changes
 nothing. For a console session, the field `reauthenticate` names `/api/dustpan/v1/sign-in/passkey/begin`, the
 sign-in with a passkey. A request with an access token gets no such field. The message names the ways to enroll
-the first factor. A rejection of a destroy needs no step.
+the first factor. A rejection of a destroy needs no step. The approval of a
+requirement with `freshAuthSeconds` needs a step that is not older than that window. Its refusal has the same
+code, and the field `reauthenticate` names the sign-in at the identity provider when that gives the step.
 See [Destroy approval and the fresh step](../guides/approval-rules.md#destroy-approval-and-the-fresh-step).
 
 Example:
@@ -404,7 +421,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
 | 403 | `job.self-approval` | The person who started the job tried to approve it |
-| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step |
+| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step, or the step of the caller does not meet the `freshAuthSeconds` of any requirement |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.already-approved` | The caller approved this phase already |
 | 409 | `job.not-awaiting-approval` | The job waits for no approval |
@@ -412,7 +429,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 409 | `job.plan-changed` | The plan binding is not the binding of the stored plan |
 | 409 | `job.plan-stale` | The stored plan is too old, the server redacted it, or no plan exists |
 | 409 | `job.conflict` | The job changed while the request ran: read the job again |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 413 | `request.body-too-large` | The body has more than 16 KiB |
 | 422 | `job.invalid` | The verdict is not `approve` or `reject`, the comment is not valid, or a text of `planBinding` is too long |
 
@@ -521,7 +538,7 @@ of a chunk that failed its check.
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 410 | `job.log-gone` | The retention period of the proxy records ended |
 | 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
@@ -599,7 +616,7 @@ the values that the list leaves out because it is full. A list holds 200 values.
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-plans` |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read the job |
 | 404 | `job.plan-not-available` | The job has no stored plan, or its plan phase still runs or failed. The plan of a failed phase can be incomplete. The code also covers a plan for which the runner stored no readable part. Wait until the phase ends. If it failed, read its log |
-| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it. `errorArgs` names its `unit` and `state`, see [damaged jobs](../guides/jobs.md#damaged-jobs) |
 | 410 | `job.plan-redacted` | The plan was redacted, or the server deleted it after its retention period. Start a new job |
 | 422 | `job.plan-too-large` | The plan is larger than 64 MiB, or it has too many changes or values. Read the log of the plan phase |
 | 422 | `job.plan-unreadable` | The server cannot read the plan. This does not mean that the plan changes nothing. Read the log of the plan phase |
@@ -663,7 +680,11 @@ runs each tick. The schedule does these steps in this order:
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
    14 days for `awaiting-state`. The time starts when the job enters the state,
    and again when the server records the merge of a review request.
-3. It dispatches each `queued` job whose wait ended. A job whose gate needs
+3. It moves each `awaiting-approval` job whose recorded approvals meet every
+   requirement to `queued`. This happens when an administrator turns
+   `freshAuthEnabled` off, or when a default changes a requirement and the recorded
+   approvals still meet it. Examples: a shorter window, or a higher count.
+4. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
@@ -840,7 +861,7 @@ job waits for it. There is nothing to cancel. To check the change yourself, see
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. A later claim of a plan phase drops the plan of the earlier claim from the phase and stores its own plan. The audit entry `runner:claim` names the plan that the claim dropped. |
-| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
+| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 

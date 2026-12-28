@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -182,6 +183,38 @@ type gateBody struct {
 	AllowSelf    bool     `json:"allowSelf"`
 	TimeoutNanos int64    `json:"timeoutNanos"`
 	BindPlan     bool     `json:"bindPlan"`
+	// FreshAuth is null for none and the count of seconds otherwise. A missing
+	// key and a count that no rule allows fail the decode.
+	FreshAuth storedWindow `json:"freshAuth"`
+}
+
+// storedWindow is the window of a gate in the body. It tells a null value from
+// a missing key, so that a damaged row never loses its window in silence.
+type storedWindow struct {
+	present bool
+	seconds *int
+}
+
+// MarshalJSON writes the seconds, or null for none.
+func (w storedWindow) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(w.seconds)
+	if err != nil {
+		return nil, fmt.Errorf("encode the window of a gate: %w", err)
+	}
+
+	return b, nil
+}
+
+// UnmarshalJSON reads the seconds or null. The decoder does not call it for a
+// missing key.
+func (w *storedWindow) UnmarshalJSON(data []byte) error {
+	w.present = true
+
+	if err := json.Unmarshal(data, &w.seconds); err != nil {
+		return fmt.Errorf("decode the window of a gate: %w", err)
+	}
+
+	return nil
 }
 
 type bindingBody struct {
@@ -598,6 +631,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
+			FreshAuth: encodeWindow(g.FreshAuth),
 		})
 	}
 
@@ -610,6 +644,27 @@ func encodePhase(p *job.Phase) phaseBody {
 	}
 
 	return out
+}
+
+// encodeWindow returns the stored form of the window f.
+func encodeWindow(f gate.FreshAuth) storedWindow {
+	if !f.Set {
+		return storedWindow{present: true, seconds: nil}
+	}
+
+	return storedWindow{present: true, seconds: &f.Seconds}
+}
+
+// storedGateWindow returns the window of the stored form, and false for a
+// missing key and for a count that no rule allows.
+func storedGateWindow(w storedWindow) (gate.FreshAuth, bool) {
+	if !w.present || w.seconds == nil {
+		return gate.NoFreshAuth(), w.present
+	}
+
+	window, err := gate.ParseFreshAuth(*w.seconds)
+
+	return window, err == nil
 }
 
 // storedGateScope checks the scope against the requirement and the job.
@@ -689,20 +744,12 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	}
 
 	for i := range b.Gates {
-		g := &b.Gates[i]
-		scope, ok := storedGateScope(g, unit)
-		if !ok {
-			return job.Phase{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+		g, err := decodeStoredGate(&b.Gates[i], unit)
+		if err != nil {
+			return job.Phase{}, err
 		}
 
-		out.Gates = append(out.Gates, job.Gate{
-			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
-			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
-			Users:      g.Users,
-			UserIDs:    g.UserIDs,
-			UnitOwners: g.UnitOwners,
-			Scope:      scope,
-		})
+		out.Gates = append(out.Gates, g)
 	}
 
 	for i := range b.Approvals {
@@ -715,6 +762,29 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	}
 
 	return out, nil
+}
+
+// decodeStoredGate checks the scope and fresh step window before restoring a gate.
+func decodeStoredGate(g *gateBody, unit identity.Object) (job.Gate, error) {
+	scope, ok := storedGateScope(g, unit)
+	if !ok {
+		return job.Gate{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+	}
+
+	window, ok := storedGateWindow(g.FreshAuth)
+	if !ok {
+		return job.Gate{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
+	}
+
+	return job.Gate{
+		Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
+		AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
+		Users:      g.Users,
+		UserIDs:    g.UserIDs,
+		UnitOwners: g.UnitOwners,
+		Scope:      scope,
+		FreshAuth:  window,
+	}, nil
 }
 
 func encodeStateVersion(v *job.StateVersion) *stateVersionBody {
@@ -765,14 +835,10 @@ func encodePhases(j *job.Job) ([]phaseBody, error) {
 		}
 
 		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return nil, fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
+		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
 		}
+
 		out = append(out, phase)
 	}
 
@@ -845,6 +911,28 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	return string(raw), nil
+}
+
+// checkStoredGates returns an error that wraps job.ErrInvalid for a gate of phase that a
+// stored job of unit cannot hold. stored holds the encoded gates of phase, in the
+// same order.
+func checkStoredGates(stored []gateBody, phase *job.Phase, unit identity.Object) error {
+	for k := range stored {
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		scope, ok := storedGateScope(&stored[k], unit)
+		if !ok || scope != phase.Gates[k].Scope {
+			return fmt.Errorf("%w: gate scope", job.ErrInvalid)
+		}
+
+		// Defense in depth: the decode refuses a window that no rule allows.
+		// Never write one, so that a stored job always decodes.
+		if _, ok := storedGateWindow(stored[k].FreshAuth); !ok {
+			return fmt.Errorf("%w: gate window", job.ErrInvalid)
+		}
+	}
+
+	return nil
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
@@ -923,26 +1011,29 @@ func validRefusalRunner(id string) bool {
 // stored.
 var (
 	// errBodyJSON reports a body that is not JSON.
-	errBodyJSON = errors.New("the body is not JSON")
+	errBodyJSON = errors.New(backup.ReasonBodyJSON)
 	// errBodyValue reports a body that holds a value that this version does
 	// not know, for example a source kind, an agent mode or a verification
 	// result that another version of the server wrote.
-	errBodyValue = errors.New("the body holds a value that this version does not know")
+	errBodyValue = errors.New(backup.ReasonBodyValue)
 	// errBodyUnit reports a body that holds a unit reference that this
 	// version does not know.
-	errBodyUnit = errors.New("the body holds a unit reference that this version does not know")
+	errBodyUnit = errors.New(backup.ReasonBodyUnit)
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
-	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	errBodyTrigger = errors.New(backup.ReasonBodyTrigger)
 	// errBodyCleanup reports a body that holds an intent or a cleanup that is
 	// not valid.
-	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
+	errBodyCleanup = errors.New(backup.ReasonBodyCleanup)
 	// errBodyVerification reports a body that holds a verification note that does
 	// not fit the verification.
-	errBodyVerification = errors.New("the body holds a verification note that is not valid")
+	errBodyVerification = errors.New(backup.ReasonBodyVerification)
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
-	errRowUnit = errors.New("the body names another namespace or unit than its row")
+	errRowUnit = errors.New(backup.ReasonRowUnit)
+	// errBodyLeftOut reports the body of an ended job that a backup left out,
+	// because the server of the backup could not read it.
+	errBodyLeftOut = errors.New(backup.ReasonLeftOutBefore)
 )
 
 // DamageReason returns the kind of a decode error, for the reason of a
@@ -963,8 +1054,10 @@ func DamageReason(err error) string {
 		return errBodyVerification.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
+	case errors.Is(err, errBodyLeftOut):
+		return errBodyLeftOut.Error()
 	default:
-		return "the body does not decode"
+		return backup.ReasonBodyDecode
 	}
 }
 

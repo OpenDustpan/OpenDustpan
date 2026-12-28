@@ -346,6 +346,15 @@ func newClaimWorldWith(
 ) *claimWorld {
 	t.Helper()
 
+	return newClaimWorldStore(t, authz, wrap, tweak, func(s workspace.ClaimStore) workspace.ClaimStore { return s })
+}
+
+func newClaimWorldStore(
+	t *testing.T, authz identity.Authorizer, wrap func(runnerapi.JobBlocker) runnerapi.JobBlocker,
+	tweak func(*runnerapi.Config), decorate func(workspace.ClaimStore) workspace.ClaimStore,
+) *claimWorld {
+	t.Helper()
+
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	nsName := namespace.Name("acme")
 	wsID := workspace.ID("ws-claims-1")
@@ -410,7 +419,7 @@ func newClaimWorldWith(
 		Manual:        nil,
 		Plans:         plans,
 		CheckApplyJob: applies.CheckApplyJob,
-		Store:         store,
+		Store:         decorate(store),
 		Now:           func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease:         0,
 	})

@@ -28,6 +28,9 @@ func tripTotal(terms []tripTerm) int {
 // conflict only when the terms are neighbors.
 func restoreTerms() []tripTerm {
 	return []tripTerm{
+		// Each of the two scans for active jobs reads one page in a read
+		// transaction. This fixture has no jobs, so no extra page is needed.
+		{"activeJobScan", 2 * 3},
 		// The change in the fixed part for the seven tables of the agent connection together:
 		// agent_secret_items, agent_connection_current, agent_secret_refs,
 		// agent_egress_allowlist, agent_egress_allowlist_hosts and agent_egress_allowlist_rules,
@@ -110,6 +113,8 @@ func restoreTerms() []tripTerm {
 		// The check before the cleanup step deletes the temporary blob keys. No database
 		// transaction covers the blob store.
 		{"cleanupClaimCheck", restoreClaimCheckTrips},
+		// The dev strip skips two counts of collection_defaults. The staged check reads it once.
+		{"collectionDefaultsTable", -2 + 1},
 		// The number of round trips of the read of the runner credentials that the swap drops:
 		// one read of the handoff tokens and one of the job sessions whose runner the restored
 		// data does not hold, under the lock of the control tables. A restore that drops a
@@ -397,6 +402,9 @@ func swapRetryTerms() []tripTerm {
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},
+		// Each failed swap counts the preview exemptions of development
+		// principals once before the rollback. It copies no rows.
+		{"previewExemptionStripRetry", 1},
 		{"serverAuditLock", serverAuditLockTrips},
 		// The number of round trips of the reads of the restore access setting in the swap
 		// decision of one attempt: readAccessSetting and the static reader

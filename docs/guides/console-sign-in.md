@@ -279,11 +279,11 @@ the provider.
 
 Thus a sign-in through a plain OAuth 2.0 provider gives no fresh step,
 except for the steps that do not read the record of the access cookie yet.
-A person of such a provider does a fresh step with a passkey that the
-person enrolled with the server (see [Passkeys](passkeys.md)). A person
-with no passkey cannot do a change that needs a fresh step: the change
-answers 403 with `mfa.fresh-step-required`, and the message names the route
-that enrolls a passkey. See "Which sign-in gives a fresh step".
+A person of such a provider cannot make a change that needs a fresh step yet:
+the change answers 403 with `mfa.fresh-step-required`. A passkey does not help
+this person, because only a local user or a break-glass account can sign in
+with one. Make the change as a local user with a passkey (see
+[Passkeys](passkeys.md)). See "Which sign-in gives a fresh step".
 
 ## Keep the provider ID
 
@@ -461,11 +461,11 @@ and the person has none, no new sign-in helps, and the message says how to
 enroll a passkey. The answer then has no `reauthenticate` field, except for the
 approval or the confirmation of a job, which names the sign-in with a passkey.
 
-A person with a passkey, who did not sign in through an OpenID, SAML or CAS
-provider, gets the `reauthenticate` field
-`/api/dustpan/v1/sign-in/passkey/begin`: a new password or a new plain OAuth
-2.0 sign-in gives no fresh step, so the person signs in again with the
-passkey.
+For a person with a passkey who did not sign in through OpenID Connect or
+CAS, the server can return `/api/dustpan/v1/sign-in/passkey/begin` in
+`reauthenticate`. Only a local user or a break-glass account can sign in
+with a passkey. For an LDAP, plain OAuth 2.0 or trusted-header account, see
+[Which method fits](choose-sign-in.md#which-method-fits).
 
 The same rule holds for these changes:
 
@@ -498,11 +498,11 @@ record in the fields `freshKind` and `freshAt`.
 
 | Sign-in of the session | Gives a fresh step |
 | --- | --- |
-| A passkey with user verification | Yes, for each sign-in method. |
+| A passkey with user verification | Yes. Only a local user or a break-glass account can sign in with a passkey. |
 | A password and a second factor | Yes, for each sign-in method. |
-| A new authentication at an OpenID, SAML or CAS provider | Yes. |
-| A password alone, local or LDAP | Only for a person with no factor, when the installation has no identity provider and `mfa.requireForAll` is off. |
-| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
+| A new authentication at an OpenID Connect, SAML or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no factor. A configured or enabled identity provider or a policy that requires a factor for all users rules this out. A damaged provider still counts. The policy requires a factor when both `mfa.enabled` and `mfa.requireForAll` are on. |
+| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Make the change as a local user with a passkey. |
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
@@ -517,8 +517,8 @@ through the trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this
-person has no factor`. Enroll a passkey with
-`POST /api/dustpan/v1/me/passkeys/register/begin`, then sign in with it.
+person has no factor`. A local user enrolls a passkey with
+`POST /api/dustpan/v1/me/passkeys/register/begin`, then signs in with it.
 
 An access token answers 403 with `mfa.fresh-step-required`. A session with an
 old sign-in, and a session under a window of 0, answer 403 with

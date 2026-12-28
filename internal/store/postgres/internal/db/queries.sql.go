@@ -4955,6 +4955,39 @@ func (q *Queries) DeleteCollection(ctx context.Context, arg DeleteCollectionPara
 	return result.RowsAffected(), nil
 }
 
+const deleteCollectionDefaults = `-- name: DeleteCollectionDefaults :many
+DELETE FROM collection_defaults
+WHERE collection_id = $1
+RETURNING apply_timing, forbid_timing_override
+`
+
+type DeleteCollectionDefaultsRow struct {
+	ApplyTiming          string
+	ForbidTimingOverride bool
+}
+
+// Removes the defaults of a collection. The delete of the collection calls it in
+// the same transaction, and writes the removed values into its audit entry.
+func (q *Queries) DeleteCollectionDefaults(ctx context.Context, collectionID string) ([]DeleteCollectionDefaultsRow, error) {
+	rows, err := q.db.Query(ctx, deleteCollectionDefaults, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeleteCollectionDefaultsRow
+	for rows.Next() {
+		var i DeleteCollectionDefaultsRow
+		if err := rows.Scan(&i.ApplyTiming, &i.ForbidTimingOverride); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteCollectionMembers = `-- name: DeleteCollectionMembers :exec
 DELETE FROM collection_members
 WHERE namespace = $1 AND collection_key = $2
@@ -9267,6 +9300,37 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (G
 	return i, err
 }
 
+const getCollectionDefaults = `-- name: GetCollectionDefaults :one
+SELECT d.apply_timing, d.forbid_timing_override, d.version, d.updated_at_ms
+FROM collection_defaults AS d
+JOIN collections AS c ON c.id = d.collection_id
+WHERE c.namespace = $1 AND c.id = $2
+`
+
+type GetCollectionDefaultsParams struct {
+	Namespace    string
+	CollectionID string
+}
+
+type GetCollectionDefaultsRow struct {
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Version              int64
+	UpdatedAtMs          int64
+}
+
+func (q *Queries) GetCollectionDefaults(ctx context.Context, arg GetCollectionDefaultsParams) (GetCollectionDefaultsRow, error) {
+	row := q.db.QueryRow(ctx, getCollectionDefaults, arg.Namespace, arg.CollectionID)
+	var i GetCollectionDefaultsRow
+	err := row.Scan(
+		&i.ApplyTiming,
+		&i.ForbidTimingOverride,
+		&i.Version,
+		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
 const getCollectionNameByID = `-- name: GetCollectionNameByID :one
 SELECT name
 FROM collections
@@ -9283,6 +9347,32 @@ func (q *Queries) GetCollectionNameByID(ctx context.Context, arg GetCollectionNa
 	var name string
 	err := row.Scan(&name)
 	return name, err
+}
+
+const getCollectionOfUnit = `-- name: GetCollectionOfUnit :one
+SELECT c.id, c.name
+FROM collection_members AS m
+JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
+WHERE m.unit_id = $1 AND m.namespace = $2
+`
+
+type GetCollectionOfUnitParams struct {
+	UnitID    string
+	Namespace string
+}
+
+type GetCollectionOfUnitRow struct {
+	ID   string
+	Name string
+}
+
+// The stable ID and the name of the collection that holds the unit now. The
+// namespace is in the filter too, so a membership of another namespace is never read.
+func (q *Queries) GetCollectionOfUnit(ctx context.Context, arg GetCollectionOfUnitParams) (GetCollectionOfUnitRow, error) {
+	row := q.db.QueryRow(ctx, getCollectionOfUnit, arg.UnitID, arg.Namespace)
+	var i GetCollectionOfUnitRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
 }
 
 const getConfigVersion = `-- name: GetConfigVersion :one
@@ -16956,6 +17046,39 @@ func (q *Queries) InsertChangeOrderUnit(ctx context.Context, arg InsertChangeOrd
 	return err
 }
 
+const insertCollectionDefaults = `-- name: InsertCollectionDefaults :execrows
+INSERT INTO collection_defaults (collection_id, apply_timing, forbid_timing_override, version, updated_at_ms)
+VALUES (
+    (SELECT c.id FROM collections AS c WHERE c.namespace = $1 AND c.id = $2),
+    $3, $4, 1, $5
+)
+ON CONFLICT (collection_id) DO NOTHING
+`
+
+type InsertCollectionDefaultsParams struct {
+	Namespace            string
+	CollectionID         string
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	UpdatedAtMs          int64
+}
+
+// The caller checks the fence in the same transaction. A row that exists is
+// not written: the count is 0.
+func (q *Queries) InsertCollectionDefaults(ctx context.Context, arg InsertCollectionDefaultsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertCollectionDefaults,
+		arg.Namespace,
+		arg.CollectionID,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.UpdatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertConfigVersion = `-- name: InsertConfigVersion :exec
 INSERT INTO configuration_versions (
     id, workspace_id, created_by, created_at_ms, speculative, state, upload_digest, upload_expires_at_ms
@@ -18575,6 +18698,50 @@ func (q *Queries) InsertOutputSharingRuleOutput(ctx context.Context, arg InsertO
 		arg.Secret,
 	)
 	return err
+}
+
+const insertPreviewExemption = `-- name: InsertPreviewExemption :execrows
+INSERT INTO preview_exemptions (id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+ON CONFLICT DO NOTHING
+`
+
+type InsertPreviewExemptionParams struct {
+	ID          string
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+	PrincipalID string
+	CreatorID   string
+	Reason      string
+	CreatedAtMs int64
+	Expiry      string
+	EndMs       int64
+	RevokedAtMs int64
+}
+
+func (q *Queries) InsertPreviewExemption(ctx context.Context, arg InsertPreviewExemptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPreviewExemption,
+		arg.ID,
+		arg.NamespaceID,
+		arg.UnitID,
+		arg.RuleID,
+		arg.Revision,
+		arg.ClassID,
+		arg.PrincipalID,
+		arg.CreatorID,
+		arg.Reason,
+		arg.CreatedAtMs,
+		arg.Expiry,
+		arg.EndMs,
+		arg.RevokedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertProfile = `-- name: InsertProfile :exec
@@ -26266,6 +26433,61 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 	return items, nil
 }
 
+const listPreviewExemptions = `-- name: ListPreviewExemptions :many
+SELECT id, namespace_id, unit_id, rule_id, revision, class_id, principal_id, creator_id, reason, created_at_ms, expiry, end_ms, revoked_at_ms FROM preview_exemptions
+WHERE revoked_at_ms = 0 AND namespace_id = $1 AND unit_id = $2
+  AND rule_id = $3 AND revision = $4 AND class_id = $5
+ORDER BY principal_id FOR SHARE
+`
+
+type ListPreviewExemptionsParams struct {
+	NamespaceID string
+	UnitID      string
+	RuleID      string
+	Revision    string
+	ClassID     string
+}
+
+func (q *Queries) ListPreviewExemptions(ctx context.Context, arg ListPreviewExemptionsParams) ([]PreviewExemption, error) {
+	rows, err := q.db.Query(ctx, listPreviewExemptions,
+		arg.NamespaceID,
+		arg.UnitID,
+		arg.RuleID,
+		arg.Revision,
+		arg.ClassID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PreviewExemption
+	for rows.Next() {
+		var i PreviewExemption
+		if err := rows.Scan(
+			&i.ID,
+			&i.NamespaceID,
+			&i.UnitID,
+			&i.RuleID,
+			&i.Revision,
+			&i.ClassID,
+			&i.PrincipalID,
+			&i.CreatorID,
+			&i.Reason,
+			&i.CreatedAtMs,
+			&i.Expiry,
+			&i.EndMs,
+			&i.RevokedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPrincipals = `-- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, (CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END)::text AS namespace,
   p.break_glass, COALESCE(p.name, '')::text AS name,
@@ -31478,6 +31700,44 @@ func (q *Queries) PageObjectContextByOwner(ctx context.Context, arg PageObjectCo
 	return items, nil
 }
 
+const previewExemptionPrincipal = `-- name: PreviewExemptionPrincipal :one
+SELECT id FROM principals WHERE id = $1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND (namespace_id IS NULL OR namespace_id = $2) FOR SHARE
+`
+
+type PreviewExemptionPrincipalParams struct {
+	ID      string
+	ScopeID pgtype.Text
+}
+
+func (q *Queries) PreviewExemptionPrincipal(ctx context.Context, arg PreviewExemptionPrincipalParams) (string, error) {
+	row := q.db.QueryRow(ctx, previewExemptionPrincipal, arg.ID, arg.ScopeID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const previewExemptionUnit = `-- name: PreviewExemptionUnit :one
+WITH matching_stacks AS (
+    SELECT st.id FROM stacks st WHERE st.namespace = $1 AND st.id = $2 AND st.deleted_at_ms IS NULL FOR SHARE
+), matching_workspaces AS (
+    SELECT ws.id FROM workspaces ws WHERE ws.namespace = $1 AND ws.id = $2 AND ws.deleted_at_ms IS NULL FOR SHARE
+)
+SELECT count(*) FROM (SELECT id FROM matching_stacks UNION ALL SELECT id FROM matching_workspaces) AS units
+`
+
+type PreviewExemptionUnitParams struct {
+	Namespace string
+	ID        string
+}
+
+func (q *Queries) PreviewExemptionUnit(ctx context.Context, arg PreviewExemptionUnitParams) (int64, error) {
+	row := q.db.QueryRow(ctx, previewExemptionUnit, arg.Namespace, arg.ID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const principalExists = `-- name: PrincipalExists :one
 SELECT COUNT(*) FROM principals WHERE id = $1 AND deleted_at_ms IS NULL
 `
@@ -33878,6 +34138,25 @@ func (q *Queries) RevokeGrantsOnTarget(ctx context.Context, arg RevokeGrantsOnTa
 	return result.RowsAffected(), nil
 }
 
+const revokePreviewExemption = `-- name: RevokePreviewExemption :execrows
+UPDATE preview_exemptions SET revoked_at_ms = $1
+WHERE namespace_id = $2 AND id = $3 AND revoked_at_ms = 0
+`
+
+type RevokePreviewExemptionParams struct {
+	RevokedAtMs int64
+	NamespaceID string
+	ID          string
+}
+
+func (q *Queries) RevokePreviewExemption(ctx context.Context, arg RevokePreviewExemptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokePreviewExemption, arg.RevokedAtMs, arg.NamespaceID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokePrincipalAccessTokens = `-- name: RevokePrincipalAccessTokens :execrows
 UPDATE access_tokens SET revoked_at_ms = $1::bigint
 WHERE principal_id = $2 AND revoked_at_ms IS NULL
@@ -36205,6 +36484,42 @@ func (q *Queries) UpdateChangeOrderEnd(ctx context.Context, arg UpdateChangeOrde
 		arg.UpdatedAtMs,
 		arg.ID,
 		arg.OldVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateCollectionDefaults = `-- name: UpdateCollectionDefaults :execrows
+UPDATE collection_defaults
+SET apply_timing = $1, forbid_timing_override = $2,
+    version = $3::bigint + 1, updated_at_ms = $4
+WHERE version = $3::bigint
+  AND collection_id = (
+    SELECT c.id FROM collections AS c WHERE c.namespace = $5 AND c.id = $6
+  )
+`
+
+type UpdateCollectionDefaultsParams struct {
+	ApplyTiming          string
+	ForbidTimingOverride bool
+	Expected             int64
+	UpdatedAtMs          int64
+	Namespace            string
+	CollectionID         string
+}
+
+// Replaces the row that the caller read: the version must be the one that the
+// caller read. It sets the version one above.
+func (q *Queries) UpdateCollectionDefaults(ctx context.Context, arg UpdateCollectionDefaultsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCollectionDefaults,
+		arg.ApplyTiming,
+		arg.ForbidTimingOverride,
+		arg.Expected,
+		arg.UpdatedAtMs,
+		arg.Namespace,
+		arg.CollectionID,
 	)
 	if err != nil {
 		return 0, err

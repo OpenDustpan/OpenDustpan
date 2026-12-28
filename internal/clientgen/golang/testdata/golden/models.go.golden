@@ -246,6 +246,8 @@ const (
 	ErrorCodeJobLogNotAvailable                    ErrorCode = "job.log-not-available"
 	ErrorCodeJobLogOtherRedaction                  ErrorCode = "job.log-other-redaction"
 	ErrorCodeJobNoRequirement                      ErrorCode = "job.no-requirement"
+	ErrorCodeJobNoResourceClaim                    ErrorCode = "job.no-resource-claim"
+	ErrorCodeJobNoSource                           ErrorCode = "job.no-source"
 	ErrorCodeJobNotAwaitingApproval                ErrorCode = "job.not-awaiting-approval"
 	ErrorCodeJobNotFound                           ErrorCode = "job.not-found"
 	ErrorCodeJobPlanChanged                        ErrorCode = "job.plan-changed"
@@ -652,7 +654,7 @@ const (
 type ErrorResponse struct {
 	// The HTTP status.
 	Code int64 `json:"code"`
-	// The arguments of the text of the error.
+	// The arguments of the text of the error. The code job.damaged can have unit (id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.
 	ErrorArgs map[string]json.RawMessage `json:"errorArgs,omitempty"`
 	ErrorCode *ErrorCode                 `json:"errorCode,omitempty"`
 	// A text for a person.
