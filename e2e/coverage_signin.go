@@ -361,6 +361,7 @@ func coverageSignIn(
 		CASAllowedRanges:  nil,
 		Service:           service,
 		OnDevRefused:      nil,
+		OnExchangeLimit:   nil,
 		Sealer:            coverageSealer(),
 		StateSealer:       coverageStateSealer(),
 		ChallengeSealer:   coverageRing().StateSealer(),

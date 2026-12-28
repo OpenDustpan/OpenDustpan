@@ -541,6 +541,15 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
+	h.redirectSignIn(w, r, &provider, fresh, returnPath)
+}
+
+// redirectSignIn seals the pending request before sending the browser to the provider.
+func (h *Handler) redirectSignIn(
+	w http.ResponseWriter, r *http.Request, provider *SignInProvider, fresh bool, returnPath string,
+) {
+	ctx := r.Context()
+
 	state, err := session.NewSecret()
 	if err != nil {
 		h.writeError(ctx, w, err)
