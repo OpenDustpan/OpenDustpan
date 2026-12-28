@@ -183,6 +183,14 @@ type RestoreDevData struct {
 	Classes    map[string]int64 `json:"classes"`
 }
 
+// RestoredJobs counts what a restore did with the jobs of the backup that had
+// not ended.
+type RestoredJobs struct {
+	Canceled         int64 `json:"canceled"`
+	Failed           int64 `json:"failed"`
+	LockedWorkspaces int64 `json:"lockedWorkspaces"`
+}
+
 // RestoredRunners counts what a restore did with the runners and the join
 // tokens of the backup.
 type RestoredRunners struct {
@@ -212,6 +220,7 @@ type RestoreStatusResponse struct {
 	Manifest    *RestoreManifest `json:"manifest"`
 	Warnings    []RestoreWarning `json:"warnings"`
 	DevData     *RestoreDevData  `json:"devData"`
+	Jobs        *RestoredJobs    `json:"jobs"`
 	// LeftOutJobs names the ended jobs whose body the restored backup left out.
 	LeftOutJobs *backup.LeftOutJobs `json:"leftOutJobs"`
 	Runners     *RestoredRunners    `json:"runners"`
@@ -298,13 +307,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 
 	if doc.State != stateSucceeded {
-		return fmt.Errorf(
-			"%w %s: %s: %s",
-			ErrRestoreFailed,
-			started.ID,
-			restoreFailureText(doc),
-			restoreFailureHelp(doc, f, server, id),
-		)
+		return fmt.Errorf("%w %s: %s", ErrRestoreFailed, started.ID, restoreFailureLine(doc, f, server, id))
 	}
 
 	return nil
@@ -641,6 +644,25 @@ func waitRestoreMissing(ctx context.Context, timer *time.Timer, params restoreRe
 	}
 }
 
+// restoreFailureLine answers the error text of a failed restore and the one
+// command that helps. The text of a restore that failed after its swap ends
+// with its command already, so the line adds only the server address to it.
+func restoreFailureLine(doc RestoreStatusResponse, f restoreFlags, server, id string) string {
+	text := restoreFailureText(doc)
+
+	for _, known := range []string{backup.AfterSwapText, backup.UnknownSwapText} {
+		if !strings.Contains(text, known) {
+			continue
+		}
+
+		if step, args, found := strings.Cut(text, backup.AfterSwapCommand); found {
+			return step + "run opendustpan restore --server " + server + " --backup " + args
+		}
+	}
+
+	return text + ": " + restoreFailureHelp(doc, f, server, id)
+}
+
 // restoreFailureText answers the error text of a failed restore row, or a
 // fallback when the row holds none.
 func restoreFailureText(doc RestoreStatusResponse) string {
@@ -678,11 +700,18 @@ func restoreFailureHelp(doc RestoreStatusResponse, f restoreFlags, server, id st
 		return restoreFixedHelp(backup.RestoreErrorCode(doc.ErrorCode))
 	}
 
+	return restoreTextHelp(doc, server, id)
+}
+
+// restoreTextHelp answers the command that helps after a failed restore whose
+// error code names no help. The error text chooses it.
+func restoreTextHelp(doc RestoreStatusResponse, server, id string) string {
 	if strings.HasPrefix(strings.TrimSpace(doc.Error), backup.DamagedJobPrefix) {
 		return restoreDamagedJobHelp
 	}
 
-	if strings.HasSuffix(strings.TrimSpace(doc.Error), backup.ErrCorrupt.Error()) {
+	if strings.HasSuffix(strings.TrimSpace(doc.Error), backup.ErrCorrupt.Error()) ||
+		strings.HasSuffix(strings.TrimSpace(doc.Error), backup.LiveBlobDiffersText) {
 		return fmt.Sprintf(restoreCorruptHelp, server, id)
 	}
 
@@ -821,6 +850,29 @@ func warnDevBackup(ctx context.Context, params restoreReadParams, stderr io.Writ
 	}
 }
 
+// writeRestoredJobs prints what the restore did with the jobs of the backup,
+// and the next step. It prints nothing for a restore that did nothing with
+// them.
+func writeRestoredJobs(stdout io.Writer, jobs *RestoredJobs) error {
+	if jobs == nil {
+		return nil
+	}
+
+	text := fmt.Sprintf("jobs that the restore ended: %d as canceled, %d as failed\n",
+		jobs.Canceled, jobs.Failed)
+
+	if jobs.LockedWorkspaces > 0 {
+		text += fmt.Sprintf("workspaces locked by a restore: %d. Examine the resources of each one, "+
+			"then force-unlock it.\n", jobs.LockedWorkspaces)
+	}
+
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+
+	return nil
+}
+
 // writeRestoreWarnings prints the warnings that the server answered, once
 // each, and the dev data that the restore removed or would remove.
 func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc RestoreStatusResponse) error {
@@ -848,6 +900,10 @@ func writeRestoreWarnings(stdout io.Writer, started []RestoreWarning, doc Restor
 	}
 
 	if err := writeLiveFindings(stdout, heldBy(doc.BackupID, "the restored backup"), doc.NotHeld); err != nil {
+		return err
+	}
+
+	if err := writeRestoredJobs(stdout, doc.Jobs); err != nil {
 		return err
 	}
 

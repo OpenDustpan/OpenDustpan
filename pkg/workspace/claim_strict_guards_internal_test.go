@@ -93,7 +93,7 @@ func TestCheckStrictDocsLineage(t *testing.T) {
 
 	cm.baseSerial = 1
 
-	docs := mergeDocs{base: doc("l1"), cur: doc("l2")}
+	docs := mergeDocs{base: doc("l1"), cur: doc("l2"), own: nil}
 	if err := checkStrictDocs(cm, docs, doc("l2")); err == nil {
 		t.Fatal("checkStrictDocs = nil, want a refusal of the two lineages")
 	}
@@ -149,5 +149,38 @@ func TestJobHoldsHostile(t *testing.T) {
 		if got := jobHolds(&c, tc.job); got != tc.want {
 			t.Errorf("%s: jobHolds = %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+// TestClaimHolderSerial checks the stored fields before the registry drops
+// them from the copy it uses to validate the original registration.
+func TestClaimHolderSerial(t *testing.T) {
+	t.Parallel()
+
+	var c Claim
+	c.ID, c.WorkspaceID, c.Base, c.Principal = "clm-1", "ws-1", "sv-1", "ada"
+	c.Addresses, c.State = []string{"aws_instance.a"}, ClaimAccepted
+	c.JobID, c.PlanID = "job-1", "pln-1"
+	serial := int64(0)
+	c.LastClientSerial = &serial
+
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); err != nil {
+		t.Fatalf("job with serial zero: %v", err)
+	}
+
+	serial = -1
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); !errors.Is(err, ErrClaimInvalid) {
+		t.Fatalf("negative serial = %v, want ErrClaimInvalid", err)
+	}
+
+	serial = 1
+	c.JobID, c.PlanID, c.LeaseEndsAt = "", "", time.Unix(100, 0)
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); !errors.Is(err, ErrClaimInvalid) {
+		t.Fatalf("wrapper with a serial = %v, want ErrClaimInvalid", err)
+	}
+
+	c.LastClientSerial = nil
+	if err := checkClaimHolders([]Claim{c}, c.WorkspaceID); err != nil {
+		t.Fatalf("wrapper without a serial: %v", err)
 	}
 }

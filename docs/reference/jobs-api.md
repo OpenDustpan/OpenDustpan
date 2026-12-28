@@ -281,9 +281,11 @@ job can stay longer than 14 days.
 Send the header `Idempotency-Key` with 1 to 255 printable ASCII characters.
 Two starts with the same key and the same body, from one caller, give one job.
 The second answer has the same status and the header `Idempotent-Replayed:
-true`. The server compares the whole request: the workspace, the operation,
-the pool name, the required labels, the location, the edits and the reason. The
-same key with another request fails
+true`. A retry starts nothing. The server checks the start actions of the caller
+again and gives the first job, also when the settings of the workspace or a
+profile changed since then. The server compares the whole request: the
+workspace, the operation, the pool name, the required labels, the location, the
+edits and the reason. The same key with another request fails
 with 422 and the code `request.idempotency-key-reused`. A key belongs to its
 caller: the same string from another caller makes another job. A key names its
 job for 24 hours from the start of the job. After that, the same key starts a
@@ -308,6 +310,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `access.denied` | The caller lacks the action for the operation, or lacks `namespace:manage-runners` for a pool, `unit:define-steps` for a location or `namespace:use-git-host-connection` for a connection. The connection of the location is not usable. |
 | 403 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace |
 | 403 | `gate.limited` | An access limit forbids the start |
+| 403 | `gate.limit-principal` | An access limit covers the unit, and the server cannot evaluate a limit for this kind of principal yet |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default lacks approver IDs, sets `freshAuthSeconds` to 0, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
@@ -696,6 +699,10 @@ runs each tick. The schedule does these steps in this order:
    many entries. For a busy workspace or a manual lock, the server writes an
    entry only when the reason or the holder changes. Dispatch clears both fields.
 
+When a runner claims a phase that changes a unit, the server checks the change
+freeze and the manual lock again. While one of them stops the phase, the job goes
+back to `queued` with the `wait` value `frozen` or `locked`.
+
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
@@ -776,6 +783,7 @@ launcher gets an error and can send the end of the phase again.
 | `profile` | The name of the profile that gives the secrets to a runner job. The field is not there when the job has no profile. |
 | `defaulted` | The values that the request did not give and that the server took by a rule. A `pool` comes from the only pool of the namespace that runs jobs. A `location` and a `profile` come from the settings of the unit. The connection of a defaulted location can come from the default connection of the namespace. The list holds `pool`, `location` or `profile`, in that order. The field is not there when the request gave every value. The server fixes the list when the job starts. A later change of the settings changes neither the values nor the list. |
 | `requiredLabels` | The labels that a runner must have to claim a phase of the job, as the start request gave them. The field is always there. It is the empty object `{}` for a job that requires no label. |
+| `execution` | Where the steps and the time limits of a runner job came from: `stepsOrigin`, `timeouts` and `timeoutsOrigin`. An origin has the `source` `default`, for the default of the tool, or `profile`. For a profile it also has `profile` (the ID), `revision` and `digest`. `timeouts` has the longest time for all steps of a phase, for example `{"plan": "1h0m0s"}`, and it is `{}` when no phase has a limit of its own. The limit counts from the start of the steps on a runner. A phase that another runner takes after a lost claim runs its steps again with a new limit. The launcher stops the running step at the limit, starts no other step, and the job fails. The start fixes these values. The field is not there for a write-back job. The [execution settings](unit-settings-api.md#execution-settings) of the unit give them. |
 | `steps` | The steps of a runner job. Each step has `name`, `role`, `phase` and `changesResources`. |
 | `phases` | The phases of the job, in order (see below) |
 | `current` | The index of the phase that runs or runs next. It equals the number of phases after the last phase. |
@@ -788,7 +796,7 @@ launcher gets an error and can send the end of the phase again.
 | `delivery` | The result of the deliver phase of a write-back job. `mergedAt` is the time at which a person merged the review request. See [The review request of a write-back](#the-review-request-of-a-write-back). |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
-| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job still apply. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
+| `tokenLimit` | What the job token can do in the current phase. `actions` lists the actions on the unit of the job. `startupReads` lists the reads that the tool makes at its start for the organization of the job, for example `entitlement-set` (OpenTofu) and `user` and `default-organization` (the Pulumi CLI). The grants of the person who started the job and the [access limits](../guides/state-write-gates.md) still apply, and the field does not show them. The field is there only while the token can work: in the states `dispatched`, `running` and `canceling` of a runner job. A job that waits for an approval has no field, because its next phase has no token yet. |
 | `verification` | Whether the state version came from a commit with the change of a write-back job: `pending`, `verified`, `unverified` or `unknown`, after the job closed. See [The verification of a write-back](#the-verification-of-a-write-back). |
 | `verifiedBy` | For a `verified` job, the rule that answered: `delivered-commit`, `merge-commit` or `content` |
 | `verificationReason` | For a `pending`, `unverified` or `unknown` job, the reason |

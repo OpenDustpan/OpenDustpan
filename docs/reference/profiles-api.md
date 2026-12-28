@@ -19,7 +19,7 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}` | `profile:read`, the profile | The profile |
 | `DELETE /profiles/{profile}` | `profile:manage`, the profile | No body. A soft delete |
 | `GET /deleted-profiles` | `profile:read`, the namespace | One page of the deleted profiles of the namespace |
-| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace | The restored profile. `{profile}` is the `prf-` ID |
+| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace. Also `profile:open` on the namespace when the newest revision has an [execution block](#execution) | The restored profile. `{profile}` is the `prf-` ID |
 | `GET /profiles/{profile}/settings` | `profile:read`, the profile | The settings of the profile |
 | `PATCH /profiles/{profile}/settings` | `profile:manage`, the profile | The settings after the change |
 | `GET /profiles/{profile}/revisions` | `profile:read`, the profile | One page of the revisions, newest first |
@@ -138,7 +138,8 @@ the names of two segments, so use the ID behind such a proxy.
 
 A revision holds one YAML document. The top-level keys are
 `schemaVersion` (required, 1), `description`, `imports`, `providers`,
-`rotators`, `values`, `exports` and `checks`. Any other key answers 400.
+`rotators`, `values`, `exports`, `checks` and `execution`. Any other key answers
+400.
 
 `values` is a tree of maps, lists and scalars. A map whose keys start with
 `$` is an entry:
@@ -282,6 +283,68 @@ To copy a document to another profile, delete each `$id`, each `id` of a block o
 The read of a revision gives the two flags for each entry, `id` for each entry map, and
 `access` for each secret and each expression that reads one. It gives `loginBlocks` with the `name`, the `id` and the flag of each block of
 `providers`, and `warnings` with a `kind` and a `message`.
+
+## Execution
+
+`execution` holds the image, the commands and the timeouts for the jobs of a
+stack or workspace. A stack or workspace uses the block when its settings select
+the profile. See [Execution settings](unit-settings-api.md#execution-settings).
+No runner of this version starts a container, so a start with a block that has
+an `image` is refused.
+
+```yaml
+execution:
+  image: registry.example/tofu@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  commands:
+    plan:
+      - name: plan
+        role: tool
+        phase: plan
+        args: [tofu, plan, -out=plan.bin]
+        timeout: 30m
+  timeouts:
+    plan: 1h
+```
+
+| Key | Value |
+| --- | --- |
+| `image` | A registry host, a path and a digest, in small letters. A tag can stand before the digest. A tag alone answers 400, because a tag can move |
+| `commands` | A list of commands for each of `plan`, `apply`, `refresh` and `destroy` |
+| `timeouts` | A duration from `1m` to `24h` for each of the phases `plan` and `apply` |
+
+A command has the keys `name`, `role` (`hook` or `tool`), `phase` (`plan` or
+`apply`), `args`, `env`, `dir`, `timeout`, `allowFailure` and `outputs`. The
+commands of `plan` are for the phase `plan`, and those of `refresh` for the
+phase `apply`. The commands of `apply` and `destroy` need at least one command
+for each of the two phases.
+
+An output in a block has a `kind` and a `path`. It cannot name a program, as the
+default steps of OpenTofu do for `plan-display`. A block that declares only
+`plan-apply` gives a job that has no readable plan. To get one, write it to a file
+in a step and declare the file as `plan-display`. That file is in the checkout as
+plain text, and it can hold secret values.
+
+- Any other key answers 400. So a block cannot set a runner pool, an
+  identity, the network, a credential or a `$secret`.
+- A value cannot hold `${`, so a command never gets a secret of the profile as
+  text.
+- A value cannot hold a hidden character, for example an escape character or
+  a character that changes the direction of the text. Line breaks and tabs are
+  allowed.
+- The `timeout` of a command is from `1s` to `24h`.
+- A folded text (`>`) in this block that changes when the server writes it for a
+  job answers 400. Use `|` or quotes.
+- The block has at most 64 KiB. The size is that of the block as the server
+  writes it as YAML, which can be more than the size of your text. A larger
+  one answers 422. The other parts of the profile do not count.
+- A change of the block needs `profile:open` as well as `profile:write`,
+  because a command can send the secrets of its job to another place. See
+  [Routing changes](#routing-changes).
+- A restore of a deleted profile needs `profile:open` as well as
+  `profile:manage` when the newest revision has a block.
+- An import does not give its block to the profile that imports it.
+- The name of a command is not secret. The job and its log show it to each
+  person who can read the job. Do not write a secret in a name.
 
 ### Expressions
 
@@ -522,13 +585,14 @@ exists. A session that ended answers 404. A forged ID answers 404. A caller with
 
 ## Routing changes
 
-A change of a provider block, a rotator block, `imports` or `exports`
-changes where secrets go. So does a change of a value that a block or an
+A change of a provider block, a rotator block, `imports`, `exports` or
+`execution` changes where secrets go. So does a change of a value that a block or an
 export reads, directly or through other expressions. The exports are
 `variables`, `files`, `pulumi`, `opentofu` and `proxy`. So does another
 order of such expressions, because an expression reads only the ones before it.
 Such a save needs `profile:open` as well as `profile:write`. Without it, the answer is 403 with the error code
-`profile.routing-change-needs-open` and the list of the blocks and paths.
+`profile.routing-change-needs-open` and the list of the blocks and paths. The
+audit log gets an entry with the outcome `denied`.
 
 A stored secret is bound to its entry. A `$sealed` text is a routing change when
 the revision before does not hold the same text with the same `$id` and the same
@@ -954,12 +1018,19 @@ printf 'Authorization: token %s\n' "$TOKEN" | curl -s -X POST -H @- \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
 ```
 
-The answer is 200 with the profile and its `ETag`. Each refusal writes an
-audit entry with the outcome `failure`:
+A profile whose newest revision has an [execution block](#execution) comes back
+only for a person who also has `profile:open` on the namespace. A grant on the
+profile or on its folder does not count while the profile is deleted. If you do not have it, the answer
+is 403 `profile.routing-change-needs-open`, and the audit log gets an entry with
+the outcome `denied`.
+
+The answer is 200 with the profile and its `ETag`. Each of these refusals
+writes an audit entry with the outcome `failure`:
 
 | Status | When |
 | --- | --- |
 | 400 `profile.invalid` | The path holds a name. Read the ID with `GET /deleted-profiles` |
+| 400 `profile.invalid` | The server cannot read the document of the newest revision. The message names the revision |
 | 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge deleted it |
 | 409 `profile.conflict` | A live profile holds the name. The message names that profile. Delete it first |
 | 409 `profile.conflict` | The newest revision reads a profile that is not live. The message names it. Restore it first |

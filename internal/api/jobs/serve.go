@@ -42,6 +42,9 @@ type jobResponse struct {
 	Profile      string           `json:"profile,omitempty"`
 	Defaulted    []string         `json:"defaulted,omitempty"`
 	RefProtected bool             `json:"refProtected"`
+	// Execution tells where the steps and the time limits of a runner job came
+	// from. A write-back job has none.
+	Execution *executionResponse `json:"execution,omitempty"`
 	// RequiredLabels are the labels that a runner must hold to claim a phase
 	// of the job. It is always present, and the empty object for a job that
 	// requires no label, so that the answer shows the effective value.
@@ -67,6 +70,8 @@ type jobResponse struct {
 	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
 	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed    *closedResponse    `json:"closed,omitempty"`
+	// Restored is the mark of the restore that rolled the job back.
+	Restored *restoredResponse `json:"restored,omitempty"`
 	// TokenLimit is what the job token can do in the current phase. A job that
 	// can have no live job token has none.
 	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
@@ -80,6 +85,34 @@ type jobResponse struct {
 	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
+// restoredResponse is the mark of a restore on a job: the job had not ended in
+// the backup.
+type restoredResponse struct {
+	// Restore is the ID of the restore, empty for a restore with no record.
+	Restore string    `json:"restore,omitempty"`
+	At      time.Time `json:"at"`
+	// StateInBackup is the state of the job in the backup.
+	StateInBackup string `json:"stateInBackup"`
+}
+
+// executionResponse is the evidence of the execution settings of a job.
+type executionResponse struct {
+	StepsOrigin originResponse `json:"stepsOrigin"`
+	// Timeouts are the time limits of the phases, as Go durations such as
+	// 1h0m0s. A phase that is not in the object has no limit of its own.
+	Timeouts       map[string]string `json:"timeouts"`
+	TimeoutsOrigin originResponse    `json:"timeoutsOrigin"`
+}
+
+// originResponse tells where a value of the execution settings came from.
+type originResponse struct {
+	Source string `json:"source"`
+	// Profile is the ID of a profile. Revision and Digest name its block.
+	Profile  string `json:"profile,omitempty"`
+	Revision int    `json:"revision,omitempty"`
+	Digest   string `json:"digest,omitempty"`
+}
+
 // tokenLimitResponse is the limit of the job token of a job. Actions are the
 // actions on the unit of the job, and StartupReads are the reads that the tool
 // makes at its start for the organization of the job.
@@ -88,8 +121,9 @@ type tokenLimitResponse struct {
 	StartupReads []string `json:"startupReads"`
 }
 
-// tokenLimitOf returns the limit that the server applies to the job token of j
-// in its current phase. It returns nil when no job token of j can be live, for
+// tokenLimitOf returns what the rule of job tokens allows the job token of j in
+// its current phase. The grants of the starter and the access limits can still
+// refuse one of these actions. It returns nil when no job token of j can be live, for
 // example while the job waits for an approval: the phase that waits has no token
 // yet, and the answer must not show rights that nothing has.
 func tokenLimitOf(j *job.Job) *tokenLimitResponse {
@@ -503,6 +537,29 @@ func (h *Handler) jobResponse(j *job.Job, freshRequired bool) jobResponse {
 	return out
 }
 
+// executionOf returns the evidence of a runner job, or nil for another job.
+func executionOf(s *job.Spec) *executionResponse {
+	if s.Executor != job.ExecutorRunner {
+		return nil
+	}
+
+	e := s.Execution()
+	out := &executionResponse{
+		StepsOrigin: originOf(e.StepsOrigin()), Timeouts: map[string]string{},
+		TimeoutsOrigin: originOf(e.TimeoutsOrigin()),
+	}
+
+	for phase, d := range e.Timeouts() {
+		out.Timeouts[string(phase)] = d.String()
+	}
+
+	return out
+}
+
+func originOf(o job.Origin) originResponse {
+	return originResponse{Source: string(o.Source), Profile: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
+}
+
 // toStepResponses maps the steps of a job to their wire shape.
 func toStepResponses(steps []job.Step) []stepResponse {
 	out := make([]stepResponse, 0, len(steps))
@@ -566,10 +623,16 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		CreatedAt:          j.CreatedAt,
 		UpdatedAt:          j.UpdatedAt,
 		TokenLimit:         tokenLimitOf(j),
+		Restored:           nil,
+		Execution:          executionOf(&j.Spec),
 	}
 
 	for i := range j.Phases {
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
+	}
+
+	if m := j.Restored; m != nil {
+		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
 
 	if j.BreakGlass != nil {

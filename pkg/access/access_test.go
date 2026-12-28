@@ -796,6 +796,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionJobReconcile,
 		identity.ActionJobCleanUp,
 		identity.ActionNamespaceManageAgentRuns,
+		identity.ActionNamespaceCleanUpItemKeys,
 		identity.ActionProfilePurge,
 	}
 
@@ -1055,6 +1056,7 @@ func redactJobOn(unit identity.Object) job.Job {
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil, Waits: 0,
+			HeldToken: 0,
 		}},
 		Current:          0,
 		StartedBy:        "someone",
@@ -1076,6 +1078,7 @@ func redactJobOn(unit identity.Object) job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		Restored:         nil,
 	}
 }
 
@@ -1090,7 +1093,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 	executors := []job.Executor{redactExecutor{Executor: nil}}
 
 	svc, err := job.NewService(job.ServiceConfig{
-		Reviews:       nil,
+		Execution: nil, Reviews: nil,
 		Store:         &redactJobStore{Store: nil, j: j},
 		Units:         ports,
 		Planner:       ports,

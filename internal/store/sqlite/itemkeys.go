@@ -342,3 +342,29 @@ func (s *Store) ListItemKeyWrapperIDs(ctx context.Context) ([]string, error) {
 
 	return ids, nil
 }
+
+// UnnamedItemKeyBlobs implements secret.ItemKeyBlobRecords.
+func (s *Store) UnnamedItemKeyBlobs(
+	ctx context.Context, ns namespace.ID, blobs []secret.ItemKeyBlob,
+) ([]secret.ItemKeyBlob, error) {
+	if err := codec.CheckItemKeyBlobs(ns, blobs); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.ListItemKeyBlobNames(ctx, db.ListItemKeyBlobNamesParams{
+		Ids: codec.ItemKeyIDsOf(blobs), NamespaceID: ns.String(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select the records of item key blobs: %w", err)
+	}
+
+	named := make([]codec.ItemKeyBlobRow, 0, len(rows))
+	for i := range rows {
+		named = append(named, codec.ItemKeyBlobRow(rows[i]))
+	}
+
+	return codec.UnnamedItemKeyBlobs(ns, blobs, named)
+}

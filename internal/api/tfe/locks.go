@@ -58,7 +58,15 @@ func lockReason(body []byte) string {
 
 // lockConflictDetail reports a held lock in the words go-tfe parses: the
 // phrase "is locked by User" followed by the holder.
+//
+// The lock of a restore has no owner who can release it, so its detail also
+// says what a person does.
 func lockConflictDetail(id workspace.ID, holder string) string {
+	if holder == workspace.RestoreLockHolder {
+		return fmt.Sprintf("Workspace %s is locked by User %s. A job from before a restore gave no result. "+
+			"Examine the resources of the workspace, then use force-unlock.", id, holder)
+	}
+
 	return fmt.Sprintf("Workspace %s is locked by User %s", id, holder)
 }
 
@@ -77,7 +85,7 @@ func acquisitionReason(p identity.Principal, body []byte) string {
 // Prefer the refusing revision. A later read can see a different holder.
 func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
 	if lock, ok := workspace.RefusingLock(err); ok {
-		return holdername.Name(ctx, lock.Holder, lock.JobID)
+		return lockHolderName(ctx, lock)
 	}
 
 	ws, readErr := h.workspaces.GetByID(ctx, id)
@@ -85,12 +93,12 @@ func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error
 		return ""
 	}
 
-	return holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID)
+	return lockHolderName(ctx, ws.Lock)
 }
 
 // Keep the detail that go-tfe parses. The ID is diagnostic only.
 func (h *Handler) writeHeldLock(ctx context.Context, w http.ResponseWriter, id workspace.ID, lock workspace.Lock) {
-	class := lockConflict(id, holdername.Name(ctx, lock.Holder, lock.JobID))
+	class := lockConflict(id, lockHolderName(ctx, lock))
 	var meta jsonAPIErrorMeta
 	if holdername.Shown(ctx) && lock.Locked() && lock.TokenID != "" && lock.JobID == "" &&
 		lock.Reason == localLockReason && !lock.LockedAt.IsZero() && localLockID.MatchString(lock.ID) {
@@ -107,6 +115,16 @@ func lockConflict(id workspace.ID, holder string) errorClass {
 		status: http.StatusConflict, title: titleConflict, detail: lockConflictDetail(id, holder),
 		code: errcode.WorkspaceLocked, args: nil,
 	}
+}
+
+// lockHolderName returns the holder of l as the caller of ctx may see it. The lock of
+// a restore names no person, so each caller sees that a restore set it.
+func lockHolderName(ctx context.Context, l workspace.Lock) string {
+	if l.SetByRestore() {
+		return l.Holder
+	}
+
+	return holdername.Name(ctx, l.Holder, l.JobID)
 }
 
 // requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
@@ -368,6 +386,11 @@ func (h *Handler) unlockWorkspace(
 	if err != nil {
 		if errors.Is(err, workspace.ErrLockTokenMismatch) {
 			h.recordLockBindingDenied(r, p, obj)
+		} else if lock, ok := workspace.RefusingLock(err); ok && lock.SetByRestore() {
+			h.guard.Record(ctx, r, p, refusal.Denial{
+				Action: identity.ActionUnitWrite, Object: obj,
+				Reason: "a restore set the lock: only a force-unlock ends it", ReasonWithin: nil, Window: 0,
+			})
 		}
 
 		if errors.Is(err, workspace.ErrLockedByOther) {

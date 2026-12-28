@@ -41,6 +41,10 @@ type Effective struct {
 	ReviewRequests Field[bool]
 	ApplyTiming    Field[ApplyTiming]
 	Steps          Field[[]job.Step]
+	// ExecutionSource is job.SourceDefault when the record selects none.
+	ExecutionSource Field[job.ExecutionSource]
+	// ExecutionProfile is the ID of the profile of job.SourceProfile, or empty.
+	ExecutionProfile Field[string]
 }
 
 // Context is what Resolve needs from outside this package. The caller reads it
@@ -92,6 +96,9 @@ func Resolve(s *Settings, l *Levels, c Context) Effective {
 		ReviewRequests: Field[bool]{Value: false, Origin: OriginBuiltIn},
 		ApplyTiming:    resolveTiming(s.ApplyTiming, l),
 		Steps:          Field[[]job.Step]{Value: nil, Origin: OriginBuiltIn},
+
+		ExecutionSource:  Field[job.ExecutionSource]{Value: job.SourceDefault, Origin: OriginBuiltIn},
+		ExecutionProfile: pick(s.Execution.Profile, ""),
 	}
 
 	if c.HasJobPool {
@@ -116,6 +123,10 @@ func Resolve(s *Settings, l *Levels, c Context) Effective {
 
 	if len(s.Steps) > 0 {
 		e.Steps = Field[[]job.Step]{Value: s.Steps, Origin: OriginUnit}
+	}
+
+	if s.Execution.Source != "" {
+		e.ExecutionSource = Field[job.ExecutionSource]{Value: s.Execution.Source, Origin: OriginUnit}
 	}
 
 	return e

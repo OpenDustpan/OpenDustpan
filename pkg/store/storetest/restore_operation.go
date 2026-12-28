@@ -367,7 +367,8 @@ func testRestoreOpCheckFence(t *testing.T, newStore RestoreFactory) {
 
 	_, err := ops.FinishRestore(ctx, taken.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil, LeaveMaintenance: false,
-		Audit: nil,
+		Audit:         nil,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -451,7 +452,8 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 
 	row, err := ops.FinishRestore(ctx, held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: ended, DevReport: &final, LeaveMaintenance: false,
-		Audit: nil,
+		Audit:         nil,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -466,7 +468,8 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 
 	_, err = ops.FinishRestore(ctx, held.Claim.Step("finish-again"), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "late", EndedAt: ended, DevReport: nil, LeaveMaintenance: false,
-		Audit: nil,
+		Audit:         nil,
+		LiveUnchanged: false,
 	})
 	if !errors.Is(err, backup.ErrRestoreNotRunning) {
 		t.Fatalf("second finish: error = %v, want ErrRestoreNotRunning", err)
@@ -481,6 +484,7 @@ func devReport(n int64) backup.DevStripReport {
 		LeftOutJobs: nil,
 		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
+		Jobs:    nil,
 		Classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }
@@ -548,6 +552,7 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 			_, err := ops.FinishRestore(t.Context(), fence, backup.RestoreEnd{
 				ID: id, State: backup.RestoreFailed, Error: "stale", EndedAt: now(), DevReport: nil,
 				LeaveMaintenance: false, Audit: nil,
+				LiveUnchanged: false,
 			})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("finish with %s: error = %v, want %v", tc.name, err, tc.want)
@@ -595,6 +600,7 @@ func testRestoreOpFinishLeaves(t *testing.T, newStore RestoreFactory) {
 			_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 				ID: id, State: backup.RestoreFailed, Error: "corrupt", EndedAt: now(), DevReport: nil,
 				LeaveMaintenance: tc.leave, Audit: nil,
+				LiveUnchanged: false,
 			})
 			if err != nil {
 				t.Fatalf("finish failed: %v", err)
@@ -632,14 +638,27 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 			steps: nil, code: "", text: backup.RestoreStoppedText, state: maintenance.StateNormal,
 		},
 		{
-			name: "failed after the swap", end: failFinal, enter: enterRestore, leave: true,
-			steps: []string{backup.RestoreStepSwap}, code: backup.CodeDataNotChecked,
-			text: backup.ErrRestoreDataNotChecked.Error(), state: maintenance.StateNormal,
+			name: "failed after the swap with no end write", end: failFinal, enter: enterRestore, leave: true,
+			steps: []string{backup.RestoreStepSwap},
+			code:  backup.CodeDataNotChecked, text: "", state: maintenance.StateNormal,
 		},
 		{
-			name: "failed after the check of the restored data", end: failFinal, enter: enterRestore, leave: true,
-			steps: []string{backup.RestoreStepSwap, backup.RestoreStepAfterApply}, code: backup.CodeDataLive,
-			text: backup.ErrRestoredDataLive.Error(), state: maintenance.StateNormal,
+			name: "failed after the audit entries of a failure with no end write", end: failFinal, enter: enterRestore,
+			leave: true, steps: []string{backup.RestoreStepSwap, backup.RestoreStepAfterApply},
+			code: backup.CodeDataNotChecked, text: "",
+			state: maintenance.StateNormal,
+		},
+		{
+			name: "failed after leaving maintenance with checked data", end: failFinal, enter: enterRestore,
+			leave: true, steps: []string{
+				backup.RestoreStepSwap, backup.RestoreStepAfterApply, backup.RestoreStepLeaveMaintenance,
+			},
+			code: backup.CodeDataLive, text: backup.ErrRestoredDataLive.Error(), state: maintenance.StateNormal,
+		},
+		{
+			name: "canceled after the swap", end: cancelAndRelease, enter: enterRestore, leave: true,
+			steps: []string{backup.RestoreStepSwap},
+			code:  backup.CodeDataNotChecked, text: "", state: maintenance.StateNormal,
 		},
 	}
 
@@ -653,7 +672,8 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 
 // failEndedCase is one case of testRestoreOpFailEnded: how the operation
 // ends, who entered maintenance mode, whether the hold lets the fail leave
-// it, and the error text, the error code and the state after the fail.
+// it, the steps that it recorded, and the error text and the state after the
+// fail. An empty text is the one of a database that is restored.
 type failEndedCase struct {
 	name  string
 	end   func(t *testing.T, s durable.Store, held durable.Operation)
@@ -687,7 +707,6 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	held := mustClaimRestoreOp(t, durableOps, "instance-a")
 
 	enterAs(t, s, held, id, tc.enter)
-
 	recordSteps(t, durableOps, held, tc.steps)
 	tc.end(t, durableOps, held)
 
@@ -699,8 +718,8 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	}
 
 	row := mustGetRestore(t, s, id)
-	if row.State != backup.RestoreFailed || row.Error != tc.text || !row.EndedAt.Equal(ended) {
-		t.Fatalf("restore after the fail = %+v, want failed with %q", row, tc.text)
+	if row.State != backup.RestoreFailed || !tc.hasText(row.Error) || !row.EndedAt.Equal(ended) {
+		t.Fatalf("restore after the fail = %+v, want failed with %q, or a restored database for no text", row, tc.text)
 	}
 
 	if code := codeOf(row); code != tc.code {
@@ -717,7 +736,17 @@ func runFailEnded(t *testing.T, s RestoreStore, tc failEndedCase) {
 	}
 }
 
-// recordSteps records each of steps under the claim of held.
+// hasText reports whether got is the text of tc. For an empty text, got must say
+// that the database is restored.
+func (tc failEndedCase) hasText(got string) bool {
+	if tc.text == "" {
+		return strings.Contains(got, ": "+backup.AfterSwapText+": ")
+	}
+
+	return got == tc.text
+}
+
+// recordSteps records steps with no result under the claim of held.
 func recordSteps(t *testing.T, s durable.Store, held durable.Operation, steps []string) {
 	t.Helper()
 
@@ -972,7 +1001,8 @@ func testRestoreOpEnterRaced(t *testing.T, newStore RestoreFactory) {
 
 	_, err = ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "raced", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
-		Audit: nil,
+		Audit:         nil,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -1025,7 +1055,8 @@ func endWhileAChangeWaits(t *testing.T, s RestoreStore, held durable.Operation, 
 
 	_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
-		Audit: nil,
+		Audit:         nil,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -1164,6 +1195,8 @@ func testRestoreOpAudit(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("mark applying: %v", err)
 	}
 
+	recordSteps(t, durableOps, held, []string{backup.RestoreStepSwap})
+
 	after := held.Claim.Step(backup.RestoreStepAfterApply)
 	entries := []audit.Entry{
 		ServerChange(now(), "restore "+id.String()),
@@ -1175,7 +1208,21 @@ func testRestoreOpAudit(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("append the audit entries = %+v, %v, want two entries in order", stored, err)
 	}
 
-	mustHaveStep(t, durableOps, held.ID, backup.RestoreStepAfterApply)
+	op, getErr := durableOps.Get(ctx, held.ID)
+	if getErr != nil {
+		t.Fatalf("read the operation after the check: %v", getErr)
+	}
+
+	step, found := op.Step(backup.RestoreStepAfterApply)
+	if !found || len(step.Result) == 0 || !slices.Equal(step.Result, backup.RestoreAuditResult(entries)) {
+		t.Fatalf("step of the check = %+v, want the record of a successful check", step)
+	}
+
+	op.State = durable.StateFailed
+	if text, report := backup.StoppedRestoreEnd(op); text != backup.ErrRestoredDataLive.Error() ||
+		report == nil || report.ErrorCode != backup.CodeDataLive {
+		t.Fatalf("end with checked data = %q, %+v, want the code of checked data", text, report)
+	}
 
 	last := stored[len(stored)-1]
 
@@ -1230,6 +1277,7 @@ func testRestoreOpFinishAudit(t *testing.T, newStore RestoreFactory) {
 	before := lastServerEntry(t, s)
 	end := backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil, LeaveMaintenance: false,
+		LiveUnchanged: false,
 		Audit: []audit.Entry{
 			ServerChange(now(), "restore "+id.String()+" event"),
 			ServerChange(now(), "restore "+id.String()+" failed"),
@@ -1244,6 +1292,15 @@ func testRestoreOpFinishAudit(t *testing.T, newStore RestoreFactory) {
 
 	if _, err := ops.FinishRestore(ctx, fence, refused); err == nil {
 		t.Fatal("finish with an entry that is not valid = nil, want an error")
+	}
+
+	recordSteps(t, durableOps, held, []string{backup.RestoreStepSwap})
+
+	unchanged := end
+	unchanged.LiveUnchanged = true
+
+	if _, err := ops.FinishRestore(ctx, fence, unchanged); !errors.Is(err, backup.ErrRestoreLiveChanged) {
+		t.Fatalf("end with audit entries and no swap after the swap: error = %v, want ErrRestoreLiveChanged", err)
 	}
 
 	stale := fence

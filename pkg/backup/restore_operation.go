@@ -253,6 +253,9 @@ var (
 	// ErrRestoreSwapped reports a cancel of a restore that already swapped
 	// the staged data into the live data. Such a restore runs to its end.
 	ErrRestoreSwapped = errors.New("restore already swapped the data and cannot be canceled")
+	// ErrRestoreLiveChanged reports an end of a restore that says that the
+	// live data did not change, while the store has a record of its swap.
+	ErrRestoreLiveChanged = errors.New("the restore changed the live data")
 	// ErrRestoreEventInvalid reports an audit event of a restore that is
 	// empty, too long, holds a line break, or does not fit the row.
 	ErrRestoreEventInvalid = errors.New("invalid restore audit event")
@@ -393,6 +396,10 @@ type RestoreEnd struct {
 	// log of the installation, in the transaction of the end: the end and its
 	// entries commit together or not at all.
 	Audit []audit.Entry
+	// LiveUnchanged says that Error tells an operator that the live data did
+	// not change. FinishRestore then refuses the end when the operation has a
+	// record of the swap, so the text and the record cannot disagree.
+	LiveUnchanged bool
 }
 
 // RestoreOperations is the registry of the restores table for restores that
@@ -471,8 +478,8 @@ type RestoreOperations interface {
 	MarkRestoreApplying(ctx context.Context, f durable.StepFence, id RestoreID, preBackupID ID, result []byte) error
 
 	// AppendRestoreAudit appends entries, in order, to the audit log of the
-	// installation and records the step of f, in one transaction, so the
-	// entries commit once. It returns the stored entries. The restore id must
+	// installation and records the step of f with RestoreAuditResult(entries)
+	// in one transaction, so the entries commit once. It returns the stored entries. The restore id must
 	// be applying. It returns the error of an entry that is not valid, with
 	// no change.
 	AppendRestoreAudit(
@@ -551,7 +558,10 @@ type RestoreOperations interface {
 	// ErrRestoreNotRunning for a state other than RestoreSucceeded and
 	// RestoreFailed, and the error of an audit entry that is not valid, with
 	// no change. A failed end records durable.StepFailed, so no later claim
-	// runs a step of the restore.
+	// runs a step of the restore. With end.LiveUnchanged it returns
+	// ErrRestoreLiveChanged, and changes nothing, when the operation of f
+	// has a record of the swap. It reads the record under the lock that the
+	// fence takes, so it waits for a swap whose commit still runs.
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
 
 	// FailEndedRestores marks failed each checking or applying row whose
@@ -944,6 +954,7 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // swap step.
 type restoreSwapResult struct {
 	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
+	Jobs                JobChanges    `json:"jobs"`
 	Runners             RunnerChanges `json:"runners"`
 	KeepAccessTables    bool          `json:"keepAccessTables"`
 	Widened             bool          `json:"widened"`
@@ -962,15 +973,18 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Runners: kept.Runners,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Jobs: kept.Jobs, Runners: kept.Runners,
 		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"runners":{},"keepAccessTables":true,` +
-			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
+		return []byte(
+			`{"expiredUpdateLeases":0,"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"runners":{},` +
+				`"keepAccessTables":true,"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"",` +
+				`"settingStatic":false}`,
+		)
 	}
 
 	return out
@@ -984,7 +998,9 @@ func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 		return KeepAccessResult{}, err
 	}
 
-	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, Runners: out.Runners}, nil
+	return KeepAccessResult{
+		ExpiredUpdateLeases: out.ExpiredUpdateLeases, Jobs: out.Jobs, Runners: out.Runners,
+	}, nil
 }
 
 // DecodeRestoreSwapDecision returns the decision that EncodeRestoreSwap
@@ -1021,7 +1037,8 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// a line break, one of 1 MiB, or "unknown". The audit entries and the log
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
-	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 || !out.Runners.valid() ||
+	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
+		!out.Jobs.valid() || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,

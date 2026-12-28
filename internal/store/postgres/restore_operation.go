@@ -734,7 +734,8 @@ func (s *Store) AppendRestoreAudit(
 func appendRestoreEntries(
 	ctx context.Context, tx serverAuditTx, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
 ) ([]audit.Entry, error) {
-	if err := recordedRestore(ctx, tx.q, f, id); err != nil {
+	result := backup.RestoreAuditResult(entries)
+	if err := recordedRestoreWith(ctx, tx.q, f, id, result); err != nil {
 		return nil, err
 	}
 
@@ -820,6 +821,10 @@ func (s *Store) finishRestoreIn(
 		return backup.RestoreRecord{}, err
 	}
 
+	if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+		return backup.RestoreRecord{}, err
+	}
+
 	row, err := runningRestore(ctx, q, end.ID)
 	if err != nil {
 		return backup.RestoreRecord{}, err
@@ -835,6 +840,29 @@ func (s *Store) finishRestoreIn(
 	}
 
 	return restoreRecord(got)
+}
+
+// refuseSwappedEnd refuses the end of a restore that says that the live data
+// did not change, when the operation of f has a record of the swap. The caller
+// checked f in the transaction of q, so it holds the lock of the operation row,
+// and a swap that still commits ended before this read.
+func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd) error {
+	if !end.LiveUnchanged {
+		return nil
+	}
+
+	swapped, err := q.DurableStepExists(ctx, db.DurableStepExistsParams{
+		OperationID: string(f.Operation), Name: backup.RestoreStepSwap,
+	})
+	if err != nil {
+		return fmt.Errorf("read the swap record of restore %s: %w", end.ID, err)
+	}
+
+	if swapped {
+		return backup.ErrRestoreLiveChanged
+	}
+
+	return nil
 }
 
 // closeRestore ends the running restore end.ID in the transaction of q. With
@@ -971,7 +999,8 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
-			Audit: nil,
+			Audit:         nil,
+			LiveUnchanged: false,
 		}
 
 		out, ended, failErr = s.failEndedRestoreIn(ctx, q, end)

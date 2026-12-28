@@ -32,7 +32,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		// The setting is read in the transaction of the write, so that the
 		// approval decides with the value that the write commits with.
-		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: s.readFresh}
+		req := applyRequest{change: &c, fence: fence, by: actorOf(e), readFresh: s.readFresh}
 
 		next, err := applyIn(ctx, tx, req)
 		if err != nil {
@@ -51,23 +51,23 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	return out, err
 }
 
-// applyRequest is one change of a job of the namespace ns. by is the subject
+// applyRequest is one change of a job of the namespace of fence. by is the subject
 // that caused it, or empty for the server. readFresh tells whether the
 // installation requires a fresh step.
 type applyRequest struct {
 	change    *job.Change
-	ns        namespace.Name
+	fence     namespace.Fence
 	by        string
 	readFresh freshFunc
 }
 
 // applyIn makes the change of req in the transaction tx, and returns the job
-// after it. The job must belong to the namespace of req. applyIn calls
+// after it. The job must belong to the namespace of the fence of req. applyIn calls
 // readFresh only for a change whose rules use the answer (see rulesFor).
 func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	c := req.change
 
-	cur, err := loadJob(ctx, tx, c.Job, req.ns)
+	cur, err := loadJob(ctx, tx, c.Job, req.fence.Namespace)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -100,7 +100,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, change: c}, rules.now); err != nil {
+	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, req: req}, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -122,37 +122,75 @@ func startsTimeout(cur, next *job.Job, ev job.Event) bool {
 // applied is a change of a job from cur to next.
 type applied struct {
 	cur, next *job.Job
-	change    *job.Change
+	req       applyRequest
 }
 
 // effects makes the writes that belong to the change a, besides the row of
 // the job, in the transaction tx.
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
-	cur, next, c := a.cur, a.next, a.change
+	cur, next, c := a.cur, a.next, a.req.change
 
-	if err := endProxyLogs(ctx, tx, &phaseEnd{cur: cur, next: next, op: c.End, now: now}); err != nil {
+	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, end: c.End, at: now}, func() error {
+		if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
+			return err
+		}
+
+		if err := endOperation(ctx, tx, cur, c); err != nil {
+			return err
+		}
+
+		t := transition{from: cur.State, next: next, at: now, by: a.req.by}
+		if err := takePhase(ctx, tx, cur, t, a.req); err != nil {
+			return err
+		}
+
+		return cancelPhase(ctx, tx, cur, c.Event)
+	})
+}
+
+// moveTx is the part of a transaction that moveEffects needs.
+type moveTx interface {
+	CloseTx
+	// AppendAudit appends the entries to the audit chain of the namespace.
+	AppendAudit(ctx context.Context, e []audit.Entry) error
+}
+
+// move is a move of a job from cur to next at the time at. event is the event
+// that caused it, or empty for the end of a job by a restore. end is the end of the
+// operation of the phase, or nil.
+type move struct {
+	cur, next *job.Job
+	event     job.Event
+	end       *job.OperationEnd
+	at        time.Time
+}
+
+// moveEffects makes the writes that each move of a job needs, whatever caused
+// it, besides the row of the job. A change of the job and a restore that ends it
+// both use it, so a new step here applies to both. operations settles the
+// operations of the phases in the way of the caller, and can still change the
+// state of the job.
+func moveEffects(ctx context.Context, tx moveTx, m move, operations func() error) error {
+	if err := endProxyLogs(ctx, tx, &phaseEnd{cur: m.cur, next: m.next, op: m.end, now: m.at}); err != nil {
 		return err
 	}
 
-	if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
+	if err := operations(); err != nil {
 		return err
 	}
 
-	if err := endOperation(ctx, tx, cur, c); err != nil {
-		return err
+	// operations can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before the follow-up. The follow-up
+	// comes after operations, so a cancel there never ends the cleanup.
+	if startsTimeout(m.cur, m.next, m.event) {
+		m.next.StateChangedAt = m.at
 	}
 
-	if err := bindClaim(ctx, tx, cur, c); err != nil {
-		return err
+	if k, ok := followUpOf(m.next, m.event); ok {
+		return followUp(ctx, tx, m.next, k)
 	}
 
-	// closeLate can end the job, so the time comes after it. The key of the
-	// cleanup holds this time, so it comes before afterChange.
-	if startsTimeout(cur, next, c.Event) {
-		next.StateChangedAt = now
-	}
-
-	return afterChange(ctx, tx, cur, next, c.Event)
+	return nil
 }
 
 // phaseEnd is a change of a job from cur to next at the time now, with the end of its
@@ -167,7 +205,7 @@ type phaseEnd struct {
 // ends, and appends their audit entry in the transaction tx. A phase ends when
 // the job leaves it or when the job ends. A takeover or a release keeps the
 // phase, so its proxy logs stay open for the entry.
-func endProxyLogs(ctx context.Context, tx Tx, e *phaseEnd) error {
+func endProxyLogs(ctx context.Context, tx moveTx, e *phaseEnd) error {
 	cur, next := e.cur, e.next
 	if next.Current == cur.Current && !next.State.Terminal() {
 		return nil
@@ -606,8 +644,7 @@ func (s *Store) AppendStepRecord(ctx context.Context, pc job.PhaseClaim, r job.S
 		}
 
 		if !runsPhase(&j, pc) {
-			return fmt.Errorf("%w: %w: job %s is %s at phase %d", job.ErrClaimLost, durable.ErrClaimLost, j.ID, j.State,
-				j.Current)
+			return job.LostClaim(&j)
 		}
 
 		if claimErr := tx.CheckClaim(ctx, pc.Claim); claimErr != nil {

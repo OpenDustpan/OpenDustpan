@@ -296,7 +296,7 @@ func Run(t *testing.T, newHarness Factory) {
 	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), activeJobCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
-		destroyResultCases())
+		executionSourceCases(), destroyResultCases())
 
 	runCases(t, newHarness, cases)
 
@@ -316,6 +316,7 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
+	runCases(t, newHarness, takeCases())
 }
 
 // blockedCases returns the cases of a job that a refused claim blocked.
@@ -468,6 +469,7 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		Restored:         nil,
 	}
 
 	for i, k := range phases {

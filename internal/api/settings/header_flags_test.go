@@ -69,6 +69,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"replaceUnitDefaults":           probeOf(http.MethodPut, defaultsPath, poolDefaults(""), `"1"`),
 		"getCollectionUnitDefaults":     probeOf(http.MethodGet, collectionPath, "", `"1"`),
 		"replaceCollectionUnitDefaults": probeOf(http.MethodPut, collectionPath, timingBody("", true), `"1"`),
+		"getUnitExecution":              probeOf(http.MethodGet, executionPath, "", ""),
 		"bulkReplaceUnitSettings": probeOf(http.MethodPost, bulkPath,
 			`{"units":[{"id":"`+netID+`","version":1}],"settings":`+changed+`}`, ""),
 	}

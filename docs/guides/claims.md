@@ -79,7 +79,9 @@ A claim of a job is for the newest stored plan of the job. When the job plans
 again, its old claim does not pass the apply: the server answers 409 with the
 code `claim-required`. The job then registers a claim for its new plan. The
 server ends the old claim in the same transaction and writes an audit entry with
-the reason `claim ended: the job planned again`.
+the reason `claim ended: the job planned again`. When the server claims the whole
+workspace for the plan that the old claim is for, the reason is
+`claim ended: the server claimed the whole workspace for the job`.
 
 If the job plans again while the server registers the claim, the server answers
 503 and changes nothing. Send the same request again after the new plan is
@@ -108,6 +110,46 @@ does not start again by itself.
 The job of a strict claim uploads its whole state. While the claim is live, the
 server refuses every other state write. See
 [Strict claims take turns](strict-case-takes-turns.md).
+
+## The claim of an apply job
+
+This server version refuses the start of each job that applies. The rules in this
+section apply when that refusal ends.
+
+When a runner takes the apply phase of a job, the server claims the whole
+workspace for the job. The runner sends no request for it. The server makes the
+claim in the same transaction that gives the phase to the runner, from the
+stored plan of the job. The claim has the case `whole-workspace`, an empty
+address set and the principal `@server`. An empty set with this case means every
+address.
+
+| Before the claim, the server finds | What it does |
+| --- | --- |
+| Another live claim on the workspace, also a claim of the local wrapper on other addresses | The job ends as `blocked`. The reason names the claim and its holder. |
+| The lock of the workspace | The job ends as `blocked`. The reason names the holder of the lock. |
+| A state version that is not the one that the plan read | The job goes back to `queued` and plans again. |
+| None of these | The job runs with the claim. |
+
+A claim of the local wrapper whose lease ended does not block the job. The server
+ends it, with an audit entry, and goes on.
+
+In the first three cases the runner gets no phase, so it calls no provider.
+
+The base of the claim is the state version that the plan read. If the workspace
+had no state, the claim has an empty `base` and the field `noState` with the
+value `true`. If a first state version comes before the runner takes the phase,
+the job plans again.
+
+If another runner takes the phase again after the first runner stopped, the claim
+stays or the server makes a new one for the same plan. If the runner registers a
+claim for the same plan, it gets the claim of the whole workspace back. If a freeze
+or a manual lock sends the job back to `queued`, the claim ends, so the job blocks no
+other job while it waits.
+
+Applies on one workspace run one after the other for now, also when their plans
+change different resources. This also holds between a job and the local wrapper: a
+live claim of the wrapper on any address blocks the job, and the claim of the job
+refuses each claim of the wrapper.
 
 ## Renew a claim
 
@@ -147,7 +189,8 @@ fields `blockerID`, the ID of the accepted claim that blocks it, and
 `overlapAddress`, the first address that both claims name. When the two claims
 take turns, it holds `refusalCase` in place of the address. A claim of a job
 holds `planID`, the stored plan that the claim is for. A strict claim holds
-`strictCase`, the reason why it takes turns. A caller who lacks
+`strictCase`, the reason why it takes turns. A claim of a plan that found no state
+holds `noState`. A caller who lacks
 `job:read` on the workspace gets 404 from this list while the workspace has a
 refused claim. See [Refused claims](refused-claims.md).
 
@@ -180,6 +223,7 @@ refused claim. See [Refused claims](refused-claims.md).
 | Claim holds a replace action. | Server answers 409 with the code `claim.closure-unproven` and stores no claim. Registration cannot yet read the stored plans to prove that the replacement is independent. Waiting for other claims to end does not clear this refusal. Do not clear the replacement flag or proceed without an accepted claim. | `GET /runner/v1/workspaces/{id}/claims` |
 | Principal lacks unit:claim-register on the workspace, or unit:read for the list. | Server answers 404, as for a workspace that does not exist: a 403 would tell a caller that the workspace exists. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |
 | The job of the token has no apply phase. | Server answers 403 with the text `the job has no apply phase`, stores no claim and writes a denied audit entry. Start a job of the operation `apply`, then register the claim with the token of that job. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| A restore ended the job of the claim, or the restored backup does not hold that job. | Server answers 409 with the code `claim-lost`, stores no claim and writes a denied audit entry with the reason `restored` or `job-gone`. Do not register again with this job. Examine the resources of the workspace, then start a new job. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | Claim holds an empty resource set. | Server answers 422 and changes nothing. Plan with at least one non-replace resource change, then register again. | `tofu plan` |
 | Claim holds more than 10,000 addresses, an address longer than 256 characters, or an address with a control, format or bidirectional character. | Server answers 422, stores no claim and writes a denied audit entry with the reason `invalid-claim`. Send a smaller address set of plain addresses, then register again. | `tofu plan` |
 | Claim names a missing, deleted or locked workspace or an unknown base. | Server answers 404 for a missing workspace, 410 for a deleted workspace and 422 for a locked workspace or an unknown base version. A caller without the right on the workspace gets 404 for a deleted workspace too. Use the current workspace and base, then register again. | `GET /runner/v1/workspaces/{id}/claims` |

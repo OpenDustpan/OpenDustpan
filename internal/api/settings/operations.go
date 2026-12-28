@@ -24,6 +24,8 @@ func operationLabels() map[string]apidesc.Label {
 			On(apidesc.KindUnit).WithIfMatchRequired().WithBodies(apidesc.NoBody, apidesc.NoBody),
 		apidesc.Pattern(http.MethodGet, suggestionsPath): apidesc.Name("getUnitSettingsSuggestions", tagSettings).
 			On(apidesc.KindUnit).WithBodies(apidesc.NoBody, suggestionsSchema()),
+		apidesc.Pattern(http.MethodGet, executionPath): apidesc.Name("getUnitExecution", tagSettings).
+			On(apidesc.KindUnit).WithBodies(apidesc.NoBody, executionSchema()),
 		apidesc.Pattern(http.MethodGet, defaultsPath): apidesc.Name("getUnitDefaults", tagSettings).
 			On(apidesc.KindNamespace).WithETag().WithBodies(apidesc.NoBody, defaultsResponseSchema()),
 		apidesc.Pattern(http.MethodPut, defaultsPath): apidesc.Name("replaceUnitDefaults", tagSettings).
@@ -54,6 +56,13 @@ func settingsResponseSchema() apidesc.Body {
 		apidesc.Named[boolField]("UnitSettingsBoolField"),
 		apidesc.Named[stepsField]("UnitSettingsStepsField"),
 	)...)
+}
+
+func executionSchema() apidesc.Body {
+	return apidesc.Typed[executionResponse]("UnitExecution",
+		apidesc.Named[executionRefusalBody]("UnitExecutionRefusal"),
+		apidesc.Named[executionBlockBody]("UnitExecutionBlock"),
+		apidesc.Named[stepBody]("UnitSettingsStep"), apidesc.Named[outputBody]("UnitSettingsStepOutput"))
 }
 
 func suggestionsSchema() apidesc.Body {
@@ -103,6 +112,7 @@ func requestParts() []apidesc.Declaration {
 		apidesc.Named[codeLocationBody]("UnitSettingsCodeLocation"),
 		apidesc.Named[writeBackBody]("UnitSettingsWriteBack"),
 		apidesc.Named[reviewRequestsBody]("UnitSettingsReviewRequests"),
+		apidesc.Named[executionBody]("UnitSettingsExecution"),
 		apidesc.Named[stepBody]("UnitSettingsStep"),
 		apidesc.Named[outputBody]("UnitSettingsStepOutput"),
 	}

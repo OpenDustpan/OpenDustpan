@@ -136,21 +136,16 @@ func (s *Service) readableAttached(ctx context.Context, a *Actor, ns namespace.N
 // or past its window. ErrConflict when a live profile holds the name, or when
 // the newest revision reads a profile that is not live: the error names that
 // profile. Each refusal of the store writes an audit entry with the outcome
-// failure.
+// failure. A profile whose newest revision has an execution block also needs
+// profile:open, and a refusal for it writes an audit entry with the outcome
+// denied.
 func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id ID, reason string) (Profile, error) {
 	if err := s.require(ctx, a, ns, identity.ActionProfileManage); err != nil {
 		return Profile{}, err
 	}
 
-	// Defense in depth: the handler parses the ID of the path too. This check
-	// stays so that a new caller cannot restore by a name, and it does not
-	// rely on the handler.
-	if _, err := ParseID(string(id)); err != nil {
-		return Profile{}, fmt.Errorf("%w: a restore names the profile by its ID", err)
-	}
-
-	if err := audit.ValidateReason(reason); err != nil {
-		return Profile{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	if err := validateRestore(id, reason); err != nil {
+		return Profile{}, err
 	}
 
 	fence, err := s.fence(ctx, ns)
@@ -164,15 +159,19 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	deleted := "deleted"
 	e.Changes = []audit.Change{{Key: "state", Old: &deleted, New: "live", Layer: "", TakesEffect: ""}}
 
-	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: 0}, fence, []audit.Entry{e})
+	latest, err := s.checkRestoredBlock(ctx, a, ns, id, e.At)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
+			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
+		}
+
+		return Profile{}, err
+	}
+
+	p, err := s.store.Restore(ctx, Anchor{Namespace: ns, ID: id, Latest: latest}, fence, []audit.Entry{e})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) || errors.Is(err, ErrLimit) {
-			// A conflict names the profile that holds the name, or a profile that this one
-			// reads. A list of the deleted profiles needs the same action on the namespace.
-			if errors.Is(err, ErrConflict) && s.require(ctx, a, ns, identity.ActionProfileRead) != nil {
-				err = fmt.Errorf("%w: a live profile holds the name, or the profile reads one that is not live: %s",
-					ErrConflict, namesLeftOut)
-			}
+			err = s.restoreConflict(ctx, a, ns, err)
 
 			return Profile{}, s.refuseLifecycle(ctx, e, fmt.Errorf("restore profile %s: %w", id, err))
 		}
@@ -185,6 +184,72 @@ func (s *Service) Restore(ctx context.Context, a *Actor, ns namespace.Name, id I
 	})
 
 	return p, nil
+}
+
+// restoreConflict hides the names in a conflict from a caller who cannot
+// read profiles in the namespace. Other errors pass through unchanged.
+func (s *Service) restoreConflict(ctx context.Context, a *Actor, ns namespace.Name, err error) error {
+	if errors.Is(err, ErrConflict) && s.require(ctx, a, ns, identity.ActionProfileRead) != nil {
+		return fmt.Errorf("%w: a live profile holds the name, or the profile reads one that is not live: %s",
+			ErrConflict, namesLeftOut)
+	}
+
+	return err
+}
+
+// validateRestore checks the target and the audit reason before reading the deleted profile.
+func validateRestore(id ID, reason string) error {
+	// Defense in depth: the handler parses the ID of the path too. This check
+	// stays so that a new caller cannot restore by a name, and it does not
+	// rely on the handler.
+	if _, err := ParseID(string(id)); err != nil {
+		return fmt.Errorf("%w: a restore names the profile by its ID", err)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return nil
+}
+
+// checkRestoredBlock checks the right to bring back the execution block of the
+// deleted profile id, and returns the number of the revision that it read. The
+// restore puts the block in place as a rollback does, so it needs profile:open.
+// The store compares the number in the transaction of the restore, so another
+// block cannot come back with this check.
+func (s *Service) checkRestoredBlock(
+	ctx context.Context,
+	a *Actor,
+	ns namespace.Name,
+	id ID,
+	at time.Time,
+) (int, error) {
+	p, r, err := s.store.DeletedNewest(ctx, ns, id, at)
+	if err != nil {
+		return 0, fmt.Errorf("read the deleted profile %s: %w", id, err)
+	}
+
+	doc, err := ParseDocument(r.Document)
+	if err != nil {
+		// The caller may not have profile:read, so the answer names no part of the
+		// document.
+		return 0, fmt.Errorf("%w: the document of its newest revision %d is not valid", ErrInvalid, r.Number)
+	}
+
+	if mapGet(doc.root, topExecution) == nil {
+		return r.Number, nil
+	}
+
+	err = s.requireProfile(ctx, a, ns, id, identity.ActionProfileOpen)
+	if errors.Is(err, identity.ErrDenied) {
+		var change documentChange
+		change.p, change.rev, change.stored = p, r.Number, true
+		return 0, s.refuse(ctx, a, change, []identity.Action{identity.ActionProfileOpen},
+			&RoutingError{Changes: []string{topExecution}, MissingIDs: nil})
+	}
+
+	return r.Number, err
 }
 
 // ListDeleted reads one page of the deleted profiles of the namespace in q

@@ -6,6 +6,7 @@ Changed by:
 
 - ADR 139 extends decision 6: work carries the image only as a digest.
 - ADR 439 changes decision 9: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
+- ADR 450 extends decision 13: the clock of the database decides when a nonce ends, and the server refuses a proof after that time. No value of the decision changes.
 
 ## Context
 

@@ -878,6 +878,7 @@ type JobLog struct {
 	Step        string
 	Token       int64
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobLogChunk struct {
@@ -898,6 +899,7 @@ type JobPlan struct {
 	JobID       string
 	Body        string
 	CreatedAtMs int64
+	ExpiresAtMs int64
 }
 
 type JobToken struct {
@@ -1877,6 +1879,7 @@ type StateVersion struct {
 	ParentVersionID   string
 	BaseVersionID     string
 	ClaimID           string
+	OriginAttempt     string
 }
 
 type StoreCheck struct {
@@ -2124,24 +2127,26 @@ type WorkspaceBlameItem struct {
 }
 
 type WorkspaceClaim struct {
-	ID             string
-	WorkspaceID    string
-	Seq            int64
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	EndedAtMs      int64
-	LeaseEndsAtMs  int64
-	RenewedAtMs    int64
-	BlockerID      string
-	OverlapAddress string
-	StrictCase     string
-	RefusalCase    string
-	PlanID         string
+	ID               string
+	WorkspaceID      string
+	Seq              int64
+	Base             string
+	Addresses        string
+	Principal        string
+	JobID            string
+	TriggerName      string
+	State            string
+	StartedAtMs      int64
+	EndedAtMs        int64
+	LeaseEndsAtMs    int64
+	RenewedAtMs      int64
+	BlockerID        string
+	OverlapAddress   string
+	LastClientSerial int64
+	StrictCase       string
+	RefusalCase      string
+	PlanID           string
+	NoState          int64
 }
 
 type WorkspaceClaimTouch struct {
@@ -2151,6 +2156,21 @@ type WorkspaceClaimTouch struct {
 	Addresses     string
 	FinalizedAtMs int64
 	AllAddresses  int64
+}
+
+type WorkspaceClaimWait struct {
+	WorkspaceID string
+	Seq         int64
+	NamespaceID string
+	JobID       string
+	ClaimID     string
+	PlanID      string
+	HolderID    string
+	Principal   string
+	TriggerName string
+	StrictCase  string
+	HolderCase  string
+	SuccessorID string
 }
 
 type WorkspaceResourceChange struct {

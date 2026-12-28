@@ -164,6 +164,8 @@ type devLiveState struct {
 	stripErr map[backup.DevStripMode]error
 	// expiredLeases is the count of update leases that each swap reports.
 	expiredLeases int64
+	// jobs is what each swap reports for the jobs.
+	jobs backup.JobChanges
 	// runners is what each swap reports for the runners.
 	runners backup.RunnerChanges
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
@@ -273,10 +275,10 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 	}
 
 	l.mu.Lock()
-	expired, runners := l.dev.expiredLeases, l.dev.runners
+	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -1172,8 +1174,9 @@ func TestRestoreMutatedTargetCannotApply(t *testing.T) {
 		t.Fatalf("restore state = %q, want failed", row.State)
 	}
 
-	if row.Error != backup.ErrCorrupt.Error() {
-		t.Fatalf("restore error = %q, want %q", row.Error, backup.ErrCorrupt)
+	want := "the manifest of backup bkp-restore changed during the restore: " + backup.ErrCorrupt.Error()
+	if row.Error != want {
+		t.Fatalf("restore error = %q, want %q", row.Error, want)
 	}
 
 	if got := setup.live.counts(); got.applied != 0 || got.bumped != 0 {
@@ -2258,6 +2261,7 @@ func emptyReport() backup.DevStripReport {
 		LeftOutJobs: nil,
 		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
+		Jobs: nil,
 	}
 }
 
@@ -2288,10 +2292,23 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		swapAttempts:  0,
 		decisions:     nil,
 		dev: devLiveState{
-			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, runners: noRunnerChanges(),
-			order: nil, appendErr: nil, finishErr: nil,
-			loseErr: nil, stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
+			kind:          installation.KindProduction,
+			kindErr:       nil,
+			detect:        emptyReport(),
+			remove:        emptyReport(),
+			stripErr:      map[backup.DevStripMode]error{},
+			expiredLeases: 0,
+			jobs:          backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+			runners:       noRunnerChanges(),
+			order:         nil,
+			appendErr:     nil,
+			finishErr:     nil,
+			loseErr:       nil,
+			stageOpts:     nil,
+			strips:        nil,
+			records:       nil,
+			appends:       nil,
+			discards:      0,
 		},
 		ops:        durabletest.NewMem().Store(),
 		opsClock:   nil,

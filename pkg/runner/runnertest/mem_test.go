@@ -981,53 +981,67 @@ func liveClaim(m *mem, c durable.Claim) bool {
 	return ok && o.token == c.Token && o.owner == c.Owner && o.expires.After(time.Now())
 }
 
-func (m *mem) IssueHandoffToken(_ context.Context, t runner.HandoffToken, c durable.Claim) error {
+func (m *mem) IssueHandoffToken(
+	_ context.Context, t runner.HandoffToken, c durable.Claim,
+) (runner.HandoffReplacement, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if !liveClaim(m, c) || c.Owner != t.Runner || m.ops[c.Operation].owner != t.Runner {
-		return runner.ErrClaimLost
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, runner.ErrClaimLost
 	}
 
 	r, ok := m.runners[t.Runner]
 	if !ok {
-		return runner.ErrNotFound
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, runner.ErrNotFound
 	}
 
 	p := m.pools[r.Pool]
 
 	kinds, err := runner.ClaimKinds(&p)
 	if err != nil {
-		return err
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
 	}
 
 	if !slices.Contains(kinds, m.ops[c.Operation].kind) {
-		return fmt.Errorf("%w: the operation is not of a kind of the pool", runner.ErrInvalid)
+		return runner.HandoffReplacement{
+			State:     "",
+			ExpiresAt: time.Time{},
+		}, fmt.Errorf(
+			"%w: the operation is not of a kind of the pool",
+			runner.ErrInvalid,
+		)
 	}
 
 	if _, err = runner.ParseSessionKind(string(t.Kind)); err != nil {
-		return err
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, err
 	}
 
 	if hasSessionOfKind(m, c.Operation, c.Token, t.Kind) {
-		return runner.ErrConflict
+		return runner.HandoffReplacement{State: "", ExpiresAt: time.Time{}}, runner.ErrConflict
 	}
 
-	dropLaunchesOfKind(m, &t)
+	replaced := dropLaunchesOfKind(m, &t)
 
 	m.launches[t.SHA256] = t
 	recordClaimTime(m, c.Operation, t.IssuedAt, "", 0)
 
-	return nil
+	return replaced, nil
 }
 
-// dropLaunchesOfKind deletes the handoff tokens of the claim and the kind of t.
-func dropLaunchesOfKind(m *mem, t *runner.HandoffToken) {
+// dropLaunchesOfKind deletes the handoff token of the claim and the kind of t,
+// and returns its replacement by t.
+func dropLaunchesOfKind(m *mem, t *runner.HandoffToken) runner.HandoffReplacement {
+	var replaced runner.HandoffReplacement
+
 	for h := range m.launches {
 		if o := m.launches[h]; o.Operation == t.Operation && o.Token == t.Token && o.Kind == t.Kind {
+			replaced = o.ReplacedBy(t.IssuedAt)
 			delete(m.launches, h)
 		}
 	}
+
+	return replaced
 }
 
 // recordClaimTime records the claim time at of the live claim of the
@@ -1279,13 +1293,40 @@ func (m *mem) LateProxySession(_ context.Context, id string) (runner.LateSession
 	return runner.LateSession{Session: s, Job: o.job, Phase: o.phase}, nil
 }
 
-func (m *mem) UseNonce(_ context.Context, subject, nonce string, expires, now time.Time) error {
+func (m *mem) EndedSession(ctx context.Context, id string) (runner.EndedSession, error) {
+	if _, err := m.Session(ctx, id); !errors.Is(err, runner.ErrClaimLost) {
+		if err == nil {
+			err = runner.ErrNotFound
+		}
+
+		return runner.EndedSession{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s := m.sessions[id]
+
+	return runner.EndedSession{
+		ID: s.ID, Kind: s.Kind, Key: s.Key,
+		Claim: durable.Claim{
+			Operation: durable.ID(s.Operation), Owner: s.Runner, Token: s.Token, ExpiresAt: time.Time{},
+		},
+		Job: m.ops[durable.ID(s.Operation)].job,
+	}, nil
+}
+
+func (m *mem) UseNonce(_ context.Context, subject, nonce string, expires time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	k := nonceKey{subject: subject, nonce: nonce}
-	if until, ok := m.nonces[k]; ok && !now.After(until) {
+	if _, ok := m.nonces[k]; ok {
 		return runner.ErrReplay
+	}
+
+	if time.Now().After(expires) {
+		return runner.ErrProofStale
 	}
 
 	m.nonces[k] = expires

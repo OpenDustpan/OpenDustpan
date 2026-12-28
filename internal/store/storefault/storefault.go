@@ -145,9 +145,6 @@ var (
 	_ inventory.SweepLocker = (*Store)(nil)
 )
 
-// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
-func (s *Store) Unwrap() any { return s.inner }
-
 // New returns a Store over inner that applies faults in order.
 func New(inner Inner, faults ...Fault) (*Store, error) {
 	if inner == nil {
@@ -162,6 +159,9 @@ func New(inner Inner, faults ...Fault) (*Store, error) {
 		calls:           map[string]int{},
 	}, nil
 }
+
+// Unwrap implements storetest.Unwrapper: it returns the store that s wraps.
+func (s *Store) Unwrap() any { return s.inner }
 
 // Calls returns how many times method ran through the wrapper, whether a
 // fault fired or not. Tests assert it to prove a fault fired.
@@ -849,6 +849,18 @@ func (s *Store) GetStateVersion(
 	}
 
 	return s.inner.GetStateVersion(ctx, id)
+}
+
+// LatestStateVersionOfClaim returns the last version of a claim, unless a fault
+// fires first.
+func (s *Store) LatestStateVersionOfClaim(
+	ctx context.Context, ws workspace.ID, claimID string,
+) (workspace.StateVersion, error) {
+	if err := s.before(ctx, "LatestStateVersionOfClaim"); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return s.inner.LatestStateVersionOfClaim(ctx, ws, claimID)
 }
 
 // GetStateVersions returns the state versions with the given IDs, unless a

@@ -333,7 +333,7 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 		return nil, appendErr
 	}
 
-	if err := l.recordFence(ctx, f, id, nil); err != nil {
+	if err := l.recordFence(ctx, f, id, backup.RestoreAuditResult(entries)); err != nil {
 		return nil, err
 	}
 
@@ -349,6 +349,15 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
+	op, err := l.ops.Get(ctx, f.Operation)
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("get: %w", err)
+	}
+
+	if _, swapped := op.Step(backup.RestoreStepSwap); swapped && end.LiveUnchanged {
+		return backup.RestoreRecord{}, backup.ErrRestoreLiveChanged
+	}
+
 	l.mu.Lock()
 	finishErr, loseErr := l.dev.finishErr, l.dev.loseErr
 
@@ -433,6 +442,7 @@ func (l *restoreServiceLive) FailEndedRestores(
 		row, err := l.end(ctx, backup.RestoreEnd{
 			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: report,
 			LeaveMaintenance: leave, Audit: nil,
+			LiveUnchanged: false,
 		})
 		if err != nil {
 			return failed, err
@@ -538,10 +548,10 @@ func (m applyMode) apply(ctx context.Context, l *restoreServiceLive) (backup.Kee
 	}
 
 	l.mu.Lock()
-	expired, runners := l.dev.expiredLeases, l.dev.runners
+	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: runners}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging over the applies of the

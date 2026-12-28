@@ -163,7 +163,7 @@ the sweep of expired tokens. Each one has the kind `service` and the source
 `GET /api/server/principals?kind=service&source=builtin`. To see what one of
 them may do, send `GET /api/dustpan/v1/access-review?subject=principal:<id>` with
 the `id` of the principal. Each row has a role, an object, the creator and a
-time. A created namespace gives a grant to each of the seven housekeeping
+time. A created namespace gives a grant to each of the eight housekeeping
 principals that act inside a namespace. A role on the installation holds no
 action inside a namespace. So `housekeeping:agent-reaper` holds two roles:
 `housekeeping-agent-reveal-sweep` on the installation and
@@ -199,15 +199,26 @@ with the action `profile:purge`. A revoke of its grant on a namespace stops
 the purge of the profiles of that namespace, and each run then writes an
 audit entry with the outcome `denied`.
 
+`housekeeping:item-key-cleanup` holds the role `housekeeping-item-key-cleanup`
+in each namespace, with the action `namespace:clean-up-item-keys`. It deletes the
+[item key blobs that no record names](s3-blobs.md#item-key-blobs-and-clocks).
+When you revoke its grant on a namespace, or when the namespace has an active IP
+allowlist, these blobs stay. Each run then writes an audit entry with the outcome
+`denied` that names the cause.
+
 `housekeeping:write-back-cleanup` holds the role
 `housekeeping-write-back-cleanup` in each namespace, with the action
 `job:clean-up`. When a write-back job ends without success, it closes the review
 request of the job and deletes its branch. When you revoke its grant, the review
 request and the branch stay. The job then says so in the field `cleanup`.
 
-`housekeeping:history-retention` holds a grant in each namespace, but the
-server does not run the retention of history yet. The end of a retention
-period does not redact a history item, and this principal makes no change.
+`housekeeping:history-retention` redacts the stored plans and the job logs whose
+retention period ended. It holds the role `housekeeping-history-retention` in each
+namespace, with the action `unit:redact`. When you revoke its grant, the plans and
+the logs of the namespace stay readable after their period. Each run that finds
+such an item then writes an audit entry with the outcome `denied` for each stack or
+workspace that refused it, at most 11 in each namespace. See
+[How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
 
 The sweep of inactive tokens, the expiry of temporary administrators and the
 rotation of issuer keys each run as their own principal:

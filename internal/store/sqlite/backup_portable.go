@@ -18,14 +18,31 @@ import (
 func (s *Store) ExportPortable(
 	ctx context.Context, sink backup.PortableSink,
 ) (backup.Summary, []backup.PortableFile, error) {
-	if err := s.CheckCoverage(ctx); err != nil {
-		return backup.Summary{}, nil, err
+	var (
+		sum   backup.Summary
+		files []backup.PortableFile
+	)
+
+	err := s.files.run(ctx, func(ctx context.Context) error {
+		var err error
+
+		sum, files, err = s.exportFiles(ctx, sink)
+
+		return err
+	})
+
+	return sum, files, err
+}
+
+// exportFiles is ExportPortable inside the count of the calls that change files.
+func (s *Store) exportFiles(
+	ctx context.Context, sink backup.PortableSink,
+) (backup.Summary, []backup.PortableFile, error) {
+	if coverErr := s.CheckCoverage(ctx); coverErr != nil {
+		return backup.Summary{}, nil, coverErr
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	snap, err := s.capture(ctx)
+	snap, err := s.captureUnlocked(ctx)
 	if err != nil {
 		return backup.Summary{}, nil, err
 	}
@@ -57,6 +74,17 @@ func (s *Store) ExportPortable(
 	sum.LeftOutJobs = left
 
 	return sum, files, nil
+}
+
+// captureUnlocked is capture for a caller that does not hold the lock of the
+// store. It holds the lock only until the snapshot is complete. The export
+// must not hold it longer: the target reads the store, for the claim of the
+// backup, before it takes a table file.
+func (s *Store) captureUnlocked(ctx context.Context) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.capture(ctx)
 }
 
 // sqliteReader reads the rows of one table from the snapshot. A SQLite time of 0

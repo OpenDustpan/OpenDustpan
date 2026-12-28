@@ -101,6 +101,8 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
+		// setJobExecution sets the source of the execution settings.
+		Execution: nil,
 		// The reconcile: setJobParts sets it.
 		DispatchQueued: nil,
 	}
@@ -118,7 +120,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 }
 
 // setJobParts sets the ports of c that the server can lack: the source filters,
-// the reader of review requests, the dispatch at an approval and the store of the
+// the reader of review requests, the execution settings, the dispatch at an approval and the store of the
 // job logs.
 func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	setJobRefProtected(c, cfg)
@@ -130,6 +132,10 @@ func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 
 	c.Reviews = reviews
 
+	if execErr := setJobExecution(c, cfg); execErr != nil {
+		return execErr
+	}
+
 	reconciler, err := newJobReconciler(svc, cfg)
 	if err != nil {
 		return err
@@ -140,6 +146,21 @@ func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	}
 
 	return setJobArtifacts(c, svc, cfg)
+}
+
+// setJobExecution gives the service the source of the execution settings of the units. A
+// nil reader must stay a nil interface.
+func setJobExecution(c *job.ServiceConfig, cfg *settings) error {
+	execution, ok, err := newExecutionSettings(cfg)
+	if err != nil {
+		return err
+	}
+
+	if ok {
+		c.Execution = execution
+	}
+
+	return nil
 }
 
 // approvalDispatchTimeout bounds the dispatch that follows an approval, because the
@@ -491,11 +512,11 @@ func (u jobUnits) UnitByID(ctx context.Context, ns namespace.Name, unitID string
 // maxJobUnitIDLength bounds the unit ID that UnitByID looks up.
 const maxJobUnitIDLength = 128
 
-// unitLimits is the identity.Authorizer of the job service: the access limits
-// hold for an action on a unit, and the grants alone decide an action on any
-// other object. A request that names a pool needs namespace:manage-runners. An
-// action on a deleted unit asks for the namespace here, and deletedUnitLimits
-// checks the limits of the unit.
+// unitLimits is the identity.Authorizer of the job service. Both ports hold the
+// access limits: the authorizer of the server asks for them on each object.
+//
+// Defense in depth: limited asks for the limits of a unit again. This layer
+// does not rely on the wiring of the authorizer of the server.
 type unitLimits struct {
 	grants  identity.Authorizer
 	limited identity.Authorizer

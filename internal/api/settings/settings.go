@@ -71,6 +71,9 @@ type Config struct {
 	// Collections finds the collection of a path. Nil makes the routes of the
 	// collection defaults answer 404.
 	Collections *collection.Service
+	// Execution tells what a start of a unit would use as its execution
+	// settings.
+	Execution *unitsettingssvc.Execution
 	// Suggestions gives the suggestions for the code location of a unit.
 	Suggestions   unitsettingssvc.Suggester
 	Authenticator identity.Authenticator
@@ -106,6 +109,7 @@ type Handler struct {
 	units       coreinventory.Reader
 	service     *unitsettingssvc.Service
 	collections *collection.Service
+	execution   *unitsettingssvc.Execution
 	suggestions unitsettingssvc.Suggester
 	authn       identity.Authenticator
 	sessions    *sessionauth.Checker
@@ -131,6 +135,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: inventory reader", ErrMissingDependency)
 	case cfg.Service == nil:
 		return nil, fmt.Errorf("%w: unit settings service", ErrMissingDependency)
+	case cfg.Execution == nil:
+		return nil, fmt.Errorf("%w: execution settings", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -149,6 +155,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		units:       cfg.Units,
 		service:     cfg.Service,
 		collections: cfg.Collections,
+		execution:   cfg.Execution,
 		suggestions: cfg.Suggestions,
 		authn:       cfg.Authenticator,
 		sessions:    cfg.Sessions,
@@ -296,6 +303,9 @@ func classifyBody(err error) (problem.Problem, bool) {
 			"the namespace has no Git host connection with this ID"), true
 	case errors.Is(err, unitsettingssvc.ErrConnectionLacksCapability):
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.UnitSettingsConnectionLacksCapability), true
+	case errors.Is(err, unitsettingssvc.ErrProfileUnknown):
+		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsProfileUnknown,
+			"the namespace has no profile with this ID"), true
 	case errors.Is(err, unitsettingssvc.ErrPoolUnknown):
 		return problem.New(http.StatusUnprocessableEntity, errcode.UnitSettingsPoolUnknown,
 			"the namespace has no runner pool for jobs with this ID"), true

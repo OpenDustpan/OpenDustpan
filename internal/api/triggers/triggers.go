@@ -8,6 +8,7 @@
 package triggers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -304,7 +305,7 @@ func classifyRule(err error) (problem.Problem, bool) {
 		), true
 	}
 
-	return classifyJob(err)
+	return classifyExecution(err)
 }
 
 // classifyLocked maps the refusal of a manual lock. The arguments name the
@@ -315,6 +316,17 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 
 	return problem.Built(http.StatusConflict, refusal.Clean(refusal.LockedText(manual), refusal.MaxLockedTextBytes),
 		errcode.LockLocked, a, err)
+}
+
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJob.
+func classifyExecution(err error) (problem.Problem, bool) {
+	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
+		return problem.RefusedText(refused.Detail, http.StatusConflict,
+			cmp.Or(errcode.ExecutionCode(refused.Reason), errcode.ExecutionInvalid)), true
+	}
+
+	return classifyJob(err)
 }
 
 // classifyJob maps the refusals of the job service to a manual fire.

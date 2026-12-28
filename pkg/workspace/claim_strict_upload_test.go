@@ -90,10 +90,13 @@ func currentOf(t *testing.T, f fixture) workspace.StateVersion {
 func uploadStrict(t *testing.T, f fixture, content string) (workspace.StateVersion, workspace.StateVersionID, error) {
 	t.Helper()
 
-	ctx := asJob(t.Context(), t, f, "job-a")
+	ctx := asLockedJob(t.Context(), t, f, "job-a")
+
+	serial := currentOf(t, f).Serial + 1
+	content = strings.Replace(content, `"serial":7`, `"serial":`+strconv.FormatInt(serial, 10), 1)
 
 	pending, err := f.svc.BeginState(ctx, f.ws.ID, "alice",
-		newState("l1", currentOf(t, f).Serial+1, content), authority(forcedOnly(), nil))
+		newState("l1", serial, content), authority(forcedOnly(), nil))
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -186,6 +189,59 @@ func TestStrictUploadCommitsTheDocument(t *testing.T) {
 		strings.Replace(strictD0, `"name":"d"`, `"name":"e"`, 1), emptied))
 }
 
+// TestStrictUploadReplacementInTwoSnapshots deletes the claimed instance in the first
+// upload of a strict claim and makes the new one in the second, as a slow replacement
+// does.
+func TestStrictUploadReplacementInTwoSnapshots(t *testing.T) {
+	t.Parallel()
+
+	f, _ := strictFixture(t, strictBase())
+	made := strictState("l1", strictOutputs, strings.Replace(strictA0, "a0", "a1", 1), strictB0, strictD0)
+
+	if _, _, err := uploadStrict(t, f, strictState("l1", strictOutputs, strictB0, strictD0)); err != nil {
+		t.Fatalf("upload with no instance: %v", err)
+	}
+
+	second, _, err := uploadStrict(t, f, made)
+	if err != nil {
+		t.Fatalf("upload with the new instance: %v", err)
+	}
+
+	wantState(t, f, second, made)
+}
+
+// TestStrictUploadReplay proves that each upload of a strict claim follows the
+// client serial of the last one: the same document again is refused before the
+// merge, and a higher serial commits.
+func TestStrictUploadReplay(t *testing.T) {
+	t.Parallel()
+
+	f, base := strictFixture(t, strictBase())
+
+	first, _, err := uploadStrict(t, f, strictUpload())
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+
+	replay := strings.Replace(strictUpload(), `"serial":7`, `"serial":`+strconv.FormatInt(base.Serial+1, 10), 1)
+
+	_, err = f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+		newState("l1", base.Serial+1, replay), authority(forcedOnly(), nil))
+
+	stale, ok := errors.AsType[*workspace.StaleClientSerialError](err)
+	if !ok || stale.FromBase || stale.Last != base.Serial+1 {
+		t.Fatalf("declare of the same serial = %v, want a stale client serial after %d", err, base.Serial+1)
+	}
+
+	if got := currentOf(t, f); got.ID != first.ID {
+		t.Fatalf("current = %s, want %s", got.ID, first.ID)
+	}
+
+	if _, _, err = uploadStrict(t, f, strictUpload()); err != nil {
+		t.Fatalf("upload with a higher serial: %v", err)
+	}
+}
+
 // TestStrictUploadKeepsUnclaimedInstances proves that an instance that the
 // claim does not name keeps its stored form when only its private data differs,
 // and that an upload with no managed change commits.
@@ -270,11 +326,12 @@ func TestStrictUploadForcedKeepsTheLineage(t *testing.T) {
 	f, base := strictFixture(t, strictBase())
 	enableForcedWrite(t.Context(), t, f)
 
-	content := strictState("l2", strictOutputs, strictA0, strictB0, strictD0)
+	content := strings.Replace(strictState("l2", strictOutputs, strictA0, strictB0, strictD0),
+		`"serial":7`, `"serial":1`, 1)
 	in := newState("l2", 1, content)
 	in.Force = true
 
-	pending, err := f.svc.BeginState(asJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice", in,
+	pending, err := f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice", in,
 		authority(forcedOnly(), noRecord))
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -376,7 +433,7 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 			t.Parallel()
 
 			f, base := strictFixture(t, strictBase())
-			err := tc.write(asJob(t.Context(), t, f, tc.job), f, base.ID)
+			err := tc.write(asLockedJob(t.Context(), t, f, tc.job), f, base.ID)
 
 			held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
 			if !ok || !errors.Is(err, workspace.ErrWholeUnitLocked) || held.Job != "job-a" ||
@@ -392,7 +449,7 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 			refuseStrictClaim(t, f, "job-b", base.ID)
 			endClaimOfJobA(t.Context(), t, f)
 
-			if err := tc.write(asJob(t.Context(), t, f, tc.job), f, base.ID); err != nil {
+			if err := tc.write(asLockedJob(t.Context(), t, f, tc.job), f, base.ID); err != nil {
 				t.Fatalf("write after the end of the claim: %v", err)
 			}
 		})
@@ -441,7 +498,7 @@ func TestStrictJobWriteAfterAnotherVersion(t *testing.T) {
 		t.Fatalf("lock: %v", err)
 	}
 
-	err := streamNextState(asJob(t.Context(), t, f, "job-a"), f, strictUpload())
+	err := streamNextState(asLockedJob(t.Context(), t, f, "job-a"), f, strictUpload())
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("write = %v, want ErrBaseSuperseded", err)
 	}
@@ -514,7 +571,7 @@ func TestStrictJobWritesItsOwnState(t *testing.T) {
 	t.Parallel()
 
 	f, base := strictFixture(t, strictBase())
-	ctx := asJob(t.Context(), t, f, "job-a")
+	ctx := asLockedJob(t.Context(), t, f, "job-a")
 
 	if err := streamNextState(ctx, f, strictUpload()); err != nil {
 		t.Fatalf("write of the job of the claim: %v", err)

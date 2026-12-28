@@ -489,6 +489,12 @@ func (fakeStates) GetStateVersion(context.Context, workspace.StateVersionID) (wo
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
 }
 
+func (fakeStates) LatestStateVersionOfClaim(
+	context.Context, workspace.ID, string,
+) (workspace.StateVersion, error) {
+	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+}
+
 func (fakeStates) GetStateVersions(context.Context, []workspace.StateVersionID) ([]workspace.StateVersion, error) {
 	return nil, nil
 }
@@ -795,11 +801,11 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 	}
 }
 
-// seedLockedWorkspace registers a locked workspace called name.
-func seedLockedWorkspace(t *testing.T, f *fixture, name string) {
+// seedLockedWorkspace registers a locked workspace called network.
+func seedLockedWorkspace(t *testing.T, f *fixture) {
 	t.Helper()
 
-	parsed, err := workspace.ParseName(name)
+	parsed, err := workspace.ParseName("network")
 	if err != nil {
 		t.Fatalf("parse workspace name: %v", err)
 	}
@@ -1096,7 +1102,7 @@ func TestEnterRefusesLockedWorkspace(t *testing.T) {
 
 	f := newFixture(t)
 	ctx := t.Context()
-	seedLockedWorkspace(t, f, "network")
+	seedLockedWorkspace(t, f)
 
 	_, err := f.service.Enter(ctx, false)
 	if !errors.Is(err, maintenance.ErrActiveWork) {
@@ -1186,7 +1192,7 @@ func TestEnterForceLeavesClientEncryptedWorkspaceLocked(t *testing.T) {
 
 	f := newFixtureWith(t, fakeNamespaces{}, states, encryptedBlobs{fakeBlobs: fakeBlobs{}})
 	ctx := t.Context()
-	seedLockedWorkspace(t, f, "network")
+	seedLockedWorkspace(t, f)
 
 	res, err := f.service.Enter(ctx, true)
 	if err != nil {
@@ -1207,7 +1213,7 @@ func TestEnterForceReleasesLockedWorkspace(t *testing.T) {
 
 	f := newFixture(t)
 	ctx := t.Context()
-	seedLockedWorkspace(t, f, "network")
+	seedLockedWorkspace(t, f)
 
 	res, err := f.service.Enter(ctx, true)
 	if err != nil {
@@ -1236,6 +1242,35 @@ func TestEnterForceReleasesLockedWorkspace(t *testing.T) {
 
 	if err := got.Validate(); err != nil {
 		t.Fatalf("release entry fails validation: %v", err)
+	}
+}
+
+// TestEnterPassesUnderTheLockOfARestore proves that the lock of an earlier
+// restore is no active work: an enter without force passes, and an enter with
+// force keeps the lock, which only a person ends.
+func TestEnterPassesUnderTheLockOfARestore(t *testing.T) {
+	t.Parallel()
+
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force %t", force), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			seedLockedWorkspace(t, f)
+
+			w := f.workspaces.workspaces["ws-1"]
+			w.Lock = workspace.NewRestoreLock(time.Now(), "rst-1", "job-1")
+			f.workspaces.workspaces["ws-1"] = w
+
+			res, err := f.service.Enter(t.Context(), force)
+			if err != nil || len(res.Canceled) != 0 {
+				t.Fatalf("enter = %+v, %v; want success and no canceled work", res, err)
+			}
+
+			if got := f.workspaces.workspaces["ws-1"].Lock; got != w.Lock {
+				t.Fatalf("lock = %+v, want %+v", got, w.Lock)
+			}
+		})
 	}
 }
 

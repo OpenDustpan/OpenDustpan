@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -812,7 +813,22 @@ func TestRecorderConformance(t *testing.T) {
 	jobtest.RunRecorder(t, func(t *testing.T) jobtest.RecorderHarness {
 		t.Helper()
 
-		return newRecorderHarness(t, base).h
+		r := newRecorderHarness(t, base)
+		r.h.OnStored = func(t *testing.T, item history.ItemRef, expiresAt time.Time) {
+			t.Helper()
+
+			table := map[secret.ItemKind]string{secret.ItemKindPlan: "job_plans", secret.ItemKindJobLog: "job_logs"}
+
+			var got int64
+
+			err := postgres.Pool(r.store).QueryRow(t.Context(),
+				`SELECT expires_at_ms FROM `+table[item.Kind]+` WHERE id = $1`, item.Item).Scan(&got)
+			if err != nil || got != expiresAt.UnixMilli() {
+				t.Fatalf("end of the period of %s = %d, %v, want %d", item.Item, got, err, expiresAt.UnixMilli())
+			}
+		}
+
+		return r.h
 	})
 }
 
@@ -947,6 +963,30 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 
 		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
 			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+	})
+}
+
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL test of the restored jobs", envURL)
+	}
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s := open(t, base)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, url: "", t: t},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -309,7 +308,9 @@ func (h *Handler) forceDelete(
 // of the answer, which names the action and the next command.
 func (h *Handler) authorizeOverride(r *http.Request, p identity.Principal, obj identity.Object) error {
 	err := h.guard.Authorize(r.Context(), r, p, identity.ActionUnitDeleteForced, obj)
-	if errors.Is(err, identity.ErrDenied) {
+	// A caller that an access limit refuses has the action, so the text that names
+	// the action does not help. That error stays, and its answer names the limit.
+	if _, limited := errors.AsType[*gate.RefusalError](err); errors.Is(err, identity.ErrDenied) && !limited {
 		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, workspace.ErrDeleteOverride)
 	}
 
@@ -535,7 +536,7 @@ func (h *Handler) readsEveryUnit(ctx context.Context, p identity.Principal, ns n
 	// authorizer that refuses the units of ns, cannot take the store path and
 	// show the count of the store. A refusal sends the caller to the check of
 	// each workspace.
-	authErr := h.authz.Authorize(ctx, p, identity.ActionUnitRead, identity.NamespaceObject(ns))
+	authErr := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, identity.NamespaceObject(ns))
 	if authErr != nil {
 		if errors.Is(authErr, identity.ErrDenied) {
 			return false, nil
@@ -613,7 +614,7 @@ func (h *Handler) filterReadable(
 			return nil, err
 		}
 
-		if err := h.authz.Authorize(ctx, p, identity.ActionUnitRead, obj); err != nil {
+		if err := identity.Probe(ctx, h.authz, p, identity.ActionUnitRead, obj); err != nil {
 			if errors.Is(err, identity.ErrDenied) {
 				continue
 			}
@@ -816,7 +817,7 @@ func (h *Handler) workspaceDocument(
 			ExecutionMode: localExecutionMode,
 			Locked:        ws.Lock.Locked(),
 			LockID:        ws.Lock.ID,
-			LockHolder:    holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID),
+			LockHolder:    lockHolderName(ctx, ws.Lock),
 			LockedAt:      lockedAt,
 			LockReason:    ws.Lock.Reason,
 			AutoApply:     false,
@@ -843,7 +844,7 @@ func (h *Handler) workspacePermissions(
 	}
 
 	allow := func(action identity.Action) bool {
-		return h.authz.Authorize(ctx, p, action, obj) == nil
+		return identity.Probe(ctx, h.authz, p, action, obj) == nil
 	}
 
 	write := allow(identity.ActionUnitWrite)

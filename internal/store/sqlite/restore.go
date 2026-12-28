@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 var (
@@ -154,8 +155,8 @@ type swapPlan struct {
 	// after runs in the fence transaction of the staged file, after the copy
 	// of the control tables: the record of the step in the staged file, so
 	// the rename makes it live with the restored data.
-	// kept holds the count of the dropped temp_admins rows and the count of
-	// the update leases that the fence expired.
+	// kept holds the count of the update leases that the fence expired and the
+	// count of the jobs that the swap ended.
 	after func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error
 }
 
@@ -335,6 +336,11 @@ func (s *Store) workCopy(ctx context.Context, staged string) (string, error) {
 	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, staged)); execErr != nil {
 		removeSnapshot(work)
 
+		// The error of the swap goes to the caller without the text of the
+		// driver, so the log names the cause, for example a full disk.
+		s.logger.LogAttrs(ctx, slog.LevelError, "copy the staged file of a restore",
+			slog.String("error", execErr.Error()))
+
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
 	}
 
@@ -475,17 +481,18 @@ func (s *Store) fenceStagedFile(
 		return backup.KeepAccessResult{}, err
 	}
 
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
-
+	// The connection has the live database attached, so its close goes through
+	// the closer of the store.
 	if attachErr := attachLiveDatabase(ctx, conn, live); attachErr != nil {
-		return backup.KeepAccessResult{}, attachErr
+		return backup.KeepAccessResult{}, errors.Join(attachErr, s.closer.close(conn))
 	}
 
-	return applyStagedFence(ctx, conn, s.logger, keep, after)
+	kept, err := applyStagedFence(ctx, conn, s.logger, keep, after)
+	if closeErr := s.closer.close(conn); err != nil || closeErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, closeErr)
+	}
+
+	return kept, nil
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
@@ -581,8 +588,9 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 }
 
 // applyStagedFence fences the staged namespaces, writes the bookkeeping row,
-// resets the runtime rows, copies the control tables and takes away the access
-// that ended before the swap, in one transaction. It returns what it changed.
+// resets the runtime rows, copies the control tables, takes away the access that
+// ended before the swap and ends the open jobs of the backup, in one
+// transaction. It returns what it changed.
 func applyStagedFence(
 	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
 	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
@@ -603,28 +611,17 @@ func applyStagedFence(
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if bookErr := writeStagedBookkeeping(ctx, tx, keep); bookErr != nil {
-		return backup.KeepAccessResult{}, errors.Join(bookErr, tx.Rollback())
-	}
-
-	if resetErr := resetStagedRuntimeRows(ctx, tx); resetErr != nil {
-		return backup.KeepAccessResult{}, errors.Join(resetErr, tx.Rollback())
-	}
-
-	if copyErr := copyControlTablesWithFactors(ctx, tx, keep); copyErr != nil {
-		return backup.KeepAccessResult{}, errors.Join(copyErr, tx.Rollback())
-	}
-
-	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	changes, err := settleStagedRows(ctx, tx, logger, keep)
 	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: changes}
-
-	if err := deriveRestoredRows(ctx, tx, logger, keep.restore); err != nil {
+	ended, err := endRestoredJobs(ctx, tx, keep.restore)
+	if err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
+
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: ended, Runners: changes}
 
 	if err := after(ctx, tx, kept); err != nil {
 		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
@@ -635,6 +632,33 @@ func applyStagedFence(
 	}
 
 	return kept, nil
+}
+
+// settleStagedRows writes the bookkeeping row, resets the runtime rows, copies
+// the control tables, settles the access and derives the rows that a backup
+// leaves out, in tx and in this order. It returns what it did with the runners
+// and the join tokens.
+func settleStagedRows(
+	ctx context.Context, tx *sql.Tx, logger *slog.Logger, keep bookkeeping,
+) (backup.RunnerChanges, error) {
+	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, deriveRestoredRows(ctx, tx, logger, keep.restore)
 }
 
 // settleStagedAccess takes away the access that the staged access tables must
@@ -755,13 +779,19 @@ func endStagedConfigUploads(ctx context.Context, tx *sql.Tx) error {
 // file, in tx, and clears the lock on the inventory entry of each workspace.
 // The client picks the lock ID, so the ID alone cannot tell a lock from before
 // the restore from a lock after it. A client that holds a lock from before
-// the restore must take a new lock and read the restored state first.
+// the restore must take a new lock and read the restored state first. A lock
+// that an earlier restore set stays: no client holds it, and only a person who
+// examined the workspace ends it.
 func releaseStagedWorkspaceLocks(ctx context.Context, tx *sql.Tx) error {
+	if err := keepRestoreLocks(ctx, tx); err != nil {
+		return err
+	}
+
 	const release = `UPDATE main.workspaces
 SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0
-WHERE lock_id <> '' OR lock_holder <> ''`
+WHERE (lock_id <> '' OR lock_holder <> '') AND lock_holder <> ?`
 
-	if _, err := statementOf(release).exec(ctx, tx); err != nil {
+	if _, err := statementOf(release).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {
 		return fmt.Errorf("release staged workspace locks: %w", err)
 	}
 

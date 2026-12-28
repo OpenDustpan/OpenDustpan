@@ -121,6 +121,12 @@ func accessLimitSpecs() []Spec {
 	return []Spec{
 		{Code: GateLimited, Meaning: "an access limit forbids the request", Args: nil},
 		{
+			Code: GateLimitPrincipal,
+			Meaning: "an access limit covers the object, and the server cannot evaluate a limit for the kind of the " +
+				"principal",
+			Args: nil,
+		},
+		{
 			Code:    GateRuleFailed,
 			Meaning: "a gate or an access limit refused the request because it failed to evaluate",
 			Args:    nil,

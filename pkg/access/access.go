@@ -270,6 +270,7 @@ var families = map[identity.Action]Family{
 	identity.ActionNamespaceReadRunners:              FamilyData,
 	identity.ActionNamespaceManageRunners:            FamilyData,
 	identity.ActionNamespaceManageAgentRuns:          FamilyData,
+	identity.ActionNamespaceCleanUpItemKeys:          FamilyData,
 	identity.ActionUnitDefineSteps:                   FamilyData,
 	identity.ActionProfileRead:                       FamilyData,
 	identity.ActionProfileWrite:                      FamilyData,

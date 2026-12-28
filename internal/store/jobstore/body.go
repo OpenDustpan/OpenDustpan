@@ -82,6 +82,24 @@ type specBody struct {
 	RefProtected bool     `json:"refProtected,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
+	// Execution is absent from a body of a job whose steps and time limits are
+	// the defaults of the tool.
+	Execution *executionBody `json:"execution,omitempty"`
+}
+
+// executionBody is the stored form of job.Execution.
+type executionBody struct {
+	Steps          originBody       `json:"steps"`
+	TimeoutNanos   map[string]int64 `json:"timeoutNanos,omitempty"`
+	TimeoutsOrigin originBody       `json:"timeoutsOrigin"`
+}
+
+// originBody is the stored form of job.Origin.
+type originBody struct {
+	Source    string `json:"source"`
+	ProfileID string `json:"profileID,omitempty"`
+	Revision  int    `json:"revision,omitempty"`
+	Digest    string `json:"digest,omitempty"`
 }
 
 type logBody struct {
@@ -249,6 +267,7 @@ type phaseBody struct {
 	Operation string           `json:"operation"`
 	Claims    int              `json:"claims"`
 	Waits     int              `json:"waits"`
+	HeldToken int64            `json:"heldToken"`
 	Refusals  []refusalBody    `json:"refusals"`
 	Executor  string           `json:"executor"`
 	Steps     []stepRecordBody `json:"steps"`
@@ -326,6 +345,14 @@ type jobBody struct {
 	Verification     string                `json:"verification"`
 	VerificationNote *verificationNoteBody `json:"verificationNote,omitempty"`
 	RequestHash      string                `json:"requestHash"`
+	// Restored is absent from a body of a job that no restore rolled back.
+	Restored *restoreMarkBody `json:"restored,omitempty"`
+}
+
+type restoreMarkBody struct {
+	Restore string    `json:"restore"`
+	At      time.Time `json:"at"`
+	State   string    `json:"state"`
 }
 
 func encodeUnit(o identity.Object) unitBody {
@@ -361,6 +388,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
 		RequiredLabels: s.RequiredLabels(),
+		Execution:      encodeExecution(s.Execution()),
 	}
 
 	for i := range s.Steps {
@@ -383,6 +411,61 @@ func encodeSpec(s *job.Spec) specBody {
 	}
 
 	return out
+}
+
+// encodeExecution returns the stored form of e, or nil for the defaults of the tool.
+func encodeExecution(e job.Execution) *executionBody {
+	if e.StepsOrigin() == job.DefaultOrigin() && e.TimeoutsOrigin() == job.DefaultOrigin() {
+		return nil
+	}
+
+	out := &executionBody{
+		Steps: encodeOrigin(e.StepsOrigin()), TimeoutNanos: nil, TimeoutsOrigin: encodeOrigin(e.TimeoutsOrigin()),
+	}
+
+	for phase, d := range e.Timeouts() {
+		if out.TimeoutNanos == nil {
+			out.TimeoutNanos = map[string]int64{}
+		}
+
+		out.TimeoutNanos[string(phase)] = int64(d)
+	}
+
+	return out
+}
+
+func encodeOrigin(o job.Origin) originBody {
+	return originBody{Source: string(o.Source), ProfileID: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
+}
+
+func decodeOrigin(b originBody) job.Origin {
+	return job.Origin{
+		Source: job.ExecutionSource(b.Source), ProfileID: b.ProfileID, Revision: b.Revision, Digest: b.Digest,
+	}
+}
+
+// decodeExecution returns the evidence of b. A stored row is untrusted, so it passes the
+// checks of a new one.
+//
+// Defense in depth: job.NewExecution checked the evidence when the job started. This check
+// stays so that a row that a restore or another version wrote cannot give a job a time
+// limit or an origin that no start makes.
+func decodeExecution(b *executionBody) (job.Execution, error) {
+	if b == nil {
+		return job.Execution{}, nil
+	}
+
+	timeouts := make(map[job.PhaseKind]time.Duration, len(b.TimeoutNanos))
+	for phase, n := range b.TimeoutNanos {
+		timeouts[job.PhaseKind(phase)] = time.Duration(n)
+	}
+
+	e, err := job.NewExecution(decodeOrigin(b.Steps), timeouts, decodeOrigin(b.TimeoutsOrigin))
+	if err != nil {
+		return job.Execution{}, fmt.Errorf("%w: %w: execution", errBodyValue, ErrDamaged)
+	}
+
+	return e, nil
 }
 
 func decodeSpec(b *specBody) (job.Spec, error) {
@@ -410,6 +493,13 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
 	}
+
+	e, err := decodeExecution(b.Execution)
+	if err != nil {
+		return job.Spec{}, err
+	}
+
+	out = out.WithExecution(e)
 
 	for i := range b.Steps {
 		sb := &b.Steps[i]
@@ -590,6 +680,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Operation:    p.Operation,
 		Claims:       p.Claims,
 		Waits:        p.Waits,
+		HeldToken:    p.HeldToken,
 		Refusals:     nil,
 		Executor:     p.Executor,
 		Steps:        nil,
@@ -703,6 +794,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		FinishedAt: b.FinishedAt,
 		Refusals:   nil,
 		Waits:      b.Waits,
+		HeldToken:  b.HeldToken,
 	}
 
 	for _, r := range b.Refusals {
@@ -813,6 +905,23 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodeRestoreMark sets the mark of a restore on b from j. It refuses a mark
+// that no restore writes.
+func encodeRestoreMark(b *jobBody, j *job.Job) error {
+	m := j.Restored
+	if m == nil {
+		return nil
+	}
+
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("encode job %s: %w", j.ID, err)
+	}
+
+	b.Restored = &restoreMarkBody{Restore: m.Restore, At: m.At, State: string(m.State)}
+
+	return nil
+}
+
 func encodeVerificationNote(n *job.VerificationNote) *verificationNoteBody {
 	if n == nil {
 		return nil
@@ -866,9 +975,14 @@ func encodeBody(j *job.Job) (string, error) {
 		Verification:     string(j.Verification),
 		VerificationNote: encodeVerificationNote(j.VerificationNote),
 		RequestHash:      j.RequestHash,
+		Restored:         nil,
 	}
 
-	var err error
+	err := encodeRestoreMark(&b, j)
+	if err != nil {
+		return "", err
+	}
+
 	if b.Phases, err = encodePhases(j); err != nil {
 		return "", err
 	}
@@ -1061,6 +1175,42 @@ func DamageReason(err error) string {
 	}
 }
 
+// decodeTrigger sets the trigger of j from t. A stored row is untrusted: a
+// restore or another version may have written it. The read handler trusts this
+// reference to find a saver.
+func decodeTrigger(t *triggerBody, j *job.Job) error {
+	if t == nil {
+		return nil
+	}
+
+	ref := &job.TriggerRef{ID: t.ID, Saver: t.Saver}
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
+	}
+
+	j.Trigger = ref
+
+	return nil
+}
+
+// decodeRestoreMark sets the mark of a restore on j from m. A stored row is
+// untrusted: a restore or another version may have written it. The error names
+// the field only, never the value.
+func decodeRestoreMark(m *restoreMarkBody, j *job.Job) error {
+	if m == nil {
+		return nil
+	}
+
+	mark := &job.RestoreMark{Restore: m.Restore, At: m.At, State: job.State(m.State)}
+	if err := mark.Validate(); err != nil {
+		return fmt.Errorf("decode job %s: %w: %w: mark of a restore", j.ID, errBodyValue, ErrDamaged)
+	}
+
+	j.Restored = mark
+
+	return nil
+}
+
 // decodeBody fills the fields of j that the body holds.
 func decodeBody(body string, j *job.Job) error {
 	var b jobBody
@@ -1106,16 +1256,8 @@ func decodeBody(body string, j *job.Job) error {
 		}
 	}
 
-	if b.Trigger != nil {
-		ref := &job.TriggerRef{ID: b.Trigger.ID, Saver: b.Trigger.Saver}
-
-		// A stored row is untrusted: a restore or another version may have
-		// written it. The read handler trusts this reference to find a saver.
-		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("decode job %s: %w: trigger", j.ID, errBodyTrigger)
-		}
-
-		j.Trigger = ref
+	if joined := errors.Join(decodeTrigger(b.Trigger, j), decodeRestoreMark(b.Restored, j)); joined != nil {
+		return joined
 	}
 
 	if b.BreakGlass != nil {

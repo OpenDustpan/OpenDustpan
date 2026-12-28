@@ -232,6 +232,25 @@ type StateVersion struct {
 	// wrote. The store records it with the declare and uses it when the
 	// version finalizes. A read returns the job and a zero commit.
 	Origin identity.StateOrigin
+	// attempt is the attempt of the job of Origin that declared the version.
+	attempt identity.JobAttempt
+}
+
+// WithAttempt returns sv with the attempt of the job that declared it.
+func (sv StateVersion) WithAttempt(a identity.JobAttempt) StateVersion {
+	sv.attempt = a
+
+	return sv
+}
+
+// Attempt returns the attempt of the job that declared sv. It is empty for a version
+// that no job declared.
+func (sv StateVersion) Attempt() identity.JobAttempt {
+	if sv.Origin.Job == "" {
+		return identity.StoredJobAttempt("")
+	}
+
+	return sv.attempt
 }
 
 // NewState is the metadata a client declares before uploading state.
@@ -271,16 +290,28 @@ func (n NewState) parse() ([md5.Size]byte, error) {
 // follows checks that a new state may follow current: same lineage and a
 // higher serial, unless forced.
 func (n NewState) follows(current StateVersion) error {
-	switch {
-	case n.Force:
-		return nil
-	case n.Lineage != current.Lineage:
-		return fmt.Errorf("%w: %q, current %q", ErrLineageMismatch, n.Lineage, current.Lineage)
-	case n.Serial <= current.Serial:
-		return fmt.Errorf("%w: %d, current %d", ErrStaleSerial, n.Serial, current.Serial)
-	default:
+	if n.Force {
 		return nil
 	}
+
+	if err := n.sameLineage(current); err != nil {
+		return err
+	}
+
+	if n.Serial <= current.Serial {
+		return fmt.Errorf("%w: %d, current %d", ErrStaleSerial, n.Serial, current.Serial)
+	}
+
+	return nil
+}
+
+// sameLineage checks that a new state has the lineage of current.
+func (n NewState) sameLineage(current StateVersion) error {
+	if n.Lineage != current.Lineage {
+		return fmt.Errorf("%w: %q, current %q", ErrLineageMismatch, n.Lineage, current.Lineage)
+	}
+
+	return nil
 }
 
 // repeats reports whether sv is the write that made current, sent again: the

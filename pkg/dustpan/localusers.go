@@ -134,15 +134,10 @@ func wireSignIn(
 		return err
 	}
 
-	reach, err := reachConfig(cfg)
-	if err != nil {
-		return err
-	}
-
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
 		principals: principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: serverAudit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
-		reach: reach, cover: coverCheckOf(deps.services.access),
+		protected: protectedGroupsOf(deps.services.access), cover: coverCheckOf(deps.services.access),
 	})
 	if err != nil {
 		return err

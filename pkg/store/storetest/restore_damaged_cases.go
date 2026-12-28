@@ -243,8 +243,8 @@ func testWorkerChangedLiveBlob(t *testing.T, newStore RestoreFactory) {
 	<-aDone
 
 	row := r.driveToEnd(t, a, id)
-	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, "corrupt") {
-		t.Fatalf("restore over a live key that differs = %q %q, want failed as corrupt", row.State, row.Error)
+	if row.State != backup.RestoreFailed || !strings.HasPrefix(row.Error, `live blob "`+r.seed.liveBlob.String()+`"`) {
+		t.Fatalf("restore over a live key that differs = %q %q, want failed with the live key", row.State, row.Error)
 	}
 
 	if got := r.liveBlobBytes(t); !bytes.Equal(got, differing) {

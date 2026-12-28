@@ -142,6 +142,8 @@ const (
 	// touched, for the stale-base check of an apply claim. A restore leaves
 	// it empty: it describes the running installation.
 	TableWorkspaceClaimTouches = "workspace_claim_touches"
+	// TableWorkspaceClaimWaits holds transient registration intent alongside claims.
+	TableWorkspaceClaimWaits = "workspace_claim_waits"
 	// TableWorkspaceClaims holds the apply claims of runner jobs. A claim is
 	// a lease of a job that runs now, so a backup leaves it out and a restore
 	// leaves it empty: a restored claim would block a workspace for a job

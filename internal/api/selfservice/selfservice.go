@@ -294,7 +294,7 @@ func NewNamespaceAuthorizer(a identity.Authorizer) NamespaceAuthorizer {
 // Authorize checks action for p on the object that object names for the
 // authorizer. A blueprint is checked on its namespace, and a principal on its
 // own reference, so that principal:manage-tokens on a source principal is
-// checked on that principal.
+// checked on that principal. A collection is checked on itself.
 func (a NamespaceAuthorizer) Authorize(
 	ctx context.Context, p identity.Principal, action identity.Action, object selfservice.Object,
 ) error {
@@ -321,7 +321,15 @@ func authorizedObject(object selfservice.Object) (identity.Object, error) {
 		return object.Unit, nil
 	}
 
-	// The blueprint service maps no unit or collection, and no other kind.
+	// Defense in depth: as for a principal, both conditions must hold, and the
+	// collection must be in the namespace of the object. The service builds the
+	// object from its own namespace; this check does not rely on it.
+	if object.Kind == selfservice.ObjectCollection && object.Unit.IsCollection() &&
+		object.Unit.Namespace() == object.Namespace {
+		return object.Unit, nil
+	}
+
+	// The blueprint service maps no unit and no other kind.
 	return identity.Object{}, unmappedKind(object.Kind)
 }
 

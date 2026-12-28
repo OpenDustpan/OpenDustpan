@@ -65,4 +65,5 @@ Each task runs its tests first (tasks 1.16 to 1.21), then its build.
 
 ## 5. Definition of done
 
+- [ ] 5.0 The orphan cleanup of item keys (`secret.item-key-cleanup`) deletes a key blob that no record names when the blob is older than 24 hours. A rewrap leaves such a blob: the old wrap. So a reader that got the old record can lose its blob. The rewrap keeps the old blob named until no reader can use the old record, or it proves that a reader tries again with the new record. Check: a test runs the cleanup between the read of a record and the read of its blob, during a rewrap.
 - [ ] 5.1 Run the fast checks of the agent and push. CI runs the rest. The pull request body holds the output of the checks, the removal proofs of tasks 1.12 to 1.17 and the line that the Claude security review (rev2) is needed on the exact head. Check: `make test-changed` passes.

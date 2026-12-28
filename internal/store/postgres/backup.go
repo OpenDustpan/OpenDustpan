@@ -61,6 +61,7 @@ const (
 	pgColNamespace    = "namespace"
 	pgColNamespaceID  = "namespace_id"
 	pgColReason       = "reason"
+	pgColClaimID      = "claim_id"
 	pgColSeq          = "seq"
 	pgColBlobKey      = "blob_key"
 	pgColSequence     = "sequence"
@@ -156,7 +157,7 @@ func pgCopyTables() []pgCopyTable {
 			table: backup.TablePreviewExemptions,
 			columns: []string{
 				"id",
-				"namespace_id",
+				pgColNamespaceID,
 				pgColUnitID,
 				pgColRuleID,
 				pgColRevision,
@@ -484,7 +485,8 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				"content_key", "outputs", "force", "upload_digest", "upload_expires_at_ms",
 				"holder", "lock_id", pgColCreatedAtMs, "finalized_at_ms", "restored_from", "sealed",
 				"sensitive_marks", "fenced_by", "unlocked_write", "origin_job", "client_encrypted",
-				"received_md5", "received_size", "parent_version_id", "base_version_id", "claim_id",
+				"received_md5", "received_size", "parent_version_id", "base_version_id", pgColClaimID,
+				"origin_attempt",
 			},
 			orderBy: []string{"id"},
 		},
@@ -716,7 +718,7 @@ func pgEmptiedTables() []pgCopyTable {
 			columns: []string{
 				pgColNamespaceID, "trigger_id", "source_unit_id", pgColVersionID, "target_unit_id", "run_as_id",
 				"outcome", pgColReason, "limit_name", "limit_value", pgColJobID, "started_by", "newer_version_id",
-				pgColPublishedAtMs, pgColEndedAtMs, "attempt_count", "next_attempt_ms", "claim_id",
+				pgColPublishedAtMs, pgColEndedAtMs, "attempt_count", "next_attempt_ms", pgColClaimID,
 				"outage_since_ms", "notified_at_ms",
 			},
 			orderBy: []string{pgColNamespaceID, "trigger_id", pgColVersionID},
@@ -809,10 +811,10 @@ func pgEmptiedBaseTables() []pgCopyTable {
 		{
 			table: backup.TableIdempotencyRecords,
 			columns: []string{
-				"principal", "method", "path", "idem_key", "fingerprint", "token", "status", "headers", pgColBody,
+				sinkColPrincipal, "method", "path", "idem_key", "fingerprint", "token", "status", "headers", pgColBody,
 				pgColCreatedAtMs,
 			},
-			orderBy: []string{"principal", "method", "path", "idem_key"},
+			orderBy: []string{sinkColPrincipal, "method", "path", "idem_key"},
 		},
 		{
 			table:   backup.TableIdempotencyServerKey,
@@ -910,11 +912,36 @@ func pgCopyClaimTables() []pgCopyTable {
 			orderBy: []string{pgColWorkspaceID, pgColSeq},
 		},
 		{
+			table:   backup.TableWorkspaceClaimWaits,
+			orderBy: []string{pgColWorkspaceID, pgColSeq},
+			columns: []string{
+				pgColWorkspaceID, pgColSeq, pgColNamespaceID, "job_id", pgColClaimID, "plan_id",
+				"holder_id", sinkColPrincipal, "trigger_name", "strict_case", "holder_case", "successor_id",
+			},
+		},
+		{
 			table: backup.TableWorkspaceClaims,
 			columns: []string{
-				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
-				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
-				"blocker_id", "overlap_address", "strict_case", "refusal_case", "plan_id",
+				"id",
+				pgColWorkspaceID,
+				pgColSeq,
+				"base",
+				"addresses",
+				sinkColPrincipal,
+				"job_id",
+				"trigger_name",
+				pgColState,
+				"started_at_ms",
+				pgColEndedAtMs,
+				"lease_ends_at_ms",
+				"renewed_at_ms",
+				"blocker_id",
+				"overlap_address",
+				"last_client_serial",
+				"strict_case",
+				"refusal_case",
+				"plan_id",
+				"no_state",
 			},
 			orderBy: []string{"id"},
 		},
@@ -971,7 +998,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		table: backup.TablePrincipals,
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
-			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
+			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", pgColNamespaceID,
 			"break_glass", pgColName,
 		},
 		orderBy: []string{"id"},

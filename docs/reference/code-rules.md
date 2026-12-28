@@ -425,7 +425,7 @@ records `unit:write` with outcome `denied` in the audit log.
   accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
   `unit:encrypt`, and the job can write state. A job never changes the tags of a
   stack, in any phase. A job also never puts or ends a manual
-  lock. The
+  lock. A job cannot force the release of a workspace lock, even its own. The
   reason: a plan runs code of the unit before a person approves a change, and
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
@@ -546,6 +546,22 @@ records `unit:write` with outcome `denied` in the audit log.
   the reason of a blocked job and the audit log refuse such text, and a refusal
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
+
+- A restore ends each open apply, destroy and write-back of the backup, except a
+  write-back that waits for its state version. No grant and no setting changes
+  this. The reason: a person can have canceled the job after the backup, and the
+  backup does not show it. Each ended job has one entry in the audit log
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- Nobody holds the lock that a restore sets on a workspace. Its holder is
+  `housekeeping:restore`, a subject that no principal and no token can have. An
+  unlock, a state write and a restore of a state version under this lock get the
+  refusal of a locked workspace, also from a request that names the lock ID. Only
+  a force-unlock ends the lock. The reason: a job changed the
+  workspace and gave no result, so a person must examine the resources first
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- A job cannot end the lock that a restore sets, also not with a force-unlock and
+  a grant of `unit:write-forced`. The server refuses a forced release by a job
+  before it reads the lock. A person with that action ends the lock.
 
 ## IP allowlists
 
@@ -686,7 +702,10 @@ records `unit:write` with outcome `denied` in the audit log.
   restore never ends succeeded. After the swap, it leaves the maintenance mode
   that it entered, unless a change of the audit chain waits.
 - A restore whose operation ended with no end write gets the same two codes after
-  its swap. Before the swap, its text says to start the restore again.
+  its swap. A record of `after-apply` with no result from an older server
+  can also come from a failure. The server then says `restore.data-not-checked`
+  unless it has a record of the next step. Before the swap, its text says to
+  start the restore again.
 - The end of a failed restore and its audit entries are one write. A database that
   is too slow or full for the write counts as a failure, and the next attempt
   writes again. At the last of 5 attempts, the server writes the end without the
