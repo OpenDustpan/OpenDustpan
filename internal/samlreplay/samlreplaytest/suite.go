@@ -20,12 +20,12 @@ const suiteProvider = "corp"
 
 // The times and the counts of the cases.
 const (
-	startMillis = 1_800_000_000_000
-	halfHour    = 30 * time.Minute
-	twoMinutes  = 2 * time.Minute
-	endedCount  = 2
-	// subMillisecond is a part of a millisecond.
-	subMillisecond = 300 * time.Microsecond
+	startMillis    = 1_800_000_000_000
+	midpointOffset = 30 * time.Minute
+	skewInterval   = 2 * time.Minute
+	endedCount     = 2
+	// fractionalOffset is a part of a millisecond.
+	fractionalOffset = 300 * time.Microsecond
 )
 
 // longProvider is one more than the longest ID of a provider.
@@ -136,7 +136,7 @@ func caseAReplayDoesNotMoveTheUntil(t *testing.T, h Harness) {
 		t.Fatalf("UseAssertion() = %v, want nil", err)
 	}
 
-	later := suiteStart().Add(halfHour)
+	later := suiteStart().Add(midpointOffset)
 
 	err = s.UseAssertion(t.Context(), suiteProvider, digestOf(second), later, later.Add(time.Hour))
 	if !errors.Is(err, session.ErrReplay) {
@@ -158,8 +158,8 @@ func caseAReplayDoesNotMoveTheUntil(t *testing.T, h Harness) {
 func caseTheLongestAssertionWorksOnce(t *testing.T, h Harness) {
 	t.Helper()
 
-	now := suiteStart().Add(subMillisecond)
-	end := now.Add(time.Hour + twoMinutes)
+	now := suiteStart().Add(fractionalOffset)
+	end := now.Add(time.Hour + skewInterval)
 
 	a, err := samlreplay.New(h.Open(t), func() time.Time { return now })
 	if err != nil {
@@ -176,7 +176,7 @@ func caseTheLongestAssertionWorksOnce(t *testing.T, h Harness) {
 	}
 
 	for _, before := range []time.Duration{time.Second, time.Nanosecond} {
-		now = end.Add(twoMinutes - before)
+		now = end.Add(skewInterval - before)
 
 		if err := a.Use(t.Context(), suiteProvider, "_longest", end); !errors.Is(err, session.ErrReplay) {
 			t.Fatalf("Use() %s before the end of the skew = %v, want ErrReplay", before, err)
@@ -306,7 +306,7 @@ func caseConcurrentUsesAfterAnExpiryPassOnce(t *testing.T, h Harness) {
 		t.Fatalf("UseAssertion() = %v, want nil", err)
 	}
 
-	at := suiteStart().Add(twoMinutes)
+	at := suiteStart().Add(skewInterval)
 
 	race(t, stores, at, at.Add(samlreplay.MaxLife))
 }
@@ -351,7 +351,7 @@ func casePruneDeletesTheEndedRecordsOnly(t *testing.T, h Harness) {
 
 	s := h.Open(t)
 
-	for i, until := range []time.Duration{time.Minute, twoMinutes, time.Hour} {
+	for i, until := range []time.Duration{time.Minute, skewInterval, time.Hour} {
 		err := s.UseAssertion(
 			t.Context(),
 			suiteProvider,
@@ -366,20 +366,20 @@ func casePruneDeletesTheEndedRecordsOnly(t *testing.T, h Harness) {
 
 	// A prune at the end of the second record deletes nothing: the clock of this
 	// server can be ahead of the one that still accepts the assertion.
-	n, err := s.PruneAssertions(t.Context(), suiteStart().Add(twoMinutes))
+	n, err := s.PruneAssertions(t.Context(), suiteStart().Add(skewInterval))
 	if err != nil || n != 0 {
 		t.Fatalf("PruneAssertions() before the delay = %d, %v, want 0 and nil", n, err)
 	}
 
-	early := suiteStart().Add(twoMinutes - time.Second)
+	early := suiteStart().Add(skewInterval - time.Second)
 
-	err = s.UseAssertion(t.Context(), suiteProvider, digestOf(second), early, suiteStart().Add(twoMinutes))
+	err = s.UseAssertion(t.Context(), suiteProvider, digestOf(second), early, suiteStart().Add(skewInterval))
 	if !errors.Is(err, session.ErrReplay) {
 		t.Fatalf("UseAssertion() at a slower server after the prune = %v, want ErrReplay", err)
 	}
 
 	// The delay after minute 2, the records of minutes 1 and 2 are old enough.
-	n, err = s.PruneAssertions(t.Context(), suiteStart().Add(twoMinutes+samlreplay.PruneDelay))
+	n, err = s.PruneAssertions(t.Context(), suiteStart().Add(skewInterval+samlreplay.PruneDelay))
 	if err != nil {
 		t.Fatalf("PruneAssertions() = %v", err)
 	}
@@ -388,7 +388,7 @@ func casePruneDeletesTheEndedRecordsOnly(t *testing.T, h Harness) {
 		t.Fatalf("PruneAssertions() deleted %d records, want %d", n, endedCount)
 	}
 
-	err = s.UseAssertion(t.Context(), suiteProvider, digestOf(third), suiteStart().Add(twoMinutes),
+	err = s.UseAssertion(t.Context(), suiteProvider, digestOf(third), suiteStart().Add(skewInterval),
 		suiteStart().Add(time.Hour))
 	if !errors.Is(err, session.ErrReplay) {
 		t.Fatalf("UseAssertion() of the record that did not end = %v, want ErrReplay", err)
@@ -398,7 +398,7 @@ func casePruneDeletesTheEndedRecordsOnly(t *testing.T, h Harness) {
 		t.Context(),
 		suiteProvider,
 		digestOf(first),
-		suiteStart().Add(twoMinutes),
+		suiteStart().Add(skewInterval),
 		suiteStart().Add(time.Hour),
 	)
 	if err != nil {
@@ -440,7 +440,7 @@ func caseHostileInputIsErrMethodInput(t *testing.T, h Harness) {
 		{name: "until before now", provider: suiteProvider, digest: digestOf(second), until: suiteStart().Add(-time.Hour)},
 		{
 			name: "until past the limit", provider: suiteProvider, digest: digestOf(second),
-			until: suiteStart().Add(samlreplay.MaxLife + 2*samlreplay.ClockSkew + twoMinutes),
+			until: suiteStart().Add(samlreplay.MaxLife + 2*samlreplay.ClockSkew + skewInterval),
 		},
 	} {
 		err := s.UseAssertion(t.Context(), c.provider, c.digest, suiteStart(), c.until)

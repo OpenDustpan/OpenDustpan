@@ -155,14 +155,18 @@ func TestCallerCannotChooseAnID(t *testing.T) {
 
 	own, other := readIDs(t, fx, "root", 1), readIDs(t, fx, "other", 1)
 
-	const made = "ent-aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const (
+		made   = "ent-aaaaaaaaaaaaaaaaaaaaaaaaaa"
+		repair = "In a new entry, block or profile, remove the ID, and the server makes one"
+	)
 
 	refused := func(what string, err error) {
 		t.Helper()
 
 		if !errors.Is(err, profile.ErrInvalid) || errors.Is(err, identity.ErrDenied) ||
-			!strings.Contains(err.Error(), "remove the ID") {
-			t.Errorf("%s: error = %v, want ErrInvalid that says to remove the ID", what, err)
+			!strings.Contains(err.Error(), "put the ID of a stored entry or block back") ||
+			!strings.Contains(err.Error(), repair) {
+			t.Errorf("%s: error = %v, want ErrInvalid with %q", what, err, repair)
 		}
 	}
 
@@ -180,6 +184,15 @@ func TestCallerCannotChooseAnID(t *testing.T) {
 	_, _, err = fx.svc.Create(t.Context(), openActor("admin"), fx.ns,
 		newProfileInput("third", "schemaVersion: 1\nvalues:\n  a: { $value: 1, $id: "+made+" }\n", ""))
 	refused("a create", err)
+
+	twice := "schemaVersion: 1\nvalues:\n  a: { $value: 1, $id: " + own["size"] +
+		" }\n  b: { $value: 1, $id: " + own["size"] + " }\n"
+
+	_, err = saveAs(t, fx, "admin", "root", twice)
+	refused("one ID two times", err)
+
+	_, _, err = fx.svc.Create(t.Context(), openActor("admin"), fx.ns, newProfileInput("third", twice, ""))
+	refused("one ID two times in a create", err)
 
 	if got := documentOf(t, fx, "root", 1); got == "" {
 		t.Error("no revision 1")

@@ -37,6 +37,8 @@ func TestWireNamespaceServiceGuard(t *testing.T) {
 			cfg.installationKind = kind
 			cfg.authenticator = namespaceServiceAuthenticator{}
 
+			cfg.installation = "local"
+
 			ports, err := newAuthPorts(cfg, nil)
 			if err != nil {
 				t.Fatalf("auth ports: %v", err)

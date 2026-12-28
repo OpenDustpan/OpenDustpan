@@ -47,6 +47,9 @@ type svcStore struct {
 	keys map[string]job.Job
 	// keyErr fails JobOfKey.
 	keyErr error
+	// hideKeys makes JobOfKey find nothing, as it does for the second of two
+	// starts at the same time. Create still finds the job of the key.
+	hideKeys bool
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -148,6 +151,7 @@ func newSvcStore() *svcStore {
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
 		keyErr:           nil,
+		hideKeys:         false,
 	}
 }
 
@@ -230,6 +234,10 @@ func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (jo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.hideKeys {
+		return job.Job{}, false, s.keyErr
+	}
+
 	j, ok := s.keys[key]
 
 	return j, ok, s.keyErr
@@ -277,7 +285,7 @@ func (*svcStore) List(context.Context, job.Filter) (job.Page, error) {
 	return job.Page{Jobs: nil, Damaged: nil, After: ""}, nil
 }
 
-func (*svcStore) SetVerification(context.Context, job.ID, job.Verification, namespace.Fence, []audit.Entry,
+func (*svcStore) SetVerification(context.Context, job.ID, job.VerificationResult, namespace.Fence, []audit.Entry,
 ) error {
 	return nil
 }
@@ -455,8 +463,12 @@ type svcGates struct {
 	mu       sync.Mutex
 	enforced []job.EnforcedGate
 	err      error
-	asked    []string
+	// missing is the answer of MissingParts.
+	missing error
+	asked   []string
 }
+
+func (g *svcGates) MissingParts() error { return g.missing }
 
 func (g *svcGates) Enforced(_ context.Context, unit identity.Object) ([]job.EnforcedGate, error) {
 	g.mu.Lock()
@@ -586,14 +598,16 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
-		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
+		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, missing: nil, asked: nil},
 		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil, appendErr: nil},
 		unit:    unit,
 		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
 	}
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		Reviews:       nil,
+		DeletedLimits: nil,
+		Store:         r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
@@ -607,6 +621,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
 		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Execution:      nil,
+		DispatchQueued: nil,
 	}
 
 	for _, o := range opts {
@@ -1241,20 +1257,26 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 	t.Helper()
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		Reviews:       nil,
+		Store:         r.store,
+		Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
+		Planner:       r.planner,
+		DeletedLimits: nil,
+		RefProtected:  r.refProtected,
+		Executors:     []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:       r.decider,
+		Authorizer:    r.authz,
+		Gates:         r.gates,
+		Fences:        svcFences{err: nil},
+		Denials:       r.denials,
+		Freezes:       svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
 		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Execution:      nil,
+		DispatchQueued: nil,
 	}
 
 	change(&cfg)
@@ -1303,6 +1325,8 @@ type startRefusalCase struct {
 	// start action to every subject but its denied one, so the refusal does
 	// not come from a missing permission.
 	jobToken bool
+	// jobID gives the caller a job ID with another credential.
+	jobID bool
 	// wantErr is the sentinel of the refusal.
 	wantErr error
 	// notErr is the sentinel that the refusal must not wrap. A refusal that
@@ -1321,12 +1345,26 @@ func TestStartRefusalCodes(t *testing.T) {
 
 	tests := []startRefusalCase{
 		{
-			name: "a job token with the start grants", who: "ada", jobToken: true, wantErr: job.ErrPolicyDenied,
-			notErr: identity.ErrDenied, wantAsked: false,
+			name:      "a job token with the start grants",
+			who:       "ada",
+			jobToken:  true,
+			jobID:     false,
+			wantErr:   job.ErrPolicyDenied,
+			notErr:    identity.ErrDenied,
+			wantAsked: false,
 		},
 		{
-			name: "a principal without the start grant", who: "bob", jobToken: false, wantErr: identity.ErrDenied,
-			notErr: job.ErrPolicyDenied, wantAsked: true,
+			name: "only a job ID with the start grants", who: "ada", jobToken: false, jobID: true,
+			wantErr: job.ErrPolicyDenied, notErr: identity.ErrDenied, wantAsked: false,
+		},
+		{
+			name:      "a principal without the start grant",
+			who:       "bob",
+			jobToken:  false,
+			jobID:     false,
+			wantErr:   identity.ErrDenied,
+			notErr:    job.ErrPolicyDenied,
+			wantAsked: true,
 		},
 	}
 
@@ -1348,6 +1386,10 @@ func checkStartRefusal(t *testing.T, tt startRefusalCase) {
 
 	if tt.jobToken {
 		a.Principal.Credential = identity.CredentialJobToken
+	}
+
+	if tt.jobID {
+		a.Principal.JobID = "job-1"
 	}
 
 	_, err := r.svc.Start(t.Context(), a, r.plan(""))
@@ -1381,6 +1423,7 @@ func TestStartGateOnFirstPhase(t *testing.T) {
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   false,
+					FreshAuth:  gate.NoFreshAuth(),
 					Users:      nil,
 					UserIDs:    nil,
 					UnitOwners: false,
@@ -1957,9 +2000,11 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 
 	full := func(r *rig) job.ServiceConfig {
 		return job.ServiceConfig{
-			Store:   r.store,
-			Units:   svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
-			Planner: r.planner,
+			Reviews:       nil,
+			Store:         r.store,
+			Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
+			Planner:       r.planner,
+			DeletedLimits: nil,
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
@@ -1967,6 +2012,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Authorizer:   r.authz,
 			Gates:        r.gates,
 			Fences:       svcFences{err: nil},
+			Execution:    nil,
 			Denials:      r.denials,
 			Freezes:      nil,
 			Switches:     nil,
@@ -1980,7 +2026,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Principals:   nil,
 			Owners:       nil, GroupNames: nil,
 			Artifacts:  nil,
-			FreshGuard: freshstep.Guard{},
+			FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 		}
 	}
 
@@ -2153,6 +2199,23 @@ func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
 	}
 }
 
+// TestStartWithEditsNeedsNoPartOfAnApply proves that a write-back starts while the
+// server cannot run an apply, and with a gate that only an apply meets.
+func TestStartWithEditsNeedsNoPartOfAnApply(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.missing = job.ErrNoSource
+	r.gates.enforced = []job.EnforcedGate{
+		{Scope: "installation", ID: "no-applies", Point: "change.apply"},
+		{Scope: "installation", ID: "no-plans", Point: "change.planned"},
+	}
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3")); err != nil || len(r.store.creates) != 1 {
+		t.Fatalf("Start = %v with %d jobs, want one job", err, len(r.store.creates))
+	}
+}
+
 // checkGateRefusal checks a start that a gate refused: the error, no job, the
 // names of the gates, and no detail of the guard.
 func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {
@@ -2263,6 +2326,7 @@ func TestStartIsAtomicAtTheFirstGate(t *testing.T) {
 					AllowSelf:  false,
 					Timeout:    0,
 					BindPlan:   false,
+					FreshAuth:  gate.NoFreshAuth(),
 					Users:      nil,
 					UserIDs:    nil,
 					UnitOwners: false,
@@ -2490,5 +2554,34 @@ func TestStartRefusesWhenThePlannerRefuses(t *testing.T) {
 				t.Fatalf("creates %d, gate checks %d; want none", len(r.store.creates), len(r.gates.asked))
 			}
 		})
+	}
+}
+
+// TestCancelRefusesAJob proves that the service refuses a cancel by a principal with
+// each mark of a job token, although the rig grants the cancel, and that the job runs
+// on. The person with the same grants then cancels it.
+func TestCancelRefusesAJob(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.authz.allow[string(job.ActionJobCancel)+" "+r.unit.String()] = true
+
+	j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	token, onlyID := actorOf("ada"), actorOf("ada")
+	token.Principal.Credential, token.Principal.JobID = identity.CredentialJobToken, string(j.ID)
+	onlyID.Principal.JobID = string(j.ID)
+
+	for name, a := range map[string]job.Actor{"job token": token, "job ID only": onlyID} {
+		if _, err := r.svc.Cancel(t.Context(), a, j.ID, "stop"); !errors.Is(err, job.ErrPolicyDenied) {
+			t.Errorf("cancel by a %s = %v, want ErrPolicyDenied", name, err)
+		}
+	}
+
+	if _, err := r.svc.Cancel(t.Context(), actorOf("ada"), j.ID, "stop"); err != nil {
+		t.Fatalf("cancel by the person = %v, want nil", err)
 	}
 }

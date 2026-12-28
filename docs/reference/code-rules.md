@@ -147,6 +147,21 @@ suffix" for each reason that gets this text.
   lowers the count of working break-glass accounts and leaves fewer than two
   ([Other paths](../guides/break-glass-accounts.md#other-paths)).
 
+## Runners after a restore
+
+- A restore gives no access back to a runner or a join token that ended after
+  the backup. The server compares the backup with the data before the restore,
+  by ID. A retired runner stays retired, a used or revoked join token stays
+  ended, a replaced runner key stays replaced, and a drained runner stays
+  drained. A runner or a join token
+  that the data before the restore does not hold comes back retired or revoked.
+  The server writes one audit entry for each, in the scope `@server`.
+- One restore is an exception: a restore into an installation that holds no
+  namespace and that no earlier restore filled. It keeps the runners and the
+  join tokens as the backup holds them, and it answers with the warning
+  `restored-runners-active` and one audit entry
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
 ## Site administrators
 
 <!-- code-rule: access.ErrLastSiteAdministrator -->
@@ -157,7 +172,20 @@ suffix" for each reason that gets this text.
   in no namespace, and must hold the role through a current grant on the
   installation, directly or through an active membership of a group that
   exists. A grant on a namespace or a collection does not count, and a
-  service principal does not count. The server answers 409 with the code
+  service principal does not count.
+- The server also refuses a change that ends the last lasting site
+  administrator while a lasting one existed before the change. A lasting site
+  administrator holds the role with no end and no condition, is no temporary
+  administrator, and can sign in:
+  - A break-glass account needs a passkey that is not suspended.
+  - Another local user needs such a passkey, or a password while the password
+    sign-in is on and the installation has no identity provider. Beside an
+    identity provider, the server refuses each password sign-in. The demo user
+    never counts.
+  - The person of the dev sign-in of `opendustpan dev` never counts.
+  - Each other person needs the identity provider that the subject names: a
+    provider of the configuration, or an enabled stored provider.
+- In both cases, the server answers 409 with the code
   `access.last-site-administrator` and changes nothing. The store counts the
   administrators in the same transaction as the change. The store does not
   refuse a change when the count is already 0 before the change. The refusal
@@ -195,7 +223,7 @@ suffix" for each reason that gets this text.
     restore replays it with the same rule. It writes the audit entry in the
     same transaction.
   - The server warns before a temporary administrator expires as the last site
-    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    administrator who can sign in. A job on a schedule looks for such an expiry each 5 minutes,
     from 30 minutes before it. Each time, it writes one audit entry
     `temp-admin:expiry-warning`. The first time, it also records one
     notification `site-administrator.last-expiring`. The job runs as the
@@ -335,6 +363,14 @@ suffix" for each reason that gets this text.
   stops with the code `principal.break-glass-password` and changes nothing
   ([Other paths](../guides/break-glass-accounts.md#other-paths)). A response
   that carries this error answers 409 with the same code.
+<!-- code-rule: accesstoken.ErrBreakGlassToken -->
+- A break-glass account gets no access token, because a token lives longer than
+  the console session. The server refuses to make or rotate a token of the account with 403
+  and the code `break-glass.no-access-token`, and writes a failure entry
+  with this code as the reason. It
+  refuses each request with a token that the account already has with 401, and
+  the audit entry has the reason `break-glass account`
+  ([No access token](../guides/break-glass-accounts.md#no-access-token)).
 <!-- code-rule: breakglass.ErrSelfReview -->
 - A person who took part in a break-glass use cannot record the verdict of its
   review. The rule compares the reviewer, without case, with the subject of
@@ -369,11 +405,74 @@ A state upload needs the whole workspace lock if the local wrapper holds
 it, the lineage changed since the plan, the upload changes the lineage,
 or the state has data resources or an encrypted envelope. A change to a
 top-level field or provider also needs the lock. A local run without the
-wrapper cannot upload while a runner applies a change. The server answers
+wrapper cannot upload while a runner applies a change. A strict claim is the
+exception for data resources and top-level fields: no other claim is live, so
+its job uploads the whole state. While a strict claim is live, every state
+write of another caller needs the lock. The server answers
 423 `state-version.whole-unit-locked`, stores no new state version and
 records `unit:write` with outcome `denied` in the audit log.
 
 
+<!-- code-rule: identity.ErrJobTokenPhase -->
+- A job token can use only a fixed list of actions on the unit of its job. No
+  grant of the person who started the job adds an action. Before the phase
+  passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
+  `unit:read-secrets`, `unit:decrypt`, `unit:write`,
+  `unit:claim-register` and `job:read`. The action `unit:write` is then for the
+  lock of the plan, or for the lease of a Pulumi preview: the server refuses
+  each state write of such a phase. The job registers the apply claim of its plan
+  with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an
+  accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
+  `unit:encrypt`, and the job can write state. A job never changes the tags of a
+  stack, in any phase. A job also never puts or ends a manual
+  lock. The
+  reason: a plan runs code of the unit before a person approves a change, and
+  no job can approve itself, start a job, give access or change the settings of
+  its unit. The server answers 403 with the code
+  `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can also read the entitlement set of the organization of its job,
+  because OpenTofu with a `cloud` block reads it at its start. The person who
+  started the job must still have a grant that opens the namespace. The answer
+  names that grant in the header `X-Dustpan-Grant-Id`, and the item of the token
+  limit, `entitlement-set`, in the header `X-Dustpan-Token-Limit-Item`. The field
+  `tokenLimit` of a job lists each action and each start-up read of its token. For another organization,
+  the server answers the 404 of an unknown organization and writes an audit entry
+  with the outcome `denied`.
+- A job token can also read `GET /api/user`, because the Pulumi CLI reads it at its
+  first sign-in. The answer has only the name of the job and the organization of the
+  job. It has no name, no email address and no other organization of the person who
+  started the job. That person must still have a grant that opens the namespace. The
+  item of the token limit is `user`. The Pulumi CLI also reads
+  `GET /api/user/organizations/default`. A job token gets the organization of its job there, under
+  the same conditions. The item is `default-organization`. Only the method
+  `GET` works, and `HEAD` does not. The server answers 403 to a refused read and
+  writes an audit entry with the outcome `denied`. The entry is in the audit log of the
+  server, not of the organization. The server can join equal refusals of one minute
+  into one entry.
+- An answer to a job token does not name a person who holds a lock, made a state
+  or registered a claim. It names the job that did it, or `another-principal` when
+  no job did. This covers the routes of the Pulumi CLI, of OpenTofu and of the claims.
+  The reason: a plan runs code of the unit before a person approves a change. A
+  person who reads the same object sees the name, and the audit log keeps it.
+<!-- code-rule: stack.ErrJobNotOwn -->
+- A job starts and cancels only a Pulumi update that it created itself, and it
+  restores no older state. The update of the person who started the job, or of
+  another job of that person, is not its own. The reason: a job token has the
+  subject of that person, so the subject alone cannot tell them apart. The
+  server answers 403 with the code `access.denied` and writes an audit entry with
+  the outcome `denied`.
+<!-- code-rule: identity.ErrJobCanceling -->
+- After a user cancels a job, its job token can only write state under the lock
+  that the job took itself, release this lock, and encrypt values for its own
+  stack while a step of its apply phase runs. A plan phase can only release the
+  lock. No grant of the person who started the job adds an action. The reads that a
+  tool makes at its start are refused too. The token ends
+  when the job ends, at the latest 12 minutes after the cancel. The reason: a
+  tool that stops must save what it already changed, the state of a stack holds
+  its secrets encrypted, and a canceled job must start nothing new. The server
+  answers 403 with the code `access.denied`, or
+  `gate.denied` for a state write of a plan phase, and writes an audit entry with
+  the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that
@@ -406,6 +505,12 @@ records `unit:write` with outcome `denied` in the audit log.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: workspace.ErrClaimNoApply -->
+- Only a job with an apply phase registers an apply claim. A claim reserves
+  resources for an apply, so the claim of a job that only plans would block the
+  applies of other jobs. The server answers 403, stores no claim and writes a
+  denied audit entry. The rule does not apply to the local wrapper, which acts
+  for a person and names no job.
 <!-- code-rule: workspace.ErrClaimRequired -->
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and
@@ -425,6 +530,13 @@ records `unit:write` with outcome `denied` in the audit log.
   because a store does not answer, it denies the write, and the audit entry has
   the code `claim-check-failed`. A denial stays a denial when the audit write
   fails.
+- The third refusal of a phase by a runner fails the phase. A refusal is a
+  release with a reason such as `image-pull-failed`. After the first and the
+  second refusal, the runners that refused the phase do not get it for 2
+  minutes, when another runner of the pool can take it. The reason: a host with
+  a fault must not use up the attempts of a phase while another host can do the
+  work. The job shows each refusal and the end of this time in the field
+  `refusals` of the phase.
 <!-- code-rule: workspace.ErrClaimTooLarge -->
 - An address of a claim has at most 256 characters, is valid UTF-8, and holds
   only printable characters. The server refuses a control, format,
@@ -434,6 +546,22 @@ records `unit:write` with outcome `denied` in the audit log.
   the reason of a blocked job and the audit log refuse such text, and a refusal
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
+
+- A restore ends each open apply, destroy and write-back of the backup, except a
+  write-back that waits for its state version. No grant and no setting changes
+  this. The reason: a person can have canceled the job after the backup, and the
+  backup does not show it. Each ended job has one entry in the audit log
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- Nobody holds the lock that a restore sets on a workspace. Its holder is
+  `housekeeping:restore`, a subject that no principal and no token can have. An
+  unlock, a state write and a restore of a state version under this lock get the
+  refusal of a locked workspace, also from a request that names the lock ID. Only
+  a force-unlock ends the lock. The reason: a job changed the
+  workspace and gave no result, so a person must examine the resources first
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- A job cannot end the lock that a restore sets, also not with a force-unlock and
+  a grant of `unit:write-forced`. The server refuses the call as it refuses an unlock
+  by another holder. A person with that action ends the lock.
 
 ## IP allowlists
 
@@ -461,6 +589,47 @@ records `unit:write` with outcome `denied` in the audit log.
   no grant cannot add entries to the log of a namespace. The entry with the count
   of repeated refusals follows the same rule. See Denial entries in
   `docs/guides/audit-log.md`.
+
+## Large request bodies
+
+- Large request bodies of the Pulumi CLI and of OpenTofu share one memory budget,
+  `--max-body-bytes-in-flight`. A body starts only when its declared size
+  fits into the free budget. Then it reserves the bytes that arrived, and more when
+  it grows above its declared size, for example after the decompression. A
+  compressed body reserves 8 times the bytes that arrived. A stream reserves at most
+  8 MiB. So a request that declares a large body and sends nothing takes nothing from
+  other people.
+- A body that needs more memory than the whole budget while it arrives gets 413,
+  because another try cannot succeed.
+- With the default settings, one account cannot fill the budget. It can hold about
+  68 MiB with one full batch of secrets, so an equally large batch of another person
+  can get 503 in that time. Two accounts together can fill the budget, for up to 5
+  minutes at a time. For this they must continue to send at least 64 KiB in each 3
+  seconds for each body. When you raise `--max-checkpoint-bytes`,
+  `--max-secret-batch-bytes` or `--max-state-bytes`, raise the budget too. Else one
+  account can hold all of it with one large body. [Find who fills the memory of large
+  requests](../guides/observe.md#find-who-fills-the-memory-of-large-requests) tells what
+  an administrator does then.
+- One person gets at most one half of the budget. A service account counts as a
+  person. A job counts for the person or the service account that started it, an
+  update for the one that started it, and an upload URL for the one that declared
+  the state version. The only running request of a person can use more than one
+  half, so that a large state still fits.
+- Many bodies can arrive at the same time. A body can then meet a full budget before
+  its end. The server ends that request and frees its memory, and the other bodies
+  continue.
+- A body must keep arriving. The server ends the request when it waited 3 seconds
+  for the next 64 KiB of the body, or 5 minutes for the body in all. Only the time
+  that the server waits for the client counts. After a refusal in the middle of a
+  body, the rest must arrive in 10 seconds. Else the server closes the connection.
+- The client of a large request to the Pulumi API must also read its answer. The
+  reservation stays until the end of the answer. The server ends the connection when
+  the client does not take 64 KiB in 3 seconds, or the whole answer in 5 minutes.
+- In each of these cases the server answers 503 with `Retry-After`. The message is
+  `server is busy`, `you have too many large requests at the same time` or
+  `the request body arrived too slowly`. The answer writes no audit entry. The
+  Pulumi CLI tries a 503 again for about 7 seconds.
+- Only the size of the budget is a setting. The other values are fixed.
 
 ## Background operations
 

@@ -19,6 +19,8 @@ func TestHousekeepingReserved(t *testing.T) {
 	ctx := t.Context()
 	for _, subject := range []string{
 		"housekeeping:", "housekeeping:x", "housekeeping:token-sweep", "housekeeping:x:y", "HouseKEEPING:x",
+		// The subject that holds the lock of a restore.
+		"housekeeping:restore",
 	} {
 		if err := principal.ValidateSubject(subject); !errors.Is(err, principal.ErrReservedSubject) {
 			t.Errorf("validate %q: %v", subject, err)
@@ -173,9 +175,9 @@ func checkReservedCreation(t *testing.T, svc *principal.Service, subject string)
 		ctx,
 		testEntry(),
 		"acme",
-		principal.NamespaceInput{Subject: subject, DisplayName: ""},
+		principal.NamespaceInput{Name: subject, DisplayName: ""},
 	)
-	if !errors.Is(err, principal.ErrReservedSubject) {
+	if !errors.Is(err, principal.ErrInvalid) {
 		t.Errorf("namespace create %q: %v", subject, err)
 	}
 	for _, create := range []bool{false, true} {

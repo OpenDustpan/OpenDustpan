@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -281,24 +282,39 @@ func (s *Store) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
 ) error {
 	return s.setStateIfWithin(ctx, expected, next, func(q *db.Queries) error {
-		if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
-			return err
-		}
-
-		if _, err := runningRestore(ctx, q, id); err != nil {
-			return err
-		}
-
-		_, err := q.SetRestoreMaintenanceEntered(ctx, db.SetRestoreMaintenanceEnteredParams{
-			MaintenanceEntered: next == maintenance.StateMaintenance,
-			ID:                 id.String(),
-		})
-		if err != nil {
-			return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
-		}
-
-		return nil
+		return setMaintenanceEntered(ctx, q, f, id, next)
 	})
+}
+
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (s *Store) LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
+	return s.leaveWithin(ctx, func(q *db.Queries) error {
+		return setMaintenanceEntered(ctx, q, f, id, maintenance.StateNormal)
+	})
+}
+
+// setMaintenanceEntered checks the fence f of the running restore id, and sets
+// its maintenance flag for the installation state next, in the transaction of q.
+func setMaintenanceEntered(
+	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, next maintenance.State,
+) error {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return err
+	}
+
+	if _, err := runningRestore(ctx, q, id); err != nil {
+		return err
+	}
+
+	_, err := q.SetRestoreMaintenanceEntered(ctx, db.SetRestoreMaintenanceEnteredParams{
+		MaintenanceEntered: next == maintenance.StateMaintenance,
+		ID:                 id.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("store the maintenance flag of restore %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // ConfirmRestoreMaintenance implements backup.RestoreOperations.
@@ -756,12 +772,16 @@ func (s *Store) FinishRestore(
 			return err
 		}
 
+		if err := refuseSwappedEnd(ctx, q, f, end); err != nil {
+			return err
+		}
+
 		row, err := runningRestore(ctx, q, end.ID)
 		if err != nil {
 			return err
 		}
 
-		if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+		if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 			return endErr
 		}
 
@@ -781,12 +801,37 @@ func (s *Store) FinishRestore(
 	return out, nil
 }
 
+// refuseSwappedEnd refuses the end of a restore that says that the live data
+// did not change, when the operation of f has a record of the swap. The caller
+// checked f in the transaction of q, so it holds the lock of the operation row,
+// and a swap that still commits ended before this read.
+func refuseSwappedEnd(ctx context.Context, q *db.Queries, f durable.StepFence, end backup.RestoreEnd) error {
+	if !end.LiveUnchanged {
+		return nil
+	}
+
+	swapped, err := q.DurableStepExists(ctx, db.DurableStepExistsParams{
+		OperationID: string(f.Operation), Name: backup.RestoreStepSwap,
+	})
+	if err != nil {
+		return fmt.Errorf("read the swap record of restore %s: %w", end.ID, err)
+	}
+
+	if swapped {
+		return backup.ErrRestoreLiveChanged
+	}
+
+	return nil
+}
+
 // closeRestore ends the running restore end.ID in the transaction of q. With
 // end.LeaveMaintenance, and when row says that the restore entered
 // maintenance mode, it leaves maintenance mode first.
-func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow) error {
+func (s *Store) closeRestore(
+	ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow,
+) error {
 	if row.MaintenanceEntered && end.LeaveMaintenance {
-		if err := leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
+		if err := s.leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
 			return err
 		}
 	}
@@ -796,8 +841,21 @@ func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal
 // operation at the end of restore id, in the transaction of q, with a
-// compare-and-set: a state that is already normal stays.
-func leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+// compare-and-set: a state that is already normal stays. While a change of the
+// audit chain waits, the restore ends and maintenance mode stays: the log then
+// says why, and what ends the mode.
+func (s *Store) leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+	switch err := checkNoChainWait(ctx, q); {
+	case errors.Is(err, maintenance.ErrHeld):
+		s.logger.WarnContext(ctx, "The installation stays in maintenance mode after the restore, because a change of "+
+			"the audit chain waits. When that change ends, an administrator must leave maintenance mode",
+			slog.String("restore_id", id.String()))
+
+		return nil
+	case err != nil:
+		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, err)
+	}
+
 	params := db.SetInstallationStateIfParams{
 		State: string(maintenance.StateNormal), State_2: string(maintenance.StateMaintenance),
 	}
@@ -868,21 +926,6 @@ func (s *Store) FailEndedRestores(ctx context.Context, endedAt time.Time, leave 
 	return failed, nil
 }
 
-// endedRestoreText returns the error text of a restore whose operation is in
-// state, and false while the operation has not ended canceled or failed.
-func endedRestoreText(state string) (string, bool, error) {
-	switch durable.State(state) {
-	case durable.StateCanceled:
-		return backup.RestoreCanceledText, true, nil
-	case durable.StateFailed:
-		return backup.RestoreStoppedText, true, nil
-	case durable.StatePending, durable.StateRunning, durable.StateSucceeded:
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("%w: state %q", errUnknownDurableState, state)
-	}
-}
-
 // failEndedRestore marks the running restore id failed when its operation
 // ended canceled or failed, in one transaction. It reports whether it did.
 func (s *Store) failEndedRestore(
@@ -898,9 +941,10 @@ func (s *Store) failEndedRestore(
 
 		end := backup.RestoreEnd{
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
+			LiveUnchanged: false,
 		}
 
-		out, ended, failErr = failEndedRestoreIn(ctx, q, end)
+		out, ended, failErr = s.failEndedRestoreIn(ctx, q, end)
 
 		return failErr
 	})
@@ -910,7 +954,9 @@ func (s *Store) failEndedRestore(
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
 // end of the restore end.ID with the error text of its operation.
-func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEnd) (backup.RestoreRecord, bool, error) {
+func (s *Store) failEndedRestoreIn(
+	ctx context.Context, q *db.Queries, end backup.RestoreEnd,
+) (backup.RestoreRecord, bool, error) {
 	var none backup.RestoreRecord
 
 	id := end.ID
@@ -924,9 +970,18 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 		return none, false, fmt.Errorf("select the operation of restore %s: %w", id, err)
 	}
 
-	text, ended, err := endedRestoreText(op.State)
-	if err != nil || !ended {
-		return none, false, err
+	loaded, err := withSteps(ctx, q, op)
+	if err != nil {
+		return none, false, fmt.Errorf("read the operation of restore %s: %w", id, err)
+	}
+
+	text, ended, err := backup.EndedRestoreText(loaded)
+	if err != nil {
+		return none, false, fmt.Errorf("end restore %s: %w", id, err)
+	}
+
+	if !ended {
+		return none, false, nil
 	}
 
 	row, err := runningRestore(ctx, q, id)
@@ -940,7 +995,7 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 
 	end.Error = text
 
-	if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 		return none, false, endErr
 	}
 

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/trustrule/trustruletest"
 )
 
@@ -103,11 +104,11 @@ func trustRulePrincipal(ns namespace.Name, kind principal.Kind) principal.Princi
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 	id := ident.NewID(principal.IDPrefix)
 
-	return principal.Principal{
+	return principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: "subject-" + id,
 		DisplayName: id, Kind: kind, Source: principal.SourceLocal, Namespace: ns, GroupCount: 0,
 		BreakGlass: false,
-	}
+	})
 }
 
 // trustRulePrincipalEntry returns the audit entry of a principal change in

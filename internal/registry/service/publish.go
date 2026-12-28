@@ -164,7 +164,9 @@ type StagedFile struct {
 
 // PublishRequest is a request to publish one provider release.
 type PublishRequest struct {
-	Namespace namespace.Name
+	// NamespaceID pins an ID address to the namespace resolved by the route.
+	NamespaceID namespace.ID
+	Namespace   namespace.Name
 	// Name is the provider type, for example "payments".
 	Name    string
 	Version string
@@ -208,8 +210,9 @@ type measured struct {
 // A caller without the publish action, or a namespace that does not exist,
 // gets an error that wraps identity.ErrDenied; an authorizer failure gets
 // registry.ErrAuthorizeFailed, and a failed read of the namespace
-// ErrPublishFailed. After the authorization, the staged files are removed
-// whatever the result.
+// ErrPublishFailed. registry.ErrBlobDeleting and registry.ErrHoldEnded keep the
+// staged files and ask for the same request again. After the authorization,
+// each other result removes the staged files.
 func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (registry.Release, error) {
 	if err := c.check(); err != nil {
 		return registry.Release{}, err
@@ -217,7 +220,7 @@ func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (r
 
 	// A namespace that does not exist gets the same refusal as a namespace
 	// where the caller lacks the action, so a caller learns nothing from it.
-	rec, err := s.publishNamespace(ctx, c, req.Namespace)
+	rec, err := s.publishNamespace(ctx, c, req.Namespace, req.NamespaceID)
 	if err != nil {
 		return registry.Release{}, err
 	}
@@ -239,9 +242,16 @@ func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (r
 		return registry.Release{}, err
 	}
 
-	// The staged files go away whatever happens. A caller who retries uploads
-	// them again, or replays the answer through the Idempotency-Key.
+	// The staged files go away after each result except one that asks for the
+	// same request again. Another caller who retries uploads them again, or
+	// replays the answer through the Idempotency-Key.
+	keep := false
+
 	defer func() {
+		if keep {
+			return
+		}
+
 		for i := range p.files {
 			s.dropStaged(ctx, p.view, p.files[i].key)
 		}
@@ -256,12 +266,10 @@ func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (r
 		return registry.Release{}, s.refusal(ctx, c, p.rec, req.Version, refuseErr)
 	}
 
-	if moveErr := s.move(ctx, p.view, p.rec.ID, p.files); moveErr != nil {
-		return registry.Release{}, s.refusal(ctx, c, p.rec, req.Version, moveErr)
-	}
-
-	rel, err = s.record(ctx, c, p, rel)
+	rel, err = s.commit(ctx, c, p, p.files, rel)
 	if err != nil {
+		keep = sendAgain(err)
+
 		return registry.Release{}, s.refusal(ctx, c, p.rec, req.Version, err)
 	}
 
@@ -355,11 +363,13 @@ func (s *Service) refuseOtherContent(ctx context.Context, p publishing, rel regi
 // record stores rel with its fence and audit entry, and returns the release as
 // the store holds it. A repeat of a published version changes nothing, so the
 // answer is the first release, with the first publisher and time.
-func (s *Service) record(ctx context.Context, c *Caller, p publishing, rel registry.Release) (registry.Release, error) {
+func (s *Service) record(
+	ctx context.Context, c *Caller, p publishing, hold registry.BlobHold, rel registry.Release,
+) (registry.Release, error) {
 	// Defense in depth: refuseOtherContent refuses a known version with other
 	// content before move. The store checks it again in the transaction of
 	// the write, so a publish that races with another one is still refused.
-	err := s.store.Publish(ctx, rel, p.rec.Fence(), s.releaseEntry(c, rel))
+	err := s.store.Publish(ctx, rel, hold, p.rec.Fence(), s.releaseEntry(c, rel))
 	if errors.Is(err, registry.ErrKeyNotFound) {
 		// A key removed between the check and the commit. The store checked it in
 		// the transaction of the write. The answer is the one of a signature of a
@@ -384,6 +394,10 @@ func (s *Service) record(ctx context.Context, c *Caller, p publishing, rel regis
 // checkRequest checks the request before any read of the store or of the blob
 // store. Every field comes from outside the process.
 func checkRequest(req PublishRequest) (registry.Address, error) {
+	if req.NamespaceID == "" && !registry.SafeNamespaceName(req.Namespace) {
+		return registry.Address{}, fmt.Errorf("%w: publish using the namespace ID", registry.ErrInvalid)
+	}
+
 	addr := registry.Address{Namespace: req.Namespace, Kind: registry.KindProvider, Name: req.Name, System: ""}
 	if err := addr.Validate(); err != nil {
 		return addr, fmt.Errorf("check the address: %w", err)

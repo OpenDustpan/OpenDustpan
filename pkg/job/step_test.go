@@ -390,10 +390,11 @@ func TestLogVersionOf(t *testing.T) {
 
 	// The literals name no field on purpose: exhaustruct requires every field
 	// of a struct literal, and these tests need only the ID and the version.
-	var old, cur, other job.LogRef
+	var old, cur, other, proxyLog job.LogRef
 	old.ID, old.Version = "jlv-old", 1
 	cur.ID, cur.Version = "jlv-cur", 2
 	other.ID, other.Version = "jlv-other", 1
+	proxyLog.ID, proxyLog.Version = "jlv-proxy", 1
 
 	var planStep, applyStep job.StepRecord
 	planStep.Name, planStep.Log, planStep.Earlier = "plan", &cur, []job.LogRef{old}
@@ -401,6 +402,10 @@ func TestLogVersionOf(t *testing.T) {
 
 	var planPhase, applyPhase job.Phase
 	planPhase.Steps = []job.StepRecord{planStep}
+
+	var noChunk, proxied job.ProxyLog
+	proxied.Log = &proxyLog
+	planPhase.ProxyLogs = []job.ProxyLog{noChunk, proxied}
 	applyPhase.Steps = []job.StepRecord{applyStep}
 
 	var j job.Job
@@ -414,6 +419,7 @@ func TestLogVersionOf(t *testing.T) {
 		{"current version", "jlv-cur", "jlv-cur"},
 		{"earlier version", "jlv-old", "jlv-old"},
 		{"version of another step", "jlv-other", "jlv-other"},
+		{"proxy log", "jlv-proxy", "jlv-proxy"},
 		{"no such version", "jlv-missing", ""},
 	}
 

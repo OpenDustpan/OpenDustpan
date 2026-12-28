@@ -3,15 +3,16 @@ package dustpan_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 )
 
 func TestProbeMetricsRouteListsTheCounter(t *testing.T) {
 	t.Parallel()
 
-	srv, _ := newBuiltinSQLiteServer(t, filepath.Join(t.TempDir(), "dustpan.db"))
+	srv, _ := newBuiltinSQLiteServer(t, sqlitetest.Path(t))
 
 	t.Cleanup(func() {
 		if closeErr := srv.Close(); closeErr != nil {

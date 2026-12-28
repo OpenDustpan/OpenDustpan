@@ -55,6 +55,17 @@ that the first release notes must hold.
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
 
+### The runner protocol ignores unknown fields
+
+- Each path of `/runner/v1` ignores a field of a request that the server does
+  not know. Earlier builds answered 400 `invalid`. A wrong name of a field now
+  reads as a missing field. A body can have at most 256 unknown fields,
+  with values of 64 KiB together.
+- `POST /runner/v1/session/steps/{step}/end` answers 400 `invalid` when the body
+  has no `exitCode`. Earlier builds read a missing `exitCode` as 0.
+- What to do: send `exitCode` in each step end. The launcher of this build
+  always sends it.
+
 ### The reason of a claim release is checked
 
 - `POST /runner/v1/claims/{operation}/release` checks a reason that is not
@@ -70,6 +81,18 @@ that the first release notes must hold.
   fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only `step-user-refused` and `launcher-exit`.
+
+### The end of a passkey sign-in needs the cookie of its start
+
+- `POST /api/dustpan/v1/sign-in/passkey/begin` stores no challenge. It sets the
+  sealed cookie `__Host-dustpan_passkey`, and
+  `POST /api/dustpan/v1/sign-in/passkey/finish` refuses a request without it.
+- The counts of open sign-in challenges for each source address, each site
+  group and the installation are gone, with the error code
+  `mfa.sign-in-source-limit`. The budgets of each source address stay.
+- The schema baseline of both databases changes.
+- What to do: a browser needs no change. A client that is not a browser must
+  send the cookie back. For a `dev` database, run `opendustpan dev reset`.
 
 ### A stored secret of a profile is bound to its entry
 

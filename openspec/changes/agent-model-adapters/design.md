@@ -28,6 +28,47 @@ The connection document of ADR 129 names a format and the fields that differ bet
     - The creation of the HMAC key at start-up writes one audit entry: actor `@server`, action `agent:hmac-key:create`. It writes the entry only when the insert created the row, and none on the path of the conflict that does nothing. So two instances that start at the same time write one entry. A test covers both paths.
 16. Where the code lives (worker, 2026-12-18). The check `sdk-surface` forbids a new line in its baseline, and a package under `pkg/` may not name a type of `internal/agent` in its API. The adapters implement `agent.Model`, so they live in `internal/modeladapter/` and not in `pkg/modeladapter/`. `NewModel` lives in `internal/modeladapter/connect`. The dial guard check is the function `egress.CheckDialAddr` in `pkg/egress`, and `internal/modeladapter.NewDialGuard` wraps it for `net.Dialer.Control`. This is the only place that keeps the `sdk-surface` baseline unchanged and adds no new SDK surface: a package in `pkg/` would have to export `internal/agent` types or copy them into a new public API. ADR 129 decision 8 names `pkg/modeladapter`, so it needs an amendment by the owner. This change does not edit the ADR.
 
+### Implementation notes for decisions 14 and 15
+
+The startup step opens the stored key and checks its length before the server
+accepts requests. Only an empty table permits creation. A read or open error
+stops startup with a fixed message that names the cause. An operator can
+correct the store or wrapper and retry without a key change. In confirmed
+maintenance mode the error goes to the log and the start continues, because an
+operator needs the restore routes to replace a row that does not open.
+The row is an access table, like `installation_secret_keys`: a restore that
+kept the installation keys and took the row of the backup would leave a row
+that no key opens. The staged check refuses a row with a wrong length or with
+no installation key beside it. The insert and its creation entry
+commit together. Each contender reads the committed row in a new statement.
+These implementation choices follow the [PostgreSQL Read Committed rules](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED)
+and use [Go crypto/rand.Read](https://pkg.go.dev/crypto/rand#Read) for the random bytes.
+
+Agent implementation choice for dev (ADR 237 decision 10, ADR 238 decision 5
+and ADR 253). Only production startup creates a missing key. Sealing even
+one new secret on a fresh dev installation would make its backup depend on
+the dev key file. Production refuses that file. The explicit dev restore
+flag permits removal of dev identities and grants. It cannot change which
+keys production can open. I found no supported operator call to rewrap
+the installation key. Keep the fresh dev restore path and leave operations
+that require a missing key unavailable. Both kinds still validate stored
+keys. A dev backup with existing sealed data still needs a compatible key.
+The [Vault dev server](https://developer.hashicorp.com/vault/docs/concepts/dev-server)
+is a precedent for keeping trial key handling separate from production.
+Automatic creation in dev remains open.
+
+Agent implementation choice for production recovery (ADR 38, ADR 64 and
+`pkg/dustpan/auditchain.go`): if the key is absent, read the installation
+state directly before sealing. Only confirmed maintenance mode defers
+creation. Startup accepts this result so that approval and restore remain
+available. The key service still reports that the key is unavailable.
+A failed state read or an unknown state stops startup. Both stores retain
+their transaction checks if maintenance starts after the read.
+There is no shared exit hook for approval, cancellation and operator exit.
+Use the next writable start, even if maintenance ends just after the read.
+This costs a restart and avoids a second writer in the recovery paths.
+See also the [PostgreSQL read-only transaction rules](https://www.postgresql.org/docs/18/sql-set-transaction.html).
+
 ## Structure
 
 ```go

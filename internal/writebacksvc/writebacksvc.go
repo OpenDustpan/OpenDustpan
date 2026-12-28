@@ -32,8 +32,9 @@ const (
 	// maxAttempts is the most calls for one step while the Git host does not
 	// answer.
 	maxAttempts = 5
-	// maxClaims is the most claims of one phase that can start a commit. A
-	// server that stops in each run does not try for ever.
+	// maxClaims is the most claims of one phase that can start a commit. A claim
+	// that only waited for its share of the calls does not count. A server that stops in each run does not try for
+	// ever.
 	maxClaims = 10
 	// giveUpAfter is the time from the first claim in which maxClaims ends no
 	// job.
@@ -153,8 +154,9 @@ func (cfg *Config) incomplete() bool {
 
 // Service is the write-back executor.
 type Service struct {
-	cfg    Config
-	starts *budget
+	cfg        Config
+	starts     *budget
+	deliveries *budget
 }
 
 var _ job.Executor = (*Service)(nil)
@@ -177,7 +179,10 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Service{cfg: cfg, starts: newBudget(startsPerWindow, ErrTooManyStarts)}, nil
+	return &Service{
+		cfg: cfg, starts: newBudget(startsPerWindow, ErrTooManyStarts),
+		deliveries: newBudget(deliveriesPerWindow, errBusy),
+	}, nil
 }
 
 // Kind implements job.Executor.
@@ -288,7 +293,8 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // RunOnce takes one deliver phase and ends it. It returns durable.ErrNoWork
-// when no phase waits. A phase that failed for a reason of the edit or of the
+// when no phase waits. A phase that must wait for its share of the calls to the
+// Git host goes back to the queue, and that is no error. A phase that failed for a reason of the edit or of the
 // Git host is no error: the job tells the reason.
 func (s *Service) RunOnce(ctx context.Context) error {
 	// A claim that can record nothing only counts against the job.
@@ -313,7 +319,7 @@ func (s *Service) RunOnce(ctx context.Context) error {
 
 	r := &run{
 		s: s, job: &a.Job, claim: a.Claim, host: nil, change: nil, begun: false, canceled: false,
-		unrecorded: a.Job.Intent != nil, late: false,
+		unrecorded: a.Job.Intent != nil || missesClaim(&a), late: false,
 	}
 	r.late = r.inFlight()
 

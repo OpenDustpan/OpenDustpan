@@ -47,6 +47,8 @@ func TestEveryErrorAnswerHasACode(t *testing.T) {
 		{"fenced", namespace.ErrFenced, http.StatusConflict, errcode.NamespaceFenced},
 		{"invalid", job.ErrInvalid, http.StatusBadRequest, errcode.JobInvalid},
 		{"unsupported", job.ErrUnsupported, http.StatusUnprocessableEntity, errcode.JobUnsupported},
+		{"no source", job.ErrNoSource, http.StatusUnprocessableEntity, errcode.JobNoSource},
+		{"no resource claim", job.ErrNoResourceClaim, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim},
 		{"policy", job.ErrPolicyDenied, http.StatusForbidden, errcode.JobPolicyDenied},
 		{"gate", job.ErrGateEnforced, http.StatusForbidden, errcode.JobGateEnforced},
 		{"agent", job.ErrAgentDenied, http.StatusForbidden, errcode.JobAgentDenied},
@@ -60,6 +62,33 @@ func TestEveryErrorAnswerHasACode(t *testing.T) {
 		{"old digest", job.ErrPlanChanged, http.StatusConflict, errcode.JobPlanChanged},
 		{"stale plan", job.ErrPlanStale, http.StatusConflict, errcode.JobPlanStale},
 		{"write conflict", job.ErrConflict, http.StatusConflict, errcode.JobConflict},
+		{
+			"execution missing",
+			refusedExecution(job.ExecutionSourceMissing),
+			http.StatusConflict,
+			errcode.ExecutionSourceMissing,
+		},
+		{
+			"execution stored steps",
+			refusedExecution(job.ExecutionStoredSteps),
+			http.StatusConflict,
+			errcode.ExecutionStoredSteps,
+		},
+		{"execution invalid", refusedExecution(job.ExecutionInvalid), http.StatusConflict, errcode.ExecutionInvalid},
+		{"execution limit", refusedExecution(job.ExecutionLimit), http.StatusConflict, errcode.ExecutionLimit},
+		{
+			"execution image",
+			refusedExecution(job.ExecutionImageUnsupported),
+			http.StatusConflict,
+			errcode.ExecutionImageUnsupported,
+		},
+		{
+			"execution revision",
+			refusedExecution(job.ExecutionPlanRevision),
+			http.StatusConflict,
+			errcode.ExecutionPlanRevision,
+		},
+		{"execution unknown", refusedExecution("later"), http.StatusConflict, errcode.ExecutionInvalid},
 		{"unknown error", errUnknown, http.StatusInternalServerError, errcode.ServerInternal},
 	}
 
@@ -75,5 +104,11 @@ func TestEveryErrorAnswerHasACode(t *testing.T) {
 					errcodetest.Want{Code: tc.code, Args: nil, RequestBody: nil})
 			})
 		}
+	}
+}
+
+func refusedExecution(reason string) error {
+	return &job.ExecutionRefusedError{
+		Reason: reason, Source: job.SourceProfile, Version: "", Detail: "the execution settings are refused",
 	}
 }

@@ -1,0 +1,1 @@
+{"entries":[{"version":1,"kind":6,"sequenceID":1,"operationID":0,"removeOld":null,"removeNew":null,"secretsProvider":{"type":"service","state":{"url":"https://dustpan.example","owner":"acme","project":"corpus","stack":"dev"}}}]}

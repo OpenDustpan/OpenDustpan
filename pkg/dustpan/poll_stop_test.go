@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +62,24 @@ func openPoll(ctx context.Context, t *testing.T, f *flowRunner, addr string) <-c
 	return status
 }
 
+// closeRecorder is a listener that records its close.
+type closeRecorder struct {
+	net.Listener
+
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (l *closeRecorder) Close() error {
+	l.once.Do(func() { close(l.closed) })
+
+	if err := l.Listener.Close(); err != nil {
+		return fmt.Errorf("close the listener: %w", err)
+	}
+
+	return nil
+}
+
 // TestRunEndsTheRunnerPolls proves that a runner that waits for work does not
 // hold the stop of Run, and that its poll ends after the drain: a runner polls
 // again at once after an answer, so an earlier end would make it repeat its
@@ -70,11 +90,11 @@ func openPoll(ctx context.Context, t *testing.T, f *flowRunner, addr string) <-c
 func TestRunEndsTheRunnerPolls(t *testing.T) {
 	t.Parallel()
 
-	ln := openTestListener(t)
+	ln := &closeRecorder{Listener: openTestListener(t), once: sync.Once{}, closed: make(chan struct{})}
 	s := buildSweepFlowServer(t, func(*sqlite.Store) []dustpan.Option {
 		return []dustpan.Option{dustpan.WithListener(ln), dustpan.WithDrainPeriod(time.Second)}
 	})
-	f := newFlowRunner(t, s.handler)
+	f := newFlowRunner(t, s.handler, s.now)
 	f.join(seedSweepPool(t, s.store))
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -95,10 +115,12 @@ func TestRunEndsTheRunnerPolls(t *testing.T) {
 	}
 
 	// The server closes its listener at the end of the drain, before the signal.
-	var d net.Dialer
-
-	if conn, err := d.DialContext(limit, "tcp", ln.Addr().String()); err == nil {
-		t.Errorf("the poll ended in the drain: the server still accepts connections (close: %v)", conn.Close())
+	// The test asks the listener and does not dial its port: after the close,
+	// another test can get the same port and accept the connection.
+	select {
+	case <-ln.closed:
+	default:
+		t.Error("the poll ended in the drain: the listener of the server is still open")
 	}
 
 	if err := <-done; err != nil {

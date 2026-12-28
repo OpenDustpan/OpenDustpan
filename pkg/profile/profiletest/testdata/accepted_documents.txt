@@ -1,0 +1,1285 @@
+# keep this comment
+schemaVersion: 1
+values:
+  a: 1
+  s:
+    $secret: hunter2
+---
+# profile "home"
+schemaVersion: 1
+values:
+  dns:
+    zone: home.example.net
+    apiToken: { $secret: "<token>" }
+---
+schemaVersion: 1
+# head
+
+values:
+  # over s
+  s: { $secret: x }
+  i: 1 # beside i
+
+# foot
+---
+schemaVersion: 1
+exports:
+  variables:
+    A: >
+      x
+        z
+      w
+values:
+  s: { $secret: x }
+---
+schemaVersion: 1
+imports:
+  - profile: shared/tags
+    at: latest
+values:
+  x: 1
+---
+schemaVersion: 1
+imports: [a]
+values:
+  y: 2
+---
+schemaVersion: 1
+imports: [b]
+values:
+  db:
+    password: { $secret: s3cr3t-open }
+---
+schemaVersion: 1
+imports: [base, mid]
+values:
+  a:
+    c: 3
+---
+schemaVersion: 1
+imports: [base, mid]
+values:
+  n: '${ len(values) }'
+---
+schemaVersion: 1
+imports: [base]
+exports: { variables: { URL: "${ values.url }" } }
+values:
+  free: ${ values.good }
+  good: good.example
+  host: ${ values.good }
+  url: ${ values.host }
+---
+schemaVersion: 1
+imports: [base]
+values:
+  a:
+    b: 1
+---
+schemaVersion: 1
+imports: [base]
+values:
+  a:
+    b: null
+---
+schemaVersion: 1
+imports: [base]
+values:
+  a: 1
+---
+schemaVersion: 1
+imports: [base]
+values:
+  a: null
+---
+schemaVersion: 1
+imports: [base]
+values:
+  db:
+    a: null
+    b: 1
+---
+schemaVersion: 1
+imports: [base]
+values:
+  db: null
+---
+schemaVersion: 1
+imports: [base]
+values:
+  db: { host: x }
+  url: "${ values.db.host }"
+
+exports:
+  variables: { A: "${ values.url }" }
+---
+schemaVersion: 1
+imports: [base]
+values:
+  gone: null
+---
+schemaVersion: 1
+imports: [base]
+values:
+  good: x
+  db: { host: "${ values.good }" }
+  url: "${ values.db.host }"
+
+exports:
+  variables: { A: "${ values.url }" }
+---
+schemaVersion: 1
+imports: [base]
+values:
+  l: 1
+---
+schemaVersion: 1
+imports: [base]
+values:
+  r: 1
+---
+schemaVersion: 1
+imports: [base]
+values:
+  region: eu-west-2
+---
+schemaVersion: 1
+imports: [base]
+values:
+  region: eu-west-2
+  tags:
+    owner: b
+  list: [2]
+  gone: null
+---
+schemaVersion: 1
+imports: [base]
+values:
+  tier: gold
+---
+schemaVersion: 1
+imports: [base]
+values:
+  token: null
+---
+schemaVersion: 1
+imports: [base]
+values:
+  token: plain
+---
+schemaVersion: 1
+imports: [first]
+values:
+  gone: null
+  x: 1
+---
+schemaVersion: 1
+imports: [first]
+values:
+  m: { password: null }
+---
+schemaVersion: 1
+imports: [mid]
+values:
+  extra: yes
+---
+schemaVersion: 1
+imports: [mid]
+values:
+  name: web
+---
+schemaVersion: 1
+imports: [root]
+values:
+  db: { preview: 2 }
+---
+schemaVersion: 1
+imports: [root]
+values:
+  own: 1
+---
+schemaVersion: 1
+values:
+  !!str 1: x
+---
+schemaVersion: 1
+values:
+  'null': x
+---
+schemaVersion: 1
+values:
+  'true': x
+---
+schemaVersion: 1
+values:
+  '~': x
+---
+schemaVersion: 1
+values:
+  -0.0: x
+---
+schemaVersion: 1
+values:
+  0.0: x
+---
+schemaVersion: 1
+values:
+  010: x
+---
+schemaVersion: 1
+values:
+  01: x
+---
+schemaVersion: 1
+values:
+  0x1: x
+---
+schemaVersion: 1
+values:
+  1.0: x
+---
+schemaVersion: 1
+values:
+  1.10: x
+---
+schemaVersion: 1
+values:
+  1.1: x
+---
+schemaVersion: 1
+values:
+  8: x
+---
+schemaVersion: 1
+values:
+  A: x
+---
+schemaVersion: 1
+values:
+  NULL: x
+---
+schemaVersion: 1
+values:
+  Null: x
+---
+schemaVersion: 1
+values:
+  TRUE: x
+---
+schemaVersion: 1
+values:
+  True: x
+---
+schemaVersion: 1
+values:
+  a:
+    # over a secret
+    $secret: pass
+---
+schemaVersion: 1
+values:
+  a:
+    $value: pass # beside a value
+---
+schemaVersion: 1
+values:
+  a:
+    b:
+      c: { $value: x, $final: true }
+---
+schemaVersion: 1
+values:
+  a:
+    b: 1
+    pw: { $secret: old }
+---
+schemaVersion: 1
+values:
+  a:
+    b: 1
+    pw: { $secret: old }
+  k: 1
+---
+schemaVersion: 1
+values:
+  a:
+    b: { $value: x, $final: true }
+---
+schemaVersion: 1
+values:
+  a:
+    kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: 1
+---
+schemaVersion: 1
+values:
+  a: { $secret: x }
+  b: { $secret: x }
+  c: { $secret: x }
+  p: 1
+  r: { $secret: x, $access: read }
+---
+schemaVersion: 1
+values:
+  a: { $secret: x }
+  b: { $secret: x }
+  c: { $secret: x }
+  p: 1
+  w: { $secret: x, $access: write }
+---
+schemaVersion: 1
+values:
+  a: { $value: [1], $final: true }
+---
+schemaVersion: 1
+values:
+  a: { 1.1: x, 1.10: x, 1: x, 1.0: x, 010: x, 8: x }
+---
+schemaVersion: 1
+values:
+  base: 1
+  v0: '${values.base}'
+---
+schemaVersion: 1
+values:
+  base: 1
+  v0: '${values.base}'
+  v1: '${values.base}'
+  v2: '${values.base}'
+  v3: '${values.base}'
+  v4: '${values.base}'
+  v5: '${values.base}'
+  v6: '${values.base}'
+  v7: '${values.base}'
+  v8: '${values.base}'
+  v9: '${values.base}'
+  v10: '${values.base}'
+  v11: '${values.base}'
+  v12: '${values.base}'
+  v13: '${values.base}'
+  v14: '${values.base}'
+  v15: '${values.base}'
+  v16: '${values.base}'
+  v17: '${values.base}'
+  v18: '${values.base}'
+  v19: '${values.base}'
+---
+schemaVersion: 1
+values:
+  db:
+    conn: '${ {"a": 1} }'
+  keep: 1
+---
+schemaVersion: 1
+values:
+  db:
+    host: h
+---
+schemaVersion: 1
+values:
+  db:
+    host: null
+---
+schemaVersion: 1
+values:
+  db: '${ {"a": 1} }'
+---
+# reads an old value
+schemaVersion: 1
+values:
+  dbPassword: "${ values.other }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: hello
+exports:
+  files:
+    db-password.json:
+      variable: KUBECONFIG
+      content: "${ values.dbPassword }"
+---
+# reads an old value
+schemaVersion: 1
+values:
+  dbPassword: "${ values.other }"
+  source: { $secret: abc }
+  other: { $secret: def }
+exports:
+  files:
+    db-password.txt:
+      variable: KUBECONFIG
+      content: "${ values.dbPassword }"
+---
+# reads an old value
+schemaVersion: 1
+values:
+  dbPassword: "${ values.source }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: bye
+  key: dbPassword
+exports:
+  variables:
+    DB_PASSWORD: "${ values[values.key] }"
+---
+# reads an old value
+schemaVersion: 1
+values:
+  dbPassword: "${ values.source }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: bye
+exports:
+  files:
+    db-password.json:
+      variable: KUBECONFIG
+      content: "${ values.dbPassword }"
+---
+# reads an old value
+schemaVersion: 1
+values:
+  dbPassword: "${ values.source }"
+  source: { $secret: abc }
+  other: { $secret: def }
+exports:
+  files:
+    db-password.txt:
+      variable: KUBECONFIG
+      content: "${ values.dbPassword }"
+---
+schemaVersion: 1
+values:
+  f: { $value: '${ nil }', $final: true }
+---
+schemaVersion: 1
+values:
+  f: { $value: new, $final: true }
+---
+schemaVersion: 1
+values:
+  f: { $value: null, $final: true }
+---
+schemaVersion: 1
+values:
+  g: { k: one }
+  x: "${ /* values[' */ values.g.k /* '] */ }"
+exports:
+  variables: { A: "${ values.x }" }
+---
+schemaVersion: 1
+values:
+  g: { k: one }
+  x: "${ [\"values['']\", values?.[\"g\"].k] }"
+exports:
+  variables: { A: "${ values.x }" }
+---
+schemaVersion: 1
+values:
+  g: { k: one }
+  x: "${ \"values['\" + values.g.k + \"']\" }"
+exports:
+  variables: { A: "${ values.x }" }
+---
+schemaVersion: 1
+values:
+  g: { k: one }
+  x: "${ \"values['g\x00k']\" + values.g.k }"
+exports:
+  variables: { A: "${ values.x }" }
+---
+schemaVersion: 1
+values:
+  g: { k: one }
+  x: "${ get(values, \"g\").k }"
+exports:
+  variables: { A: "${ values.x }" }
+---
+schemaVersion: 1
+values:
+  g: { k: one }
+  x: "${ values.g.k } ${ values.g.k }"
+exports:
+  variables: { A: "${ values.x }" }
+---
+schemaVersion: 1
+values:
+  gone: x
+---
+schemaVersion: 1
+values:
+  gone: x
+  kept: y
+---
+schemaVersion: 1
+values:
+  gone: { $value: x, $final: true }
+---
+# reads an old value
+schemaVersion: 1
+values:
+  grafana:
+    token: "${ values.other }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: hello
+exports:
+  proxy:
+    g: { type: header, name: Authorization, value: "${ values.grafana.token }" }
+---
+# reads an old value
+schemaVersion: 1
+values:
+  grafana:
+    token: "${ values.source }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: bye
+exports:
+  proxy:
+    g: { type: header, name: Authorization, value: "${ values.grafana.token }" }
+---
+schemaVersion: 1
+values:
+  h: |
+    x
+  # after h
+  s: { $secret: x }
+---
+schemaVersion: 1
+values:
+  k0: { a: 0, e: { $value: 1 } }
+  k1: { a: 1, e: { $value: 1 } }
+  k2: { a: 2, e: { $value: 1 } }
+  k3: { a: 3, e: { $value: 1 } }
+  k4: { a: 4, e: { $value: 1 } }
+  k5: { a: 5, e: { $value: 1 } }
+  k6: { a: 6, e: { $value: 1 } }
+  k7: { a: 7, e: { $value: 1 } }
+  k8: { a: 8, e: { $value: 1 } }
+  k9: { a: 9, e: { $value: 1 } }
+  k10: { a: 10, e: { $value: 1 } }
+  k11: { a: 11, e: { $value: 1 } }
+  k12: { a: 12, e: { $value: 1 } }
+  k13: { a: 13, e: { $value: 1 } }
+  k14: { a: 14, e: { $value: 1 } }
+  k15: { a: 15, e: { $value: 1 } }
+---
+schemaVersion: 1
+values:
+  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: { kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: 1 }
+---
+schemaVersion: 1
+values:
+  kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: 1
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, !!str a: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, 'null': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, 'true': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, '~': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, 010: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str 1: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, 'null': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, 'true': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, '~': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, 010: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, 01: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, 0x1: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { !!str a: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, 'true': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, '~': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, 010: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, 01: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, 0x1: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'null': 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, '~': 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, 010: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, 01: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, 0x1: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 'true': 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { '~': 1, 010: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { '~': 1, 01: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { '~': 1, 0x1: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { '~': 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { '~': 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { '~': 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 010: 1, 01: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 010: 1, 0x1: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 010: 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 010: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 01: 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 01: 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 01: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 0x1: 1, 8: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 0x1: 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 0x1: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 8: 1, A: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { 8: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: [ { A: 1, yes: 2 } ]
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, !!str a: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, 'null': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, 'true': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, '~': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, 010: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str 1: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, 'null': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, 'true': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, '~': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, 010: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, 01: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, 0x1: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { !!str a: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, 'true': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, '~': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, 010: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, 01: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, 0x1: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'null': 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, '~': 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, 010: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, 01: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, 0x1: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 'true': 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { '~': 1, 010: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { '~': 1, 01: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { '~': 1, 0x1: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { '~': 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { '~': 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { '~': 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 010: 1, 01: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 010: 1, 0x1: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 010: 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 010: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 01: 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 01: 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 01: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 0x1: 1, 8: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 0x1: 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 0x1: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 8: 1, A: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { 8: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  m: { $value: { A: 1, yes: 2 } }
+---
+schemaVersion: 1
+values:
+  more: 1
+---
+schemaVersion: 1
+values:
+  my values: { $secret: x }
+exports:
+  proxy:
+    g: { type: header, name: Authorization, value: "${ values['my values'] }" }
+---
+schemaVersion: 1
+values:
+  n: 1
+  derived: ${values.n}
+---
+schemaVersion: 1
+values:
+  n: 3
+  double: ${values.n * 2}
+  text: prefix-${values.n}
+---
+schemaVersion: 1
+values:
+  p: 1
+  w: { $secret: x, $access: write }
+---
+schemaVersion: 1
+values:
+  region: eu
+  db:
+    password: { $secret: p1 }
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  copy: ${values.db}
+  out: ${values.copy.password}
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  dsn: ${values.db.password}
+  shown: prefix-${values.db.password}-suffix
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  m: ${values.db}
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: ${/* " */ values.db.password /* " */}
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: ${`\` + values.db.password + `\`}
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: ${values . db . password}
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: ${values.db}
+---
+# reads an old value
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: ${values?.db?.password}
+---
+# reads an old value
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: '${get(get(values, "db"), "password")}'
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  db:
+    password: { $secret: s3cr3t-open }
+  out: '${values.db["pass" + "word"]}'
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  tags:
+    team: a
+  list: [1]
+  gone: x
+---
+schemaVersion: 1
+values:
+  region: eu-west-1
+  token: { $secret: abc }
+  kube: { $secret: kube }
+exports:
+  variables: { AWS_REGION: "${ values.region }" }
+  files:
+    kubeconfig.yaml:
+      variable: KUBECONFIG
+      content: "${ values.kube }"
+  pulumi: { "aws:region": "${ values.region }" }
+  opentofu: { region: "${ values.region }" }
+  proxy:
+    grafana-admin: { type: header, name: Authorization, value: "${ values.token }" }
+---
+schemaVersion: 1
+values:
+  region: us
+  db:
+    password: { $secret: plain-two }
+  api:
+    key: { $secret: k1 }
+---
+schemaVersion: 1
+values:
+  region: { $value: eu-west-1, $final: true }
+---
+schemaVersion: 1
+values:
+  region: { $value: eu-west-1, $final: true }
+  other: { $value: x }
+---
+schemaVersion: 1
+values:
+  region: { $value: x, $final: true }
+  db:
+    password: { $secret: s3cr3t-open }
+---
+schemaVersion: 1
+values:
+  s: { $secret: x }
+  b:
+    $description:
+    $value: 1
+---
+schemaVersion: 1
+values:
+  s: { $secret: x }
+  h:
+    $value:
+---
+schemaVersion: 1
+values:
+  s: { $secret: x }
+  h: |+
+    x
+
+
+  i: 1
+---
+# reads an old value
+schemaVersion: 1
+values:
+  secretRef: "${ values.other }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: hello
+exports:
+  files:
+    db-password.json:
+      variable: KUBECONFIG
+      content: "${ values.secretRef }"
+---
+# reads an old value
+schemaVersion: 1
+values:
+  secretRef: "${ values.source }"
+  source: { $secret: abc }
+  other: { $secret: def }
+  note: bye
+exports:
+  files:
+    db-password.json:
+      variable: KUBECONFIG
+      content: "${ values.secretRef }"
+---
+schemaVersion: 1
+values:
+  size: { $value: 3 }
+---
+schemaVersion: 1
+values:
+  t: $${values.n}
+  n: 1
+---
+schemaVersion: 1
+values:
+  t: { $secret: abc }
+exports:
+  proxy:
+    c0: { type: header, name: X-Key, value: "${ values.t }" }
+    c1: { type: header, name: X-Key, value: "${ values.t }" }
+    c2: { type: header, name: X-Key, value: "${ values.t }" }
+    c3: { type: header, name: X-Key, value: "${ values.t }" }
+    c4: { type: header, name: X-Key, value: "${ values.t }" }
+    c5: { type: header, name: X-Key, value: "${ values.t }" }
+    c6: { type: header, name: X-Key, value: "${ values.t }" }
+    c7: { type: header, name: X-Key, value: "${ values.t }" }
+    c8: { type: header, name: X-Key, value: "${ values.t }" }
+    c9: { type: header, name: X-Key, value: "${ values.t }" }
+    c10: { type: header, name: X-Key, value: "${ values.t }" }
+    c11: { type: header, name: X-Key, value: "${ values.t }" }
+    c12: { type: header, name: X-Key, value: "${ values.t }" }
+    c13: { type: header, name: X-Key, value: "${ values.t }" }
+    c14: { type: header, name: X-Key, value: "${ values.t }" }
+    c15: { type: header, name: X-Key, value: "${ values.t }" }
+    c16: { type: header, name: X-Key, value: "${ values.t }" }
+    c17: { type: header, name: X-Key, value: "${ values.t }" }
+    c18: { type: header, name: X-Key, value: "${ values.t }" }
+    c19: { type: header, name: X-Key, value: "${ values.t }" }
+    c20: { type: header, name: X-Key, value: "${ values.t }" }
+    c21: { type: header, name: X-Key, value: "${ values.t }" }
+    c22: { type: header, name: X-Key, value: "${ values.t }" }
+    c23: { type: header, name: X-Key, value: "${ values.t }" }
+    c24: { type: header, name: X-Key, value: "${ values.t }" }
+    c25: { type: header, name: X-Key, value: "${ values.t }" }
+    c26: { type: header, name: X-Key, value: "${ values.t }" }
+    c27: { type: header, name: X-Key, value: "${ values.t }" }
+    c28: { type: header, name: X-Key, value: "${ values.t }" }
+    c29: { type: header, name: X-Key, value: "${ values.t }" }
+    c30: { type: header, name: X-Key, value: "${ values.t }" }
+    c31: { type: header, name: X-Key, value: "${ values.t }" }
+    c32: { type: header, name: X-Key, value: "${ values.t }" }
+    c33: { type: header, name: X-Key, value: "${ values.t }" }
+    c34: { type: header, name: X-Key, value: "${ values.t }" }
+    c35: { type: header, name: X-Key, value: "${ values.t }" }
+    c36: { type: header, name: X-Key, value: "${ values.t }" }
+    c37: { type: header, name: X-Key, value: "${ values.t }" }
+    c38: { type: header, name: X-Key, value: "${ values.t }" }
+    c39: { type: header, name: X-Key, value: "${ values.t }" }
+    c40: { type: header, name: X-Key, value: "${ values.t }" }
+    c41: { type: header, name: X-Key, value: "${ values.t }" }
+    c42: { type: header, name: X-Key, value: "${ values.t }" }
+    c43: { type: header, name: X-Key, value: "${ values.t }" }
+    c44: { type: header, name: X-Key, value: "${ values.t }" }
+    c45: { type: header, name: X-Key, value: "${ values.t }" }
+    c46: { type: header, name: X-Key, value: "${ values.t }" }
+    c47: { type: header, name: X-Key, value: "${ values.t }" }
+    c48: { type: header, name: X-Key, value: "${ values.t }" }
+    c49: { type: header, name: X-Key, value: "${ values.t }" }
+    c50: { type: header, name: X-Key, value: "${ values.t }" }
+    c51: { type: header, name: X-Key, value: "${ values.t }" }
+    c52: { type: header, name: X-Key, value: "${ values.t }" }
+    c53: { type: header, name: X-Key, value: "${ values.t }" }
+    c54: { type: header, name: X-Key, value: "${ values.t }" }
+    c55: { type: header, name: X-Key, value: "${ values.t }" }
+    c56: { type: header, name: X-Key, value: "${ values.t }" }
+    c57: { type: header, name: X-Key, value: "${ values.t }" }
+    c58: { type: header, name: X-Key, value: "${ values.t }" }
+    c59: { type: header, name: X-Key, value: "${ values.t }" }
+    c60: { type: header, name: X-Key, value: "${ values.t }" }
+    c61: { type: header, name: X-Key, value: "${ values.t }" }
+    c62: { type: header, name: X-Key, value: "${ values.t }" }
+    c63: { type: header, name: X-Key, value: "${ values.t }" }
+---
+schemaVersion: 1
+values:
+  token: {$secret: hunter2-plain}
+---
+schemaVersion: 1
+values:
+  v: new
+---
+schemaVersion: 1
+values:
+  word: s3cr3t
+  copy: ${values.word}
+---
+schemaVersion: 1
+values:
+  x: 1
+  y: 1
+---
+schemaVersion: 1
+values:
+  yes: x
+---
+schemaVersion: 1
+values: { r: { k: other } }

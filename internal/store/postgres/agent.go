@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -118,21 +119,26 @@ func connectRows(ctx context.Context, tx serverAuditTx, w agent.ConnectWrite) er
 	}
 
 	grants := w.Grants()
+	locks := make(map[namespace.Name]auditlock.Tx, len(grants))
+
 	for i := range grants {
-		if err := writeConnectGrant(ctx, q, grants[i]); err != nil {
+		locked, err := writeConnectGrant(ctx, q, grants[i])
+		if err != nil {
 			return err
 		}
+
+		locks[grants[i].Grant.Object.Namespace()] = locked
 	}
 
 	for i := range entries {
 		// An entry of the scope @server needs the locked transaction. An entry
-		// of a namespace goes through the namespace append.
+		// of a namespace needs the lock that the check of its grant took.
 		var srv *serverAuditTx
 		if entries[i].Namespace == audit.ServerScope {
 			srv = &tx
 		}
 
-		if _, err := appendAnyEntry(ctx, q, srv, entries[i]); err != nil {
+		if _, err := appendAnyEntry(ctx, locks[entries[i].Namespace], srv, entries[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -184,21 +190,25 @@ func insertConnectAgentRecord(
 }
 
 // writeConnectGrant checks the fence and the rule of one ceiling grant in
-// the transaction, then inserts the grant.
-func writeConnectGrant(ctx context.Context, q *db.Queries, gw agent.GrantWrite) error {
-	if err := checkGrantFence(ctx, q, gw); err != nil {
-		return err
+// the transaction, then inserts the grant. It returns the audit lock of the
+// namespace of the grant.
+func writeConnectGrant(ctx context.Context, q *db.Queries, gw agent.GrantWrite) (auditlock.Tx, error) {
+	var none auditlock.Tx
+
+	locked, err := checkGrantFence(ctx, q, gw)
+	if err != nil {
+		return none, err
 	}
 
 	if err := runCheck(ctx, q, gw.Check); err != nil {
-		return fmt.Errorf("%w: %w", agent.ErrConnectGrantRefused, err)
+		return none, fmt.Errorf("%w: %w", agent.ErrConnectGrantRefused, err)
 	}
 
 	if err := insertGrant(ctx, q, gw.Grant); err != nil {
-		return fmt.Errorf("insert ceiling grant: %w", err)
+		return none, fmt.Errorf("insert ceiling grant: %w", err)
 	}
 
-	return nil
+	return locked, nil
 }
 
 // connectFences checks the entries of the write before the transaction: an
@@ -291,25 +301,25 @@ func checkEntryFences(entries []audit.Entry, fences map[string]namespace.Fence) 
 // checkGrantFence checks the fence of one ceiling grant in the transaction
 // of the connect, holding the namespace row FOR UPDATE: the zero fence on
 // the installation, and the failover version of the namespace otherwise. A
-// stale fence stores no row.
-func checkGrantFence(ctx context.Context, q *db.Queries, gw agent.GrantWrite) error {
+// stale fence stores no row. It returns the lock that it took, and no lock for
+// the installation.
+func checkGrantFence(ctx context.Context, q *db.Queries, gw agent.GrantWrite) (auditlock.Tx, error) {
+	var none auditlock.Tx
+
 	ns := gw.Grant.Object.Namespace()
 	if ns == "" {
-		return nil
+		return none, nil
 	}
 
 	// Defense in depth: connectFences checked the fence against the grant
 	// before the transaction. This check stays so that a change under the
 	// connect rolls it back.
-	if err := checkFenceForUpdate(ctx, q, gw.Fence); err != nil {
-		if errors.Is(err, namespace.ErrNotFound) || errors.Is(err, namespace.ErrFenced) {
-			return agent.ErrConnectFenceStale
-		}
-
-		return err
+	locked, err := auditlock.Fence(ctx, q, gw.Fence)
+	if errors.Is(err, namespace.ErrNotFound) || errors.Is(err, namespace.ErrFenced) {
+		return none, agent.ErrConnectFenceStale
 	}
 
-	return nil
+	return locked, err
 }
 
 // checkConnectWrite runs the checks of checkAgentWrite on the principal and

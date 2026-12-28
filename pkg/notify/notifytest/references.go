@@ -65,8 +65,8 @@ func testEnqueueReferences(t *testing.T, h Harness) {
 		d := delivery("dlv-x", "ntf-1", now())
 		tc.change(&d)
 
-		if enqErr := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{d}); !errors.Is(enqErr,
-			notify.ErrNotFound) {
+		enqErr := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{d}, routedFor(t, h, d.Scope))
+		if !errors.Is(enqErr, notify.ErrNotFound) {
 			t.Fatalf("Enqueue naming %s: err = %v, want ErrNotFound", tc.name, enqErr)
 		}
 	}
@@ -159,7 +159,7 @@ func testNotFoundIsUniform(t *testing.T, h Harness) {
 	}
 
 	enqErr := h.Deliveries.Enqueue(t.Context(), otherFence,
-		[]notify.Delivery{deliveryIn(other, "dlv-o", "ntf-o", now())})
+		[]notify.Delivery{deliveryIn(other, "dlv-o", "ntf-o", now())}, routedFor(t, h, scopeOfOther()))
 	if enqErr != nil {
 		t.Fatalf("Enqueue in other: %v", enqErr)
 	}
@@ -183,7 +183,7 @@ func testNotFoundIsUniform(t *testing.T, h Harness) {
 			return h.Subscriptions.DeleteSubscription(t.Context(), id, fence, manage())
 		}},
 		{"Redeliver", "dlv-o", func(id string) error {
-			return h.Deliveries.Redeliver(t.Context(), id, now(), fence, manage())
+			return redeliverErr(h.Deliveries.Redeliver(t.Context(), id, now(), fence, manage()))
 		}},
 		{"Record", "dlv-o", func(id string) error {
 			return h.Deliveries.Record(t.Context(), fence, attemptOf(id))
