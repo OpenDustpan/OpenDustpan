@@ -17,11 +17,12 @@ func TestLastingAdministratorConformance(t *testing.T) {
 		st := openChangeOrderStore(t)
 
 		return storetest.LastingAdministratorHarness{
-			Store:     st,
-			Providers: st,
-			Settings:  st.SettingStore(),
-			SetFacts:  st.SetSignInFacts,
-			ClaimTx:   claimRunner{s: st}.InTx,
+			Store:          st,
+			Providers:      st,
+			Settings:       st.SettingStore(),
+			Classification: st,
+			SetFacts:       st.SetSignInFacts,
+			ClaimTx:        claimRunner{s: st}.InTx,
 			ExecForTest: func(t *testing.T, statement string) {
 				t.Helper()
 

@@ -1038,6 +1038,21 @@ func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
 	return err
 }
 
+const clearExternalClassification = `-- name: ClearExternalClassification :execrows
+UPDATE external_principals SET classification_rule_id = '', classified_at_ms = 0, classified_by = '', owner_id = ''
+WHERE principal_id = ?1 AND classification_rule_id <> ''
+`
+
+// Removes the classification and the owner, and keeps the username, so that a
+// later sign-in with the same username is no rename.
+func (q *Queries) ClearExternalClassification(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearExternalClassification, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows
 UPDATE git_host_connections
 SET is_default = 0, version = version + 1, updated_at_ms = MAX(CAST(?1 AS INTEGER), git_host_connections.created_at_ms)
@@ -1442,6 +1457,51 @@ func (q *Queries) CountCallerGrants(ctx context.Context, arg CountCallerGrantsPa
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countClassificationKeeps = `-- name: CountClassificationKeeps :one
+SELECT
+  (SELECT COUNT(*) FROM group_members m
+    WHERE m.principal_id = CAST(?1 AS TEXT) AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_groups,
+  (SELECT COUNT(*) FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = CAST(?1 AS TEXT) AND g.revoked_at_ms IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > CAST(?2 AS INTEGER))) AS held_grants,
+  (SELECT COUNT(*) FROM triggers tr WHERE tr.last_saver_id = CAST(?1 AS TEXT) AND tr.run_as_id = '') AS saved_triggers,
+  (SELECT COUNT(*) FROM jobs j
+    WHERE j.state IN ('running', 'canceling') AND json_extract(j.body, '$.startedByID') = CAST(?1 AS TEXT)) AS running_jobs,
+  (SELECT COUNT(*) FROM jobs j
+    WHERE j.state IN ('queued', 'awaiting-approval', 'dispatched', 'awaiting-state')
+      AND json_extract(j.body, '$.startedByID') = CAST(?1 AS TEXT)) AS waiting_jobs
+`
+
+type CountClassificationKeepsParams struct {
+	ID   string
+	AtMs int64
+}
+
+type CountClassificationKeepsRow struct {
+	MemberGroups  int64
+	HeldGrants    int64
+	SavedTriggers int64
+	RunningJobs   int64
+	WaitingJobs   int64
+}
+
+// Counts what a classification of a person keeps: the active memberships, the
+// current grants to the principal, the saved triggers that use the rights of
+// the principal, and the open jobs that the principal started. An executor
+// holds a running job. Each other open job waits.
+func (q *Queries) CountClassificationKeeps(ctx context.Context, arg CountClassificationKeepsParams) (CountClassificationKeepsRow, error) {
+	row := q.db.QueryRowContext(ctx, countClassificationKeeps, arg.ID, arg.AtMs)
+	var i CountClassificationKeepsRow
+	err := row.Scan(
+		&i.MemberGroups,
+		&i.HeldGrants,
+		&i.SavedTriggers,
+		&i.RunningJobs,
+		&i.WaitingJobs,
+	)
+	return i, err
 }
 
 const countDeclaredFollowers = `-- name: CountDeclaredFollowers :one
@@ -2718,6 +2778,19 @@ func (q *Queries) CountSession(ctx context.Context, id string) (int64, error) {
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countSignInFactors = `-- name: CountSignInFactors :one
+SELECT (SELECT COUNT(*) FROM passkeys k WHERE k.principal_id = CAST(?1 AS TEXT) AND k.suspended_at_ms = 0)
+  + (SELECT COUNT(*) FROM mfa_totp_factors f WHERE f.person_id = CAST(?1 AS TEXT) AND f.pending = 0 AND f.disabled = 0) AS factors
+`
+
+// Counts the passkeys and the one-time code factors that work for a person.
+func (q *Queries) CountSignInFactors(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSignInFactors, id)
+	var factors int64
+	err := row.Scan(&factors)
+	return factors, err
 }
 
 const countSignInProvider = `-- name: CountSignInProvider :one
@@ -4663,6 +4736,25 @@ func (q *Queries) DeleteDurableSteps(ctx context.Context, operationID string) er
 	return err
 }
 
+const deleteEndedAssertion = `-- name: DeleteEndedAssertion :execrows
+DELETE FROM used_assertions
+WHERE provider_id = ?1 AND assertion_digest = ?2 AND until_ms <= ?3
+`
+
+type DeleteEndedAssertionParams struct {
+	ProviderID string
+	Digest     string
+	UntilMs    int64
+}
+
+func (q *Queries) DeleteEndedAssertion(ctx context.Context, arg DeleteEndedAssertionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteEndedAssertion, arg.ProviderID, arg.Digest, arg.UntilMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteEndedProfileOpenSessions = `-- name: DeleteEndedProfileOpenSessions :execrows
 DELETE FROM profile_open_sessions
 WHERE (namespace_id, id) IN (
@@ -4706,17 +4798,18 @@ func (q *Queries) DeleteEndedRegistryBlobHolds(ctx context.Context, arg DeleteEn
 }
 
 const deleteEndedTicket = `-- name: DeleteEndedTicket :execrows
-DELETE FROM used_tickets WHERE provider_id = ? AND ticket_digest = ? AND until_ms <= ?
+DELETE FROM used_tickets
+WHERE provider_id = ?1 AND ticket_digest = ?2 AND until_ms <= ?3
 `
 
 type DeleteEndedTicketParams struct {
-	ProviderID   string
-	TicketDigest string
-	UntilMs      int64
+	ProviderID string
+	Digest     string
+	UntilMs    int64
 }
 
 func (q *Queries) DeleteEndedTicket(ctx context.Context, arg DeleteEndedTicketParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteEndedTicket, arg.ProviderID, arg.TicketDigest, arg.UntilMs)
+	result, err := q.db.ExecContext(ctx, deleteEndedTicket, arg.ProviderID, arg.Digest, arg.UntilMs)
 	if err != nil {
 		return 0, err
 	}
@@ -4837,6 +4930,19 @@ DELETE FROM runner_nonces WHERE expires_at_ms < ?1
 func (q *Queries) DeleteExpiredRunnerNonces(ctx context.Context, beforeMs int64) error {
 	_, err := q.db.ExecContext(ctx, deleteExpiredRunnerNonces, beforeMs)
 	return err
+}
+
+const deleteExternalPrincipal = `-- name: DeleteExternalPrincipal :execrows
+DELETE FROM external_principals WHERE principal_id = ?1
+`
+
+// Removes the external values of a principal whose row the server cannot read.
+func (q *Queries) DeleteExternalPrincipal(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExternalPrincipal, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteFirstAdministratorCode = `-- name: DeleteFirstAdministratorCode :execrows
@@ -6218,6 +6324,23 @@ func (q *Queries) DeleteSecretKeysOfStack(ctx context.Context, stackID string) e
 	return err
 }
 
+const deleteServiceClassificationRule = `-- name: DeleteServiceClassificationRule :execrows
+DELETE FROM service_classification_rules WHERE id = ?1 AND revision = ?2
+`
+
+type DeleteServiceClassificationRuleParams struct {
+	ID       string
+	Revision int64
+}
+
+func (q *Queries) DeleteServiceClassificationRule(ctx context.Context, arg DeleteServiceClassificationRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteServiceClassificationRule, arg.ID, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteSetting = `-- name: DeleteSetting :exec
 DELETE FROM settings WHERE scope_id = ?1 AND key = ?2
 `
@@ -6996,6 +7119,25 @@ type EndSessionParams struct {
 
 func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, endSession, arg.AtMs, arg.EndReason, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const endSessionsOfPrincipal = `-- name: EndSessionsOfPrincipal :execrows
+UPDATE sessions SET ended_at_ms = CAST(?1 AS INTEGER), end_reason = ?2
+WHERE principal_id = ?3 AND ended_at_ms IS NULL
+`
+
+type EndSessionsOfPrincipalParams struct {
+	AtMs      int64
+	EndReason string
+	ID        string
+}
+
+func (q *Queries) EndSessionsOfPrincipal(ctx context.Context, arg EndSessionsOfPrincipalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, endSessionsOfPrincipal, arg.AtMs, arg.EndReason, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -9282,6 +9424,135 @@ func (q *Queries) GetExchangePrincipal(ctx context.Context, id string) (GetExcha
 		&i.Namespace,
 		&i.DeletedAtMs,
 		&i.DisabledAtMs,
+	)
+	return i, err
+}
+
+const getExternalPrincipal = `-- name: GetExternalPrincipal :one
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  CAST(p.last_sign_in_at_ms IS NOT NULL AS INTEGER) AS signed_in,
+  CAST(EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id) AS INTEGER) AS temp_admin,
+  CAST(x.principal_id IS NOT NULL AS INTEGER) AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id = ?1 AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+`
+
+type GetExternalPrincipalRow struct {
+	ID                   string
+	Subject              string
+	DisplayName          string
+	Kind                 string
+	Source               string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	DisabledAtMs         sql.NullInt64
+	Namespace            string
+	BreakGlass           bool
+	GroupCount           int64
+	SignedIn             int64
+	TempAdmin            int64
+	HasAccount           int64
+	Username             string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
+// Reads a principal of the installation with its external values.
+func (q *Queries) GetExternalPrincipal(ctx context.Context, id string) (GetExternalPrincipalRow, error) {
+	row := q.db.QueryRowContext(ctx, getExternalPrincipal, id)
+	var i GetExternalPrincipalRow
+	err := row.Scan(
+		&i.ID,
+		&i.Subject,
+		&i.DisplayName,
+		&i.Kind,
+		&i.Source,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.DisabledAtMs,
+		&i.Namespace,
+		&i.BreakGlass,
+		&i.GroupCount,
+		&i.SignedIn,
+		&i.TempAdmin,
+		&i.HasAccount,
+		&i.Username,
+		&i.ClassificationRuleID,
+		&i.ClassifiedAtMs,
+		&i.ClassifiedBy,
+		&i.OwnerID,
+	)
+	return i, err
+}
+
+const getExternalPrincipalBySubject = `-- name: GetExternalPrincipalBySubject :one
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  CAST(p.last_sign_in_at_ms IS NOT NULL AS INTEGER) AS signed_in,
+  CAST(EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id) AS INTEGER) AS temp_admin,
+  CAST(x.principal_id IS NOT NULL AS INTEGER) AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.subject = ?1 AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+`
+
+type GetExternalPrincipalBySubjectRow struct {
+	ID                   string
+	Subject              string
+	DisplayName          string
+	Kind                 string
+	Source               string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	DisabledAtMs         sql.NullInt64
+	Namespace            string
+	BreakGlass           bool
+	GroupCount           int64
+	SignedIn             int64
+	TempAdmin            int64
+	HasAccount           int64
+	Username             string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
+// Reads a principal of the installation with its external values, by the
+// subject. No query finds a principal by its username.
+func (q *Queries) GetExternalPrincipalBySubject(ctx context.Context, subject string) (GetExternalPrincipalBySubjectRow, error) {
+	row := q.db.QueryRowContext(ctx, getExternalPrincipalBySubject, subject)
+	var i GetExternalPrincipalBySubjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.Subject,
+		&i.DisplayName,
+		&i.Kind,
+		&i.Source,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.DisabledAtMs,
+		&i.Namespace,
+		&i.BreakGlass,
+		&i.GroupCount,
+		&i.SignedIn,
+		&i.TempAdmin,
+		&i.HasAccount,
+		&i.Username,
+		&i.ClassificationRuleID,
+		&i.ClassifiedAtMs,
+		&i.ClassifiedBy,
+		&i.OwnerID,
 	)
 	return i, err
 }
@@ -13873,6 +14144,27 @@ func (q *Queries) GetSelfServiceRevision(ctx context.Context, arg GetSelfService
 		&i.RecordJson,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+	)
+	return i, err
+}
+
+const getServiceClassificationRule = `-- name: GetServiceClassificationRule :one
+SELECT id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision
+FROM service_classification_rules WHERE id = ?1
+`
+
+func (q *Queries) GetServiceClassificationRule(ctx context.Context, id string) (ServiceClassificationRule, error) {
+	row := q.db.QueryRowContext(ctx, getServiceClassificationRule, id)
+	var i ServiceClassificationRule
+	err := row.Scan(
+		&i.ID,
+		&i.Glob,
+		&i.ExistingPrincipals,
+		&i.OwnerID,
+		&i.CreatedBy,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.Revision,
 	)
 	return i, err
 }
@@ -19224,6 +19516,40 @@ func (q *Queries) InsertSelfServiceRevision(ctx context.Context, arg InsertSelfS
 	return err
 }
 
+const insertServiceClassificationRule = `-- name: InsertServiceClassificationRule :execrows
+INSERT INTO service_classification_rules (id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+ON CONFLICT DO NOTHING
+`
+
+type InsertServiceClassificationRuleParams struct {
+	ID                 string
+	Glob               string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
+}
+
+func (q *Queries) InsertServiceClassificationRule(ctx context.Context, arg InsertServiceClassificationRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertServiceClassificationRule,
+		arg.ID,
+		arg.Glob,
+		arg.ExistingPrincipals,
+		arg.OwnerID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.UpdatedAtMs,
+		arg.Revision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertSessionKey = `-- name: InsertSessionKey :execrows
 INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
 VALUES (?, ?, ?, ?, ?)
@@ -19288,18 +19614,19 @@ func (q *Queries) InsertSourceSnapshot(ctx context.Context, arg InsertSourceSnap
 }
 
 const insertTicket = `-- name: InsertTicket :execrows
-INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES (?, ?, ?)
+INSERT INTO used_tickets (provider_id, ticket_digest, until_ms)
+VALUES (?1, ?2, ?3)
 ON CONFLICT DO NOTHING
 `
 
 type InsertTicketParams struct {
-	ProviderID   string
-	TicketDigest string
-	UntilMs      int64
+	ProviderID string
+	Digest     string
+	UntilMs    int64
 }
 
 func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertTicket, arg.ProviderID, arg.TicketDigest, arg.UntilMs)
+	result, err := q.db.ExecContext(ctx, insertTicket, arg.ProviderID, arg.Digest, arg.UntilMs)
 	if err != nil {
 		return 0, err
 	}
@@ -19592,6 +19919,26 @@ func (q *Queries) InsertUploadAttempt(ctx context.Context, arg InsertUploadAttem
 		arg.ApplyKey,
 		arg.CreatedAtMs,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const insertUsedAssertion = `-- name: InsertUsedAssertion :execrows
+INSERT INTO used_assertions (provider_id, assertion_digest, until_ms)
+VALUES (?1, ?2, ?3)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUsedAssertionParams struct {
+	ProviderID string
+	Digest     string
+	UntilMs    int64
+}
+
+func (q *Queries) InsertUsedAssertion(ctx context.Context, arg InsertUsedAssertionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertUsedAssertion, arg.ProviderID, arg.Digest, arg.UntilMs)
 	if err != nil {
 		return 0, err
 	}
@@ -20527,6 +20874,41 @@ func (q *Queries) ListAgentSponsors(ctx context.Context, principalID string) ([]
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentsWithNoActiveSponsor = `-- name: ListAgentsWithNoActiveSponsor :many
+SELECT a.principal_id FROM agent_sponsor a
+JOIN principals g ON g.id = a.principal_id AND g.deleted_at_ms IS NULL
+WHERE a.sponsor_id = ?1 AND NOT EXISTS (
+  SELECT 1 FROM agent_sponsor o JOIN principals s ON s.id = o.sponsor_id
+  WHERE o.principal_id = a.principal_id AND o.sponsor_id <> a.sponsor_id AND s.kind = 'person'
+    AND s.deleted_at_ms IS NULL AND s.disabled_at_ms IS NULL)
+ORDER BY a.principal_id
+`
+
+// Reads the agents of the sponsor whose other sponsors are all disabled,
+// deleted or no persons.
+func (q *Queries) ListAgentsWithNoActiveSponsor(ctx context.Context, id string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAgentsWithNoActiveSponsor, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var principal_id string
+		if err := rows.Scan(&principal_id); err != nil {
+			return nil, err
+		}
+		items = append(items, principal_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -22410,6 +22792,99 @@ func (q *Queries) ListExpiredWorkspaceClaims(ctx context.Context, arg ListExpire
 			&i.WorkspaceID,
 			&i.JobID,
 			&i.Name,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExternalPrincipals = `-- name: ListExternalPrincipals :many
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  CAST(p.last_sign_in_at_ms IS NOT NULL AS INTEGER) AS signed_in,
+  CAST(EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id) AS INTEGER) AS temp_admin,
+  CAST(x.principal_id IS NOT NULL AS INTEGER) AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id > ?1 AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+  AND (p.kind = 'person' OR x.principal_id IS NOT NULL)
+  AND p.break_glass = 0 AND p.source <> 'builtin'
+  AND NOT EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id)
+ORDER BY p.id
+LIMIT ?2
+`
+
+type ListExternalPrincipalsParams struct {
+	After    string
+	RowLimit int64
+}
+
+type ListExternalPrincipalsRow struct {
+	ID                   string
+	Subject              string
+	DisplayName          string
+	Kind                 string
+	Source               string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	DisabledAtMs         sql.NullInt64
+	Namespace            string
+	BreakGlass           bool
+	GroupCount           int64
+	SignedIn             int64
+	TempAdmin            int64
+	HasAccount           int64
+	Username             string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
+// Reads one page of the persons of the installation, and of the principals with
+// external values, in the order of the ID. A rule never changes a break-glass
+// account, a temporary administrator or a principal that the server makes, so
+// the page leaves them out.
+func (q *Queries) ListExternalPrincipals(ctx context.Context, arg ListExternalPrincipalsParams) ([]ListExternalPrincipalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExternalPrincipals, arg.After, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExternalPrincipalsRow
+	for rows.Next() {
+		var i ListExternalPrincipalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.DisplayName,
+			&i.Kind,
+			&i.Source,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.DisabledAtMs,
+			&i.Namespace,
+			&i.BreakGlass,
+			&i.GroupCount,
+			&i.SignedIn,
+			&i.TempAdmin,
+			&i.HasAccount,
+			&i.Username,
+			&i.ClassificationRuleID,
+			&i.ClassifiedAtMs,
+			&i.ClassifiedBy,
+			&i.OwnerID,
 		); err != nil {
 			return nil, err
 		}
@@ -28423,6 +28898,43 @@ func (q *Queries) ListSelfServiceRevisionsInFlight(ctx context.Context) ([]ListS
 	return items, nil
 }
 
+const listServiceClassificationRules = `-- name: ListServiceClassificationRules :many
+SELECT id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision
+FROM service_classification_rules ORDER BY created_at_ms, id
+`
+
+func (q *Queries) ListServiceClassificationRules(ctx context.Context) ([]ServiceClassificationRule, error) {
+	rows, err := q.db.QueryContext(ctx, listServiceClassificationRules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ServiceClassificationRule
+	for rows.Next() {
+		var i ServiceClassificationRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.Glob,
+			&i.ExistingPrincipals,
+			&i.OwnerID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionKeys = `-- name: ListSessionKeys :many
 SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
 FROM session_keys
@@ -30676,6 +31188,55 @@ func (q *Queries) LockWorkspaceForClaims(ctx context.Context, arg LockWorkspaceF
 	return id, err
 }
 
+const makePrincipalPerson = `-- name: MakePrincipalPerson :execrows
+UPDATE principals SET kind = 'person', updated_at_ms = CAST(?1 AS INTEGER)
+WHERE principals.id = ?2 AND principals.kind = 'service' AND principals.deleted_at_ms IS NULL
+  AND principals.namespace_id IS NULL AND principals.break_glass = 0
+  AND EXISTS (SELECT 1 FROM external_principals x
+    WHERE x.principal_id = principals.id AND x.classification_rule_id <> '')
+`
+
+type MakePrincipalPersonParams struct {
+	AtMs int64
+	ID   string
+}
+
+// Makes a classified principal a person. Defense in depth: the caller reads the
+// classification first. The conditions stay so that this statement alone never
+// changes a service principal that no rule classified.
+func (q *Queries) MakePrincipalPerson(ctx context.Context, arg MakePrincipalPersonParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, makePrincipalPerson, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const makePrincipalService = `-- name: MakePrincipalService :execrows
+UPDATE principals SET kind = 'service', updated_at_ms = CAST(?1 AS INTEGER)
+WHERE principals.id = ?2 AND principals.kind = 'person' AND principals.deleted_at_ms IS NULL
+  AND principals.namespace_id IS NULL AND principals.break_glass = 0 AND principals.source <> 'builtin'
+  AND NOT EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = principals.id)
+  AND EXISTS (SELECT 1 FROM external_principals x
+    WHERE x.principal_id = principals.id AND x.classification_rule_id <> '')
+`
+
+type MakePrincipalServiceParams struct {
+	AtMs int64
+	ID   string
+}
+
+// Makes a person with a stored classification a service principal. Defense in
+// depth: the caller refuses a break-glass account and a temporary administrator
+// first. The conditions stay so that this statement alone never changes one.
+func (q *Queries) MakePrincipalService(ctx context.Context, arg MakePrincipalServiceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, makePrincipalService, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const markHousekeepingInstalled = `-- name: MarkHousekeepingInstalled :execrows
 UPDATE installation
 SET housekeeping_installed_at_ms = ?
@@ -31778,6 +32339,18 @@ func (q *Queries) PruneSignInRequests(ctx context.Context, expiresAtMs int64) (i
 	return result.RowsAffected()
 }
 
+const pruneUsedAssertions = `-- name: PruneUsedAssertions :execrows
+DELETE FROM used_assertions WHERE until_ms <= ?
+`
+
+func (q *Queries) PruneUsedAssertions(ctx context.Context, untilMs int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneUsedAssertions, untilMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const pruneUsedTickets = `-- name: PruneUsedTickets :execrows
 DELETE FROM used_tickets WHERE until_ms <= ?
 `
@@ -32018,6 +32591,62 @@ func (q *Queries) PutCheckpoint(ctx context.Context, arg PutCheckpointParams) (i
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const putExternalClassification = `-- name: PutExternalClassification :execrows
+INSERT INTO external_principals (principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+SELECT p.id, CAST(?1 AS TEXT), CAST(?2 AS TEXT), CAST(?3 AS INTEGER), CAST(?4 AS TEXT), ''
+FROM principals p WHERE p.id = ?5 AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+ON CONFLICT (principal_id) DO UPDATE SET username = excluded.username,
+  classification_rule_id = excluded.classification_rule_id, classified_at_ms = excluded.classified_at_ms,
+  classified_by = excluded.classified_by
+WHERE external_principals.classification_rule_id = ''
+`
+
+type PutExternalClassificationParams struct {
+	Username     string
+	RuleID       string
+	AtMs         int64
+	ClassifiedBy string
+	ID           string
+}
+
+// Stores the username and the rule that classifies a principal. It never
+// changes a stored classification.
+func (q *Queries) PutExternalClassification(ctx context.Context, arg PutExternalClassificationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putExternalClassification,
+		arg.Username,
+		arg.RuleID,
+		arg.AtMs,
+		arg.ClassifiedBy,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const putExternalUsername = `-- name: PutExternalUsername :execrows
+INSERT INTO external_principals (principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+SELECT p.id, CAST(?1 AS TEXT), '', 0, '', ''
+FROM principals p WHERE p.id = ?2 AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+ON CONFLICT (principal_id) DO UPDATE SET username = excluded.username
+`
+
+type PutExternalUsernameParams struct {
+	Username string
+	ID       string
+}
+
+// Stores the last username of an account. It keeps the classification and the
+// owner.
+func (q *Queries) PutExternalUsername(ctx context.Context, arg PutExternalUsernameParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putExternalUsername, arg.Username, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const putGroupMapping = `-- name: PutGroupMapping :execrows
@@ -34474,6 +35103,25 @@ type SetDurableScheduleIntervalParams struct {
 func (q *Queries) SetDurableScheduleInterval(ctx context.Context, arg SetDurableScheduleIntervalParams) error {
 	_, err := q.db.ExecContext(ctx, setDurableScheduleInterval, arg.IntervalMs, arg.NowMs, arg.Name)
 	return err
+}
+
+const setExternalOwner = `-- name: SetExternalOwner :execrows
+UPDATE external_principals SET owner_id = ?1
+WHERE principal_id = ?2 AND classification_rule_id <> ''
+`
+
+type SetExternalOwnerParams struct {
+	OwnerID string
+	ID      string
+}
+
+// Stores the owner of a classified principal, and of no other one.
+func (q *Queries) SetExternalOwner(ctx context.Context, arg SetExternalOwnerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setExternalOwner, arg.OwnerID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setGitHostDefault = `-- name: SetGitHostDefault :execrows
@@ -37098,6 +37746,39 @@ func (q *Queries) UpdateSelfServiceRevision(ctx context.Context, arg UpdateSelfS
 		arg.UpdatedAtMs,
 		arg.RequestID,
 		arg.Number,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateServiceClassificationRule = `-- name: UpdateServiceClassificationRule :execrows
+UPDATE service_classification_rules SET glob = ?1, existing_principals = ?2,
+  owner_id = ?3, updated_at_ms = ?4, revision = ?5
+WHERE id = ?6 AND revision = ?7
+`
+
+type UpdateServiceClassificationRuleParams struct {
+	Glob               string
+	ExistingPrincipals string
+	OwnerID            string
+	UpdatedAtMs        int64
+	Revision           int64
+	ID                 string
+	StoredRevision     int64
+}
+
+// The creator and the creation time never change.
+func (q *Queries) UpdateServiceClassificationRule(ctx context.Context, arg UpdateServiceClassificationRuleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateServiceClassificationRule,
+		arg.Glob,
+		arg.ExistingPrincipals,
+		arg.OwnerID,
+		arg.UpdatedAtMs,
+		arg.Revision,
+		arg.ID,
+		arg.StoredRevision,
 	)
 	if err != nil {
 		return 0, err

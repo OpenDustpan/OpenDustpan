@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -31,6 +32,8 @@ type LastingAdministratorHarness struct {
 	Store     storetest.BreakGlassWriteStore
 	Providers session.ProviderConfigStore
 	Settings  setting.Store
+	// Classification is the port that makes a person a service principal.
+	Classification serviceclass.Store
 	// SetFacts gives the store the values of the configuration.
 	SetFacts func(facts signinpath.Facts)
 	// ClaimTx runs fn in the transaction of a group claim sync.
@@ -579,6 +582,61 @@ func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) L
 	}
 
 	runLastingBreakGlassWrites(t, newHarness)
+
+	t.Run("classification at a sign-in", func(t *testing.T) {
+		t.Parallel()
+		runLastingClassification(t, newHarness(t))
+	})
+}
+
+// runLastingClassification proves that the classification of a person counts with
+// the facts of the configuration. No rule changes a local user, so the first
+// administrator is a person of the identity provider okta.
+func runLastingClassification(t *testing.T, h LastingAdministratorHarness) {
+	t.Helper()
+
+	const subject = "okta:keeper"
+
+	seedAdministrator(t, h, keeperID, subject, false)
+	seedOther("corp:zoe", false)(t, h)
+	seedFacts("", "okta")(t, h)
+
+	glob, err := serviceclass.NewGlob("svc-*")
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+
+	rule, err := serviceclass.CreateRule(serviceclass.RuleWrite{
+		At: caseTime(), Glob: glob, OwnerID: "", Existing: serviceclass.ExistingSkip,
+	}, "admin")
+	if err != nil {
+		t.Fatalf("rule: %v", err)
+	}
+
+	e := storetest.ServerChange(caseTime(), serviceclass.RuleRef(rule.ID()))
+	if _, err = h.Classification.CreateClassificationRule(t.Context(), rule, e); err != nil {
+		t.Fatalf("create the rule: %v", err)
+	}
+
+	wantLastingWrite(t, h, lastingWrite{
+		name: "classification at a sign-in", viaGroup: false,
+		run: func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			try := serviceclass.Attempt{At: caseTime(), By: "system:sign-in", Username: "svc-keeper"}
+			_, signInErr := h.Classification.ClassifyOnSignIn(
+				t.Context(), subject, try, serviceclass.DecideSignIn,
+				storetest.ServerChange(caseTime(), "principal:"+keeperID),
+			)
+
+			return signInErr
+		},
+	})
+
+	got, err := h.Store.GetPrincipal(t.Context(), keeperID)
+	if err != nil || got.Kind != principal.KindService {
+		t.Errorf("first administrator = %+v, %v, want a service principal", got, err)
+	}
 }
 
 // RunSignInFactsInParallel checks that a server can give the store its
