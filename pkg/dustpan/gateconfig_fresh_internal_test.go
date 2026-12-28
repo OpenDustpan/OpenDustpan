@@ -70,8 +70,11 @@ func TestGateConfigServiceRunsTheStepCheck(t *testing.T) {
 	}
 	rule := gate.OwnershipRule{
 		Scope: gate.InstallationScope(), ID: "owners", Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
-		Approvers: gate.Approvers{Groups: nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil},
-		Count:     1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
+		Approvers: gate.Approvers{
+			MachineIDs: nil,
+			Groups:     nil, GroupIDs: nil, Users: []string{"bob"}, UnitOwners: false, UserIDs: nil,
+		},
+		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
 	}
 
 	version, err := st.OwnershipRules().

@@ -43,7 +43,8 @@ func (e rmGateEnv) putReviewRule() {
 	rule := gate.ApprovalRule{
 		Scope: e.scope, ID: "review", Version: 0,
 		Approvers: gate.Approvers{
-			Groups: nil, GroupIDs: nil, Users: []string{"alice"}, UserIDs: []string{"prn-alice"},
+			MachineIDs: nil,
+			Groups:     nil, GroupIDs: nil, Users: []string{"alice"}, UserIDs: []string{"prn-alice"},
 			UnitOwners: false,
 		},
 		Count: 1, AuthorMayApprove: false, FreshAuth: gate.FreshAuth{Set: false, Seconds: 0}, Timeout: 0,

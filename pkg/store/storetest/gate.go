@@ -1594,7 +1594,8 @@ func putJoinOwners(t *testing.T, s GateStore, scope gate.Scope, id gate.ID, fenc
 	rule := gate.OwnershipRule{
 		Scope: scope, ID: id, Version: 0, Mode: gate.ModeEvaluate, Paths: nil, When: nil,
 		Approvers: gate.Approvers{
-			Groups: []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
+			MachineIDs: nil,
+			Groups:     []string{"net"}, GroupIDs: nil, Users: nil, UnitOwners: false, UserIDs: nil,
 		},
 		Count: 1, FreshAuth: gate.NoFreshAuth(), Reads: nil,
 	}

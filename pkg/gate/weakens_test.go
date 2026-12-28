@@ -22,7 +22,8 @@ func storedRule(when ...gate.OwnershipEntry) gate.OwnershipRule {
 	r.Count, r.Paths = 2, []string{"modules/net/**", "modules/dns/**"}
 	r.FreshAuth = gate.FreshAuth{Set: true, Seconds: 300}
 	r.Approvers = gate.Approvers{
-		Groups: []string{"net", "sec"}, GroupIDs: []string{"id-net", "id-sec"},
+		MachineIDs: nil,
+		Groups:     []string{"net", "sec"}, GroupIDs: []string{"id-net", "id-sec"},
 		Users: []string{"alice"}, UserIDs: []string{"id-alice"}, UnitOwners: false,
 	}
 
