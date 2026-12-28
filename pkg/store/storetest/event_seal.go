@@ -179,6 +179,18 @@ type itemKeySource interface {
 	secret.NamespaceReader
 }
 
+// itemSealerWrapper supplies the same test key to the item sealer and restore.
+func itemSealerWrapper(t *testing.T) *secret.BuiltinWrapper {
+	t.Helper()
+
+	wrapper, err := secret.NewBuiltinWrapper(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatalf("key wrapper: %v", err)
+	}
+
+	return wrapper
+}
+
 // realItemSealer returns a secret.ItemKeySealer over the item key records of
 // store, wrapped key blobs in keyBlobs and a fixed key-encryption key.
 func realItemSealer(t *testing.T, store itemKeySource, keyBlobs blob.Store) *secret.ItemKeySealer {
@@ -189,13 +201,8 @@ func realItemSealer(t *testing.T, store itemKeySource, keyBlobs blob.Store) *sec
 		t.Fatalf("item key blobs: %v", err)
 	}
 
-	wrapper, err := secret.NewBuiltinWrapper(bytes.Repeat([]byte{7}, 32))
-	if err != nil {
-		t.Fatalf("key wrapper: %v", err)
-	}
-
 	sealer, err := secret.NewItemKeySealer(secret.ItemSealerConfig{
-		Index: store, Blobs: blobs, Wrapper: wrapper, Namespaces: store, Now: nil,
+		Index: store, Blobs: blobs, Wrapper: itemSealerWrapper(t), Namespaces: store, Now: nil,
 	})
 	if err != nil {
 		t.Fatalf("item key sealer: %v", err)

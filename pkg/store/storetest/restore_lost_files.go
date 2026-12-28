@@ -636,7 +636,7 @@ func newLostUnitRig(t *testing.T, store BlobDeleteStore) *lostFilesRig {
 		t.Fatalf("store %T does not implement every port of a restore", store)
 	}
 
-	key := newStoredBlobInput(t).Key
+	key := itemSealerWrapper(t)
 	storeLostUnitKey(t, st, r.ns, key)
 	_, _ = r.seedWorkspace(t)
 	r.seedJournaled(t)
