@@ -47,7 +47,7 @@ func newSerialFixture(
 func declareAs(t *testing.T, f fixture, job string, serial int64, content string) (workspace.PendingState, error) {
 	t.Helper()
 
-	return f.svc.BeginState(asJob(t.Context(), t, f, job), f.ws.ID, "alice",
+	return f.svc.BeginState(asLockedJob(t.Context(), t, f, job), f.ws.ID, "alice",
 		newState("l1", serial, content), authority(forcedOnly(), noRecord))
 }
 
@@ -249,8 +249,8 @@ func TestClaimSerial_StoreRefusal(t *testing.T) {
 	armed := false
 	f, _ := newSerialFixture(t, func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
 		return &hostileClaimStore{
-			MemoryClaimStore: inner, touchErr: nil,
-			list: whenArmed(&armed, mapClaims(func(c *workspace.Claim) { c.LastClientSerial = nil })),
+			MemoryClaimStore: inner,
+			list:             whenArmed(&armed, mapClaims(func(c *workspace.Claim) { c.LastClientSerial = nil })),
 		}
 	})
 	content := serialContent(2, "a1", "b0")
@@ -311,8 +311,8 @@ func TestClaimSerial_NoLiveClaimKeepsTheRule(t *testing.T) {
 			armed := false
 			f, _ := newSerialFixture(t, func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
 				return &hostileClaimStore{
-					MemoryClaimStore: inner, touchErr: nil,
-					list: whenArmed(&armed, tc.list),
+					MemoryClaimStore: inner,
+					list:             whenArmed(&armed, tc.list),
 				}
 			})
 			mustPublish(t, f, "job-a", serialContent(2, "a1", "b0"), publishSerials{client: 2, server: 2})
@@ -553,7 +553,7 @@ func checkDocumentSerialRefused(t *testing.T, in workspace.NewState, content str
 	f, base := newSerialFixture(t, nil)
 	enableForcedWrite(t.Context(), t, f)
 
-	pending, err := f.svc.BeginState(asJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+	pending, err := f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
 		in, authority(forcedOnly(), noRecord))
 	if err != nil {
 		t.Fatalf("declare: %v", err)
@@ -588,7 +588,7 @@ func TestClaimSerial_UnreadableSerialIsNotZero(t *testing.T) {
 	in := newState("l1", 0, content)
 	in.Force = true
 
-	pending, err := f.svc.BeginState(asJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+	pending, err := f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
 		in, authority(forcedOnly(), noRecord))
 	if err != nil {
 		t.Fatalf("forced declare: %v", err)
@@ -609,7 +609,7 @@ func TestClaimSerial_KeepsTheLineageCheck(t *testing.T) {
 	f, _ := newSerialFixture(t, nil)
 	content := serialContent(2, "a1", "b0")
 
-	_, err := f.svc.BeginState(asJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+	_, err := f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
 		newState("l2", 2, content), authority(forcedOnly(), noRecord))
 	if !errors.Is(err, workspace.ErrLineageMismatch) {
 		t.Fatalf("other lineage under a claim: %v, want ErrLineageMismatch", err)
@@ -632,7 +632,7 @@ func TestClaimSerial_Forced(t *testing.T) {
 	in := newState("l1", 0, content)
 	in.Force = true
 
-	pending, err := f.svc.BeginState(asJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
+	pending, err := f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-a"), f.ws.ID, "alice",
 		in, authority(forcedOnly(), noRecord))
 	if err != nil {
 		t.Fatalf("forced declare: %v", err)
@@ -672,7 +672,7 @@ func TestClaimSerial_UnlockedWriteKeepsTheRule(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := f.svc.BeginState(asJob(t.Context(), t, f, "job-b"), f.ws.ID, "alice",
+	_, err := f.svc.BeginState(asLockedJob(t.Context(), t, f, "job-b"), f.ws.ID, "alice",
 		newState("l1", 2, serialContent(2, "a0", "b1")), authority(unlocked, noRecord))
 	if !errors.Is(err, workspace.ErrStaleSerial) {
 		t.Fatalf("unlocked write at the serial of the current state: %v, want ErrStaleSerial", err)

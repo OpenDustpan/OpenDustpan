@@ -76,6 +76,7 @@ import (
 	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/itemkeycleanup"
+	"opendustpan.org/opendustpan/internal/jobattempt"
 	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
@@ -4696,7 +4697,7 @@ func withSignInState(ctx context.Context, addr netip.Addr) context.Context {
 	ctx = authgate.WithRequest(ctx, gateSource(addr))
 	// The gate answers the adapter from memory, so the check of the durable
 	// claim must have its place before the first authentication.
-	ctx = jobclaim.WithRequest(ctx)
+	ctx = jobattempt.WithRequest(jobclaim.WithRequest(ctx))
 
 	// The request log and the adapter resolve the token separately. The scope
 	// keeps one sign-in entry of a temporary administrator for the request.

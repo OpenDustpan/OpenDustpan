@@ -342,7 +342,7 @@ func checkUnlockCase(t *testing.T, tc unlockCase) {
 		t.Fatalf("lock: %v", err)
 	}
 
-	ctx := workspace.WithLockToken(workspace.WithJob(t.Context(), tc.job), tc.token)
+	ctx := workspace.WithLockToken(asJob(t.Context(), tc.job), tc.token)
 	_, err := f.svc.Unlock(ctx, f.ws.ID, tc.by)
 
 	got, getErr := f.svc.GetByID(t.Context(), f.ws.ID)
