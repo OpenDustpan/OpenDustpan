@@ -5481,14 +5481,14 @@ SELECT current_state_version_id FROM workspaces WHERE id = $1;
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
+    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id, no_state
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
     sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
-    sqlc.arg(overlap_address), sqlc.arg(strict_case), sqlc.arg(refusal_case), sqlc.arg(plan_id)
+    sqlc.arg(overlap_address), sqlc.arg(strict_case), sqlc.arg(refusal_case), sqlc.arg(plan_id), sqlc.arg(no_state)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -5509,7 +5509,9 @@ SELECT id, namespace, name, deleted_name FROM workspaces WHERE id = $1 AND delet
 -- The accepted claims of one namespace whose lease ended before the time now,
 -- oldest lease first, at most max_rows, with the name of their workspace. A
 -- claim with no lease (lease_ends_at_ms of 0) is never listed.
-SELECT c.id, c.workspace_id, c.job_id, w.name
+-- A deleted workspace gives the name that it had.
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id = '' AND c.lease_ends_at_ms > 0 AND c.lease_ends_at_ms < sqlc.arg(now_ms)
   AND w.namespace = sqlc.arg(namespace)
@@ -5519,7 +5521,9 @@ LIMIT sqlc.arg(max_rows)::bigint;
 -- name: ListJobWorkspaceClaims :many
 -- The accepted claims of one job in one namespace, with the name of their
 -- workspace.
-SELECT c.id, c.workspace_id, c.job_id, w.name
+-- A deleted workspace gives the name that it had.
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.workspace_id, c.seq;
@@ -5570,7 +5574,7 @@ SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_clai
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id, no_state
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -5595,7 +5599,8 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id,
+          no_state;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,

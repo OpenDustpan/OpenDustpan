@@ -29,6 +29,7 @@ func TestCheckRenewableRefusesWhatCannotRenew(t *testing.T) {
 		StrictCase:       workspace.StrictNone,
 		RefusalCase:      workspace.StrictNone,
 		PlanID:           "",
+		NoState:          false,
 	}
 	renewal := workspace.ClaimRenewal{
 		Workspace: "ws-1", ClaimID: "clm-1", Principal: "ada", Now: now, Lease: workspace.ClaimLease,
@@ -96,6 +97,7 @@ func foreignRenewals(now time.Time) map[string]workspace.Claim {
 		StrictCase:       workspace.StrictNone,
 		RefusalCase:      workspace.StrictNone,
 		PlanID:           "",
+		NoState:          false,
 	}
 
 	other, job, elsewhere, another := own, own, own, own

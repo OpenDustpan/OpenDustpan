@@ -123,8 +123,12 @@ type Claim struct {
 	WorkspaceID ID
 	// Base is the state version that the plan of the claim used.
 	Base StateVersionID
+	// NoState is set when the plan of the claim found a workspace with no
+	// state. Base is then empty. Only a claim of the whole workspace can have it.
+	NoState bool
 	// Addresses is the normalized address set of the claim: trimmed,
-	// sorted and deduplicated. Compare only against accepted claims.
+	// sorted and deduplicated. Compare only against accepted claims. It is empty
+	// for a claim of the whole workspace, which holds every address.
 	Addresses []string
 	// Principal is the subject that registered the claim.
 	Principal string
@@ -755,6 +759,7 @@ func (r *ClaimRegistry) insertRefused(
 		ID:             ident.NewID(ClaimIDPrefix),
 		WorkspaceID:    w.ID,
 		Base:           req.Base,
+		NoState:        false,
 		Addresses:      normalized,
 		Principal:      req.Principal,
 		JobID:          req.JobID,
@@ -1005,6 +1010,12 @@ func findClaimRetry(
 	for i := range claims {
 		stored := &claims[i]
 
+		// The server made the claim of the whole workspace for this plan when a
+		// runner took the phase. It covers each address that the runner can name.
+		if stored.HoldsWhole(req.JobID, call.proof.planID) {
+			return *stored, true
+		}
+
 		// An ended claim is no claim to retry: a claim whose lease ended is
 		// registered again as a new claim. A refused claim is a retry: the job
 		// gets the same refusal, also after the blocker ended.
@@ -1118,6 +1129,7 @@ func (r *ClaimRegistry) insert(
 		ID:          ident.NewID(ClaimIDPrefix),
 		WorkspaceID: w.ID,
 		Base:        req.Base,
+		NoState:     false,
 		Addresses:   normalized,
 		Principal:   req.Principal,
 		JobID:       req.JobID,

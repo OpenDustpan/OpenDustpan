@@ -273,6 +273,7 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
 		StrictCase: jc.strict, RefusalCase: workspace.StrictNone, PlanID: planID,
 		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{}, LastClientSerial: nil,
+		NoState: false,
 	}
 
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {

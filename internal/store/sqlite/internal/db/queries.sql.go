@@ -19577,14 +19577,14 @@ func (q *Queries) InsertWorkspaceBlameItem(ctx context.Context, arg InsertWorksp
 const insertWorkspaceClaim = `-- name: InsertWorkspaceClaim :exec
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id
+    lease_ends_at_ms, blocker_id, overlap_address, strict_case, refusal_case, plan_id, no_state
 )
 VALUES (
     ?1, ?2,
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = ?2),
     ?3, ?4, ?5, ?6, ?7,
     ?8, ?9, 0, ?10, ?11,
-    ?12, ?13, ?14, ?15
+    ?12, ?13, ?14, ?15, ?16
 )
 `
 
@@ -19604,6 +19604,7 @@ type InsertWorkspaceClaimParams struct {
 	StrictCase     string
 	RefusalCase    string
 	PlanID         string
+	NoState        int64
 }
 
 // The sequence number is the next one of the workspace. The caller holds the
@@ -19625,6 +19626,7 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 		arg.StrictCase,
 		arg.RefusalCase,
 		arg.PlanID,
+		arg.NoState,
 	)
 	return err
 }
@@ -22275,7 +22277,8 @@ func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpire
 }
 
 const listExpiredWorkspaceClaims = `-- name: ListExpiredWorkspaceClaims :many
-SELECT c.id, c.workspace_id, c.job_id, w.name
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id = '' AND c.lease_ends_at_ms > 0 AND c.lease_ends_at_ms < ?1
   AND w.namespace = ?2
@@ -22299,6 +22302,7 @@ type ListExpiredWorkspaceClaimsRow struct {
 // The accepted claims of one namespace whose lease ended before the time now,
 // oldest lease first, at most max_rows, with the name of their workspace. A
 // claim with no lease (lease_ends_at_ms of 0) is never listed.
+// A deleted workspace gives the name that it had.
 func (q *Queries) ListExpiredWorkspaceClaims(ctx context.Context, arg ListExpiredWorkspaceClaimsParams) ([]ListExpiredWorkspaceClaimsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listExpiredWorkspaceClaims, arg.NowMs, arg.Namespace, arg.MaxRows)
 	if err != nil {
@@ -24325,7 +24329,8 @@ func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) 
 }
 
 const listJobWorkspaceClaims = `-- name: ListJobWorkspaceClaims :many
-SELECT c.id, c.workspace_id, c.job_id, w.name
+SELECT c.id, c.workspace_id, c.job_id,
+       CAST(CASE WHEN w.deleted_at_ms IS NULL THEN w.name ELSE w.deleted_name END AS TEXT) AS name
 FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.job_id = ?1 AND c.state = 'accepted' AND w.namespace = ?2
 ORDER BY c.workspace_id, c.seq
@@ -24345,6 +24350,7 @@ type ListJobWorkspaceClaimsRow struct {
 
 // The accepted claims of one job in one namespace, with the name of their
 // workspace.
+// A deleted workspace gives the name that it had.
 func (q *Queries) ListJobWorkspaceClaims(ctx context.Context, arg ListJobWorkspaceClaimsParams) ([]ListJobWorkspaceClaimsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobWorkspaceClaims, arg.JobID, arg.Namespace)
 	if err != nil {
@@ -30177,7 +30183,7 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 
 const listWorkspaceClaims = `-- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id, no_state
 FROM workspace_claims WHERE workspace_id = ? ORDER BY seq
 `
 
@@ -30200,6 +30206,7 @@ type ListWorkspaceClaimsRow struct {
 	StrictCase       string
 	RefusalCase      string
 	PlanID           string
+	NoState          int64
 }
 
 func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimsRow, error) {
@@ -30230,6 +30237,7 @@ func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) (
 			&i.StrictCase,
 			&i.RefusalCase,
 			&i.PlanID,
+			&i.NoState,
 		); err != nil {
 			return nil, err
 		}
@@ -32626,7 +32634,8 @@ UPDATE workspace_claims SET lease_ends_at_ms = ?1, renewed_at_ms = ?2
 WHERE id = ?3 AND workspace_id = ?4 AND principal = ?5
   AND state = 'accepted' AND lease_ends_at_ms > ?2
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address, last_client_serial, strict_case, refusal_case, plan_id,
+          no_state
 `
 
 type RenewWorkspaceClaimParams struct {
@@ -32656,6 +32665,7 @@ type RenewWorkspaceClaimRow struct {
 	StrictCase       string
 	RefusalCase      string
 	PlanID           string
+	NoState          int64
 }
 
 // Extends the lease of one accepted claim of one principal that has a lease
@@ -32688,6 +32698,7 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.StrictCase,
 		&i.RefusalCase,
 		&i.PlanID,
+		&i.NoState,
 	)
 	return i, err
 }

@@ -369,6 +369,7 @@ func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs 
 		StrictCase:       workspace.StrictNone,
 		RefusalCase:      workspace.StrictNone,
 		PlanID:           claimplantest.ManagedID(job),
+		NoState:          false,
 	}
 	err := f.claims.WithClaims(ctx, f.ws.ID, fence, func(tx workspace.ClaimTx) error {
 		return tx.Insert(ctx, claim, claimMergeAudit(f.ws.Ref.Namespace))
