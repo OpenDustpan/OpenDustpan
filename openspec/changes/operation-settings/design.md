@@ -100,16 +100,16 @@ Refuse missing evidence before any side effect.
 
 ### The execution block
 
-The new domain package `pkg/execution` holds the block, its decode and its checks, and
-nothing else. It is in `pkg/` because `pkg/profile` and `pkg/unitsettings` use it. It
-imports `pkg/job` for `job.Step`. Add it to the `domain` list of `.golangci.yml`.
+The new domain package `internal/execution` holds the block, its decode and its checks, and
+nothing else. No port and no public signature names a type of it, so it is not in `pkg/`
+(ADR 272 decision 4). It imports `pkg/job` for `job.Step`. Add it to the `domain` list of `.golangci.yml`.
 
 | Package | Holds | Imports |
 | --- | --- | --- |
 | `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
 | `pkg/job` | `Origin`, `Source` and `Execution`, the evidence in the spec, and the port `RevisionCheck` | `pkg/forge` |
-| `pkg/execution` | `Block`, `Parse`, `ParseBlock` and the errors of a block | `pkg/job` |
-| `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/execution`, `pkg/job` |
+| `internal/execution` | `Block`, `Parse`, `ParseBlock` and the errors of a block | `pkg/job` |
+| `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/job` |
 | `internal/unitsettingssvc` | The implementation of the port | The packages above, `pkg/profile`, `pkg/forge` |
 
 ```yaml
@@ -153,7 +153,7 @@ func ParseBlock(text []byte) (Block, error)
 
 `Block` has unexported fields and accessors. Only the two functions make one, so each
 `Block` passed the checks. Both refuse a second document, an unknown key, a duplicate key,
-an alias and a merge key. No type of the YAML library is in the public API.
+an alias and a merge key.
 
 The limit is 65,536 bytes. For a file, it counts the bytes of the file, before the decode.
 For a profile, it counts the block as the server stores it, because the server writes the
@@ -421,7 +421,7 @@ warning when the ID of the profile is not the one that the unit selects. It need
 
 Each piece is one pull request with its tests, and works alone:
 
-1. `pkg/execution`: the block, the decode and the limit. No route reads it yet, so the
+1. `internal/execution`: the block, the decode and the limit. No route reads it yet, so the
    pull request says that no user can reach it (tasks 1.4 and 1.5).
 2. The block in a profile, with the limit and the action at the write (task 1.9).
 3. The source `profile`: the selector, its actions, the resolver, the evidence in the job,
