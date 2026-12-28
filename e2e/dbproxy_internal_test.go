@@ -212,19 +212,18 @@ func TestDBProxyHold(t *testing.T) {
 func TestDBProxyHoldsBothDirections(t *testing.T) {
 	t.Parallel()
 
-	//nolint:exhaustruct_v5 // The test listens with defaults on loopback.
-	lc := &net.ListenConfig{}
+	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 
-	defer listener.Close() //nolint:errcheck // The test ends; the result is not checked.
+	defer closeLogged(t, listener)
 
 	proxy, _ := startDBProxy(t.Context(), t, "postgres://user@"+listener.Addr().String()+"/db")
 	client := dialProxy(t, proxy.port)
 	stop := time.AfterFunc(proxyTestTimeout, func() {
-		_ = listener.Close() //nolint:errcheck // Unblock Accept on timeout.
+		closeLogged(t, listener)
 	})
 	defer stop.Stop()
 
@@ -233,7 +232,7 @@ func TestDBProxyHoldsBothDirections(t *testing.T) {
 		t.Fatalf("accept: %v", err)
 	}
 
-	defer server.Close() //nolint:errcheck // The test ends; the result is not checked.
+	defer closeLogged(t, server)
 
 	proxy.Hold()
 	writeHeld(t, client)

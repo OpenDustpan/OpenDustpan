@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -275,11 +276,20 @@ func (r proxyReader) Read(buf []byte) (int, error) {
 		r.proxy.mu.Unlock()
 
 		if held == nil || !live {
-			return n, err //nolint:wrapcheck // io.Copy must receive the original read error, including io.EOF.
+			break
 		}
 
 		<-held
 	}
+
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+	if err != nil {
+		return n, fmt.Errorf("read database proxy stream: %w", err)
+	}
+
+	return n, nil
 }
 
 // forward dials the database and copies both directions until one side ends.
@@ -318,23 +328,18 @@ func (p *DBProxy) forward(ctx context.Context, client net.Conn) {
 		_ = upstream.Close() //nolint:errcheck // The forwarding ends; the result is not checked.
 	}()
 
-	var wg sync.WaitGroup
+	// Stop both directions on EOF, a copy error or cancellation of the test.
+	// Returning closes both sockets and unblocks the other read.
+	stream, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	copyStream := func(dst, src net.Conn) {
+		_, copyErr := io.Copy(dst, proxyReader{proxy: p, src: src})
+		stop(copyErr)
+	}
 
-	wg.Go(func() {
-		fromClient := proxyReader{proxy: p, src: client}
-
-		_, _ = io.Copy(upstream, fromClient) //nolint:errcheck // A copy error only ends forwarding.
-		_ = upstream.Close()                 //nolint:errcheck // The copy ended; the result is not checked.
-		_ = client.Close()                   //nolint:errcheck // The copy ended; the result is not checked.
-	})
-
-	fromServer := proxyReader{proxy: p, src: upstream}
-
-	_, _ = io.Copy(client, fromServer) //nolint:errcheck // A copy error only ends forwarding.
-	_ = upstream.Close()               //nolint:errcheck // The copy ended; the result is not checked.
-	_ = client.Close()                 //nolint:errcheck // The copy ended; the result is not checked.
-
-	wg.Wait()
+	go copyStream(client, upstream)
+	go copyStream(upstream, client)
+	<-stream.Done()
 }
 
 // shutdown permanently closes the proxy at the end of the test.
