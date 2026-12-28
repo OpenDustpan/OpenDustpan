@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -883,6 +884,25 @@ func TestJobRestoreIsReconciled(t *testing.T) {
 
 		return storetest.JobBackup{Store: src, Jobs: src.Jobs(), Domain: &jobDomain{s: src}, Namespaces: src},
 			storetest.JobBackup{Store: dst, Jobs: dst.Jobs(), Domain: &jobDomain{s: dst}, Namespaces: dst}
+	})
+}
+
+// TestJobRestoreEnds proves that no job of a backup changes real resources
+// after a restore without a new act of a person.
+func TestJobRestoreEnds(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunJobRestoreEnd(t, func(t *testing.T) storetest.JobBackup {
+		t.Helper()
+
+		s, _ := openDrift(t)
+
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, t: t, mu: sync.Mutex{}, path: "", closed: false},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

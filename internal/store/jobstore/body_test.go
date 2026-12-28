@@ -168,6 +168,7 @@ func fullJob(t *testing.T) job.Job {
 		UpdatedAt:        at,
 		StateChangedAt:   time.Time{},
 		StartedByID:      "prn-alice",
+		Restored:         nil,
 	}
 }
 

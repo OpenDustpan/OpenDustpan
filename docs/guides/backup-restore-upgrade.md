@@ -147,6 +147,43 @@ still `checking`. Use the same key-encryption key and the same schema version as
 source. The database may differ: a backup of SQLite restores into PostgreSQL
 and a backup of PostgreSQL restores into SQLite.
 
+**Before you restore a copy into a second installation:** the copy has the Git
+host connections of the first installation, so it can clean up after the
+write-backs of the first installation. It then closes a good review request that
+waits for its merge, and deletes the branch. This occurs for a job whose commit
+had started when the backup was made. It also occurs later, when a job that waits
+in the copy for its merge reaches its time limit. To prevent this, do these steps
+in the second installation:
+
+1. Enter maintenance mode before the restore. The mode stays on after the
+   restore, and the cleanup waits while it is on:
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/dustpan/v1/maintenance/enter
+   ```
+
+2. Restore the backup.
+3. In each namespace, revoke the grant of `housekeeping:write-back-cleanup`. The
+   list of the grants shows it with the role `housekeeping-write-back-cleanup`.
+   This works in maintenance mode:
+
+   ```sh
+   curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/server/namespaces/<namespace>/grants
+   curl -X DELETE -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/server/namespaces/<namespace>/grants/<grantID>
+   ```
+
+4. Leave maintenance mode (see
+   [Console sessions after a restore](#console-sessions-after-a-restore)). The
+   cleanup then calls no Git host, and the field `cleanup` of each such job says
+   that the grant is missing.
+
+The copy then cleans up after none of its write-backs. To start the cleanup
+again, grant the role again (see
+[Housekeeping principals](../explanation/housekeeping-principals.md)).
+
 | Restore error | Cause | What to do |
 | --- | --- | --- |
 | `backup data is corrupt` | A housekeeping principal is missing, deleted or has a different identity. An unknown built-in principal or reserved ID also causes this error. | Restore an unchanged copy that has all the built-in housekeeping principals. |
@@ -299,8 +336,65 @@ The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
-the backup holds. A client that holds a lock from before the restore must take
-a new lock and read the restored state before it writes.
+the backup holds, except a lock that an earlier restore set. A client that holds
+a lock from before the restore must take a new lock and read the restored state
+before it writes.
+
+The restore ends each open job of the backup that can change resources or the
+code in git: an apply, a destroy and a write-back. The backup cannot show if a
+person canceled such a job later, so the server never starts it again. Start a
+new job to make a new plan. A plan, a refresh and a drift check stay open. A
+write-back that made its commit and waits for its state version stays open too.
+
+The state and the reason of an ended job describe the job when the backup was
+made. A job that waited in the backup can have run after the backup, and the
+restored data does not show it. The field `restored` of each job that had not
+ended in the backup names the restore, its time and the state of the job in the
+backup.
+
+- A job with the state `canceled` had changed nothing when the backup was made.
+- A job that was running in the backup has the state `failed`. If its change had
+  not started, it had changed nothing when the backup was made.
+- A job whose change had started has the state `failed`, and its reason says that the
+  result is not known. The state of the backup does not hold what that job did.
+  When the job worked on an OpenTofu workspace, the restore locks the workspace.
+  The reason of the lock names the restore and the job.
+
+After each restore, examine each stack and workspace whose job ran after the
+backup. For a write-back, examine the branch in git too: a direct push stays, and
+a review request that the job opened after the backup can still be open.
+
+A write-back whose commit had started when the backup was made, with a review
+request as its delivery, gets the usual cleanup after the restore. The server
+closes the review request and deletes the branch. For each other write-back, the
+paragraph before this one applies. The cleanup changes nothing when a person
+merged the review request. When a person pushed to the branch, the server closes
+the review request and keeps the branch, and the person can open the review
+request again. The field `cleanup` of the job shows the result.
+
+To continue on a workspace that a restore locked, compare its resources with its
+state. Then run `tofu force-unlock` with the lock ID that the refused command
+prints. This needs the action `unit:write-forced`. If the client encrypted the state, the
+workspace must also permit forced writes (`allowForcedWrites`). No other unlock ends the
+lock, and a later restore keeps it. The same rules apply when you restore the
+backup into another installation.
+
+The answer of `GET /api/dustpan/v1/restores/{id}` gives the counts in `jobs`,
+and the command prints them. The audit log has one entry for each job. A runner
+that still works on such a job gets a refusal. The audit log keeps the exit code
+or the outcome that it reports. If the restore retired the runner, or does not
+hold it, the refusal does not keep them.
+
+A restore does not stop a pipeline outside the server that runs `pulumi up
+--yes` or `tofu apply -auto-approve`, and such a pipeline can then change real
+resources from the older state: stop these pipelines before you restore. After
+the restore, look at a plan of each stack and workspace before you start them
+again.
+
+A forced restore can cut an apply that the backup does not hold, or that it
+holds only as queued. The restore cannot lock the workspace of that apply. If an
+apply ran when you started the restore, examine its workspace before the next
+apply.
 
 The restore also expires the lease of every Pulumi update that was running when
 the backup was made. The update stays `running` and its stack stays locked. The

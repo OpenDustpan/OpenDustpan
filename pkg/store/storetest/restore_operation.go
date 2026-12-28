@@ -480,6 +480,7 @@ func devReport(n int64) backup.DevStripReport {
 		LeftOutJobs: nil,
 		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
+		Jobs:    nil,
 		Classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }
@@ -1025,6 +1026,7 @@ func endWhileAChangeWaits(t *testing.T, s RestoreStore, held durable.Operation, 
 
 	_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)

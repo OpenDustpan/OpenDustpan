@@ -1234,6 +1234,7 @@ func jobOf(r *Row) (job.Job, error) {
 		UpdatedAt:        time.UnixMilli(r.UpdatedMs).UTC(),
 		StateChangedAt:   time.UnixMilli(r.StateChangedMs).UTC(),
 		StartedByID:      "",
+		Restored:         nil,
 	}
 
 	// A backup left out the body of this job. The reason says so, and the row
@@ -1374,6 +1375,7 @@ func noJob() job.Job {
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		Restored:         nil,
 	}
 }
 

@@ -379,9 +379,9 @@ func merge(next *job.Job, c *job.Change, now time.Time) error {
 	return nil
 }
 
-// afterChange starts or cancels the operations that the change of cur to
-// next needs.
-func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) error {
+// cancelPhase cancels the operation of the current phase of cur when the event
+// ev ends the job from outside.
+func cancelPhase(ctx context.Context, tx Tx, cur *job.Job, ev job.Event) error {
 	// A refused claim (EventBlocked) ends the operation of the phase as a
 	// cancel does, so no operation stays open and no executor runs the phase.
 	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
@@ -393,10 +393,6 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 		if err != nil && !errors.Is(err, durable.ErrFinished) && !errors.Is(err, durable.ErrNotFound) {
 			return fmt.Errorf("cancel %s: %w", id, err)
 		}
-	}
-
-	if k, ok := followUpOf(next, ev); ok {
-		return followUp(ctx, tx, next, k)
 	}
 
 	return nil
@@ -424,7 +420,8 @@ func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error
 }
 
 // followUpOf returns the kind of the follow-up operation that the event ev
-// to next starts, and false when it starts none.
+// to next starts, and false when it starts none. ev is empty for the end of a job
+// by a restore.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
 	case ev == job.EventDelivered && next.Delivery != nil &&

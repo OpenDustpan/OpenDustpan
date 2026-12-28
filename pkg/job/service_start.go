@@ -778,6 +778,7 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		CreatedAt:        time.Time{},
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	for i, k := range c.kinds {

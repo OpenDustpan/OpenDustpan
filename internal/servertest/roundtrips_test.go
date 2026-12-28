@@ -1487,11 +1487,16 @@ func requestFlows() []requestFlow {
 		// The budget is 43. The path reads the session, the claim and its
 		// operation, the job and its starter, checks the grant of the starter,
 		// and then issues the token and its audit entry in one transaction
-		// that rereads the job, the operation and the starter.
-		{"job session credentials", 43 + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
-			sess := h.jobSession()
-			h.measure(func() { h.credentials(sess) })
-		}},
+		// that rereads the job, the operation and the starter. The check that no
+		// restore ended the job adds restoredJobCheckTrips.
+		{
+			"job session credentials",
+			43 + restoredJobCheckTrips + reachSettingReadTrips + 2*allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				sess := h.jobSession()
+				h.measure(func() { h.credentials(sess) })
+			},
+		},
 		{"unlock", 13 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.lock()
 			h.measure(h.unlock)
@@ -2263,6 +2268,10 @@ const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+reachSettingReadTrips)
 // GetSettingsState), two statements. The backup path counts no settings
 // statement, so backupModel does not hold it.
 const reachSettingReadTrips = settingReadTrips
+
+// restoredJobCheckTrips is the cost of the check of a session request that no
+// restore ended or removed its job: one read of the job in its own transaction.
+const restoredJobCheckTrips = 3
 
 // noticeTrips is the cost of one notification of a job, in the transaction of
 // the job write: the namespace ID, the counter row of the scope (insert and

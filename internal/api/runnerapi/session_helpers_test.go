@@ -340,6 +340,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		StartedByID:      "",
 		Intent:           nil,
 		Cleanup:          nil,
+		Restored:         nil,
 	}, nil
 }
 
@@ -501,6 +502,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		StartedByID:      "",
 		Intent:           nil,
 		Cleanup:          nil,
+		Restored:         nil,
 	}
 }
 

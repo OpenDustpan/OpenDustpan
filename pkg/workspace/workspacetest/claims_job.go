@@ -39,7 +39,7 @@ func JobWithPlan(t *testing.T, ns namespace.Name, ws workspace.ID, jobID, planID
 		ID: job.ID(jobID), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 0,
 		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
 		Intent: nil, Cleanup: nil, WaitsFor: "",
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, VerificationNote: nil,
+		Delivery: nil, Closed: nil, Restored: nil, Verification: job.VerificationNone, VerificationNote: nil,
 		IdempotencyKey: "", RequestHash: "",
 		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
 		Spec: job.Spec{

@@ -321,7 +321,7 @@ func (s *RestoreService) finishFailed(
 			return end.Error, swap, stop
 		}
 
-		s.addRunnerChanges(ctx, op, in, &end)
+		s.addSwapChanges(ctx, op, in, &end)
 	}
 
 	s.cleanAfterFailure(ctx, *sc, in)
@@ -477,11 +477,12 @@ func (s *RestoreService) auditAfterSwap(
 	return nil
 }
 
-// addRunnerChanges adds to end what the swap of op changed in the runners and
-// the join tokens, for a restore that fails after its swap: the restored data
-// is live, so an operator must see the runners that are active again. A swap
-// record that does not decode does not stop the end of the restore.
-func (s *RestoreService) addRunnerChanges(
+// addSwapChanges adds to end what the swap of op did with the jobs, the runners
+// and the join tokens, for a restore that fails after its swap: the restored
+// data is live, so an operator must see the changes that the restore cut and
+// the runners that are active again. A swap record that does not decode does
+// not stop the end of the restore.
+func (s *RestoreService) addSwapChanges(
 	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
 ) {
 	report := emptyDevReport()
@@ -492,15 +493,15 @@ func (s *RestoreService) addRunnerChanges(
 		report = st.Report
 	}
 
-	report, err := withRunnerChanges(report, op)
+	report, err := withSwapChanges(report, op)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "the runner changes of a failed restore could not be read",
+		s.logger.ErrorContext(ctx, "the job and runner changes of a failed restore could not be read",
 			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
 
 		return
 	}
 
-	if report.Runners != nil {
+	if report.Jobs != nil || report.Runners != nil {
 		end.DevReport = &report
 	}
 }
@@ -1669,13 +1670,17 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
 
-	expired, err := expiredUpdateLeasesOf(op)
+	kept, err := swapCountsOf(op)
 	if err != nil {
 		return nil, err
 	}
 
-	if expired > 0 {
-		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, expired)))
+	if kept.ExpiredUpdateLeases > 0 {
+		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, kept.ExpiredUpdateLeases)))
+	}
+
+	if kept.Jobs.Ended() > 0 {
+		entries = append(entries, s.restoreAuditEntry(in, endedJobsAuditObject(in, kept.Jobs)))
 	}
 
 	for _, object := range devAuditObjects(in.ID, in.BackupID, st.Report) {
@@ -1685,20 +1690,36 @@ func (s *RestoreService) afterApplyEntries(
 	return entries, nil
 }
 
-// expiredUpdateLeasesOf returns the count of the update leases that the swap
-// step of op expired. It returns zero when the step has no result.
-func expiredUpdateLeasesOf(op durable.Operation) (int64, error) {
+// swapCountsOf returns the counts of the swap step of op: the update leases
+// that it expired, the jobs that it ended, and what it did with the runners and
+// the join tokens. It returns zeros when the step has no result.
+func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return 0, nil
+		var none KeepAccessResult
+
+		return none, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)
 	if err != nil {
-		return 0, durable.Permanent(err)
+		return KeepAccessResult{}, durable.Permanent(err)
 	}
 
-	return kept.ExpiredUpdateLeases, nil
+	return kept, nil
+}
+
+// endedJobsAuditObject returns the audit object of the count of the jobs that
+// the swap of the restore in ended.
+func endedJobsAuditObject(in restoreInput, jobs JobChanges) string {
+	noun := " jobs"
+	if jobs.Ended() == 1 {
+		noun = " job"
+	}
+
+	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
+		" of backup " + in.BackupID.String() + ", " + strconv.FormatInt(jobs.Failed, 10) +
+		" of them as failed: a person starts a new job to make a new plan"
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in
@@ -1884,9 +1905,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 		return nil, err
 	}
 
-	report := st.Report
-
-	report, err = withRunnerChanges(report, sc.Operation)
+	report, err := withSwapChanges(st.Report, sc.Operation)
 	if err != nil {
 		return nil, err
 	}
@@ -1933,18 +1952,17 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	return report
 }
 
-// withRunnerChanges returns report with what the swap of op changed in the
-// runners and the join tokens of the backup, and the warning of the ones that
-// an empty installation got back active.
-func withRunnerChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
-	rec, ok := op.Step(RestoreStepSwap)
-	if !ok || len(rec.Result) == 0 {
-		return report, nil
+// withSwapChanges returns report with what the swap of op did with the jobs, the
+// runners and the join tokens of the backup, and the warning of the runners and
+// the join tokens that an empty installation got back active.
+func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
+	kept, err := swapCountsOf(op)
+	if err != nil {
+		return DevStripReport{}, err
 	}
 
-	kept, err := DecodeRestoreSwap(rec.Result)
-	if err != nil {
-		return DevStripReport{}, durable.Permanent(err)
+	if !kept.Jobs.Empty() {
+		report.Jobs = &kept.Jobs
 	}
 
 	if kept.Runners.Empty() {

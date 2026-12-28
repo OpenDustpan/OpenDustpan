@@ -154,12 +154,53 @@ type Lock struct {
 	JobID string
 }
 
+// RestoreLockHolder is the holder of a lock that a restore sets. No principal
+// has this subject: the principal service refuses each subject with this
+// prefix, and no credential resolves to one.
+const RestoreLockHolder = "housekeeping:restore"
+
+// NewRestoreLock returns the lock that a restore sets at the time at on the
+// workspace of the job jobID, which gave no result. restore is the ID of the
+// restore, or empty for a restore with no record. The lock has a new ID, so a
+// client that names the lock of before the restore does not hold it.
+//
+// The lock stores no job: only its reason names jobID, for a person. So no rule
+// about the job of a lock takes that job as the owner of this lock.
+//
+// Only a force-unlock ends the lock. No unlock and no state write passes under
+// it, also not one of the job itself (see SetByRestore).
+func NewRestoreLock(at time.Time, restore, jobID string) Lock {
+	if restore == "" {
+		restore = "with no record"
+	}
+
+	return Lock{
+		LockedAt: at, ID: ident.NewID("lock-"), Holder: RestoreLockHolder,
+		Reason:  fmt.Sprintf("a job from before the restore gave no result: restore %s, job %s", restore, jobID),
+		TokenID: "", JobID: "",
+	}
+}
+
+// SetByRestore reports whether a restore set the lock. Nobody holds such a
+// lock: each check of the holder refuses it.
+//
+// Defense in depth: no caller has the subject RestoreLockHolder. The checks
+// that use SetByRestore stay so that a caller with that subject, or the job
+// that the restore ended, still does not pass. They do not rely on the principal
+// service or on the new ID of the lock.
+func (l Lock) SetByRestore() bool {
+	return l.Holder == RestoreLockHolder
+}
+
 // TakenBy reports whether a caller with tokenID and jobID took the lock. The
 // caller matches by the stored token of the lock, or by its job. A lock with
 // neither is taken only by a caller with neither. An empty ID never matches
-// an ID that the lock holds, and fails closed.
+// an ID that the lock holds, and fails closed. No caller took a lock that a
+// restore set.
 func (l Lock) TakenBy(tokenID, jobID string) bool {
 	switch {
+	case l.SetByRestore():
+		return false
 	case l.TokenID != "" && tokenID == l.TokenID:
 		return true
 	case l.JobID != "" && jobID == l.JobID:
@@ -174,7 +215,7 @@ func (l Lock) TakenBy(tokenID, jobID string) bool {
 // Workspace.refuseOtherBinding). A lock with no stored token and no job binds
 // only its holder subject.
 func (l Lock) Bound() bool {
-	return l.TokenID != "" || l.JobID != ""
+	return l.TokenID != "" || l.JobID != "" || l.SetByRestore()
 }
 
 // Locked reports whether the lock is held.
@@ -319,10 +360,12 @@ func (w Workspace) RepeatsRelease(now time.Time, q ReleaseRepeat) bool {
 //
 // A job does not repeat the lock of the person who started it, or of another job of that
 // person: it cannot write under that lock. A lock bound to an access token
-// was not taken through the HTTP backend, so it cannot be a repeat.
+// was not taken through the HTTP backend, so it cannot be a repeat. Nobody repeats the lock of a restore.
 func (w Workspace) RepeatsLock(holder, jobID, lockID string) bool {
-	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder &&
-		w.Lock.JobID == jobID && w.Lock.TokenID == ""
+	return w.Lock.Locked() && !w.Lock.SetByRestore() && lockID != "" && w.Lock.ID == lockID &&
+		w.Lock.Holder == holder &&
+		w.Lock.JobID == jobID &&
+		w.Lock.TokenID == ""
 }
 
 // lock takes the lock for holder under a new lock ID.
@@ -428,11 +471,14 @@ func (w Workspace) released(now time.Time, by string, kind ReleaseKind) Workspac
 	return next
 }
 
-// heldBy reports whether holder holds the lock.
+// heldBy reports whether holder holds the lock. Nobody holds a lock that a
+// restore set.
 func (w Workspace) heldBy(holder string) error {
 	switch {
 	case !w.Lock.Locked():
 		return ErrNotLocked
+	case w.Lock.SetByRestore():
+		return lockRefused(w.Lock, fmt.Errorf("%w: held by %s until a force-unlock", ErrLockedByOther, w.Lock.Holder))
 	case w.Lock.Holder != holder:
 		return lockRefused(w.Lock, fmt.Errorf("%w: held by %s", ErrLockedByOther, w.Lock.Holder))
 	default:

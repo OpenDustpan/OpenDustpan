@@ -939,6 +939,7 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // swap step.
 type restoreSwapResult struct {
 	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
+	Jobs                JobChanges    `json:"jobs"`
 	Runners             RunnerChanges `json:"runners"`
 	KeepAccessTables    bool          `json:"keepAccessTables"`
 	Widened             bool          `json:"widened"`
@@ -957,15 +958,18 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Runners: kept.Runners,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Jobs: kept.Jobs, Runners: kept.Runners,
 		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"runners":{},"keepAccessTables":true,` +
-			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
+		return []byte(
+			`{"expiredUpdateLeases":0,"jobs":{"canceled":0,"failed":0,"lockedWorkspaces":0},"runners":{},` +
+				`"keepAccessTables":true,"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"",` +
+				`"settingStatic":false}`,
+		)
 	}
 
 	return out
@@ -979,7 +983,9 @@ func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 		return KeepAccessResult{}, err
 	}
 
-	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, Runners: out.Runners}, nil
+	return KeepAccessResult{
+		ExpiredUpdateLeases: out.ExpiredUpdateLeases, Jobs: out.Jobs, Runners: out.Runners,
+	}, nil
 }
 
 // DecodeRestoreSwapDecision returns the decision that EncodeRestoreSwap
@@ -1016,7 +1022,8 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// a line break, one of 1 MiB, or "unknown". The audit entries and the log
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
-	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 || !out.Runners.valid() ||
+	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
+		!out.Jobs.valid() || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,
