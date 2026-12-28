@@ -20,7 +20,7 @@ func (h *rtHarness) sendIfMatch(method, path, etag, body string, want int) {
 	h.t.Helper()
 
 	resp, err := httpTransport{h: h}.Do(h.t.Context(), &session.Request{
-		Method: method, Path: path, Body: []byte(body), Header: map[string]string{
+		NewConn: false, Method: method, Path: path, Body: []byte(body), Header: map[string]string{
 			"Authorization": "Bearer " + servertest.Token, "Content-Type": "application/json", "If-Match": etag,
 		},
 	})

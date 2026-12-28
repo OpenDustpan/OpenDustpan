@@ -236,14 +236,22 @@ func TestSettingsSourceActionsDeniedAudit(t *testing.T) {
 
 			for _, check := range w.needs {
 				route := newRigFull(t, suggester{err: nil}, rigOptions{
-					withoutReplayRecords: false, serviceAuthorizer: allowAll{},
+					withoutReplayRecords: false,
+					preMergeApply:        false,
+					collection:           nil,
+					withoutCollections:   false,
+					serviceAuthorizer:    allowAll{},
 				}, fullAccess()...)
 				rec := w.send(t, route, func() { route.authz.revoke(check) })
 				w.checkRefused(t, route, rec, check)
 
 				inner := newAuthorizer(fullAccess()...)
 				service := newRigFull(t, suggester{err: nil}, rigOptions{
-					withoutReplayRecords: false, serviceAuthorizer: inner,
+					withoutReplayRecords: false,
+					preMergeApply:        false,
+					collection:           nil,
+					withoutCollections:   false,
+					serviceAuthorizer:    inner,
 				}, fullAccess()...)
 				rec = w.send(t, service, func() { inner.revoke(check) })
 				w.checkRefused(t, service, rec, check)

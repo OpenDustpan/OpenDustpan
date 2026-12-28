@@ -47,6 +47,8 @@ func TestEveryErrorAnswerHasACode(t *testing.T) {
 		{"fenced", namespace.ErrFenced, http.StatusConflict, errcode.NamespaceFenced},
 		{"invalid", job.ErrInvalid, http.StatusBadRequest, errcode.JobInvalid},
 		{"unsupported", job.ErrUnsupported, http.StatusUnprocessableEntity, errcode.JobUnsupported},
+		{"no source", job.ErrNoSource, http.StatusUnprocessableEntity, errcode.JobNoSource},
+		{"no resource claim", job.ErrNoResourceClaim, http.StatusUnprocessableEntity, errcode.JobNoResourceClaim},
 		{"policy", job.ErrPolicyDenied, http.StatusForbidden, errcode.JobPolicyDenied},
 		{"gate", job.ErrGateEnforced, http.StatusForbidden, errcode.JobGateEnforced},
 		{"agent", job.ErrAgentDenied, http.StatusForbidden, errcode.JobAgentDenied},

@@ -67,10 +67,20 @@ func TestKeyedPutAnswersTheDefaultsOfTheWrite(t *testing.T) {
 	r := newRig(t, fullAccess()...)
 
 	before := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "0123456789abcdef", Version: 1, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "0123456789abcdef",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              1,
+		UpdatedAt:            time.Time{},
 	}
 	after := unitsettings.NamespaceDefaults{
-		Namespace: "acme", Pool: "rp-" + "fedcba9876543210", Version: 2, UpdatedAt: time.Time{},
+		Namespace:            "acme",
+		Pool:                 "rp-" + "fedcba9876543210",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              2,
+		UpdatedAt:            time.Time{},
 	}
 	r.store.defaults = before
 	r.store.defaultsAtPut = &after
@@ -203,7 +213,7 @@ func TestKeyedDeleteAndDefaultsRunOnce(t *testing.T) {
 	}
 
 	defaults := keyedHeader("defaults-1", `"0"`)
-	body := `{"pool":"` + poolJobs + `"}`
+	body := poolDefaults(poolJobs)
 	first := r.call(t, http.MethodPut, defaultsPath, body, defaults)
 	wantStatus(t, first, http.StatusOK, "")
 
@@ -370,7 +380,13 @@ func TestKeyOnAServerWithNoReplayRecordsIsRefused(t *testing.T) {
 	r := newRigFull(
 		t,
 		suggester{err: nil},
-		rigOptions{withoutReplayRecords: true, serviceAuthorizer: nil},
+		rigOptions{
+			withoutReplayRecords: true,
+			serviceAuthorizer:    nil,
+			preMergeApply:        false,
+			collection:           nil,
+			withoutCollections:   false,
+		},
 		fullAccess()...,
 	)
 	header := keyedHeader("none-1", `"0"`)
@@ -379,6 +395,7 @@ func TestKeyOnAServerWithNoReplayRecordsIsRefused(t *testing.T) {
 		{http.MethodPut, settingsPath},
 		{http.MethodDelete, settingsPath},
 		{http.MethodPut, defaultsPath},
+		{http.MethodPut, collectionPath},
 		{http.MethodPost, bulkPath},
 	} {
 		wantStatus(t, r.call(t, tc.method, tc.path, validBody, header), http.StatusBadRequest,

@@ -22,7 +22,7 @@ func portedFiles() []string {
 }
 
 // upstreamCommit is the pinned commit of pulumi/pulumi that the ported code comes from.
-const upstreamCommit = "128d3f2ec94e147915a6a928fdf7449d561d560e"
+const upstreamCommit = "7642fa4892ea3fea59d47b1d54c40b87c85d41e2"
 
 // TestPortedFilesNameTheirUpstream checks that each ported file has the
 // Apache-2.0 header, says that it is derived, and names the pinned commit.

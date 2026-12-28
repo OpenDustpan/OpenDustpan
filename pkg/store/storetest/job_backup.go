@@ -69,7 +69,10 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 				Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: list,
 				RefProtected: false,
 			},
-			State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "",
+			State:    job.StateQueued,
+			Wait:     job.WaitNone,
+			WaitsFor: "",
+			Reason:   "",
 			Phases: []job.Phase{
 				{
 					Kind:         job.PhasePlan,
@@ -84,15 +87,32 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Approvals:    nil,
 					StartedAt:    time.Time{},
 					FinishedAt:   time.Time{},
-					Refusals:     0,
+					Refusals:     nil,
+					Waits:        0,
+					HeldToken:    0,
 				},
 			},
-			Current: 0, StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-			Intent: nil, Cleanup: nil,
-			Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
-			Version: 0, Trigger: nil, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
-			StateChangedAt: time.Time{},
-			StartedByID:    "",
+			Current:          0,
+			StartedBy:        "al",
+			Source:           job.SourceAPI,
+			Agent:            "",
+			AgentMode:        "",
+			BreakGlass:       nil,
+			Intent:           nil,
+			Cleanup:          nil,
+			Delivery:         nil,
+			Closed:           nil,
+			Verification:     job.VerificationNone,
+			VerificationNote: nil,
+			IdempotencyKey:   "",
+			RequestHash:      "",
+			Version:          0,
+			Trigger:          nil,
+			CreatedAt:        time.Time{},
+			UpdatedAt:        time.Time{},
+			StateChangedAt:   time.Time{},
+			StartedByID:      "",
+			Restored:         nil,
 		}
 
 		entry := audit.Entry{
@@ -141,7 +161,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 }
 
 // backedUpProxyLogs returns the proxy logs of the jobs of the case: one that
-// ended with a log version, and one with no record.
+// ended the phase with a log version and an end mark, and one with no record.
 func backedUpProxyLogs() []job.ProxyLog {
 	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
 	digest := strings.Repeat("ab", sha256.Size)
@@ -154,16 +174,18 @@ func backedUpProxyLogs() []job.ProxyLog {
 			RulesDigest: digest,
 			OpenedAt:    at,
 			EndedAt:     at.Add(time.Minute),
+			EndedPhase:  true,
 			Counts:      proxyrecord.RecordCounts{Allowed: 2, Refused: 1},
 			Log: &job.LogRef{
 				ID: "jlv-1", ItemKey: "ik-1", Version: 1, Chunks: 1, SHA256: "", Size: 9, CreatedAt: at,
 				ClosedAt: at.Add(time.Minute), ExpiresAt: at.Add(time.Hour), RedactedAt: time.Time{}, ReplacedBy: "",
 				Matches: 0, Replaces: "",
 			},
+			Mark: &job.ProxyLogMark{Batches: 1, Missing: 3},
 		},
 		{
 			Token: 2, Owner: "runner-2", Session: "rps-2", RulesDigest: digest, OpenedAt: at, EndedAt: time.Time{},
-			Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
+			EndedPhase: false, Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil, Mark: nil,
 		},
 	}
 }

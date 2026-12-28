@@ -78,6 +78,7 @@ const (
 	suggestionsPath  = unitSettingsPath + "/suggestions"
 	executionPath    = unitSettingsPath + "/execution"
 	defaultsPath     = "/api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults"
+	collectionPath   = "/api/dustpan/v1/namespaces/{namespace}/collections/{collection}/settings/unit-defaults"
 	bulkPath         = "/api/dustpan/v1/namespaces/{namespace}/unit-settings/bulk-put"
 )
 
@@ -120,6 +121,17 @@ func (h *Handler) buildRoutes() []Route {
 			Method: http.MethodPut, Path: defaultsPath, Scope: ScopeAuthorized, Reads: nil,
 			Actions: []identity.Action{identity.ActionNamespaceAdmin}, Extra: nil, Keyed: true,
 			Resolve: h.resolveNamespace, Serve: h.putDefaults,
+		},
+		{
+			Method: http.MethodGet, Path: collectionPath, Scope: ScopeAuthorized,
+			Reads: []identity.Action{identity.ActionCollectionRead}, Actions: nil, Extra: nil, Keyed: false,
+			Resolve: h.resolveCollection, Serve: h.getCollectionDefaults,
+		},
+		{
+			Method: http.MethodPut, Path: collectionPath, Scope: ScopeAuthorized,
+			Reads:   []identity.Action{identity.ActionCollectionRead},
+			Actions: []identity.Action{identity.ActionCollectionSetUnitDefaults}, Extra: nil, Keyed: true,
+			Resolve: h.resolveCollection, Serve: h.putCollectionDefaults,
 		},
 		{
 			Method: http.MethodPost, Path: bulkPath, Scope: ScopeAuthorized, Reads: nil, Actions: nil,
@@ -212,7 +224,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		// reaches this check today. It stays so that a new row for a write that
 		// forgets the key still refuses the header, and it relies on neither the
 		// route table nor the method of the mux pattern.
-		if !rt.Keyed && r.Method != http.MethodGet && idempotent.Present(r) {
+		if !rt.Keyed && route.Mutating(r) && idempotent.Present(r) {
 			h.writeError(ctx, w, errKeyUnsupported)
 
 			return

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/execution"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -158,7 +157,7 @@ func (s *Service) currentTag(ctx context.Context, p Profile, name TagName) (Tag,
 // or clears. A from of 0 compares against an empty document. The revision to must
 // not be retracted: ErrInvalid.
 func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to int) ([]flagChange, error) {
-	after, err := s.openableDocument(ctx, p, to)
+	after, err := s.openable(ctx, a, p, to)
 	if err != nil {
 		return nil, err
 	}
@@ -166,61 +165,60 @@ func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to i
 	var before *Document
 
 	if from > 0 {
-		if before, err = s.revisionDocument(ctx, p, from); err != nil {
+		if before, err = s.revisionDocument(ctx, a, p, from); err != nil {
 			return nil, err
 		}
 	}
 
 	return s.authorizeChange(ctx, a, documentChange{
-		p: p, before: before, after: after, arrived: arrival{plain: nil, noID: nil},
+		p: p, before: before, after: after.doc, arrived: arrival{plain: nil, noID: nil}, stored: true, rev: to,
 	})
 }
 
-// openableDocument reads and parses revision number of p, and refuses a
+// openable reads and parses revision number of p, and refuses a
 // retracted revision with ErrInvalid: nobody opens, imports, tags or rolls
 // back to it.
-func (s *Service) openableDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+func (s *Service) openable(ctx context.Context, a *Actor, p Profile, number int) (base, error) {
 	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
-		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+		return base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
 	if r.Retracted != nil {
-		return nil, fmt.Errorf("%w: revision %d of %s is retracted: name a revision that is not retracted",
+		return base{}, fmt.Errorf("%w: revision %d of %s is retracted: name a revision that is not retracted",
 			ErrInvalid, number, p.Name)
 	}
 
-	doc, err := ParseDocument(r.Document)
+	doc, err := s.storedDocument(ctx, a, p, r)
 	if err != nil {
-		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return base{}, err
 	}
 
-	return doc, nil
+	return base{doc: doc, reads: r.Reads, units: r.Units}, nil
 }
 
 // revisionDocument reads and parses revision number of p. A revision that
 // does not exist is ErrNotFound.
-func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+func (s *Service) revisionDocument(ctx context.Context, a *Actor, p Profile, number int) (*Document, error) {
 	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
 		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
+	return s.storedDocument(ctx, a, p, r)
+}
+
+// storedDocument parses the text of the stored revision r of p for a write. The
+// error of a text that does not parse names a part of the text only for a caller
+// with profile:read, and the refusal writes an audit entry.
+func (s *Service) storedDocument(ctx context.Context, a *Actor, p Profile, r Revision) (*Document, error) {
 	doc, err := ParseDocument(r.Document)
 	if err != nil {
-		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return nil, fmt.Errorf("stored revision %d of %s: %w", r.Number, p.Name,
+			s.refuseStored(ctx, a, p, r.Number, err))
 	}
 
 	return doc, nil
-}
-
-// refuse writes the audit entry of a change of p that needs the actions of
-// missing, which the caller does not hold, and answers err as deny does. The
-// entry has the first action, and it names each other one as a change.
-func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []identity.Action, err error) error {
-	return s.deny(ctx, a, record{
-		ns: p.Namespace, action: missing[0], id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
-	}, missing[1:], err)
 }
 
 // refuseDocument answers err, the refusal of a document of the profile name
@@ -241,10 +239,14 @@ func (s *Service) refuseDocument(
 		return err
 	}
 
-	return s.deny(ctx, a, record{
+	e := s.entry(a, record{
 		ns: ns, action: identity.ActionProfileWrite, id: who.id, name: who.name, rev: 0, kind: audit.KindChange,
 		reason: reason,
-	}, nil, err)
+	})
+	e.Outcome = audit.OutcomeDenied
+	s.recordRefusal(ctx, e)
+
+	return err
 }
 
 // profileRef is the ID and the name of a profile. The ID is empty when a create
@@ -254,38 +256,25 @@ type profileRef struct {
 	name Name
 }
 
-// deny writes the audit entry of r with the outcome denied, and answers err. The
-// entry names each action of also, which the change needs too. If the entry
-// cannot be written, the change stays refused and the log has the cause: the
-// answer goes to the caller, and the text of a store must not.
-func (s *Service) deny(ctx context.Context, a *Actor, r record, also []identity.Action, err error) error {
-	fence, fenceErr := s.fence(ctx, r.ns)
-	if fenceErr != nil {
-		s.logDenial(ctx, r, fenceErr)
-
-		return err
-	}
-
-	e := s.entry(a, r)
+// refuse writes the audit entry of the change c that the missing actions refused, with
+// the outcome denied, and answers err.
+func (s *Service) refuse(
+	ctx context.Context, a *Actor, c documentChange, missing []identity.Action, err error,
+) error {
+	e := s.entry(a, record{
+		ns: c.p.Namespace, action: missing[0], id: c.p.ID, name: c.p.Name, rev: c.rev, kind: audit.KindChange,
+		reason: refusalReason(err),
+	})
 	e.Outcome = audit.OutcomeDenied
 
-	for _, action := range also {
+	for _, action := range missing[1:] {
 		e.Changes = append(e.Changes,
 			audit.Change{Key: "also needs", Old: nil, New: string(action), Layer: "", TakesEffect: ""})
 	}
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		s.logDenial(ctx, r, appendErr)
-	}
+	s.recordRefusal(ctx, e)
 
 	return err
-}
-
-// logDenial logs that the audit entry of a refused change was not written.
-func (s *Service) logDenial(ctx context.Context, r record, cause error) {
-	s.logger.ErrorContext(ctx, "record a refused change of a profile", slog.String("namespace", r.ns.String()),
-		slog.String("profile", string(r.name)), slog.String("action", string(r.action)),
-		slog.String("error", cause.Error()))
 }
 
 // writeTag stores the move of the tag in.Name of p from the revision from,

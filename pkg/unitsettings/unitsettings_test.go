@@ -59,12 +59,20 @@ func validSettings(t *testing.T) unitsettings.Settings {
 
 	return unitsettings.Settings{
 		Execution: unitsettings.Execution{Source: "", Profile: ""},
-		Unit:      testUnit(t), Executor: job.ExecutorRunner, Pool: testPool,
+		Unit:      testUnit(t),
+		Executor:  job.ExecutorRunner,
+		Pool:      testPool,
 		CodeLocation: unitsettings.CodeLocation{
 			Connection: testConnection, Repository: "acme/infra", Ref: refMain, Directory: "stacks/prod",
 		},
-		WriteBack:      unitsettings.WriteBack{Delivery: job.DeliveryDirectPush, Files: []string{"Pulumi.prod.yaml"}},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: true}, Steps: nil, Version: 0, UpdatedAt: time.Time{},
+		WriteBack: unitsettings.WriteBack{Delivery: job.DeliveryDirectPush, Files: []string{"Pulumi.prod.yaml"}},
+		ReviewRequests: unitsettings.ReviewRequests{
+			Enabled: true,
+		},
+		ApplyTiming: "",
+		Steps:       nil,
+		Version:     0,
+		UpdatedAt:   time.Time{},
 	}
 }
 
@@ -229,7 +237,7 @@ func resolveContext() unitsettings.Context {
 func TestResolveWithNoRecord(t *testing.T) {
 	t.Parallel()
 
-	e := unitsettings.Resolve(nil, poolDefaults(testPool), resolveContext())
+	e := unitsettings.Resolve(nil, levels(poolDefaults(testPool), "", false), resolveContext())
 
 	if e.Executor.Value != job.ExecutorRunner || e.Executor.Origin != unitsettings.OriginBuiltIn {
 		t.Errorf("executor = %+v, want runner from the built-in default", e.Executor)
@@ -251,7 +259,7 @@ func TestResolveWithNoRecord(t *testing.T) {
 func TestResolveWithNoRecordGivesBuiltInWriteBack(t *testing.T) {
 	t.Parallel()
 
-	e := unitsettings.Resolve(nil, poolDefaults(testPool), resolveContext())
+	e := unitsettings.Resolve(nil, levels(poolDefaults(testPool), "", false), resolveContext())
 
 	if e.Delivery.Value != job.DeliveryReviewRequest || e.Delivery.Origin != unitsettings.OriginBuiltIn {
 		t.Errorf("delivery = %+v, want review-request from the built-in default", e.Delivery)
@@ -274,7 +282,7 @@ func TestResolveRecordWinsOverDefaults(t *testing.T) {
 	s.Executor = job.ExecutorWriteBack
 	s.Steps = []job.Step{planStep(nil)}
 
-	e := unitsettings.Resolve(&s, poolDefaults(testPool), resolveContext())
+	e := unitsettings.Resolve(&s, levels(poolDefaults(testPool), "", false), resolveContext())
 
 	for name, f := range map[string]unitsettings.Origin{
 		"executor": e.Executor.Origin, "pool": e.Pool.Origin, "connection": e.Connection.Origin,
@@ -297,7 +305,7 @@ func TestResolveWithNoPoolGivesWriteBack(t *testing.T) {
 
 	var none unitsettings.Context
 
-	e := unitsettings.Resolve(nil, poolDefaults(""), none)
+	e := unitsettings.Resolve(nil, levels(poolDefaults(""), "", false), none)
 	if e.Executor.Value != job.ExecutorWriteBack || e.Executor.Origin != unitsettings.OriginBuiltIn ||
 		e.Pool.Value != "" || e.Connection.Value != "" {
 		t.Fatalf("Resolve = %+v, want write-back and no pool", e)
@@ -390,7 +398,7 @@ func TestResolveOfTheRootDirectoryIsBuiltIn(t *testing.T) {
 	s := validSettings(t)
 	s.CodeLocation.Directory = unitsettings.RootDirectory
 
-	e := unitsettings.Resolve(&s, poolDefaults(testPool), resolveContext())
+	e := unitsettings.Resolve(&s, levels(poolDefaults(testPool), "", false), resolveContext())
 	if e.Directory.Value != unitsettings.RootDirectory || e.Directory.Origin != unitsettings.OriginBuiltIn {
 		t.Fatalf("directory = %+v, want the root from the built-in default", e.Directory)
 	}

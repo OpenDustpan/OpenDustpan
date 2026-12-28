@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 )
 
 // redactorRefusals drops every out-of-scope refusal. The cases of the redactor
@@ -402,31 +403,12 @@ func newRetryRig(t *testing.T) *retryRig {
 
 	r := &retryRig{
 		f: f, art: art, fence: fence, item: item, ref: ref,
-		key: retryKey(t, f, ref, fence), chunk: retryChunk(t, f, ref, ns.ID),
+		key: secrettest.StoreNewKey(t, f, f.sealer, ref, ns), chunk: retryChunk(t, f, ref, ns.ID),
 	}
 
 	r.seedJob(t)
 
 	return r
-}
-
-// retryKey makes the real item key of retryOld.
-func retryKey(t *testing.T, f *redactorFixture, ref secret.ItemRef, fence namespace.Fence) secret.ItemKey {
-	t.Helper()
-
-	var key secret.ItemKey
-
-	err := f.InItemKeyTx(t.Context(), fence, func(tx secret.ItemKeyTx) error {
-		k, newErr := f.sealer.NewItemKey(t.Context(), tx, ref, fence)
-		key = k
-
-		return newErr
-	})
-	if err != nil {
-		t.Fatalf("new item key: %v", err)
-	}
-
-	return key
 }
 
 // retryChunk seals retrySecret with the item key of retryOld and writes it as

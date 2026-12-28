@@ -47,6 +47,8 @@ Modules that the change touches, and their imports on main:
 ```mermaid
 flowchart LR
 T[internal/api/tfe] --> W[pkg/workspace]
+T --> N[internal/remoterun]
+N --> W
 T --> J[pkg/job]
 R[internal/api/runnerapi] --> J
 R --> F[internal/source/fileset]
@@ -138,14 +140,16 @@ C --> L
 
 Two tables in the baseline of both dialects, in the domain package `workspace`, because no other tool has them. Each row names the workspace by its stable ID.
 
-- `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, the SHA-256 of the uploaded body, and the digest of the file set. The manifest and the keys are only in the record of the file set, so one redaction reaches each copy.
+- `configuration_versions`: the ID `cv-`, the workspace, the creator, `speculative`, the state (`pending`, `uploaded`, `errored`), the hash of the upload token and its expiry, `body_mac` for the uploaded body, and the digest of the file set. The manifest and the keys are only in the record of the file set, so one redaction reaches each copy.
 - `remote_runs`: the ID `run-` and the ID of the job without its prefix, the workspace, the configuration version, the principal, the message, and the reason of a run that has no job. The run and its configuration version name the same workspace, and the store checks this in the insert.
 
-The server makes the ID of the job before the start and stores the run first. `StartRequest` gets the field `ID`, which no API sets. So a crash between the two writes leaves a run with no job. A read of such a run answers `errored` after 1 minute, and never `pending` with no end. The read that finds it stores the end of the run, and the start of a job checks that the run did not end. So a slow start never shows `errored` and then `pending`.
+The create of a version, an accepted upload and the create of a run write no audit entry, as the create of a pending state version writes none. The rows hold who made them and when. The entry of the start of the job covers a run that has a job, and `EndRemoteRun` writes the entry of a run that has none. A refused upload writes a denial entry.
+
+The server makes the ID of the job before the start and stores the run first. `StartRequest` gets the field `ID`, which no API sets. So a crash between the two writes leaves a run with no job. A read of such a run answers `errored` after 1 minute, and never `pending` with no end. The read that finds it stores the end of the run, and the start of a job checks that the run did not end. Each of the two checks is in the transaction of its write, under the lock of the namespace: the end refuses a run whose job exists, and the insert of the job refuses a run that ended. So a slow start never shows `errored` and then `pending`.
 
 ### The upload
 
-The `upload-url` has the capability token of `ScopeUpload`, as the state upload has. The token is random and ends after 15 minutes. The server stores only its hash. The first upload that ends its checks takes the version. After that, the same token with the same bytes answers 200 and changes nothing, because go-tfe can send a request again after a lost answer. The same token with other bytes gets 403. Of two uploads at the same time, the fenced update from `pending` lets one win, and the other is compared with it. The version keeps the SHA-256 of the body for that compare. The handler takes a slot of the body gate, converts the body to a spool file, seals the tar file with its own item key, writes the record of the file set, and sets the version to `uploaded` in one fenced transaction. A failure sets `errored`, only from `pending`, with a reason that names the entry by its number and not by its text.
+The `upload-url` has the capability token of `ScopeUpload`, as the state upload has. The token is random and ends after 15 minutes. The server stores only its hash. The first upload that ends its checks takes the version. After that, the same token with the same bytes answers 200 and changes nothing, because go-tfe can send a request again after a lost answer. The same token with other bytes gets 403. Of two uploads at the same time, the fenced update from `pending` lets one win, and the other is compared with it. For that compare, the version keeps `body_mac`, the HMAC-SHA256 of the SHA-256 of the body. Its key is the upload token, which the server does not store. So `body_mac` does not tell whether a guess of the content is right. The digest of the file set in the same row can tell it: it is a hash with no key of the paths, modes, sizes and hashes of the files. A person who has a copy of the database, and who knows all the content but one small value, can test guesses of that value. RFC 74 section 7 keeps this digest and names the cost of a hash of the plaintext. The compare takes constant time. The handler takes a slot of the body gate, converts the body to a spool file, seals the tar file with its own item key, writes the record of the file set, and sets the version to `uploaded` in one fenced transaction. A failure sets `errored`, only from `pending`, with a reason that names the entry by its number and not by its text.
 
 ### The record of a file set
 
@@ -168,9 +172,9 @@ ADR 199 decisions 5, 8 and 9 give the rules. The table `file_sets` is tool-neutr
 
 ### Masking
 
-The CLI sends each value as an HCL expression, so the text `"s3cr3t"` arrives with its quotes. The launcher adds the expression, and each string in it, to the masker of each step. The masker does not hide a value shorter than 4 bytes (`launcher.MinMaskLen`), because it would hide common text. So the requirement "Variables stay secret" holds for a string of 4 bytes or more. The docs page gives this limit, and names the environment and the profile of the runner as the place for a short secret. Numbers and booleans are not masked.
+The CLI sends each value as an HCL expression, so the text `"s3cr3t"` arrives with its quotes. The launcher adds the expression, and each string in it, to the masker of each step. It also adds the forms in which OpenTofu prints a string: with escapes, as JSON, each line of a string with more than one line, and each string in a string that is JSON. The masker does not hide a value shorter than 4 bytes (`launcher.MinMaskLen`), because it would hide common text. So the requirement "Variables stay secret" holds for a string of 4 bytes or more. The docs page gives this limit, and names the environment and the profile of the runner as the place for a short secret. Numbers and booleans are not masked.
 
-A masker holds at most 256 values of at most 64 KiB (`launcher.MaxMaskValues`, `launcher.MaxMaskLen`), and a step fails above that. So `POST /runs` counts each value that the launcher adds to the masker, the expression and each string in it, and answers 422 with the limit and the count, and never with a value. The credentials of the step need places too, so the limit for the variables is 192 values.
+A masker holds at most 4096 values of at most 64 KiB (`launcher.MaxMaskValues`, `launcher.MaxMaskLen`), and a step fails above that. So `POST /runs` counts each value that the launcher adds to the masker, the expression and each string in it, and answers 422 with the limit and the count, and never with a value. The credentials of the step need places too, so the limit for the variables is 3840 values. `launcher.NewRunVariables` makes the same check on the server and in the launcher.
 
 ### The log of a phase that did not run
 

@@ -385,6 +385,26 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 			args:    map[string]any{"action": "principal:manage-tokens", "objectKind": "principal"},
 		},
 		{
+			name: "an action that the phase of a job token does not have",
+			err: fmt.Errorf("%w: %w", identity.ErrJobTokenPhase, &identity.DeniedError{
+				Subject: deniedSubject,
+				Action:  identity.ActionUnitManageAccess,
+				Object:  unit,
+			}),
+			message: "forbidden: job token may not do the action unit:manage-access " + identity.JobTokenPhaseText,
+			args:    map[string]any{"action": "unit:manage-access", "objectKind": "unit"},
+		},
+		{
+			name: "another unit than the unit of a job token",
+			err: fmt.Errorf("%w: %w", identity.ErrJobTokenOtherUnit, &identity.DeniedError{
+				Subject: deniedSubject,
+				Action:  identity.ActionUnitManageAccess,
+				Object:  unit,
+			}),
+			message: "forbidden: " + identity.JobTokenOtherUnitText,
+			args:    map[string]any{"action": "unit:manage-access", "objectKind": "unit"},
+		},
+		{
 			name: "an action that an argument cannot hold",
 			err: &identity.DeniedError{
 				Subject: deniedSubject,
@@ -402,6 +422,12 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 				Object:  identity.Object{},
 			},
 			message: "forbidden",
+			args:    nil,
+		},
+		{
+			name:    "a refusal of a job token that names no action",
+			err:     fmt.Errorf("authorize: %w", identity.ErrJobTokenOtherUnit),
+			message: "forbidden: " + identity.JobTokenOtherUnitText,
 			args:    nil,
 		},
 		{
@@ -452,5 +478,39 @@ func checkDeniedAnswer(t *testing.T, err error, message string, args map[string]
 		if strings.Contains(rec.Body.String(), absent) {
 			t.Errorf("body holds %q: %s", absent, rec.Body.String())
 		}
+	}
+}
+
+// TestDeniedKeepsTheMessageForAPersonOnly gives Denied a message that asks for a
+// grant. A person gets it. A job token gets the text for a job.
+func TestDeniedKeepsTheMessageForAPersonOnly(t *testing.T) {
+	t.Parallel()
+
+	const message = "sources.net: you need the action unit:read-outputs on this source"
+
+	denial := &identity.DeniedError{
+		Subject: deniedSubject,
+		Action:  identity.ActionUnitReadOutputs,
+		Object:  identity.NamespaceObject(deniedNamespace),
+	}
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a person": {denial, message},
+		"a job token": {
+			fmt.Errorf("%w: %w", identity.ErrJobTokenOtherUnit, denial),
+			"forbidden: " + identity.JobTokenOtherUnitText,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p, ok := problem.Denied(tc.err, message)
+			if !ok || p.Status != http.StatusForbidden || p.Code != errcode.AccessDenied || p.Message != tc.want {
+				t.Errorf("answer = %v %d %s %q, want 403 with %q", ok, p.Status, p.Code, p.Message, tc.want)
+			}
+		})
 	}
 }

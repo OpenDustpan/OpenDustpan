@@ -61,7 +61,7 @@ func entriesAt(ns namespace.Name, action string, at time.Time) []audit.Entry {
 // reads for it, or with revision 1 when the store finds no deleted profile.
 func restore(s Store, ns namespace.Namespace, id profile.ID, at time.Time) (profile.Profile, error) {
 	latest := 1
-	if _, r, err := s.Profiles.DeletedNewest(context.Background(), ns.Name, id); err == nil {
+	if _, r, err := s.Profiles.DeletedNewest(context.Background(), ns.Name, id, at); err == nil {
 		latest = r.Number
 	}
 
@@ -162,7 +162,10 @@ func testRestoreAfterWindow(t *testing.T, s Store) {
 	p := create(t, s, ns, "aws-prod")
 	remove(t, s, ns, p)
 
-	_, err := restore(s, ns, p.ID, purgeAfter())
+	_, _, err := s.Profiles.DeletedNewest(t.Context(), ns.Name, p.ID, purgeAfter())
+	wantErr(t, "read the newest revision at the end of the window", err, profile.ErrNotFound)
+
+	_, err = restore(s, ns, p.ID, purgeAfter())
 	wantErr(t, "restore at the end of the window", err, profile.ErrNotFound)
 
 	if left := listDeleted(t, s, ns.Name); len(left) != 1 {
@@ -242,7 +245,7 @@ func testRestoreNewest(t *testing.T, s Store) {
 	p := save(t, s, ns, create(t, s, ns, "aws-prod"), doc)
 
 	newest := func(ns namespace.Name, id profile.ID) error {
-		_, _, err := s.Profiles.DeletedNewest(t.Context(), ns, id)
+		_, _, err := s.Profiles.DeletedNewest(t.Context(), ns, id, restoreTime())
 
 		return err
 	}
@@ -252,7 +255,7 @@ func testRestoreNewest(t *testing.T, s Store) {
 	wantErr(t, "newest revision in another namespace", newest(other.Name, p.ID), profile.ErrNotFound)
 	wantErr(t, "newest revision of an unknown profile", newest(ns.Name, profile.NewID()), profile.ErrNotFound)
 
-	got, r, err := s.Profiles.DeletedNewest(t.Context(), ns.Name, p.ID)
+	got, r, err := s.Profiles.DeletedNewest(t.Context(), ns.Name, p.ID, restoreTime())
 	if err != nil || got.ID != p.ID || got.Name != p.Name || r.Number != 2 || string(r.Document) != doc {
 		t.Fatalf("DeletedNewest = %+v, %+v, %v, want revision 2 of %s", got, r, err, p.ID)
 	}

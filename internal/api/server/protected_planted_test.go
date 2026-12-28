@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -53,11 +54,11 @@ func TestGroupProtectedFlagIgnoresPlantedNamespacePrincipalGrant(t *testing.T) {
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	bot := principal.Principal{
+	bot := principaltest.AsNamespaceService(principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ci-acme", Subject: "ci-acme",
 		DisplayName: "ci-acme", Kind: principal.KindService, Source: principal.SourceLocal,
 		Namespace: "acme", GroupCount: 0, BreakGlass: false,
-	}
+	})
 	fence, e = storetest.GrantWrite(t, st, identity.NamespaceObject("acme"), at, principal.Ref(bot.ID))
 
 	if err = st.CreateNamespacePrincipal(ctx, bot, fence, e); err != nil {

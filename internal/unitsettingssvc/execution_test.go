@@ -1,6 +1,7 @@
 package unitsettingssvc_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -86,6 +88,60 @@ func TestSettingsDefault(t *testing.T) {
 				t.Errorf("profiles read = %v, want none", r.profiles.reads)
 			}
 		})
+	}
+}
+
+// profileOpener keeps the counter and the real service on the same signature.
+type profileOpener interface {
+	Open(ctx context.Context, a *profile.Actor, in profile.OpenInput) (profile.Opened, error)
+}
+
+var (
+	_ profileOpener = (*profile.Service)(nil)
+	_ profileOpener = (*countedProfiles)(nil)
+)
+
+// countedProfiles exposes both reads and opens so a resolver that starts
+// using the full profile service cannot open a credential unnoticed.
+type countedProfiles struct {
+	*memRevisions
+
+	opens int
+}
+
+func (p *countedProfiles) Open(context.Context, *profile.Actor, profile.OpenInput) (profile.Opened, error) {
+	p.opens++
+	return profile.Opened{}, errStore
+}
+
+// TestSettingsNoCredential resolves a plan command without a timeout. Only
+// the command comes from the profile. The time limit keeps its default.
+func TestSettingsNoCredential(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, true)
+	doc, _, _ := strings.Cut(blockPlan, "  timeouts:")
+	r.profiles.save(profileTwo, doc)
+	r.selectProfile(profileTwo)
+	profiles := &countedProfiles{memRevisions: r.profiles, opens: 0}
+	x, err := unitsettingssvc.NewExecution(r.store, profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
+	if err != nil || profiles.opens != 0 || !slices.Equal(profiles.reads, []string{profileTwo}) {
+		t.Fatalf("Resolve = %v, reads = %v, opens = %d, want one read and no open", err, profiles.reads, profiles.opens)
+	}
+
+	o := got.Execution.StepsOrigin()
+	if len(got.Steps) != 1 || o.Source != job.SourceProfile || o.ProfileID != profileTwo || o.Revision != 1 ||
+		got.Execution.TimeoutsOrigin() != job.DefaultOrigin() {
+		t.Fatalf(
+			"step origin = %+v, timeout origin = %+v, want the profile and the default",
+			o,
+			got.Execution.TimeoutsOrigin(),
+		)
 	}
 }
 

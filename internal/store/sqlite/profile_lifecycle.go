@@ -55,7 +55,7 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 			return fmt.Errorf("%w: the newest revision is %d, not %d", profile.ErrConflict, row.Latest, d.Latest)
 		}
 
-		if checkErr := checkProfileDeletable(ctx, q, nsID, row); checkErr != nil {
+		if checkErr := checkProfileDeletable(ctx, q, d.Namespace, nsID, row); checkErr != nil {
 			return checkErr
 		}
 
@@ -79,12 +79,15 @@ func (p *Profiles) Delete(ctx context.Context, d profile.Deletion, fence namespa
 }
 
 // checkProfileDeletable refuses the delete of the live profile row: its deletion
-// protection is on, or the newest revision of a live profile reads it.
+// protection is on, the newest revision of a live profile reads it, or it has an
+// attachment.
 //
 // Defense in depth: the service checks both before it asks the store. These
 // checks stay in the transaction of the delete, so a save that adds a read at
 // the same time cannot pass, and they do not rely on the service.
-func checkProfileDeletable(ctx context.Context, q *db.Queries, nsID string, row db.Profile) error {
+func checkProfileDeletable(
+	ctx context.Context, q *db.Queries, ns namespace.Name, nsID string, row db.Profile,
+) error {
 	if row.DeletionProtection != 0 {
 		return fmt.Errorf("%w: %s", profile.ErrDeletionProtected, row.Name)
 	}
@@ -94,11 +97,19 @@ func checkProfileDeletable(ctx context.Context, q *db.Queries, nsID string, row 
 		return fmt.Errorf("select profile referrers: %w", err)
 	}
 
-	if len(refs) == 0 {
+	attached, count, err := attachedObjects(ctx, q, ns, nsID, row.ID)
+	if err != nil {
+		return err
+	}
+
+	if len(refs) == 0 && count == 0 {
 		return nil
 	}
 
-	inUse := &profile.InUseError{Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs))}
+	inUse := &profile.InUseError{
+		Profile: profile.Name(row.Name), Referrers: make([]profile.Referrer, 0, len(refs)), Attached: attached,
+		AttachedCount: count,
+	}
 	for _, r := range refs {
 		inUse.Referrers = append(inUse.Referrers,
 			profile.Referrer{ID: profile.ID(r.ID), Name: profile.Name(r.Name), Revision: int(r.Latest)})
@@ -124,7 +135,7 @@ func deletedProfileRow(ctx context.Context, q *db.Queries, nsID string, id profi
 
 // DeletedNewest implements profile.Store.
 func (p *Profiles) DeletedNewest(
-	ctx context.Context, ns namespace.Name, id profile.ID,
+	ctx context.Context, ns namespace.Name, id profile.ID, at time.Time,
 ) (profile.Profile, profile.Revision, error) {
 	p.store.mu.RLock()
 	defer p.store.mu.RUnlock()
@@ -145,8 +156,12 @@ func (p *Profiles) DeletedNewest(
 			return err
 		}
 
+		if row.PurgeAfterMs <= at.UnixMilli() {
+			return fmt.Errorf("%w: the recovery window of %s ended", profile.ErrNotFound, id)
+		}
+
 		deleted = profileOf(ns, row)
-		newest, err = readRevision(ctx, q, nsID, id, int(row.Latest))
+		newest, err = readRevision(ctx, q, profileKey{nsID: nsID, ns: ns, id: id}, int(row.Latest))
 
 		return err
 	})
@@ -407,6 +422,11 @@ func (p *Profiles) Purge(
 			return fmt.Errorf("%w: the recovery window of %s has not ended", profile.ErrNotFound, at.ID)
 		}
 
+		// inAuditedTx refused an empty list of entries.
+		if err := deleteProfileAttachments(ctx, q, nsID, at.ID, e[len(e)-1]); err != nil {
+			return err
+		}
+
 		return purgeProfileRows(ctx, q, profilePurge{nsID: nsID, ns: at.Namespace, id: at.ID, dueBy: dueBy})
 	})
 }
@@ -420,8 +440,8 @@ type profilePurge struct {
 }
 
 // purgeProfileRows deletes the rows of the deleted profile t in foreign-key
-// order: the reads that name it, its own reads, its open sessions, its
-// labels, its tags, its retractions, its revisions, its data key and the
+// order: the reads that name it, its own reads, its sources, its open
+// sessions, its labels, its tags, its retractions, its revisions, its data key and the
 // profile row.
 func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error {
 	id := string(t.id)
@@ -438,6 +458,11 @@ func purgeProfileRows(ctx context.Context, q *db.Queries, t profilePurge) error 
 	})
 	if err != nil {
 		return fmt.Errorf("delete reads by profile %s: %w", id, err)
+	}
+
+	err = q.DeleteProfileRevisionUnits(ctx, db.DeleteProfileRevisionUnitsParams{NamespaceID: t.nsID, ProfileID: id})
+	if err != nil {
+		return fmt.Errorf("delete sources of profile %s: %w", id, err)
 	}
 
 	err = q.DeleteProfileOpenSessionsOfProfile(ctx, db.DeleteProfileOpenSessionsOfProfileParams{

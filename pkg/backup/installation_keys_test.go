@@ -35,6 +35,8 @@ func otherBytes() []string {
 		"checkpoints.blob_md5",
 		"checkpoints.digest",
 		"checkpoints.lease_digest",
+		"configuration_versions.body_mac",
+		"configuration_versions.upload_digest",
 		"installation_secret_keys.ciphertext", // The installation keys.
 		"issuer_keys.public_key",
 		"issuer_keys.sealed", // Under a key of the namespace.

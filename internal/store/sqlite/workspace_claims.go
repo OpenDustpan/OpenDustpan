@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -98,6 +99,20 @@ func (t *workspaceClaimTx) Claims(ctx context.Context) ([]workspace.Claim, error
 	return readWorkspaceClaims(ctx, t.q, t.ws)
 }
 
+// CurrentVersion implements workspace.ClaimTx.
+func (t *workspaceClaimTx) CurrentVersion(ctx context.Context) (workspace.StateVersionID, error) {
+	id, err := t.q.GetWorkspaceCurrentVersionID(ctx, t.ws.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", workspace.ErrNotFound
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("select the current state version: %w", err)
+	}
+
+	return workspace.StateVersionID(id), nil
+}
+
 // Touches implements workspace.ClaimTx.
 func (t *workspaceClaimTx) Touches(ctx context.Context) ([]workspace.ClaimTouch, error) {
 	rows, err := t.q.ListWorkspaceClaimTouches(ctx, t.ws.String())
@@ -159,6 +174,7 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		ID:             c.ID,
 		WorkspaceID:    c.WorkspaceID.String(),
 		Base:           c.Base.String(),
+		NoState:        codec.Flag(c.NoState),
 		Addresses:      addresses,
 		Principal:      c.Principal,
 		JobID:          c.JobID,
@@ -168,6 +184,9 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		State:          string(c.State),
 		BlockerID:      c.BlockerID,
 		OverlapAddress: c.OverlapAddress,
+		StrictCase:     string(c.StrictCase),
+		RefusalCase:    string(c.RefusalCase),
+		PlanID:         c.PlanID,
 	})
 	if err != nil {
 		return fmt.Errorf("insert claim: %w", err)
@@ -175,6 +194,67 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 
 	if _, err = appendAuditEntry(ctx, t.q, entry); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
+}
+
+// EndSuperseded implements workspace.ClaimTx.
+func (t *workspaceClaimTx) EndSuperseded(ctx context.Context, claimID, planID string, at time.Time) error {
+	claims, err := t.Claims(ctx)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(claims, func(c workspace.Claim) bool {
+		return c.ID == claimID && c.JobID != "" && c.State == workspace.ClaimAccepted
+	})
+	if i < 0 {
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, claimID)
+	}
+
+	newest, err := newestPlanOfJob(ctx, t.q, t.fence.Namespace, claims[i].JobID)
+	if err != nil {
+		return err
+	}
+
+	if planID == "" || newest != planID {
+		return fmt.Errorf("%w: job %s", workspace.ErrClaimPlanChanged, claims[i].JobID)
+	}
+
+	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.SupersededCause(claims[i].PlanID, planID)})
+}
+
+// EndExpired implements workspace.ClaimTx.
+func (t *workspaceClaimTx) EndExpired(ctx context.Context, claimID string, at time.Time) error {
+	claims, err := t.Claims(ctx)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(claims, func(c workspace.Claim) bool { return c.ID == claimID && c.LeaseEnded(at) })
+	if i < 0 {
+		return fmt.Errorf("%w: claim %s with an ended lease", workspace.ErrClaimNotFound, claimID)
+	}
+
+	return t.endAccepted(ctx, &claims[i], claimEnd{at: at, cause: workspace.ClaimEndedByExpiry})
+}
+
+// endAccepted ends the accepted claim c of the workspace with its audit entry.
+func (t *workspaceClaimTx) endAccepted(ctx context.Context, c *workspace.Claim, why claimEnd) error {
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	n, err := endClaims(ctx, t.q, t.fence.Namespace,
+		[]endingClaim{{ID: c.ID, WorkspaceID: t.ws.String(), JobID: c.JobID, Name: w.Ref.Name.String()}}, why)
+	if err != nil {
+		return err
+	}
+
+	if n != 1 {
+		return fmt.Errorf("%w: accepted claim %s", workspace.ErrClaimNotFound, c.ID)
 	}
 
 	return nil
@@ -190,7 +270,7 @@ func readWorkspaceClaims(ctx context.Context, q *db.Queries, ws workspace.ID) ([
 	out := make([]workspace.Claim, 0, len(rows))
 
 	for i := range rows {
-		claim, convErr := codec.ClaimFromRow(codec.ClaimRow(rows[i]))
+		claim, convErr := codec.ClaimFromRow(claimRow(&rows[i]))
 		if convErr != nil {
 			return nil, convErr
 		}
@@ -199,6 +279,18 @@ func readWorkspaceClaims(ctx context.Context, q *db.Queries, ws workspace.ID) ([
 	}
 
 	return out, nil
+}
+
+// claimRow returns the codec form of a claim row. SQLite holds the flag as an
+// integer.
+func claimRow(r *db.ListWorkspaceClaimsRow) codec.ClaimRow {
+	return codec.ClaimRow{
+		ID: r.ID, WorkspaceID: r.WorkspaceID, Base: r.Base, Addresses: r.Addresses, Principal: r.Principal,
+		JobID: r.JobID, TriggerName: r.TriggerName, State: r.State, StartedAtMs: r.StartedAtMs,
+		EndedAtMs: r.EndedAtMs, LeaseEndsAtMs: r.LeaseEndsAtMs, RenewedAtMs: r.RenewedAtMs, BlockerID: r.BlockerID,
+		OverlapAddress: r.OverlapAddress, StrictCase: r.StrictCase, RefusalCase: r.RefusalCase, PlanID: r.PlanID,
+		NoState: r.NoState != 0, LastClientSerial: r.LastClientSerial,
+	}
 }
 
 // ListClaims implements workspace.ClaimStore.
@@ -389,7 +481,7 @@ func renewClaimRow(ctx context.Context, q claimRenewer, r workspace.ClaimRenewal
 		return workspace.Claim{}, fmt.Errorf("renew claim: %w", err)
 	}
 
-	claim, err := codec.ClaimFromRow(codec.ClaimRow(row))
+	claim, err := codec.ClaimFromRow(claimRow(new(db.ListWorkspaceClaimsRow(row))))
 	if err != nil {
 		return workspace.Claim{}, err
 	}
@@ -517,11 +609,6 @@ func (s *Store) AddClaimTouch(
 		return err
 	}
 
-	text, err := codec.ClaimAddressesText(touch.Addresses)
-	if err != nil {
-		return err
-	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -530,12 +617,47 @@ func (s *Store) AddClaimTouch(
 			return lockErr
 		}
 
-		return q.InsertWorkspaceClaimTouch(ctx, db.InsertWorkspaceClaimTouchParams{
-			WorkspaceID: ws.String(), VersionID: touch.Version.String(), Addresses: text,
-			FinalizedAtMs: codec.Millis(touch.FinalizedAt),
-			AllAddresses:  codec.Flag(touch.All),
-		})
+		return insertClaimTouch(ctx, q, ws.String(), touch)
 	})
+}
+
+// insertClaimTouch writes a valid touch of the workspace ws in the transaction of
+// the caller.
+func insertClaimTouch(ctx context.Context, q *db.Queries, ws string, touch workspace.ClaimTouch) error {
+	text, err := codec.ClaimAddressesText(touch.Addresses)
+	if err != nil {
+		return err
+	}
+
+	err = q.InsertWorkspaceClaimTouch(ctx, db.InsertWorkspaceClaimTouchParams{
+		WorkspaceID: ws, VersionID: touch.Version.String(), Addresses: text,
+		FinalizedAtMs: codec.Millis(touch.FinalizedAt),
+		AllAddresses:  codec.Flag(touch.All),
+	})
+	if err != nil {
+		return fmt.Errorf("record the touched addresses: %w", err)
+	}
+
+	return nil
+}
+
+// touchOfFinalize records the touch of the version versionID that c committed on
+// the workspace ws, in the transaction of the commit. It reads the finalize time
+// back, because the store can stamp a later time than the caller holds.
+func touchOfFinalize(
+	ctx context.Context, q *db.Queries, ws, versionID string, c workspace.ClaimFinalize,
+) error {
+	at, err := q.LatestWorkspaceStateFinalize(ctx, ws)
+	if err != nil {
+		return fmt.Errorf("read the finalize time of the version: %w", err)
+	}
+
+	touch, changed, err := c.Touch(workspace.StateVersionID(versionID), time.UnixMilli(at))
+	if err != nil || !changed {
+		return err
+	}
+
+	return insertClaimTouch(ctx, q, ws, touch)
 }
 
 // DeletedWorkspace implements workspace.ClaimDeleted: it returns the reference

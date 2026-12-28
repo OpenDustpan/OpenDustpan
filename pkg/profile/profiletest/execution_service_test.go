@@ -254,7 +254,15 @@ func TestRefusedBlockDeniedAudit(t *testing.T) {
 				t.Errorf("%s, %s: no error", name, call)
 			}
 
-			checkRefusedBlock(t, name+", "+call, f.m.entries[f.ns][before:], tc.reason)
+			entries := f.m.entries[f.ns]
+			if len(entries) < before {
+				t.Fatalf("%s, %s: audit entries fell from %d to %d", name, call, before, len(entries))
+			}
+			if len(entries) == before {
+				checkRefusedBlock(t, name+", "+call, nil, tc.reason)
+				continue
+			}
+			checkRefusedBlock(t, name+", "+call, entries[before:], tc.reason)
 		}
 	}
 }
@@ -406,12 +414,12 @@ func TestRefusalStaysWithNoFence(t *testing.T) {
 }
 
 // checkDenialLog checks that the log tells the operator that an entry of a refused change
-// was not written, with the cause.
+// was not written, without revealing the cause.
 func checkDenialLog(t *testing.T, logs, cause string) {
 	t.Helper()
 
-	if !strings.Contains(logs, "record a refused change of a profile") || !strings.Contains(logs, cause) {
-		t.Errorf("log = %q, want the refused change and the cause %q", logs, cause)
+	if !strings.Contains(logs, "the audit entry of a refusal was not written") || strings.Contains(logs, cause) {
+		t.Errorf("log = %q, want a warning without the cause %q", logs, cause)
 	}
 }
 
@@ -484,6 +492,30 @@ func TestRestoreOfABlockNeedsOpen(t *testing.T) {
 	}
 }
 
+// TestExpiredProfileRestore reports a closed recovery window before checking
+// the right to restore the execution block. The caller must see no block.
+func TestExpiredProfileRestore(t *testing.T) {
+	t.Parallel()
+
+	f, id := deletedProfile(t, withPlan("curl"))
+	stored := f.m.profiles[id]
+	if stored == nil {
+		t.Fatal("missing deleted profile")
+	}
+
+	stored.purgeAfter = time.Time{}
+	before := len(f.m.entries[f.ns])
+	_, err := f.svc.Restore(t.Context(), actor("manager"), f.ns, id, "")
+	if !errors.Is(err, profile.ErrNotFound) {
+		t.Errorf("restore after the recovery window = %v, want not found", err)
+	}
+
+	all := f.m.entries[f.ns]
+	if len(all) != before+1 || all[len(all)-1].Outcome != audit.OutcomeFailure {
+		t.Errorf("%d new entries, want 1 with the outcome failure", len(all)-before)
+	}
+}
+
 // TestRestoreWithNoNewestBlock restores a deleted profile that has a block in an older
 // revision only. It needs no profile:open.
 func TestRestoreWithNoNewestBlock(t *testing.T) {
@@ -503,7 +535,12 @@ func TestRestoreOfADamagedDocument(t *testing.T) {
 	t.Parallel()
 
 	f, id := deletedProfile(t, withoutBlock)
-	revs := f.m.profiles[id].revisions
+	stored := f.m.profiles[id]
+	if stored == nil || len(stored.revisions) == 0 {
+		t.Fatal("missing deleted profile or its newest revision")
+	}
+
+	revs := stored.revisions
 	revs[len(revs)-1].Document = []byte(withoutBlock + "HIDDENKEY: 1\n")
 	before := len(f.m.entries[f.ns])
 
@@ -517,8 +554,8 @@ func TestRestoreOfADamagedDocument(t *testing.T) {
 		t.Errorf("%d new entries, want 1 with the outcome failure", len(all)-before)
 	}
 
-	if !f.m.profiles[id].deleted {
-		t.Error("the profile is live")
+	if current := f.m.profiles[id]; current == nil || !current.deleted {
+		t.Error("the profile disappeared or is live")
 	}
 }
 

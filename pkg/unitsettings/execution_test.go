@@ -126,7 +126,7 @@ func TestExecutionRoundTripAndEffectiveValues(t *testing.T) {
 		t.Fatalf("Parse = %+v, %v, want %+v", got.Execution, err, s.Execution)
 	}
 
-	e := unitsettings.Resolve(&s, poolDefaults(testPool), resolveContext())
+	e := unitsettings.Resolve(&s, levels(poolDefaults(testPool), "", false), resolveContext())
 	if e.ExecutionSource.Value != job.SourceProfile || e.ExecutionSource.Origin != unitsettings.OriginUnit ||
 		e.ExecutionProfile.Value != testProfile || e.ExecutionProfile.Origin != unitsettings.OriginUnit {
 		t.Errorf("effective values = %+v and %+v", e.ExecutionSource, e.ExecutionProfile)
@@ -134,7 +134,7 @@ func TestExecutionRoundTripAndEffectiveValues(t *testing.T) {
 
 	plain := validSettings(t)
 
-	e = unitsettings.Resolve(&plain, poolDefaults(testPool), resolveContext())
+	e = unitsettings.Resolve(&plain, levels(poolDefaults(testPool), "", false), resolveContext())
 	if e.ExecutionSource.Value != job.SourceDefault || e.ExecutionSource.Origin != unitsettings.OriginBuiltIn ||
 		e.ExecutionProfile.Value != "" {
 		t.Errorf("effective values of no source = %+v and %+v", e.ExecutionSource, e.ExecutionProfile)

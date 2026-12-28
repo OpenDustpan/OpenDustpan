@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // workspacePageCases are the cases of QueryWorkspaces. RunWorkspace runs
@@ -204,7 +205,7 @@ func testWorkspacePageDeleted(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("first page = %v of %d, want [a b] of 5", workspacePageNames(got), got.Total)
 	}
 
-	err := s.DeleteWorkspace(t.Context(), first.Ref, ns.Fence(),
+	err := workspacetest.ForceDelete(t.Context(), s, first.Ref, ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()})
 	if err != nil {
 		t.Fatalf("delete workspace: %v", err)

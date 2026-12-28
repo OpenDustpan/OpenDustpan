@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/settings"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
@@ -42,10 +43,13 @@ const (
 
 	netObject = "opentofu:acme/net"
 	appObject = "pulumi:acme/app"
+	// collectionObject is the one collection of the tests.
+	collectionObject = "acme/payments"
 
 	settingsPath    = "/api/dustpan/v1/namespaces/acme/units/" + netID + "/settings"
 	suggestionsPath = settingsPath + "/suggestions"
 	defaultsPath    = "/api/dustpan/v1/namespaces/acme/settings/unit-defaults"
+	collectionPath  = "/api/dustpan/v1/namespaces/acme/collections/payments/settings/unit-defaults"
 	bulkPath        = "/api/dustpan/v1/namespaces/acme/unit-settings/bulk-put"
 )
 
@@ -128,9 +132,11 @@ type memStore struct {
 	mu       sync.Mutex
 	records  map[string]unitsettings.Settings
 	defaults unitsettings.NamespaceDefaults
-	entries  []audit.Entry
-	writes   int
-	failWith error
+	// collection is the level of the one collection, which holds every unit.
+	collection unitsettings.CollectionDefaults
+	entries    []audit.Entry
+	writes     int
+	failWith   error
 	// hold, when set, runs at the start of every Put, before the store takes its
 	// lock. A test uses it to keep a write in flight.
 	hold func()
@@ -142,9 +148,16 @@ type memStore struct {
 
 func newMemStore(records idempotency.Store) *memStore {
 	return &memStore{
-		replays: records,
-		mu:      sync.Mutex{}, records: map[string]unitsettings.Settings{}, defaults: noDefaults(),
-		entries: nil, writes: 0, failWith: nil, hold: nil, defaultsAtPut: nil,
+		replays:       records,
+		mu:            sync.Mutex{},
+		records:       map[string]unitsettings.Settings{},
+		defaults:      noDefaults(),
+		collection:    noCollection(),
+		entries:       nil,
+		writes:        0,
+		failWith:      nil,
+		hold:          nil,
+		defaultsAtPut: nil,
 	}
 }
 
@@ -189,7 +202,7 @@ func (m *memStore) Put(
 	defaults := m.defaults
 	defaults.Namespace = s.Unit.Namespace()
 
-	out := unitsettings.PutResult{Settings: next, Defaults: defaults}
+	out := unitsettings.PutResult{Settings: next, Levels: m.levelsWith(defaults)}
 
 	if err := m.finish(ctx, out); err != nil {
 		return unitsettings.PutResult{}, err
@@ -270,32 +283,6 @@ func (m *memStore) SetDefaults(
 	return d, nil
 }
 
-// finish stores the answer of the request in ctx, as a store does in the
-// transaction of its write. It runs before the write is applied.
-func (m *memStore) finish(ctx context.Context, result any) error {
-	c, ok := idempotency.CompletionFrom(ctx)
-	if !ok {
-		return nil
-	}
-
-	complete := func(token string, a idempotency.Answer) error {
-		return m.replays.Complete(ctx, c.Ref, token, a)
-	}
-
-	if err := c.Finish(result, complete); err != nil {
-		return fmt.Errorf("store the answer: %w", err)
-	}
-
-	return nil
-}
-
-func (m *memStore) written() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return m.writes
-}
-
 type fences struct{}
 
 func (fences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, error) {
@@ -304,7 +291,14 @@ func (fences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, erro
 
 // noDefaults are the unit defaults of a namespace that never set them.
 func noDefaults() unitsettings.NamespaceDefaults {
-	return unitsettings.NamespaceDefaults{Namespace: "", Pool: "", Version: 0, UpdatedAt: time.Time{}}
+	return unitsettings.NamespaceDefaults{
+		Namespace:            "",
+		Pool:                 "",
+		ApplyTiming:          "",
+		ForbidTimingOverride: false,
+		Version:              0,
+		UpdatedAt:            time.Time{},
+	}
 }
 
 // connection is the default connection with push access of the namespace ns.
@@ -504,6 +498,7 @@ func fullAccess() []string {
 	return []string{
 		"namespace:read acme", "namespace:admin acme",
 		"namespace:use-git-host-connection acme",
+		"collection:read " + collectionObject, "collection:set-unit-defaults " + collectionObject,
 		"profile:read profile/acme/" + profileOne, "profile:read profile/acme/" + profileNone,
 		"unit:read " + netObject, "unit:manage " + netObject, "unit:define-steps " + netObject,
 		"unit:read " + appObject, "unit:manage " + appObject, "unit:define-steps " + appObject,
@@ -519,7 +514,18 @@ func newRig(t *testing.T, holds ...string) *rig {
 func newRigWith(t *testing.T, sg unitsettingssvc.Suggester, holds ...string) *rig {
 	t.Helper()
 
-	return newRigFull(t, sg, rigOptions{withoutReplayRecords: false, serviceAuthorizer: nil}, holds...)
+	return newRigFull(
+		t,
+		sg,
+		rigOptions{
+			withoutReplayRecords: false,
+			serviceAuthorizer:    nil,
+			preMergeApply:        false,
+			collection:           nil,
+			withoutCollections:   false,
+		},
+		holds...,
+	)
 }
 
 // rigOptions changes how newRigFull builds the rig.
@@ -527,6 +533,13 @@ type rigOptions struct {
 	// withoutReplayRecords builds the handler with no store of replay records,
 	// as a server that was started without one.
 	withoutReplayRecords bool
+	// preMergeApply builds the service of a server that can apply before the merge.
+	preMergeApply bool
+	// collection is the row that the collection store answers. Nil is the one that
+	// matches the path.
+	collection *collection.Collection
+	// withoutCollections builds the handler with no collection service.
+	withoutCollections bool
 	// serviceAuthorizer is the authorizer of the service. Nil means the one of
 	// the handler.
 	serviceAuthorizer identity.Authorizer
@@ -560,7 +573,8 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: r.store, Fences: fences{}, Connections: connections{}, Pools: pools{},
-		Profiles: revisions{}, Authorizer: serviceAuthorizer,
+		PreMergeApply: opts.preMergeApply,
+		Profiles:      revisions{}, Authorizer: serviceAuthorizer,
 		Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 	})
 	if err != nil {
@@ -575,24 +589,20 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	}
 
 	cfg := settings.Config{
-		AddressGate:    nil,
-		Idempotency:    idem,
-		Records:        records,
-		Namespaces:     namespaces,
-		Units:          fakeInventory{},
-		Service:        svc,
-		Execution:      executionOf(t, r.store),
-		Suggestions:    sg,
-		Authenticator:  tokenAuthenticator{},
-		Authorizer:     r.authz,
-		Audit:          r.audit,
-		OnAuditFailure: nil,
-		DenialLimiter:  nil,
-		Sessions:       nil,
-		Logger:         slog.New(slog.DiscardHandler),
+		AddressGate: nil,
+		Idempotency: idem, Records: records,
+		Namespaces: namespaces, Units: fakeInventory{}, Service: svc, Suggestions: sg,
+		Collections:   newCollections(t, opts.collection),
+		Authenticator: tokenAuthenticator{}, Authorizer: r.authz, Audit: r.audit, OnAuditFailure: nil,
+		DenialLimiter: nil, Sessions: nil, Logger: slog.New(slog.DiscardHandler),
+		Execution: executionOf(t, r.store),
 	}
 	if opts.withoutReplayRecords {
 		cfg.Idempotency, cfg.Records = nil, nil
+	}
+
+	if opts.withoutCollections {
+		cfg.Collections = nil
 	}
 
 	r.h, err = settings.NewHandler(cfg)
@@ -601,6 +611,51 @@ func newRigFull(t *testing.T, sg unitsettingssvc.Suggester, opts rigOptions, hol
 	}
 
 	return r
+}
+
+// fakeCollections answers row for the collection payments of acme. The methods that the
+// routes never call come from the embedded nil interface and panic.
+type fakeCollections struct {
+	collection.Store
+
+	t   *testing.T
+	row *collection.Collection
+}
+
+func (f fakeCollections) GetCollection(_ context.Context, ref collection.Ref) (collection.Collection, error) {
+	if _, err := collection.ParseName(ref.Name.String()); err != nil {
+		f.t.Errorf("the name %q reached the store: %v", ref.Name, err)
+	}
+
+	if ref.Namespace != "acme" || ref.Name.Key() != "payments" {
+		return collection.Collection{}, collection.ErrNotFound
+	}
+
+	return *f.row, nil
+}
+
+// storedCollection returns a collection row.
+func storedCollection(ns namespace.Name, name collection.Name, id string) *collection.Collection {
+	return &collection.Collection{
+		CreatedAt: time.Unix(0, 0).UTC(), ID: id, Ref: collection.Ref{Namespace: ns, Name: name},
+	}
+}
+
+func newCollections(t *testing.T, row *collection.Collection) *collection.Service {
+	t.Helper()
+
+	if row == nil {
+		row = storedCollection("acme", "payments", "col-1")
+	}
+
+	svc, err := collection.NewService(collection.Config{
+		Store: fakeCollections{Store: nil, t: t, row: row}, Namespaces: fakeNamespaces{}, Now: nil,
+	})
+	if err != nil {
+		t.Fatalf("collection service: %v", err)
+	}
+
+	return svc
 }
 
 // request is one call of a test.
@@ -634,6 +689,94 @@ func (r *rig) call(t *testing.T, method, path, body string, header map[string]st
 	return serve(t, r.h, request{method: method, path: path, token: testToken, body: body, header: header})
 }
 
+// noCollection is the collection level that nobody set.
+func noCollection() unitsettings.CollectionDefaults {
+	return unitsettings.CollectionDefaults{
+		Collection:  identity.CollectionObject("acme", "payments").WithCollectionID("col-1"),
+		ApplyTiming: "", ForbidTimingOverride: false, Version: 0, UpdatedAt: time.Time{},
+	}
+}
+
+func (m *memStore) Levels(_ context.Context, unit identity.Object) (unitsettings.Levels, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	d := m.defaults
+	d.Namespace = unit.Namespace()
+
+	return m.levelsWith(d), nil
+}
+
+func (m *memStore) CollectionLevels(ctx context.Context, c identity.Object) (unitsettings.Levels, error) {
+	if c.CollectionID() != "col-1" {
+		return unitsettings.Levels{}, unitsettings.ErrUnknownCollection
+	}
+
+	return m.Levels(ctx, c)
+}
+
+func (m *memStore) SetCollectionDefaults(
+	ctx context.Context, d *unitsettings.CollectionDefaults, expected int64, _ namespace.Fence, e audit.Entry,
+) (unitsettings.Levels, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.failWith != nil {
+		return unitsettings.Levels{}, m.failWith
+	}
+
+	if m.collection.Version != expected {
+		return unitsettings.Levels{}, unitsettings.ErrConflict
+	}
+
+	if err := unitsettings.CheckCollectionOverride(&m.collection, d, m.defaults); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	next := *d
+	next.Version, next.UpdatedAt = expected+1, e.At
+
+	if err := m.finish(ctx, unitsettings.Levels{Namespace: m.defaults, Collection: next}); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	m.collection = next
+	m.entries = append(m.entries, e)
+	m.writes++
+
+	return m.levelsWith(m.defaults), nil
+}
+
+// finish stores the answer of the request in ctx, as a store does in the
+// transaction of its write. It runs before the write is applied.
+func (m *memStore) finish(ctx context.Context, result any) error {
+	c, ok := idempotency.CompletionFrom(ctx)
+	if !ok {
+		return nil
+	}
+
+	complete := func(token string, a idempotency.Answer) error {
+		return m.replays.Complete(ctx, c.Ref, token, a)
+	}
+
+	if err := c.Finish(result, complete); err != nil {
+		return fmt.Errorf("store the answer: %w", err)
+	}
+
+	return nil
+}
+
+func (m *memStore) written() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.writes
+}
+
+func (m *memStore) levelsWith(d unitsettings.NamespaceDefaults) unitsettings.Levels {
+	return unitsettings.Levels{Namespace: d, Collection: m.collection}
+}
+
 // The profiles of acme. profileNone does not exist, and profileOther is not in the grants
 // of fullAccess.
 const (
@@ -663,7 +806,7 @@ func (revisions) Revision(
 
 	return profile.Revision{
 		Profile: id, Number: 4, Document: []byte(doc), SHA256: "", Author: "", CreatedAt: time.Unix(0, 0), Reason: "",
-		Reads: nil, Retracted: nil,
+		Reads: nil, Units: nil, Retracted: nil,
 	}, nil
 }
 

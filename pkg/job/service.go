@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,10 +33,16 @@ type UnitResolver interface {
 	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
 	// UnitByID returns the live unit with the stable ID unitID of the
 	// namespace ns, as Unit does. It returns ErrNotFound for an unknown
-	// unit and for a unit of another namespace. The service uses it for a
-	// damaged job row, which holds no unit reference that can be read.
+	// unit and for a unit of another namespace. When no live unit of the
+	// installation has the ID, the error wraps ErrUnitGone too: the unit is
+	// deleted, and possibly purged. The service uses the method for a damaged
+	// job row, which holds no unit reference that can be read.
 	UnitByID(ctx context.Context, ns namespace.Name, unitID string) (identity.Object, error)
 }
+
+// ErrLimitsUnknown is the refusal of an action on a purged unit: an access limit
+// exists, and the facts that it can read are gone. It is an identity.ErrDenied.
+var ErrLimitsUnknown = fmt.Errorf("%w: the access limits cannot be checked", identity.ErrDenied)
 
 // Planner completes a start request into the spec of a job. It reads the
 // settings of the unit and the defaults of its tool, and it is the only
@@ -106,8 +113,18 @@ type EnforcedGate struct {
 	Scope string
 	// ID is the ID of the gate in its scope.
 	ID string
-	// Point is the decision point of the gate: change.propose or state.write.
+	// Point is the decision point of the gate, for example change.propose.
 	Point string
+}
+
+// gatesOfPlan returns the gates of enforced that a job meets that changes no resource:
+// a job that only plans, or a write-back. It never reaches change.planned or
+// change.apply. Each other gate stays, also one at a point that this code does not
+// know. A job that can change resources meets each gate.
+func gatesOfPlan(enforced []EnforcedGate) []EnforcedGate {
+	return slices.DeleteFunc(slices.Clone(enforced), func(g EnforcedGate) bool {
+		return g.Point == string(gate.PointChangePlanned) || g.Point == string(gate.PointChangeApply)
+	})
 }
 
 // GateError is the error of a start that an enforced gate covers. It wraps
@@ -135,16 +152,24 @@ func (*GateError) Unwrap() error { return ErrGateEnforced }
 
 // GateGuard tells which enforced gates cover a unit. A start meets the gates
 // of change.propose and state.write for the unit, and so does each claim of a
-// phase of the job (DurableClaimer). The gate service does not evaluate
-// change.propose yet, and the job token passes state.write with no
-// evaluation, so the start and the claim refuse when such a gate covers the
-// unit and never skip it.
+// phase of the job (DurableClaimer). A job that changes resources or state
+// meets the gates of change.planned and change.apply too. The server does not
+// evaluate these gates for a job yet, and the job token passes state.write
+// with no evaluation, so the start and the claim refuse when such a gate
+// covers the unit and never skip it.
 type GateGuard interface {
-	// Enforced returns the gates in enforce mode at change.propose or
-	// state.write on the scope chain of unit: the installation, the
-	// namespace, the collection of the unit and the unit. A gate in
-	// evaluate (audit) mode is not in the list. Any error refuses the start.
+	// Enforced returns the gates in enforce mode on the scope chain of unit:
+	// the installation, the namespace, the collection of the unit and the
+	// unit. A gate in evaluate (audit) mode and a gate at profile.save or
+	// profile.open are not in the list. Any error refuses the start.
 	Enforced(ctx context.Context, unit identity.Object) ([]EnforcedGate, error)
+	// MissingParts returns nil when the server has every part that a job needs to
+	// change resources. Otherwise it returns an error that wraps ErrNoSource,
+	// ErrNoResourceClaim or both, and names each part that is missing. The start
+	// and each claim ask it for a job that can change resources, and any error
+	// refuses them. No caller asks it for a job that only plans
+	// or for a write-back that only delivers to git.
+	MissingParts() error
 }
 
 // GroupReader tells whether a person belongs to the groups of an approval
@@ -200,6 +225,16 @@ type ServiceConfig struct {
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
+	// DeletedLimits checks the access limits of the unit unitID of ns that is not
+	// live, which Authorizer cannot see. The service calls it after the grants on
+	// the namespace allowed the action. It returns nil when no access limit forbids
+	// p to do action. A refusal wraps identity.ErrDenied. A purged unit has no facts
+	// left, so any limit that could hold for it refuses with ErrLimitsUnknown. A unit
+	// that is live again is ErrConflict. Any other error is a failure to read, and
+	// refuses too. Nil refuses each action on a deleted unit.
+	DeletedLimits func(
+		ctx context.Context, p identity.Principal, action identity.Action, ns namespace.Name, unitID string,
+	) error
 	// Gates tells which enforced gates cover a unit. It is required: a
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
@@ -236,6 +271,12 @@ type ServiceConfig struct {
 	Owners UnitOwnerReader
 	// GroupNames is required when a unit owner names a group.
 	GroupNames GroupNames
+	// Reviews reads the review request of a job that waits for it (Job.WaitsForReview)
+	// before a cancel, and returns the change that it makes: ReviewMerged or
+	// ReviewRejected. It returns false for an open one. Each error means that the
+	// state is not known. Nil reads none, so a cancel does not see a merge
+	// that no event reported.
+	Reviews func(ctx context.Context, j *Job) (Change, bool, error)
 	// MaxPlanAge is the oldest plan that Approve accepts. Zero takes
 	// DefaultMaxPlanAge. The state version of the plan is checked against the
 	// plan itself at approval: a state change after the plan is caught by the
@@ -289,6 +330,7 @@ type service struct {
 	executors      map[ExecutorKind]Executor
 	decider        Decider
 	authorizer     identity.Authorizer
+	deleted        func(context.Context, identity.Principal, identity.Action, namespace.Name, string) error
 	gates          GateGuard
 	fences         FenceSource
 	denials        DenialAuditor
@@ -304,6 +346,7 @@ type service struct {
 	groupNames     GroupNames
 	maxPlanAge     time.Duration
 	artifacts      ArtifactStore
+	reviews        func(ctx context.Context, j *Job) (Change, bool, error)
 	fresh          freshstep.Guard
 	execution      ExecutionResolver
 	dispatchQueued func(id ID) error
@@ -341,6 +384,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
+		deleted:      cfg.DeletedLimits,
 		gates:        cfg.Gates,
 		fences:       cfg.Fences,
 		denials:      cfg.Denials,
@@ -358,6 +402,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		maxPlanAge:     DefaultMaxPlanAge,
 		artifacts:      cfg.Artifacts,
 		fresh:          cfg.FreshGuard,
+		reviews:        cfg.Reviews,
 		execution:      cfg.Execution,
 		dispatchQueued: cfg.DispatchQueued,
 	}
@@ -601,7 +646,7 @@ func (s *service) startPlanned(ctx context.Context, origin startOrigin, start pl
 	// Fail closed on the gates that this version cannot evaluate. The caller
 	// holds the start actions, so the answer names the gate. From here on a
 	// refusal names the start action of the planned job.
-	if err := s.checkGates(ctx, start.spec.Unit); err != nil {
+	if err := s.checkGates(ctx, start.spec.Unit, start.spec); err != nil {
 		return Job{}, false, startRefusal(start.spec, err)
 	}
 

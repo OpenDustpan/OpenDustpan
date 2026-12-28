@@ -23,14 +23,20 @@ type ReachReads interface {
 	GrantReads
 	PrincipalNamespaces
 
-	// GrantTargetSubjects includes a disabled target and its active groups.
-	// Only the root of a grant target walk uses this read.
+	// GrantTargetSubjects includes a disabled principal and its active groups.
+	// Only a target walk uses this read.
 	GrantTargetSubjects(ctx context.Context, subject string) ([]Subject, error)
 	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) // principal.ErrNotFound
-	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
-	CollectionID(ctx context.Context, collection identity.Object) (string, bool, error)
-	CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error)
-	UnitID(ctx context.Context, obj identity.Object) (string, bool, error)
+	Units
+	UnitCollections
+	// ProfileFolder returns the folder of the profile that profile names, and
+	// whether the profile exists.
+	ProfileFolder(ctx context.Context, profile identity.Object) (string, bool, error)
+	// GroupTrustState returns the trust of the group groupID, and whether the
+	// group has a current membership that an identity provider manages, active
+	// or suspended. It returns principal.ErrNotFound for a group that does not
+	// exist.
+	GroupTrustState(ctx context.Context, groupID string) (principal.GroupTrust, bool, error)
 }
 
 // errNoPrincipalReadInWrite marks a principal read that the transaction of a
@@ -70,14 +76,13 @@ type writeReach struct {
 }
 
 // ProfileFolder reads the folder of a profile inside the transaction of a
-// write. Reads that do not answer the folder of a profile fail closed.
+// write.
 func (r writeReach) ProfileFolder(ctx context.Context, profile identity.Object) (string, bool, error) {
-	folders, ok := r.reads.(profileFolders)
-	if !ok {
+	if r.reads == nil {
 		return "", false, fmt.Errorf("%w: profile %q", errNoReachReadInWrite, profile.String())
 	}
 
-	folder, found, err := folders.ProfileFolder(ctx, profile)
+	folder, found, err := r.reads.ProfileFolder(ctx, profile)
 	if err != nil {
 		return "", false, fmt.Errorf("read profile %q in the write: %w", profile.String(), err)
 	}
@@ -181,8 +186,21 @@ func (s readsStore) GrantsOf(ctx context.Context, subject Subject) ([]Grant, err
 	return grants, nil
 }
 
-func (readsStore) GrantsOfSubjects(_ context.Context, _ []Subject) ([]Grant, error) {
-	return nil, fmt.Errorf("%w: grants of subjects", errNoReachReadInWrite)
+// GrantsOfSubjects reads the grants of each subject on its own: a write reads
+// the few groups of one sync, and GrantReads has no batch read.
+func (s readsStore) GrantsOfSubjects(ctx context.Context, subjects []Subject) ([]Grant, error) {
+	var out []Grant
+
+	for _, subject := range subjects {
+		grants, err := s.GrantsOf(ctx, subject)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, grants...)
+	}
+
+	return out, nil
 }
 
 func (s readsStore) GetRoles(ctx context.Context, ids []string) ([]Role, error) {
@@ -304,51 +322,14 @@ type grantReference struct {
 	principalReach []HeldAction
 }
 
-// grantTarget keeps the checked root for ReachOf. Other principals still
-// use the transaction reads of the walk.
-type grantTarget struct {
-	PrincipalNamespaces
-
-	reads ReachReads
-	root  principal.Principal
-}
-
-func (g *grantTarget) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
-	if id == g.root.ID {
-		return g.root, nil
-	}
-
-	return g.PrincipalNamespaces.GetPrincipal(ctx, id)
-}
-
-func (g *grantTarget) SubjectsOf(ctx context.Context, subject string) ([]Subject, error) {
-	if subject != g.root.Subject {
-		return g.reads.SubjectsOf(ctx, subject)
-	}
-
-	subjects, err := g.reads.GrantTargetSubjects(ctx, subject)
-	if err != nil {
-		return nil, err
-	}
-
-	// Defense in depth: a missing or different principal cannot prove
-	// empty reach, even when the target is disabled. This check does not rely
-	// on the query of the store or on the checks of the root row.
-	if !slices.Contains(subjects, Subject{Kind: SubjectPrincipal, ID: g.root.ID}) {
-		return nil, fmt.Errorf("%w: the grant target has no matching principal subject", ErrInvalid)
-	}
-
-	return subjects, nil
-}
-
-// grantTargetReach changes only the target walk. The holder and all other
-// walks keep their ordinary caller reads.
+// grantTargetReach returns the target reach of the principal id in the
+// transaction of a write.
 func grantTargetReach(ctx context.Context, cfg ReachConfig, id string) (Reach, error) {
 	// Defense in depth: check the target again after authorization. The
-	// preflight read can be stale and ReachOf skips a missing principal.
+	// preflight read can be stale and TargetReachOf skips a missing principal.
 	root, err := cfg.Principals.GetPrincipal(ctx, id)
 	if err != nil {
-		return Reach{}, fmt.Errorf("read the grant target: %w", err)
+		return emptyTarget(), fmt.Errorf("read the grant target: %w", err)
 	}
 
 	// Defense in depth: the store returns the row of the ID and the handler
@@ -356,21 +337,16 @@ func grantTargetReach(ctx context.Context, cfg ReachConfig, id string) (Reach, e
 	// other source gives no reference. They do not rely on those layers.
 	if root.ID != id || !validSubjectID(id) || root.Kind != principal.KindService || root.Namespace != "" ||
 		root.Validate() != nil {
-		return Reach{}, fmt.Errorf("%w: the grant target must be an installation service principal", ErrInvalid)
+		return emptyTarget(), fmt.Errorf("%w: the grant target must be an installation service principal", ErrInvalid)
 	}
 
 	// Defense in depth: the scope of a write refuses each read when it has no
 	// reach reads. This check does not rely on it.
-	reads, ok := cfg.Callers.(ReachReads)
-	if !ok {
-		return Reach{}, errNoReachReadInWrite
+	if _, ok := cfg.Callers.(ReachReads); !ok {
+		return emptyTarget(), errNoReachReadInWrite
 	}
 
-	target := &grantTarget{PrincipalNamespaces: cfg.Principals, reads: reads, root: root}
-	cfg.Principals = target
-	cfg.Callers = target
-
-	return ReachOf(ctx, cfg, id)
+	return TargetReachOf(ctx, cfg, id)
 }
 
 // grantCheck returns the check that a grant of the role with the ID role

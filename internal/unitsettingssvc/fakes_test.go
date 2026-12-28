@@ -21,8 +21,10 @@ type memStore struct {
 	mu       sync.Mutex
 	records  map[string]unitsettings.Settings
 	defaults unitsettings.NamespaceDefaults
-	entries  []audit.Entry
-	fences   []namespace.Fence
+	// collection is the level of the one collection, which holds every unit.
+	collection unitsettings.CollectionDefaults
+	entries    []audit.Entry
+	fences     []namespace.Fence
 	// defaultsAtPut, when set, replaces the defaults at the start of every
 	// Put, as another writer that commits between the read of the service and
 	// the write. The write then returns the new defaults.
@@ -31,9 +33,17 @@ type memStore struct {
 
 func newMemStore() *memStore {
 	return &memStore{
-		mu:            sync.Mutex{},
-		records:       map[string]unitsettings.Settings{},
-		defaults:      unitsettings.NamespaceDefaults{Namespace: "", Pool: "", Version: 0, UpdatedAt: time.Time{}},
+		mu:         sync.Mutex{},
+		records:    map[string]unitsettings.Settings{},
+		collection: noCollection(),
+		defaults: unitsettings.NamespaceDefaults{
+			Namespace:            "",
+			Pool:                 "",
+			ApplyTiming:          "",
+			ForbidTimingOverride: false,
+			Version:              0,
+			UpdatedAt:            time.Time{},
+		},
 		entries:       nil,
 		fences:        nil,
 		defaultsAtPut: nil,
@@ -77,7 +87,7 @@ func (m *memStore) Put(
 	defaults := m.defaults
 	defaults.Namespace = s.Unit.Namespace()
 
-	return unitsettings.PutResult{Settings: next, Defaults: defaults}, nil
+	return unitsettings.PutResult{Settings: next, Levels: m.levelsWith(defaults)}, nil
 }
 
 func (m *memStore) Delete(
@@ -194,7 +204,7 @@ func (m *memRevisions) save(id, doc string) {
 
 	m.documents[id] = append(m.documents[id], profile.Revision{
 		Profile: profile.ID(id), Number: len(m.documents[id]) + 1, Document: []byte(doc), SHA256: "", Author: "ada",
-		CreatedAt: time.Unix(0, 0), Reason: "", Reads: nil, Retracted: nil,
+		CreatedAt: time.Unix(0, 0), Reason: "", Reads: nil, Units: nil, Retracted: nil,
 	})
 }
 
@@ -329,10 +339,72 @@ func pool(id string, ns namespace.Name, purpose runner.Purpose) runner.Pool {
 // settingsFor is the empty record of unit: no field is set.
 func settingsFor(unit identity.Object) unitsettings.Settings {
 	return unitsettings.Settings{
-		Execution: unitsettings.Execution{Source: "", Profile: ""},
-		Unit:      unit, Executor: "", Pool: "",
-		CodeLocation:   unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
-		WriteBack:      unitsettings.WriteBack{Delivery: "", Files: nil},
-		ReviewRequests: unitsettings.ReviewRequests{Enabled: false}, Steps: nil, Version: 0, UpdatedAt: time.Time{},
+		Execution:    unitsettings.Execution{Source: "", Profile: ""},
+		Unit:         unit,
+		Executor:     "",
+		Pool:         "",
+		CodeLocation: unitsettings.CodeLocation{Connection: "", Repository: "", Ref: "", Directory: ""},
+		WriteBack:    unitsettings.WriteBack{Delivery: "", Files: nil},
+		ReviewRequests: unitsettings.ReviewRequests{
+			Enabled: false,
+		},
+		ApplyTiming: "",
+		Steps:       nil,
+		Version:     0,
+		UpdatedAt:   time.Time{},
 	}
+}
+
+// noCollection is the collection level that nobody set.
+func noCollection() unitsettings.CollectionDefaults {
+	return unitsettings.CollectionDefaults{
+		Collection:  identity.CollectionObject("acme", "payments").WithCollectionID("col-1"),
+		ApplyTiming: "", ForbidTimingOverride: false, Version: 0, UpdatedAt: time.Time{},
+	}
+}
+
+func (m *memStore) Levels(_ context.Context, unit identity.Object) (unitsettings.Levels, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	d := m.defaults
+	d.Namespace = unit.Namespace()
+
+	return m.levelsWith(d), nil
+}
+
+func (m *memStore) CollectionLevels(ctx context.Context, c identity.Object) (unitsettings.Levels, error) {
+	if c.CollectionID() != "col-1" {
+		return unitsettings.Levels{}, unitsettings.ErrUnknownCollection
+	}
+
+	return m.Levels(ctx, c)
+}
+
+func (m *memStore) SetCollectionDefaults(
+	_ context.Context, d *unitsettings.CollectionDefaults, expected int64, fence namespace.Fence, e audit.Entry,
+) (unitsettings.Levels, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.collection.Version != expected {
+		return unitsettings.Levels{}, unitsettings.ErrConflict
+	}
+
+	if err := unitsettings.CheckCollectionOverride(&m.collection, d, m.defaults); err != nil {
+		return unitsettings.Levels{}, err
+	}
+
+	next := *d
+	next.Version, next.UpdatedAt = expected+1, e.At
+
+	m.collection = next
+	m.entries = append(m.entries, e)
+	m.fences = append(m.fences, fence)
+
+	return m.levelsWith(m.defaults), nil
+}
+
+func (m *memStore) levelsWith(d unitsettings.NamespaceDefaults) unitsettings.Levels {
+	return unitsettings.Levels{Namespace: d, Collection: m.collection}
 }

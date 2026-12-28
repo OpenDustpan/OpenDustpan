@@ -47,10 +47,8 @@ pkg/access: ServiceConfig is not reachable
 pkg/access: ServicePrincipals is not reachable
 pkg/access: Settings is not reachable
 pkg/access: Store is not reachable
-pkg/access: UnitCollections is not reachable
 pkg/access: UnitRef is not reachable
 pkg/access: UnitState is not reachable
-pkg/access: Units is not reachable
 pkg/accesstoken/accesstokentest: BaseStore is not reachable
 pkg/accesstoken/accesstokentest: Factory is not reachable
 pkg/accesstoken/accesstokentest: Store is not reachable
@@ -158,9 +156,7 @@ pkg/backup: PortableStager is not reachable
 pkg/backup: PortableTable is not reachable
 pkg/backup: Registry is not reachable
 pkg/backup: RegistryFileCollector is not reachable
-pkg/backup: RegistryFileLimit is not reachable
 pkg/backup: RegistryFileReport is not reachable
-pkg/backup: RegistryFileStore is not reachable
 pkg/backup: RegistryReader is not reachable
 pkg/backup: RestoreConfig is not reachable
 pkg/backup: RestoreEnd is not reachable
@@ -528,7 +524,6 @@ pkg/job: LogVersionCommit is not reachable
 pkg/job: LogVersionReserve is not reachable
 pkg/job: NamespaceReader is not reachable
 pkg/job: NewArtifactBlobs names internal/scopeaudit.Recorder
-pkg/job: NewItemKeyFunc is not reachable
 pkg/job: NewLog is not reachable
 pkg/job: NewPlan is not reachable
 pkg/job: NoopClaimObserver is not reachable
@@ -816,7 +811,6 @@ pkg/runner: ProxySettings is not reachable
 pkg/runner: ProxySettingsRecord is not reachable
 pkg/runner: Sandbox is not reachable
 pkg/runner: SandboxHandle is not reachable
-pkg/runner: SandboxSpec is not reachable
 pkg/runner: ServiceAccounts is not reachable
 pkg/runner: SessionCancel is not reachable
 pkg/runner: Signed is not reachable
@@ -854,13 +848,10 @@ pkg/secret: ContentPart is not reachable
 pkg/secret: InstallationConfig is not reachable
 pkg/secret: InstallationKeyStore is not reachable
 pkg/secret: InstallationSecrets is not reachable
-pkg/secret: ItemKeyBlob is not reachable
-pkg/secret: ItemKeyBlobNamer is not reachable
 pkg/secret: ItemKeyBlobs is not reachable
 pkg/secret: ItemKeyFamily names internal/scopeaudit.Family
 pkg/secret: ItemKeyIndex is not reachable
 pkg/secret: ItemKeySealer is not reachable
-pkg/secret: ItemKeyStore is not reachable
 pkg/secret: ItemSealer is not reachable
 pkg/secret: ItemSealerConfig is not reachable
 pkg/secret: NamespaceReader is not reachable

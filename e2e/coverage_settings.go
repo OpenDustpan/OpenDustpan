@@ -20,7 +20,7 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: struct{ unitsettings.Store }{nil}, Fences: struct{ unitsettingssvc.Fences }{nil},
 		Connections: struct{ unitsettingssvc.Connections }{nil}, Pools: coverageNoPools{},
-		Authorizer: coverageAuthorizer{}, Profiles: nil, Now: nil,
+		PreMergeApply: false, Authorizer: coverageAuthorizer{}, Profiles: nil, Now: nil,
 	})
 	if err != nil {
 		tb.Fatalf("unit settings service: %v", err)
@@ -36,6 +36,7 @@ func coverageSettingsRoutes(tb testing.TB, namespaces *namespace.Service) []Rout
 		Namespaces:     namespaces,
 		Units:          coverageReader{},
 		Service:        service,
+		Collections:    nil,
 		Suggestions:    nil,
 		Execution:      execution,
 		Authenticator:  coverageAuthenticator{},
@@ -83,6 +84,8 @@ func unitSettingsAllowEntries() []AllowEntry {
 		RouteRef{Method: http.MethodGet, Path: unit + "/execution"},
 		RouteRef{Method: http.MethodGet, Path: base + "/settings/unit-defaults"},
 		RouteRef{Method: http.MethodPut, Path: base + "/settings/unit-defaults"},
+		RouteRef{Method: http.MethodGet, Path: base + "/collections/{collection}/settings/unit-defaults"},
+		RouteRef{Method: http.MethodPut, Path: base + "/collections/{collection}/settings/unit-defaults"},
 		RouteRef{Method: http.MethodPost, Path: base + "/unit-settings/bulk-put"},
 	)
 }

@@ -222,8 +222,16 @@ func answerRenewal(t *testing.T, w http.ResponseWriter) {
 func exchangeAssignment(server string) protocol.SessionResponse {
 	step := func(name string) protocol.Step {
 		return protocol.Step{
-			Name: name, Role: "hook", Args: []string{"/bin/sh", "-c", `echo "$0" >> order`, name},
-			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+			Name:             name,
+			Role:             "hook",
+			Args:             []string{"/bin/sh", "-c", `echo "$0" >> order`, name},
+			Env:              nil,
+			Dir:              "",
+			Timeout:          0,
+			AllowFailure:     false,
+			ChangesResources: false,
+			CountResources:   false,
+			Outputs:          nil,
 		}
 	}
 
@@ -247,6 +255,8 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 			GitCredentials: "none",
 			GitHelper:      "",
 			Profile:        "",
+			FileSet:        nil,
+			Variables:      false,
 		},
 	}
 }

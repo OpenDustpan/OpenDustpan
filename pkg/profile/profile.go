@@ -36,6 +36,10 @@ var (
 	ErrSchemaVersion = errors.New("profile document schema version is too high")
 	// ErrLimit reports a write above a limit. The message names the limit.
 	ErrLimit = errors.New("profile limit reached")
+	// ErrUnknownObject reports a stack, a workspace or a collection that does
+	// not exist, or that the caller cannot see. An attachment gets it for an
+	// object that is not live in the namespace under the stable ID of the call.
+	ErrUnknownObject = errors.New("the stack, the workspace or the collection does not exist, or you cannot see it")
 	// ErrProvider reports a profile that holds a provider block: the open
 	// cannot run it yet. The message names the block.
 	ErrProvider = errors.New("profile needs a provider")
@@ -69,8 +73,8 @@ var (
 
 // RoutingError reports a change that moves where secrets go and that the
 // caller may not make, because the caller lacks profile:open. Changes names
-// each block, import or path that the change touches. It wraps
-// identity.ErrDenied.
+// each block, import or path that the change touches. It is empty for a caller with
+// no profile:read, who does not get the names. It wraps identity.ErrDenied.
 type RoutingError struct {
 	Changes []string
 	// MissingIDs names the stored secrets of Changes that arrived with no $id.
@@ -79,6 +83,10 @@ type RoutingError struct {
 
 // Error implements error.
 func (e *RoutingError) Error() string {
+	if len(e.Changes) == 0 {
+		return "this change moves where secrets go and needs profile:open: " + namesLeftOut
+	}
+
 	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
 
 	if slices.Contains(e.Changes, topExecution) {
@@ -124,8 +132,14 @@ const (
 // Limits of an open.
 const (
 	// MaxOpenRevisions is the largest number of profile revisions that one
-	// open reads.
+	// open reads, and that a saved document names. The own one counts.
 	MaxOpenRevisions = 64
+	// MaxOpenPaths is the largest number of paths that the merged values of all
+	// profiles of one open store. It limits the memory of an open.
+	MaxOpenPaths = 500_000
+	// MaxOpenPathBytes is the largest size of the paths of the own values of all
+	// profiles that one open reads.
+	MaxOpenPathBytes = 32 << 20
 	// MaxOpenDepth is the deepest import chain that one open follows.
 	MaxOpenDepth = 16
 )
@@ -167,10 +181,25 @@ type Revision struct {
 	// names of the document at the save. The store keeps them as the
 	// referrer index (Store.Referrers).
 	Reads []ID
+	// Units holds the source of each key of each block that reads the outputs
+	// of units, in the order of the block and the key. A save resolves it from
+	// the text, and a rollback copies it: the text of a source never decides
+	// what an open reads. A purge of a source does not change it.
+	Units []UnitRead
 	// Retracted is set when a person retracted the revision: nobody opens
 	// it, imports it, rolls back to it or tags it. It is nil for a revision
 	// that is not retracted. A retraction never changes the document.
 	Retracted *Retraction
+}
+
+// UnitRead is one source of a block that reads the outputs of units.
+type UnitRead struct {
+	// Block is the name of the block, and Key is its key under with.units.
+	Block string
+	Key   string
+	// Unit carries the stable ID of the source. Its name is the name at the
+	// save. It is for people only, for example when the source is gone.
+	Unit identity.Object
 }
 
 // Referrer is a live profile whose newest revision imports a profile or

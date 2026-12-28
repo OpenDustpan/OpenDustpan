@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -163,9 +164,20 @@ func NewRegistryServiceForTest(opts ...Option) error {
 		opt(cfg)
 	}
 
-	_, err := newRegistryService(cfg, nil, nil, func() {})
+	_, err := newRegistryService(cfg, grantHolders{access: nil}, nil, func() {})
 
 	return err
+}
+
+// NewRegistryServiceWithRingForTest is NewRegistryServiceForTest with the
+// session key ring that signs the plugin download URLs. It returns the service.
+func NewRegistryServiceWithRingForTest(ring *sessionkeysvc.Ring, opts ...Option) (*service.Service, error) {
+	cfg := defaultSettings()
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	return newRegistryService(cfg, grantHolders{access: nil}, ring, func() {})
 }
 
 // NewRegistryProtocolForTest builds the settings of the registry protocol from
@@ -177,7 +189,7 @@ func NewRegistryProtocolForTest(publicURL string, ring *sessionkeysvc.Ring, opts
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, nil, publicURL, ring, func() {})
+	_, err := newRegistryProtocol(cfg, grantHolders{access: nil}, publicURL, ring, func() {})
 
 	return err
 }

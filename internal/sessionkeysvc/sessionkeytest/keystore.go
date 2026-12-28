@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -22,6 +23,8 @@ import (
 type KeyStoreHarness struct {
 	Store   session.KeyStore
 	Entries func(t *testing.T) []audit.Entry
+	// EnterMaintenance puts the installation in maintenance mode.
+	EnterMaintenance func(t *testing.T)
 }
 
 // itoa returns n in decimal.
@@ -126,6 +129,11 @@ func keyStoreCases() map[string]func(t *testing.T, h KeyStoreHarness) {
 		"RetireWithABadAuditEntryChangesNothing":       keyStoreRetireWithABadAuditEntryChangesNothing,
 		"RetireThenAddKeepsTheRetiredVersionOutOfList": keyStoreRetireThenAddKeepsTheRetiredVersionOutOfList,
 		"ConcurrentAddsKeepOneNewest":                  keyStoreConcurrentAddsKeepOneNewest,
+		"FirstAddStoresTheVersionAndTheEntry":          keyStoreFirstAddStoresTheVersionAndTheEntry,
+		"FirstAddWithAVersionKeepsIt":                  keyStoreFirstAddWithAVersionKeepsIt,
+		"FirstAddOfABadInputChangesNothing":            keyStoreFirstAddOfABadInputChangesNothing,
+		"ConcurrentFirstAddsKeepOneVersion":            keyStoreConcurrentFirstAddsKeepOneVersion,
+		"MaintenanceModeRefusesEachWrite":              keyStoreMaintenanceModeRefusesEachWrite,
 		"TheStoreKeepsOnlyWrappedKeys":                 keyStoreTheStoreKeepsOnlyWrappedKeys,
 	}
 }
@@ -419,6 +427,117 @@ func keyStoreConcurrentAddsKeepOneNewest(t *testing.T, h KeyStoreHarness) {
 		if !k.SealsUntil.Equal(want) {
 			t.Fatalf("key %d of %s: SealsUntil = %v, want %v", i, fmt.Sprint(ids(got)), k.SealsUntil, want)
 		}
+	}
+}
+
+func keyStoreFirstAddStoresTheVersionAndTheEntry(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	stored, err := h.Store.AddFirstKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID))
+	wantOK(t, err)
+	if !stored {
+		t.Fatal("the first add did not store the version")
+	}
+	wantIDs(t, h.Store, k.ID)
+
+	if !hasEntry(h.Entries(t), sessionkeysvc.ActionKeyAdded, "session-key:"+k.ID) {
+		t.Fatal("the add of the first version wrote no entry")
+	}
+}
+
+func keyStoreFirstAddWithAVersionKeepsIt(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+
+	stored, err := h.Store.AddFirstKey(t.Context(), b, keyEntry(sessionkeysvc.ActionKeyAdded, b.ID))
+	wantOK(t, err)
+	if stored {
+		t.Fatal("the second add stored another version")
+	}
+	wantIDs(t, h.Store, a.ID)
+
+	if hasEntry(h.Entries(t), sessionkeysvc.ActionKeyAdded, "session-key:"+b.ID) {
+		t.Fatal("a refused add wrote an entry")
+	}
+}
+
+func wantFirstRefused(t *testing.T, h KeyStoreHarness, key session.WrappedKey, entry audit.Entry, want error) {
+	t.Helper()
+	stored, err := h.Store.AddFirstKey(t.Context(), key, entry)
+	wantIs(t, err, want)
+	if stored {
+		t.Fatal("the refused add reported success")
+	}
+}
+
+func keyStoreFirstAddOfABadInputChangesNothing(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	quoted, good := wrapped(keyStoreStart()), wrapped(keyStoreStart())
+	quoted.ID = "sk-a';drop table x;--aa"
+
+	wantFirstRefused(t, h, quoted, keyEntry(sessionkeysvc.ActionKeyAdded, unknownID), session.ErrInvalid)
+	wantFirstRefused(t, h, good, badEntry(), audit.ErrInvalidEntry)
+	wantIDs(t, h.Store)
+}
+
+func keyStoreConcurrentFirstAddsKeepOneVersion(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	const instances = 8
+
+	var wg sync.WaitGroup
+
+	type result struct {
+		added bool
+		err   error
+	}
+	results := make(chan result, instances)
+	for range instances {
+		wg.Go(func() {
+			k := wrapped(keyStoreStart())
+			added, err := h.Store.AddFirstKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID))
+			results <- result{added: added, err: err}
+		})
+	}
+	wg.Wait()
+	close(results)
+	stored := 0
+	for res := range results {
+		wantOK(t, res.err)
+		if res.added {
+			stored++
+		}
+	}
+
+	if got := len(list(t, h.Store)); stored != 1 || got != 1 {
+		t.Fatalf("%d adds passed and the store lists %d versions, want 1 and 1", stored, got)
+	}
+}
+
+func keyStoreMaintenanceModeRefusesEachWrite(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	first := wrapped(keyStoreStart())
+	h.EnterMaintenance(t)
+
+	wantFirstRefused(t, h, first, keyEntry(sessionkeysvc.ActionKeyAdded, first.ID), maintenance.ErrInMaintenance)
+	wantIs(t, h.Store.AddKey(t.Context(), first, keyEntry(sessionkeysvc.ActionKeyAdded, first.ID)),
+		maintenance.ErrInMaintenance)
+	wantIs(t, h.Store.RetireKeys(t.Context(), []string{first.ID}, keyStoreStart(),
+		keyEntry(sessionkeysvc.ActionKeyRetired, first.ID)), maintenance.ErrInMaintenance)
+	wantIDs(t, h.Store)
+}
+
+// wantIDs fails t when s does not list the versions want, newest first.
+func wantIDs(t *testing.T, s session.KeyStore, want ...string) {
+	t.Helper()
+
+	if got := ids(list(t, s)); !slices.Equal(got, want) {
+		t.Fatalf("ListKeys = %v, want %v", got, want)
 	}
 }
 

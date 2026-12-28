@@ -62,7 +62,7 @@ The server SHALL answer `source-failed` for a job that names a commit and has no
 
 ### Requirement: Old snapshots are deleted
 
-The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end. It SHALL delete no blob while a backup or a restore runs. It SHALL also delete a blob that belongs to no snapshot and that is older than 7 days.
+The server SHALL delete a snapshot and its blobs 7 days after the end of the last job that names it, with an audit entry. It SHALL not delete a snapshot of a job that is not at its end. It SHALL delete no blob while a backup or a restore runs. It SHALL also delete a blob of an existing namespace that belongs to no snapshot and that is older than 7 days.
 
 #### Scenario: A job that waits for a long time
 - **WHEN** a job waits 10 days for an approval

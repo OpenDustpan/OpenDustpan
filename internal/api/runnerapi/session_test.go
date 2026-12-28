@@ -61,7 +61,7 @@ func sessionRoutes() []sessionRoute {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				})
 			},
 		},
@@ -74,7 +74,10 @@ func sessionRoutes() []sessionRoute {
 			build: func(l *launcher) lcall {
 				l.e.jobs.endPlan()
 
-				return l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+				return l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				)
 			},
 		},
 	}
@@ -604,7 +607,12 @@ func TestFinishTwice(t *testing.T) {
 
 			s := newSessionEnv(t, b)
 			l := s.launch()
-			finish := protocol.Finish{Succeeded: false, Message: "the plan failed"}
+			finish := protocol.Finish{
+				Succeeded:     false,
+				Message:       "the plan failed",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			}
 
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
 			l.expect(t, "second finish", l.post(protocol.PathSessionFinish, finish), http.StatusConflict,
@@ -657,10 +665,13 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				}),
 				l.upload(logPath(0), []byte("late output")),
-				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
+				l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				),
 			}
 
 			for _, c := range writes {
@@ -714,7 +725,7 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 		return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	}
 
@@ -884,7 +895,7 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-					HelperDenials: nil,
+					HelperDenials: nil, GitRefusals: nil,
 				})
 			},
 			step: "(invalid)",
@@ -994,7 +1005,7 @@ func helperDenialEnd(l *launcher, denials []protocol.HelperDenial) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: denials,
+		HelperDenials: denials, GitRefusals: nil,
 	})
 }
 
@@ -1233,7 +1244,7 @@ func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}},
 		{"log", "log", func(l *launcher) lcall { return l.upload(logPath(0), []byte("x")) }},
@@ -1311,7 +1322,7 @@ func checkStepEnd(t *testing.T, l *launcher, chunks [][]byte) {
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	badHash := end
@@ -1491,7 +1502,7 @@ func requestChecks() []requestCheck {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init%00"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step name of a chunk with a CR", func(l *launcher) lcall {
@@ -1506,21 +1517,21 @@ func requestChecks() []requestCheck {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 256, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"negative number of chunks", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: -1, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"log hash that is not a hash", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 1, LogSHA256: "nope",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step end with no field that the server knows", func(l *launcher) lcall {
@@ -1540,31 +1551,43 @@ func requestChecks() []requestCheck {
 		{"chunk above one MiB", func(l *launcher) lcall { return l.upload(logPath(0), big) }, protocol.ErrorInvalid},
 		{"finish reason with a control character", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\x1b[31m"})
+				protocol.Finish{Succeeded: false, Message: "line\x1b[31m", ResourcesLeft: nil, LeaseLost: false})
 		}, protocol.ErrorInvalid},
 		{"finish reason with a format character", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\u202e"})
+				protocol.Finish{Succeeded: false, Message: "line\u202e", ResourcesLeft: nil, LeaseLost: false})
 		}, protocol.ErrorInvalid},
 		{"finish reason with a line separator", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\u2028"})
+				protocol.Finish{Succeeded: false, Message: "line\u2028", ResourcesLeft: nil, LeaseLost: false})
 		}, protocol.ErrorInvalid},
 		{"finish reason that is too long", func(l *launcher) lcall {
-			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: strings.Repeat("a", 2049)})
+			return l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     false,
+					Message:       strings.Repeat("a", 2049),
+					ResourcesLeft: nil,
+					LeaseLost:     false,
+				},
+			)
 		}, protocol.ErrorInvalid},
 		{"finish with a field in another letter case", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish, map[string]any{"Succeeded": true})
 		}, protocol.ErrorInvalid},
 		{"finish with a JSON body above the body cap", func(l *launcher) lcall {
-			return overBodyCap(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
+			return overBodyCap(
+				l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				),
+			)
 		}, protocol.ErrorInvalid},
 		{"step end with a JSON body above the body cap", func(l *launcher) lcall {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			}))
 		}, protocol.ErrorInvalid},
 	}
@@ -1715,7 +1738,7 @@ func writeSecrets(t *testing.T, l *launcher, chunk, reason string) []string {
 
 	for _, f := range finishes {
 		proof, status = sendProved(t, l, l.post(protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: f.message}))
+			protocol.Finish{Succeeded: false, Message: f.message, ResourcesLeft: nil, LeaseLost: false}))
 		if status != f.status {
 			t.Fatalf("finish %q = %d, want %d", f.message, status, f.status)
 		}
@@ -1871,7 +1894,7 @@ func lostEnd(l *launcher) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	})
 }
 
@@ -3230,7 +3253,7 @@ func sendRunAsEnd(t *testing.T, s *sessionEnv, tc *runAsRow) int {
 	end := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupPID1, SweepFailure: "", RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	if tc.runAs != "" {

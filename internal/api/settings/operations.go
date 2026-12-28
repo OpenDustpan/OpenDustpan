@@ -31,6 +31,11 @@ func operationLabels() map[string]apidesc.Label {
 		apidesc.Pattern(http.MethodPut, defaultsPath): apidesc.Name("replaceUnitDefaults", tagSettings).
 			On(apidesc.KindNamespace).WithETag().WithIfMatchRequired().
 			WithBodies(defaultsRequestSchema(), defaultsResponseSchema()),
+		apidesc.Pattern(http.MethodGet, collectionPath): apidesc.Name("getCollectionUnitDefaults", tagSettings).
+			On(apidesc.KindCollection).WithETag().WithBodies(apidesc.NoBody, collectionResponseSchema()),
+		apidesc.Pattern(http.MethodPut, collectionPath): apidesc.Name("replaceCollectionUnitDefaults", tagSettings).
+			On(apidesc.KindCollection).WithETag().WithIfMatchRequired().
+			WithBodies(collectionRequestSchema(), collectionResponseSchema()),
 		apidesc.Pattern(http.MethodPost, bulkPath): apidesc.Name("bulkReplaceUnitSettings", tagSettings).
 			On(apidesc.KindNamespace).WithBodies(bulkSchema(), bulkResponseSchema()),
 	}
@@ -65,9 +70,29 @@ func suggestionsSchema() apidesc.Body {
 		apidesc.Named[suggestionBody]("UnitSettingsSuggestion"))
 }
 
-func defaultsRequestSchema() apidesc.Body { return apidesc.Typed[defaultsBody]("UnitDefaultsRequest") }
+func defaultsRequestSchema() apidesc.Body {
+	return apidesc.Typed[defaultsBody]("UnitDefaultsRequest",
+		apidesc.Named[timingRequest]("UnitDefaultsApplyTimingRequest"),
+		apidesc.Declare[sentBool](map[string]any{"type": "boolean"}))
+}
 
-func defaultsResponseSchema() apidesc.Body { return apidesc.Typed[defaultsResponse]("UnitDefaults") }
+func defaultsResponseSchema() apidesc.Body {
+	return apidesc.Typed[defaultsResponse]("UnitDefaults",
+		apidesc.Named[defaultTimingBody]("UnitDefaultsApplyTiming"))
+}
+
+func collectionRequestSchema() apidesc.Body {
+	return apidesc.Typed[collectionBody]("CollectionUnitDefaultsRequest",
+		apidesc.Named[timingRequest]("UnitDefaultsApplyTimingRequest"),
+		apidesc.Declare[sentBool](map[string]any{"type": "boolean"}))
+}
+
+func collectionResponseSchema() apidesc.Body {
+	return apidesc.Typed[collectionResponse]("CollectionUnitDefaults",
+		apidesc.Named[defaultTimingBody]("UnitDefaultsApplyTiming"),
+		apidesc.Named[collectionEffective]("CollectionUnitDefaultsEffective"),
+		apidesc.Named[stringField]("UnitSettingsStringField"))
+}
 
 func bulkSchema() apidesc.Body {
 	return apidesc.Typed[bulkBody]("BulkUnitSettingsRequest", append(requestParts(),
