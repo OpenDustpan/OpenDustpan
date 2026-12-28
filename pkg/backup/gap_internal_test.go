@@ -100,7 +100,8 @@ func TestFailedRestoreKeepsItsAuditInAGap(t *testing.T) {
 	}
 
 	// gapEvents has no FinishRestore: an end without the entries panics here.
-	err = s.writeFailedEnd(t.Context(), sc, in, end, endReason{text: "", denied: false}, swapDone)
+	event := failureAudit{reason: endReason{text: "", denied: false}, swap: swapDone}
+	err = s.writeFailedEnd(t.Context(), sc, in, end, event)
 	if !errors.Is(err, namespace.ErrUnreachable) {
 		t.Fatalf("end of a failed restore in a gap = %v, want the gap", err)
 	}

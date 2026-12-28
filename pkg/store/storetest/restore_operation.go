@@ -1248,6 +1248,18 @@ func testRestoreOpAudit(t *testing.T, newStore RestoreFactory) {
 	}
 }
 
+// mustRefuseSwappedEnd checks that the transaction that appends the audit
+// entries also checks the swap record.
+func mustRefuseSwappedEnd(t *testing.T, ops backup.RestoreOperations, fence durable.StepFence, end backup.RestoreEnd) {
+	t.Helper()
+
+	end.LiveUnchanged = true
+
+	if _, err := ops.FinishRestore(t.Context(), fence, end); !errors.Is(err, backup.ErrRestoreLiveChanged) {
+		t.Fatalf("end with audit entries and no swap after the swap: error = %v, want ErrRestoreLiveChanged", err)
+	}
+}
+
 // testRestoreOpFinishAudit proves that the end of a restore and its audit
 // entries are one write: they commit together, and a refused entry or a stale
 // claim keeps the restore running with no entry.
@@ -1296,12 +1308,7 @@ func testRestoreOpFinishAudit(t *testing.T, newStore RestoreFactory) {
 
 	recordSteps(t, durableOps, held, []string{backup.RestoreStepSwap})
 
-	unchanged := end
-	unchanged.LiveUnchanged = true
-
-	if _, err := ops.FinishRestore(ctx, fence, unchanged); !errors.Is(err, backup.ErrRestoreLiveChanged) {
-		t.Fatalf("end with audit entries and no swap after the swap: error = %v, want ErrRestoreLiveChanged", err)
-	}
+	mustRefuseSwappedEnd(t, ops, fence, end)
 
 	stale := fence
 	stale.Token++

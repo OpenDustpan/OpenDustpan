@@ -418,18 +418,25 @@ func retriesEnd(op durable.Operation, err error) bool {
 		op.Failures+1 < durable.DefaultMaxAttempts
 }
 
+// failureAudit holds what the end of a failed restore must say about the
+// failure and the state of the data, including an unknown swap outcome.
+type failureAudit struct {
+	reason endReason
+	swap   swapState
+}
+
 // writeFailedEnd writes end with the audit entries of the restore, in one
 // write. When the entries cannot be built or the store refuses an invalid
 // entry, it writes the end without the entries so that a lost entry does not
 // keep the restore open. It does the same at the last attempt when the
 // database is slow or full. After the swap, the report names the loss too.
 func (s *RestoreService) writeFailedEnd(
-	ctx context.Context, sc durable.StepContext, in restoreInput, end RestoreEnd, reason endReason, swap swapState,
+	ctx context.Context, sc durable.StepContext, in restoreInput, end RestoreEnd, event failureAudit,
 ) error {
 	fence := sc.Operation.Claim.Step(durable.StepFailed)
-	swapped := swap == swapDone
+	swapped := event.swap == swapDone
 
-	entries, err := s.failureEntries(ctx, sc.Operation, in, reason, swap)
+	entries, err := s.failureEntries(ctx, sc.Operation, in, event.reason, event.swap)
 	if err == nil {
 		end.Audit = entries
 		_, err = s.live.FinishRestore(ctx, fence, end)
@@ -470,11 +477,10 @@ func (s *RestoreService) writeFailedEnd(
 }
 
 // finishFailed writes the end of the restore in that cause failed: its audit
-// entries and the row. It sets the
-// steps of sc to the ones that the store holds. It returns the error text of
-// the row and the error of the write. The error
-// is ErrRestoreLiveChanged when the text says that the live data did not change
-// and the store holds a record of the swap.
+// entries and the row. It refreshes the steps of sc from the store and returns
+// the text of the row and the error of the write. ErrRestoreLiveChanged means
+// the text says that the live data did not change, but the store has a record
+// of the swap.
 func (s *RestoreService) finishFailed(
 	ctx context.Context, sc *durable.StepContext, in restoreInput, cause error, leave bool,
 ) (string, error) {
@@ -501,7 +507,7 @@ func (s *RestoreService) finishFailed(
 		reason.text = shortReason(end.Error)
 	}
 
-	return end.Error, s.writeFailedEnd(ctx, *sc, in, end, reason, swap)
+	return end.Error, s.writeFailedEnd(ctx, *sc, in, end, failureAudit{reason: reason, swap: swap})
 }
 
 // swapState says what is known about the swap of a restore that fails. The
