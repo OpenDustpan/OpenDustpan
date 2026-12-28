@@ -405,7 +405,10 @@ A state upload needs the whole workspace lock if the local wrapper holds
 it, the lineage changed since the plan, the upload changes the lineage,
 or the state has data resources or an encrypted envelope. A change to a
 top-level field or provider also needs the lock. A local run without the
-wrapper cannot upload while a runner applies a change. The server answers
+wrapper cannot upload while a runner applies a change. A strict claim is the
+exception for data resources and top-level fields: no other claim is live, so
+its job uploads the whole state. While a strict claim is live, every state
+write of another caller needs the lock. The server answers
 423 `state-version.whole-unit-locked`, stores no new state version and
 records `unit:write` with outcome `denied` in the audit log.
 
@@ -422,7 +425,7 @@ records `unit:write` with outcome `denied` in the audit log.
   accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
   `unit:encrypt`, and the job can write state. A job never changes the tags of a
   stack, in any phase. A job also never puts or ends a manual
-  lock. The
+  lock. A job cannot force the release of a workspace lock, even its own. The
   reason: a plan runs code of the unit before a person approves a change, and
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
@@ -551,6 +554,21 @@ records `unit:write` with outcome `denied` in the audit log.
   starts asked the Git host and made no job`, with the route suffix
   ([Limit of the starts that make no job](jobs-api.md#limit-of-the-starts-that-make-no-job)).
   <!-- code-rule: job.ErrSourceLimit -->
+- A restore ends each open apply, destroy and write-back of the backup, except a
+  write-back that waits for its state version. No grant and no setting changes
+  this. The reason: a person can have canceled the job after the backup, and the
+  backup does not show it. Each ended job has one entry in the audit log
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- Nobody holds the lock that a restore sets on a workspace. Its holder is
+  `housekeeping:restore`, a subject that no principal and no token can have. An
+  unlock, a state write and a restore of a state version under this lock get the
+  refusal of a locked workspace, also from a request that names the lock ID. Only
+  a force-unlock ends the lock. The reason: a job changed the
+  workspace and gave no result, so a person must examine the resources first
+  ([Restore](../guides/backup-restore-upgrade.md)).
+- A job cannot end the lock that a restore sets, also not with a force-unlock and
+  a grant of `unit:write-forced`. The server refuses a forced release by a job
+  before it reads the lock. A person with that action ends the lock.
 
 ## IP allowlists
 

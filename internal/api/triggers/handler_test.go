@@ -646,6 +646,18 @@ func fireCases() []fireCase {
 			"",
 		},
 		{
+			"execution settings with no source",
+			``,
+			func(r *rig) {
+				r.disp.err = &job.ExecutionRefusedError{
+					Reason: job.ExecutionSourceMissing, Source: job.SourceProfile, Version: "", Detail: "no profile",
+				}
+			},
+			http.StatusConflict,
+			"execution.source-missing",
+			"",
+		},
+		{
 			"no job pool", ``, func(r *rig) { r.disp.err = runner.ErrPoolRequired }, http.StatusConflict,
 			"runner.pool-required", "",
 		},

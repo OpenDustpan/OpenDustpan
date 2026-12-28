@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -91,6 +92,22 @@ func (b brokenAuthorizer) Authorize(
 	return b.selectiveAuthorizer.Authorize(ctx, p, action, obj)
 }
 
+// overrideLimit is an authorizer with an access limit that forbids
+// unit:delete-forced. It allows each other action.
+type overrideLimit struct{ selectiveAuthorizer }
+
+func (l overrideLimit) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action == identity.ActionUnitDeleteForced {
+		return fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+			Err: gate.ErrLimited, Record: "gdr-1", Messages: []string{"limit no-force forbids it"}, Job: nil,
+		})
+	}
+
+	return l.selectiveAuthorizer.Authorize(ctx, p, action, obj)
+}
+
 // TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride sends the request of
 // tofu workspace delete -force. A caller with unit:manage and without
 // unit:delete-forced deletes only a workspace that has no resources.
@@ -130,6 +147,11 @@ func TestForcedDeleteOfAWorkspaceWithResourcesNeedsTheOverride(t *testing.T) {
 		},
 		"not readable, no override": {
 			denied, workspace.ResourcesNotReadable, nil, nil, http.StatusForbidden, "unit:delete-forced", "", override,
+		},
+		"resources, an access limit": {
+			overrideLimit{allowAll()},
+			workspace.ResourcesSome, nil, nil, http.StatusForbidden,
+			"limit no-force forbids it (error gate.limited, decision record gdr-1)", "", override,
 		},
 		"the authorizer fails": {
 			broken, workspace.ResourcesSome, nil, nil, http.StatusInternalServerError, "internal error", "", override,

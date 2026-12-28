@@ -68,6 +68,9 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 	base := disjointBase(ctx, t, env, &wsID)
 	runB, issuedB := secondJobToken(ctx, t, env)
 
+	storeClaimPlan(ctx, t, runA, claimPlanManaged)
+	storeClaimPlan(ctx, t, runB, claimPlanManaged)
+
 	path := "/runner/v1/workspaces/" + wsID + "/claims"
 	headers := map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"}
 
@@ -110,8 +113,8 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 		},
 	}, headers)
 
-	env.PassApplyOfJob(ctx, t, runA.job)
-	env.PassApplyOfJob(ctx, t, runB.job)
+	env.AddApplyPhaseToJob(ctx, t, runA.job)
+	env.AddApplyPhaseToJob(ctx, t, runB.job)
 
 	claimA := register(issuedA.Token, runA.job, "aws_instance.a")
 	claimB := register(issuedB.Token, runB.job, "aws_instance.b")
@@ -134,7 +137,7 @@ func jobTokenClaimsEnd(t *testing.T, env *e2e.Env) {
 }
 
 // finishJobTokenPhase finishes the phase of the job of run through its
-// launcher session. The job has one phase, so the job ends.
+// launcher session. The phase fails, so the job ends.
 func finishJobTokenPhase(ctx context.Context, t *testing.T, run *launched) {
 	t.Helper()
 

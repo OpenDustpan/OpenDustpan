@@ -91,7 +91,8 @@ const exitNone = -1
 // with the exit code 0 or with AllowFailure. The phase needs one step or more,
 // and an apply phase needs a step that can change resources and that ended by
 // itself, also when the step may fail: a phase that ran nothing did not do its
-// work. A deliver phase has no steps, and its delivery record supports it.
+// work. A plan phase also needs a stored plan with each part that its steps
+// declare. A deliver phase has no steps, and its delivery record supports it.
 func CheckSuccess(j *Job, phase int, token int64) error {
 	if phase < 0 || phase >= len(j.Phases) {
 		return fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, phase)
@@ -116,8 +117,38 @@ func CheckSuccess(j *Job, phase int, token int64) error {
 	case p.Kind == PhaseApply && !work.changed:
 		return unproven("the apply phase ran no step that can change resources")
 	default:
+		return checkDeclaredPlan(j, p)
+	}
+}
+
+// checkDeclaredPlan returns an error that wraps ErrUnprovenSuccess when a step of
+// the plan phase p declares a part of a plan that the stored plan of p does not
+// have. It returns nil for another phase. A launcher stores the plan of a phase
+// that succeeds, also when a step of it may fail. The plan can come from an earlier
+// claim of the phase: a phase keeps one stored plan after a takeover.
+func checkDeclaredPlan(j *Job, p *Phase) error {
+	if p.Kind != PhasePlan {
 		return nil
 	}
+
+	for i := range j.Spec.Steps {
+		s := &j.Spec.Steps[i]
+		if s.Phase != p.Kind {
+			continue
+		}
+
+		for _, o := range s.Outputs {
+			if p.Plan == nil || p.Plan.Part(o.Kind) == nil {
+				return unproven(
+					"the step %q declares the output %s, and the server has no plan with it",
+					s.Name,
+					o.Kind,
+				)
+			}
+		}
+	}
+
+	return nil
 }
 
 // phaseWork is what the steps of a phase did under one claim.
@@ -205,6 +236,39 @@ func AfterLostClaim(steps []Step, records []StepRecord, ev Event) (Event, string
 	}
 
 	return ev, ""
+}
+
+// CurrentPhaseChangeBegan reports whether a claim of the current phase of j began a change:
+// a step that changes resources, or the commit of a deliver phase. The steps of
+// a deliver phase are not in the spec, so it reads their records by name.
+func (j *Job) CurrentPhaseChangeBegan() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	p := &j.Phases[j.Current]
+	if p.Kind == PhaseDeliver && (j.Delivery != nil || slices.ContainsFunc(p.Steps, func(r StepRecord) bool {
+		return r.Name == WriteBackStepCommit
+	})) {
+		return true
+	}
+
+	ev, _ := AfterLostClaim(j.Spec.Steps, p.Steps, EventClaim)
+
+	return ev != EventClaim
+}
+
+// CanRunHeldAgain reports whether the current phase of j waits after a claim that
+// a freeze or a manual lock stopped, and no claim of it began a change. Only such
+// a phase that changes may dispatch after a claim.
+func (j *Job) CanRunHeldAgain() bool {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	p := &j.Phases[j.Current]
+
+	return p.HeldToken > 0 && p.FinishedAt.IsZero() && !j.CurrentPhaseChangeBegan()
 }
 
 // ChangeBegan reports whether a phase of j up to the current one can have changed
@@ -325,24 +389,27 @@ func stepNamed(steps []Step, name string) (*Step, bool) {
 	return &steps[i], true
 }
 
-// ReasonRestored is the reason of a job whose phase operation a restore
-// lost.
-const ReasonRestored = "restored"
+// ReasonRestored is the reason of a job that a restore ended, and of a job
+// whose phase operation a restore lost.
+const ReasonRestored = "a restore ended this job: it can have run after the backup, " +
+	"so examine its stack or workspace, and for a write-back its branch in git, then start a new job"
 
 // AfterOperationEnded returns the event that a reconcile schedule applies to
 // the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is
 // dispatched, running or canceling while the durable operation of its current phase ended
 // with no Finish, or does not exist (o.Missing, after a restore). Store.Orphans
 // returns such jobs. The rule:
-//   - Dispatched: EventPhaseFailed. No executor saw the phase.
+//   - Dispatched: EventPhaseFailed. No executor has the phase. An earlier one
+//     can have given it back.
 //   - Running: EventPhaseFailed, because its operation cannot run again.
 //   - Canceling: EventPhaseFailed when AfterLostClaim or Job.afterRelease finds a change
 //     that began under any claim. EventDelivered when the phase recorded its delivery.
 //     Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
-// began. It is empty for EventDelivered, as for each other end after a delivery. It returns ErrTransition for a job in
-// another state.
+// began. It is empty for EventDelivered, as for each other end after a delivery. When a
+// direct push began and has no record, the reason also says that its commit can be on the
+// branch. It returns ErrTransition for a job in another state.
 func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	j := &o.Job
 
@@ -352,7 +419,7 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	}
 
 	if j.State == StateDispatched {
-		return EventPhaseFailed, reason, nil
+		return EventPhaseFailed, j.withPush(reason), nil
 	}
 
 	if j.State != StateRunning && j.State != StateCanceling {
@@ -367,13 +434,13 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, records, EventRelease))
 	switch {
 	case ev == EventPhaseFailed:
-		return ev, why, nil
+		return ev, j.withPush(why), nil
 	case ev == EventDelivered:
 		return ev, "", nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:
-		return EventPhaseFailed, reason, nil
+		return EventPhaseFailed, j.withPush(reason), nil
 	}
 }
 

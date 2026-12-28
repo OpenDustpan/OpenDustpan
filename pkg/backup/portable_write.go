@@ -15,26 +15,35 @@ type PortableReader func(ctx context.Context, table PortableTable, emit func(val
 
 // WritePortable writes one file for each table of PortableTables through sink,
 // reading the rows with read. It returns the file descriptors in the order of
-// the tables and the row count of each table. It stops at the first failure
-// and closes the file it has open.
+// the tables and the ended jobs whose body it left out, because checker refuses
+// their row. It stops at the first failure and closes the file it has open.
 func WritePortable(
-	ctx context.Context, sink PortableSink, read PortableReader,
-) ([]PortableFile, map[string]int64, error) {
+	ctx context.Context, sink PortableSink, read PortableReader, checker JobRowChecker,
+) ([]PortableFile, LeftOutJobs, error) {
 	tables := PortableTables()
 	files := make([]PortableFile, 0, len(tables))
-	counts := make(map[string]int64, len(tables))
+	filter := newJobBodyFilter(read, checker)
 
 	for _, table := range tables {
-		file, err := writePortableTable(ctx, sink, read, table)
+		file, err := writePortableTable(ctx, sink, filter.readTable, table)
 		if err != nil {
-			return nil, nil, err
+			return nil, noLeftOutJobs(), err
 		}
 
 		files = append(files, file)
-		counts[table.Table] = file.Rows
 	}
 
-	return files, counts, nil
+	return files, filter.left, nil
+}
+
+// PortableRowCounts returns the row count of each table that files names.
+func PortableRowCounts(files []PortableFile) map[string]int64 {
+	counts := make(map[string]int64, len(files))
+	for i := range files {
+		counts[files[i].Table] = files[i].Rows
+	}
+
+	return counts
 }
 
 // writePortableTable writes the file of one table.

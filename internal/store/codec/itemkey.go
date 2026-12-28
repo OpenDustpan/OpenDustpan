@@ -184,3 +184,71 @@ func CheckListItemKeys(scope secret.Scope, limit int) error {
 
 	return nil
 }
+
+// CheckItemKeyBlobs returns the error of a question about the records of blobs
+// in the namespace ns: at most secret.MaxItemKeyBlobPage blobs, all of ns.
+//
+// Defense in depth: the cleanup parses each blob key against its namespace too.
+// This check stays so that no caller reads the records of one namespace for a
+// blob of another one, which would look like an orphan.
+func CheckItemKeyBlobs(ns namespace.ID, blobs []secret.ItemKeyBlob) error {
+	if len(blobs) > secret.MaxItemKeyBlobPage {
+		return fmt.Errorf("%w: %d item key blobs, the limit is %d", secret.ErrInvalidItemRef, len(blobs),
+			secret.MaxItemKeyBlobPage)
+	}
+
+	for i := range blobs {
+		if blobs[i].Namespace != ns {
+			return fmt.Errorf("%w: an item key blob of another namespace", secret.ErrInvalidItemRef)
+		}
+	}
+
+	return nil
+}
+
+// ItemKeyBlobRow is one row of the records that a question about item key
+// blobs reads. A namespace with no record for the question gives one row with
+// an empty ID.
+type ItemKeyBlobRow struct {
+	ID          string
+	BlobVersion int64
+	BlobAttempt string
+}
+
+// UnnamedItemKeyBlobs returns the blobs that no row of rows names, in the
+// order of blobs. It returns namespace.ErrNotFound for no row at all: the
+// store does not hold the namespace, so it cannot say that a blob has no
+// record.
+func UnnamedItemKeyBlobs(
+	ns namespace.ID, blobs []secret.ItemKeyBlob, rows []ItemKeyBlobRow,
+) ([]secret.ItemKeyBlob, error) {
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("item key blobs of %s: %w", ns, namespace.ErrNotFound)
+	}
+
+	named := make(map[ItemKeyBlobRow]struct{}, len(rows))
+	for _, row := range rows {
+		named[row] = struct{}{}
+	}
+
+	var unnamed []secret.ItemKeyBlob
+
+	for _, b := range blobs {
+		row := ItemKeyBlobRow{ID: string(b.ID), BlobVersion: int64(b.Version), BlobAttempt: b.Attempt}
+		if _, ok := named[row]; !ok {
+			unnamed = append(unnamed, b)
+		}
+	}
+
+	return unnamed, nil
+}
+
+// ItemKeyIDsOf returns the item key IDs of blobs as text.
+func ItemKeyIDsOf(blobs []secret.ItemKeyBlob) []string {
+	ids := make([]string, 0, len(blobs))
+	for i := range blobs {
+		ids = append(ids, string(blobs[i].ID))
+	}
+
+	return ids
+}

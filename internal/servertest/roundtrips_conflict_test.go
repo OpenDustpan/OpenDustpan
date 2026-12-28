@@ -13,71 +13,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
 
-// swapRetryTrips is the number of round trips that one failed attempt of the
-// swap step adds to a restore: the 41 statements of the attempt, from the
-// read of the staged schema to the rollback, and the 6 statements of the
-// transaction that ends the claim of the step so that the runner runs it
-// again (begin, minimum version, lock, clock, end, commit). The attempt
-// counts the rows of each class of the dev strip once, so a new class adds
-// one statement. The 47 statements of the first form count the eleven classes
-// that were there before the Git host links; the two Git host classes add
-// forgeStripClassTrips more. Each attempt takes the advisory lock of the
-// server audit scope first, so it adds serverAuditLockTrips more. The check of
-// the working break-glass accounts reads the clock and counts the live data
-// before the swap fails, which adds breakGlassFloorRetryTrips. It also lists
-// the namespaces that hold a break-glass account before the swap, which adds
-// breakGlassScopeListRetryTrips. The dev strip counts the rows of the two
-// tables of the agent records, one statement for each, which adds
-// agentStripClassTrips.
-// The swap decision reads the restore access setting at the start of each attempt, so
-// each attempt adds swapAccessSettingReadTrips. The dev strip counts the TOTP
-// factors, which adds totpStripClassTrips, and the step of the second factors
-// runs before the swap fails, which adds mfaFactorStepTrips. Each attempt
-// counts its try on the restore row and runs the first pass of the copy of the
-// durable operations and steps before the lock fails, which adds
-// swapTryCountTrips and swapFirstPassTrips. Each attempt keeps the live row of
-// the full sync setting before the lock fails, which adds keptFullSyncTrips.
-// The attempt makes no savepoint around the swap lock, which takes
-// swapLockSavepointTrips off.
-const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
-	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
-	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips + swapTryCountTrips + swapFirstPassTrips +
-	keptFullSyncTrips - swapLockSavepointTrips
-
-// swapAccessSettingReadTrips is the number of round trips of the reads of the
-// restore access setting in the swap decision of one attempt: readAccessSetting
-// and the static reader (pkg/backup/restore_access_setting.go:139 and :158)
-// each make one read of a setting through pkg/setting/service.go, which is
-// ListSettings (Effective) then GetSettingsState (Get), two statements. The
-// step runs the decision before the first statement of ApplyRestoreArea, the
-// read of swapStartSQL, so the decision of the next attempt falls in the
-// round trips that withoutSwapRetries drops with the failed attempt. These
-// reads are new in the count: before the reach setting, the test server
-// wired no settings service, so both readers were nil and an attempt made no
-// read of a setting. The reach setting needs a settings service, so
-// serverOptions and explicitStoreOptions now wire one, and the readers of the
-// restore access setting read through it in each attempt. These reads
-// are not reads of the reach setting: the request cache is a value of the
-// context, so each authorizer of one request shares the reach value.
-const swapAccessSettingReadTrips = 2 * settingReadTrips
-
-// agentStripClassTrips is the number of dev strip classes of the agent records
-// (agent_record and agent_sponsor). The attempt of the swap counts the rows of
-// each class once.
-const agentStripClassTrips = 2
-
-// breakGlassFloorRetryTrips is the number of round trips of the check of the
-// working break-glass accounts in a failed attempt of the swap step: the read
-// of the clock and the count before the swap. The count after the swap does
-// not run.
-const breakGlassFloorRetryTrips = 2
-
-// breakGlassScopeListRetryTrips is the number of round trips of the list of
-// the namespaces that hold a break-glass account before the swap in a failed
-// attempt of the swap step: ListBreakGlassNamespaceScopes. The data of this
-// test holds no break-glass account in a namespace, so the list adds no count
-// of a namespace. The list after the swap does not run.
-const breakGlassScopeListRetryTrips = 1
+// failedSwapTrips returns the number of round trips that one failed attempt of
+// the swap step adds to a restore. The 47 are the 41 statements of the first
+// form of the attempt, from the read of the staged schema to the rollback, and
+// the 6 statements of the transaction that ends the claim of the step so that
+// the runner runs it again (begin, minimum version, lock, clock, end, commit).
+// The attempt counts the rows of each class of the dev strip once, so a new
+// class adds one statement. The 47 hold the eleven classes that were there
+// before the Git host links. swapRetryTerms holds the rest.
+func failedSwapTrips() int {
+	return 47 + tripTotal(swapRetryTerms())
+}
 
 // sqlstateDeadlock is the SQLSTATE of a transaction that PostgreSQL ended to
 // break a deadlock.
@@ -126,7 +72,7 @@ func TestRoundTripsOfRestoreWithSwapConflict(t *testing.T) {
 
 	// The test forces one failed swap. On a loaded machine, a transaction of
 	// the runner can end a later attempt in the same way, so the number of
-	// attempts is not fixed. Each failed attempt costs swapRetryTrips, so the
+	// attempts is not fixed. Each failed attempt costs failedSwapTrips, so the
 	// expected count follows the number of attempts that the restore made.
 	attempts := swapAttempts(withoutPrepares(run.restore))
 	if attempts < 2 {
@@ -140,7 +86,7 @@ func TestRoundTripsOfRestoreWithSwapConflict(t *testing.T) {
 	// The try after the first failed swap appends the audit entry of the first
 	// rollback once.
 	checkCount(t, fmt.Sprintf("restore of %s with %d failed swaps", size.name, attempts-1),
-		withoutTimerReads(withoutPrepares(run.restore)), want+(attempts-1)*swapRetryTrips+swapRollbackEntryTrips)
+		withoutTimerReads(withoutPrepares(run.restore)), want+(attempts-1)*failedSwapTrips()+swapRollbackEntryTrips)
 }
 
 // forceSwapConflict holds a write lock on the durable operations table, and

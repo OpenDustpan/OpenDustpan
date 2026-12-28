@@ -113,6 +113,10 @@ func followsRefused(err error) error {
 // followsDetail returns the part of err that has only fields of the server, for
 // example the wait of a limit or the ID of a freeze, and nil when err has none.
 func followsDetail(err error) error {
+	if e, ok := errors.AsType[*ExecutionRefusedError](err); ok {
+		return e
+	}
+
 	if e, ok := errors.AsType[*RefNotFoundError](err); ok {
 		return e
 	}

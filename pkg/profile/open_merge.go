@@ -29,6 +29,7 @@ func (r *openResolver) computeTemplates(
 		leaf := tmpl.leaf
 		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
 			leaf.never || got.never
+		leaf.reach, leaf.computed = leaf.reach.and(got.reach), true
 
 		if err := merged.mergeLeaf(&leaf, p); err != nil {
 			return err
@@ -38,23 +39,20 @@ func (r *openResolver) computeTemplates(
 	return nil
 }
 
-// templateResult is the computed value of one template with the secret and
-// never-store marks of the paths that it read.
+// templateResult is the computed value of one template with the marks of the paths
+// that it read.
 type templateResult struct {
-	value  any
-	secret bool
-	never  bool
+	leafMarks
+
+	value any
 }
 
 // computeTemplate computes one template against tree and answers the value
-// with the secret and never-store marks of the paths that it reads.
+// with the marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
 	ctx context.Context, p Profile, tree *profileTree, tmpl templateLeaf,
 ) (templateResult, error) {
-	var (
-		secret bool
-		never  bool
-	)
+	marks := noMarks()
 
 	eval := func(inner string) (any, error) {
 		if err := ctx.Err(); err != nil {
@@ -78,7 +76,7 @@ func (r *openResolver) computeTemplate(
 				ErrReference, p.Name, joinRef(missing))
 		}
 
-		secret, never = secret || got.marks.secret, never || got.marks.never
+		marks = marks.and(got.marks)
 
 		return r.evaluate(ctx, p, tmpl.leaf.key, inner, got.values)
 	}
@@ -88,7 +86,7 @@ func (r *openResolver) computeTemplate(
 		return templateResult{}, err
 	}
 
-	return templateResult{value: value, secret: secret, never: never}, nil
+	return templateResult{leafMarks: marks, value: value}, nil
 }
 
 // evaluate runs one expression of p at the path key over env, and takes the
@@ -345,41 +343,65 @@ const maxNeverStoreNames = 20
 // the open asks each path: a value that is missing with no word would look like a
 // value that the profile does not have. A never-store value never reaches a session.
 //
+// A path counts as never-store too when a never-store value decides if it has a value:
+// success would else show something about that value.
+//
 // The error names paths only. The caller has profile:open on each profile that the
 // open read, because the open checks it before it reads each revision.
 func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]sessionLeaf, error) {
+	if r.asked == nil {
+		return everyPath(tree, root)
+	}
+
 	out := map[string]sessionLeaf{}
 
 	var never []string
 
-	take := func(path string, leaf *mergeLeaf) {
-		if leaf.never {
+	for path, segments := range r.asked {
+		if tree.neverStoreAt(segments) {
 			never = append(never, path)
 
-			return
+			continue
+		}
+
+		leaf := tree.leafAt(segments)
+		if leaf == nil || leaf.value == nil {
+			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
+				ErrInvalid, root.Name, path)
 		}
 
 		out[path] = sessionLeaf{Value: leaf.value, Secret: leaf.secret}
 	}
 
-	if r.asked == nil {
-		for _, n := range tree.root.appendLeaves(nil) {
-			// A computed null of a never-store value counts too: the caller must not
-			// learn from its absence that the result is null.
-			if n.leaf.never || n.leaf.value != nil {
-				take(n.leaf.key, n.leaf)
-			}
+	if len(never) > 0 {
+		return nil, neverStoreError(root.Name, never)
+	}
+
+	return out, nil
+}
+
+// everyPath answers the value of each path of tree, as selectPaths does.
+func everyPath(tree *profileTree, root Profile) (map[string]sessionLeaf, error) {
+	out := map[string]sessionLeaf{}
+
+	var never []string
+
+	for _, n := range tree.root.appendLeaves(nil) {
+		// A computed null of a never-store value counts too: the caller must not learn
+		// from its absence that the result is null.
+		if n.leaf.never {
+			never = append(never, n.leaf.key)
+		}
+
+		if n.leaf.value != nil {
+			out[n.leaf.key] = sessionLeaf{Value: n.leaf.value, Secret: n.leaf.secret}
 		}
 	}
 
-	for path, segments := range r.asked {
-		leaf := tree.leafAt(segments)
-		if leaf == nil || (leaf.value == nil && !leaf.never) {
-			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
-				ErrInvalid, root.Name, path)
+	for _, rec := range tree.root.appendRecords(nil, nil) {
+		if rec.marks.never {
+			never = append(never, joinPaths(rec.segments))
 		}
-
-		take(path, leaf)
 	}
 
 	if len(never) > 0 {
@@ -393,6 +415,7 @@ func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]
 // what the caller can do.
 func neverStoreError(name Name, paths []string) error {
 	slices.Sort(paths)
+	paths = slices.Compact(paths)
 
 	more := ""
 	if n := len(paths) - maxNeverStoreNames; n > 0 {

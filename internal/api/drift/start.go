@@ -86,7 +86,7 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 
 	req := checkRequest(r, t, body)
 
-	if err = h.guard.CheckRepository(r, p, t.obj, req.Location.Repository); err != nil {
+	if err = h.guard.CheckRepository(r, p, identity.ActionUnitRunPlan, t.obj, req.Location.Repository); err != nil {
 		h.writeError(ctx, w, err)
 
 		return

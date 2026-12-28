@@ -96,14 +96,14 @@ them. They are not words of the owner.
   runner that hides the begin of a step can make a job read `canceled` after a
   change. The server cannot see that. A runner that runs the change can hide it in
   other ways too.
-- Three paths do not follow decision 3. Two of them are older rules of the cancel,
-  and this decision does not change them:
-  - A damaged job, whose stored record the server cannot read, ends `canceled` at
-    once. The server cannot read its steps, so a change can have begun.
-  - A job that waits for the merge of its review request ends `canceled`, and the
-    server abandons the delivery.
+- A damaged job, whose stored record the server cannot read, ends `failed` when a
+  person cancels it. The server cannot read its steps, so a change can have begun.
+  The lead decided this on 23 December 2026, from decision 1.
+- Two paths do not follow decision 3. A job that waits for the merge of its review
+  request ends `canceled`, and the server abandons the delivery. This is an older
+  rule of the cancel, and this decision does not change it.
 
-  The third is a gap, which issue #6011 records. A direct push or an open of
+  The other path is a gap, which issue #6011 records. A direct push or an open of
   a review request that began, and whose executor then gave back its claim, waits
   for the next claim. A cancel in that time ends the job `canceled` at once, and no
   reason says what to search for.

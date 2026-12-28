@@ -408,6 +408,8 @@ How-to guides:
 - [Install with Helm](docs/guides/kubernetes.md): the Helm chart, its Secrets, storage, upgrade and rollback steps.
 - [Run several instances](docs/guides/several-instances.md): the settings
   that each instance shares.
+- [Choose a sign-in method](docs/guides/choose-sign-in.md): which method fits
+  which team, and how the methods differ.
 - [Console sign-in](docs/guides/console-sign-in.md) with an OpenID Connect
   provider.
 - [Sign-in with an LDAP directory](docs/guides/ldap-sign-in.md): the
@@ -416,6 +418,8 @@ How-to guides:
   let the identity provider add members to one protected group.
 - [CAS sign-in](docs/guides/cas-sign-in.md): the checks of a sign-in through
   a CAS server.
+- [Sign-in with a trusted header](docs/guides/trusted-header-sign-in.md): the
+  settings and the checks of a sign-in through an identity-aware proxy.
 
 Reference:
 

@@ -383,7 +383,13 @@ func newFollowsSession(t *testing.T, b backend) *followsSession {
 			t.Fatal(err)
 		}
 		o.authz, o.jobs = auth, s.jobs
-		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 		o.mutate = func(cfg *runnerapi.Config) {
 			if cfg.Now == nil {
 				t.Fatal("missing runner clock")
@@ -600,7 +606,7 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 	t.Helper()
 	ns := p.row.Unit.Namespace
 	want := trigger.ErrRunAs
-	subject := "ci-plan"
+	subject := principal.NamespaceSubjectPrefix + "prn-ci"
 	reason := "trigger.run-as-denied"
 	sources, finals := 0, 1
 	switch mode {
@@ -655,7 +661,7 @@ func checkActorMetadata(t *testing.T, e *audit.Entry, reason string) {
 		return
 	}
 	kind := ""
-	if e.Subject == "ci-plan" {
+	if e.Subject == principal.NamespaceSubjectPrefix+"prn-ci" {
 		kind = string(identity.KindService)
 	}
 	if len(e.Changes) != 1 || e.PrincipalKind != kind || e.TokenID != "" ||

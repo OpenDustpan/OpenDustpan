@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -134,7 +135,13 @@ type refusalFixture struct {
 func newRefusalFixture(t *testing.T) refusalFixture {
 	t.Helper()
 
-	parts := newFixtureParts(t)
+	return newRefusalFixtureOn(t, newFixtureParts(t))
+}
+
+// newRefusalFixtureOn is newRefusalFixture over the store and the secrets of parts.
+func newRefusalFixtureOn(t *testing.T, parts fixtureParts) refusalFixture {
+	t.Helper()
+
 	parts.authz = holderAuth{}
 
 	edited := &editedStore{Store: parts.store.Profiles(), edit: nil, race: nil, noReferrers: false}
@@ -433,7 +440,7 @@ func refusalCases() map[string]refusalCase {
 	manager, all := []identity.Action{manage}, []identity.Action{write, open, manage}
 	login, key, input := []string{"providers.hidden-login"}, []string{"hidden-key"}, []string{"values.hidden"}
 
-	return map[string]refusalCase{
+	cases := map[string]refusalCase{
 		"create, a deep import": {
 			createRoute,
 			opener,
@@ -573,6 +580,53 @@ func refusalCases() map[string]refusalCase {
 		"restore, a read that is gone": {
 			restoreRoute, manager, restoreWithReadGone, http.StatusConflict, errcode.ProfileConflict,
 			[]string{"the profile reads prf-"},
+			false,
+		},
+	}
+
+	maps.Copy(cases, storedTextCases())
+
+	return cases
+}
+
+// storedTextCases returns the refusals of a rollback to a text of an older server. The
+// text parses, but the server cannot store it as a new revision.
+func storedTextCases() map[string]refusalCase {
+	all := []identity.Action{write, open, manage, unitOutputs}
+
+	// oneText returns an edit that gives revision 1 the text.
+	oneText := func(text string) func(int, string) string {
+		return func(n int, stored string) string {
+			if n == 1 {
+				return text
+			}
+
+			return stored
+		}
+	}
+
+	// The block has no ID, and the ID that the server adds makes the text too large.
+	large := "schemaVersion: 1\nproviders:\n  hidden-login: { use: login/x }\n#"
+	large += strings.Repeat("x", profile.MaxDocumentBytes-len(large))
+
+	return map[string]refusalCase{
+		"rollback, the size": {
+			rollbackRoute, all, edited(oneText(large), rollbackOf(minimalDoc)),
+			http.StatusUnprocessableEntity, errcode.ProfileLimit,
+			[]string{"the limit is 262144"},
+			false,
+		},
+		"rollback, a sealed value": {
+			rollbackRoute, all,
+			edited(oneText("schemaVersion: 1\nvalues:\n  hidden-key: { $sealed: AAAA }\n"), rollbackOf(minimalDoc)),
+			http.StatusBadRequest, errcode.ProfileInvalid,
+			[]string{"$sealed"},
+			false,
+		},
+		"rollback, no stored source": {
+			rollbackRoute, all, edited(oneText(hiddenUnit), rollbackOf(minimalDoc)),
+			http.StatusBadRequest, errcode.ProfileInvalid,
+			[]string{"outputs/opendustpan"},
 			false,
 		},
 	}
@@ -719,10 +773,13 @@ func TestEachWriteHasARefusalCase(t *testing.T) {
 	t.Parallel()
 
 	noStoredName := map[string]string{
-		"DELETE /profiles/{profile}/tags/{tag}": "it reads no document",
-		"PATCH /profiles/{profile}/labels":      "it reads no document",
-		"PATCH /profiles/{profile}/settings":    "it reads no document",
-		"POST /profiles/{profile}/open":         "it does not write the document, and it needs profile:open",
+		"DELETE /profile-attachments/{attachment}":           "it reads no document",
+		"POST /profile-attachments":                          "it needs profile:open before it reads the document",
+		"POST /profile-attachments/{attachment}/reauthorize": "it needs profile:open before it reads the document",
+		"DELETE /profiles/{profile}/tags/{tag}":              "it reads no document",
+		"PATCH /profiles/{profile}/labels":                   "it reads no document",
+		"PATCH /profiles/{profile}/settings":                 "it reads no document",
+		"POST /profiles/{profile}/open":                      "it does not write the document, and it needs profile:open",
 	}
 
 	covered := map[string]bool{}

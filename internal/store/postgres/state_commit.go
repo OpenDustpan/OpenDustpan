@@ -69,9 +69,14 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if liveErr != nil {
 			return liveErr
 		}
-
+		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
+			return serialErr
+		}
 		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
+		}
+		if touchErr := touchOfFinalize(ctx, q, wrow.ID, row.ID, claim); touchErr != nil {
+			return touchErr
 		}
 		return recordMerge(
 			ctx,
@@ -111,6 +116,37 @@ func recordMerge(ctx context.Context, locked auditlock.Tx, m codec.MergeRecord) 
 	}
 	if _, err = appendAuditEntry(ctx, locked, entry); err != nil {
 		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// recordClientSerial checks the client serial of the pending version against
+// the claim live, and records it as the last one of the claim. The workspace
+// row is locked, so two commits of one claim run one after the other.
+func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClaimOfStateVersionRow) error {
+	serials := codec.ClaimSerialRow{
+		ClaimID: live.ID, Client: live.ClientSerial, Last: live.LastClientSerial, Base: live.BaseSerial,
+		Force: live.Force,
+	}
+	if err := serials.Check(); err != nil {
+		return err
+	}
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
+	if err != nil {
+		return fmt.Errorf("record client serial of claim: %w", err)
+	}
+	// Defense in depth: the read of the live claim runs in this transaction and
+	// gives no row for a claim that ended. This check does not rely on that read
+	// or on the lock. It stays so that a commit never goes on with a client
+	// serial that no claim recorded.
+	if n != 1 {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }

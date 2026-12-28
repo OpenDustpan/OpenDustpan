@@ -131,11 +131,11 @@ func MatchPush(
 		return PushDisabled, nil
 	}
 
-	// The namespace defaults and the other fields of the context do not change
+	// The levels above the unit and the other fields of the context do not change
 	// the code location.
-	var none unitsettings.NamespaceDefaults
+	var none unitsettings.Levels
 
-	eff := unitsettings.Resolve(s, none, unitsettings.Context{
+	eff := unitsettings.Resolve(s, &none, unitsettings.Context{
 		DefaultConnection: defaultConnection, HasJobPool: false, DefaultFiles: nil,
 	})
 

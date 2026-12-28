@@ -67,12 +67,14 @@ func emptyAnswers() []string {
 		"deleteInstallationOwnershipRule",
 		"deleteInstallationPathSet",
 		"deleteNotificationSink",
+		"deleteNotificationSinkSigningKey",
 		"deleteNotificationSubscription",
 		"deleteOwnToken",
 		"deleteOwnershipRule",
 		"deletePathSet",
 		"deleteProfile",
 		"deleteProfileTag",
+		"deleteRunnerPool",
 		"deleteUnitAccessLimit",
 		"deleteUnitApprovalDefault",
 		"deleteUnitApprovalRule",
@@ -80,11 +82,12 @@ func emptyAnswers() []string {
 		"deleteUnitOwnershipRule",
 		"deleteUnitPathSet",
 		"deleteView",
+		"detachProfile",
 		"drainRunner",
-		"redeliverNotification",
 		"removeRegistryKey",
 		"resetUnitSettings",
 		"retireRunner",
+		"revokeRunnerJoinToken",
 	}
 }
 
@@ -101,6 +104,7 @@ func emptyAnswers() []string {
 func fullAnswers() []string {
 	return []string{
 		"addRegistryKey",
+		"attachProfile",
 		"bulkLockUnits",
 		"bulkReplaceUnitSettings",
 		"bulkUnlockUnits",
@@ -110,6 +114,7 @@ func fullAnswers() []string {
 		"createNotificationSubscription",
 		"createProfile",
 		"createProfileRevision",
+		"createRunnerPool",
 		"fireTrigger",
 		"installGatePack",
 		"makeGitHostConnectionDefault",
@@ -119,10 +124,13 @@ func fullAnswers() []string {
 		"putGitHostApp",
 		"putGitHostInstallation",
 		"putProfileTag",
+		"reauthorizeProfileAttachment",
+		"redeliverNotification",
 		"replaceCollectionSharingRule",
 		"replaceNamespaceSharingRule",
 		"replaceNotificationSink",
 		"replaceNotificationSubscription",
+		"replaceCollectionUnitDefaults",
 		"replaceUnitDefaults",
 		"replaceUnitSettings",
 		"replaceUnitSharingRule",
@@ -158,6 +166,7 @@ func fullAnswers() []string {
 		"updateNamespaceSettings",
 		"updateProfileLabels",
 		"updateProfileSettings",
+		"updateRunnerPool",
 		"updateSettings",
 	}
 }
@@ -168,8 +177,10 @@ func fullAnswers() []string {
 // value that names something private.
 func objectIDAnswers() []string {
 	return []string{
+		"addNotificationSinkSigningKey",
 		"createNotificationSink",
 		"createOwnToken",
+		"createRunnerJoinToken",
 		"createView",
 		"issueBreakGlassPass",
 		"openProfile",

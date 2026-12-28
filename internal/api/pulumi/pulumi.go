@@ -53,6 +53,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -542,7 +543,7 @@ func (h *Handler) includeNamespace(
 ) (bool, string, error) {
 	obj := identity.NamespaceObject(ns)
 
-	authorizeErr := h.authz.Authorize(ctx, p, identity.ActionNamespaceRead, obj)
+	authorizeErr := identity.Probe(ctx, h.authz, p, identity.ActionNamespaceRead, obj)
 	if authorizeErr == nil {
 		return true, "", nil
 	}
@@ -559,6 +560,15 @@ func (h *Handler) includeNamespace(
 
 	if !errors.Is(authorizeErr, identity.ErrDenied) {
 		return false, "", authorizeErr
+	}
+
+	// An access limit refused a caller whom a grant on the namespace allows, so
+	// a grant inside the namespace must not lift the limit.
+	//
+	// Defense in depth: the question about the limits after the check of the
+	// inner grants refuses this caller too. This check does not rely on it.
+	if _, limited := errors.AsType[*gate.RefusalError](authorizeErr); limited {
+		return false, "", nil
 	}
 
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
@@ -588,7 +598,18 @@ func (h *Handler) includeNamespace(
 		return false, "", holdsErr
 	}
 
-	return ok, via, nil
+	if !ok {
+		return false, "", nil
+	}
+
+	// The grants refused the read above, so no limit was asked yet. The grant
+	// inside the namespace allows it now, and a limit can still refuse it.
+	limitErr := gate.ProbeLimits(ctx, h.authz, p, identity.ActionNamespaceRead, obj)
+	if errors.Is(limitErr, identity.ErrDenied) {
+		return false, "", nil
+	}
+
+	return limitErr == nil, via, limitErr
 }
 
 // holdsGrantInNamespace reports whether p holds a grant on a collection in
@@ -762,7 +783,7 @@ func (h *Handler) mayListStacksIn(ctx context.Context, p identity.Principal, ns 
 	obj := identity.NamespaceObject(ns)
 
 	for _, action := range []identity.Action{identity.ActionNamespaceRead, identity.ActionUnitRead} {
-		err := h.authz.Authorize(ctx, p, action, obj)
+		err := identity.Probe(ctx, h.authz, p, action, obj)
 
 		switch {
 		case err == nil:
@@ -1134,7 +1155,11 @@ func (h *Handler) forceDelete(
 
 	if has {
 		authErr := h.guard.Authorize(ctx, r, principal, identity.ActionUnitDeleteForced, obj)
-		if errors.Is(authErr, identity.ErrDenied) {
+		// A caller that an access limit refuses has the action, so the text that
+		// names the action does not help. That error stays, and its answer names
+		// the limit.
+		_, limited := errors.AsType[*gate.RefusalError](authErr)
+		if errors.Is(authErr, identity.ErrDenied) && !limited {
 			// The CLI prints the message of the answer, so a policy refusal
 			// answers the text that names the action and the next command.
 			// The recorder wrote the denied entry already.
@@ -1440,7 +1465,7 @@ func classifyAuth(err error) (failure, bool) {
 	case identity.JobTokenRefusalText(err) != "":
 		return coded(http.StatusForbidden, identity.JobTokenRefusalText(err), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
-		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
+		return coded(http.StatusForbidden, errcode.ForbiddenText(err, "forbidden"), errcode.Forbidden(err)), true
 	}
 
 	return unmatched(), false
@@ -1759,10 +1784,13 @@ func classifyUpdateState(err error) (failure, bool) {
 }
 
 // classifyAttempt maps the refusal of a write attempt that ran past its
-// deadline. The CLI sends the request again, and the new attempt has a new
-// start time. ok is false for any other error.
+// deadline. The CLI sends a checkpoint or a journal batch again, and the new
+// attempt has a new start time. It does not send the create of an update again. An
+// item key that passed its deadline can follow a commit of the create: then that
+// update never starts, and a new command makes another one. ok is false for any
+// other error.
 func classifyAttempt(err error) (failure, bool) {
-	if errors.Is(err, blob.ErrAttemptExpired) {
+	if errors.Is(err, blob.ErrAttemptExpired) || errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		return coded(http.StatusServiceUnavailable, blob.ErrAttemptExpired.Error()+": try again",
 			errcode.UpdateAttemptExpired), true
 	}

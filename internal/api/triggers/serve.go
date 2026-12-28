@@ -375,7 +375,7 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	if err = h.guard.CheckRepository(r, p, t.obj, in.Location.Repository); err != nil {
+	if err = h.guard.CheckRepository(r, p, identity.ActionUnitRunPlan, t.obj, in.Location.Repository); err != nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: %w", trigger.ErrInvalid, err))
 
 		return

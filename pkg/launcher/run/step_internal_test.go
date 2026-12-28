@@ -33,9 +33,22 @@ func guardClock() time.Time {
 // assignmentOf returns the assignment of the function tests.
 func assignmentOf(jobID, phase string) protocol.Assignment {
 	return protocol.Assignment{
-		Namespace: "acme", Unit: "", Tool: "opentofu", Job: jobID, Phase: phase, Sweep: "",
-		ServerURL: "https://dustpan.example.com", Source: nil, FileSet: nil, Variables: false, Steps: nil, Plan: nil,
-		GitCredentials: "", GitHelper: "", Profile: "",
+		Namespace:      "acme",
+		Unit:           "",
+		Tool:           "opentofu",
+		Job:            jobID,
+		Phase:          phase,
+		Sweep:          "",
+		ServerURL:      "https://dustpan.example.com",
+		Source:         nil,
+		FileSet:        nil,
+		Variables:      false,
+		TimeLimit:      0,
+		Steps:          nil,
+		Plan:           nil,
+		GitCredentials: "",
+		GitHelper:      "",
+		Profile:        "",
 	}
 }
 
@@ -346,7 +359,8 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	t.Cleanup(func() { closeRoot(stepRoot) })
 
 	return &phaseRun{
-		clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
+		variables: nil,
+		clock:     stillClock, leaseEnds: time.Hour, lease: time.Hour,
 		cfg:             cfg,
 		mask:            nil,
 		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
@@ -389,12 +403,13 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		tmp:             filepath.Join(workDir, "tmp"),
 		codeDir:         "",
 		codeNotes:       nil,
-		sourceFailure:   "",
+		inputFailure:    "",
 		renewSent:       time.Time{},
 		endWork:         nil,
 		changed:         nil,
 		beganChange:     false,
 		taken:           false,
+		phaseEnd:        time.Time{},
 	}
 }
 

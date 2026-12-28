@@ -203,12 +203,17 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 
 	out = append(out, stateFactsDeclarations(cfg.maxStateBytes)...)
 
-	out = append(out, supersededGraceDeclaration(), decisionRecordRetentionDeclaration(),
+	out = append(
+		out,
+		supersededGraceDeclaration(),
+		itemKeyOrphanGraceDeclaration(),
+		decisionRecordRetentionDeclaration(),
 		drainPeriodDeclaration(cfg.drainPeriod),
 		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
 			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
 		triggerLimitDeclaration(triggerlimit.SourceKey, triggerlimit.SourceDefault,
-			"The maximum number of followers of one source unit. A lower limit keeps existing followers."))
+			"The maximum number of followers of one source unit. A lower limit keeps existing followers."),
+	)
 	out = append(out, lockwatchsvc.SettingDeclarations()...)
 
 	return out

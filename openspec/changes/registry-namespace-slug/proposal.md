@@ -1,8 +1,10 @@
 ---
-version: 2
+version: 3
 ---
 
 Issue: #1228 (item 2). Item 1 (the h1 hash) is on main. An earlier version of this proposal also named #1291.
+
+Version 1 (8e4836437) proposed a stored slug. Version 2 (#5588) added ID installs and excluded publishing outside the safe subset under ADR 269 decision 4. Version 3 follows RFC 153 and ADR 473. The owner chose the existing ID for publishing and installs.
 
 ## Why
 
@@ -11,8 +13,9 @@ Issue: #1228 (item 2). Item 1 (the h1 hash) is on main. An earlier version of th
 The user path:
 
 1. **API.** Read the `id` of the namespace from `GET /api/server/namespaces`.
-2. **CLI.** Write the ID in the `source` of the provider or the module, and run `tofu init`.
-3. **Docs page.** Read "Use an address that never changes" in `docs/guides/private-registry.md`.
+2. **Publish.** Register the key and upload by name. For a name such as `Team_A`, use the ID on the provider or module version PUT.
+3. **CLI.** Write the ID in the `source` of the provider or the module, and run `tofu init`.
+4. **Docs page.** Read "Use an address that never changes" in `docs/guides/private-registry.md`.
 
 Errors the person may hit, and the one command that helps:
 
@@ -26,14 +29,15 @@ Errors the person may hit, and the one command that helps:
 - The install routes of the registry (providers, modules and the provider mirror) accept the namespace ID in the place of the namespace name. The registry slug of a namespace is its ID.
 - The server refuses a new namespace whose name has the form of an ID. A stored namespace with such a name stays readable under its ID.
 
+- The provider and module version PUT routes accept the ID alongside safe names. A denied publish returns 403. Check the registry:publish grant on the target namespace.
+
 Out of scope:
 
-- **A publish into a namespace whose name is outside the registry-safe subset.** ADR 269 decision 4 forbids it (see the ADR check). It needs an RFC and a decision first.
 - A slug that an administrator sets by hand. RFC 101 leaves it open.
-- The API routes under `/api/dustpan/v1/namespaces/{namespace}/registry`. They keep the name.
+- Other API routes under `/api/dustpan/v1/namespaces/{namespace}/registry`. They keep the name.
 - The package lookup of the Pulumi CLI. It keeps the name, so it does not get the promise of the ID. Main cannot delete a namespace today, so no name can be used again. #961 plans the delete, and #5615 holds the problem of a name that is used again.
 
-This version drops the requirement "read releases by namespace name" of the earlier version. It said that a read derives a storage slug from the name with the helper of the publish. Main has no such helper and stores no slug: a registry row holds the namespace ID, and the store finds the ID of the name in the same statement. The rule for an unsafe name on a read stays in the scenario "Hostile value".
+Version 2 dropped the requirement "read releases by namespace name" of the earlier version. It said that a read derives a storage slug from the name with the helper of the publish. Main has no such helper and stores no slug: a registry row holds the namespace ID, and the store finds the ID of the name in the same statement. The rule for an unsafe name on a read stays in the scenario "Hostile value".
 
 ## What main already does
 
@@ -48,15 +52,15 @@ The first version also named a rename of a namespace. Main has no rename. The ID
 
 ## ADR check
 
-**ADR 269: Private providers and modules** (decisions 1 to 3 are owner decisions, decision 4 is not). Decisions 4 and 6 apply. Current rule: this ADR, with ADR 345.
+**ADR 269: Private providers and modules** (decisions 1 to 3 are owner decisions, decision 4 is not). Decisions 4 and 6 apply. ADR 345 changes decision 11. ADR 473 amends decision 4.
 
 - Quote (decision 4): "A private address has the host of the server and the namespace of OpenDustpan."
 - Effect: an address with the ID names the same namespace. The host check stays.
 - Quote (decision 4): "Only a name in the registry-safe subset can publish: lowercase letters, digits and single dashes, with no dash at the start or the end".
-- Effect: the first version of this change let each name publish and said "No ADR is touched". That contradicts this line, so the part is out of scope until an accepted decision changes it.
+- Effect: ADR 473 (owner) amends this rule, “Allow the namespace ID for publishing and installs”. The restriction still applies to literal names.
 - Quote (decision 6): "A namespace never reads the registry of another namespace".
 - Effect: the read action is checked on the namespace that has the ID.
-- Conflict: none in the part that stays.
+- Conflict: none under ADR 473.
 
 **ADR 362: a stored reference uses the stable ID.** Quote (`CLAUDE.md`): "Use the stable ID for each stored reference to an entity that a user can rename, or remove and make again." A `source` in a configuration is such a reference, and it can now hold the ID. Conflict: none.
 

@@ -60,12 +60,25 @@ func TestFollowsRetryKeepsTheCommit(t *testing.T) {
 			created, err)
 	}
 
+	// A restored job can have a different starter under the same key.
+	for key, saved := range p.keys {
+		saved.StartedByID = "prn-old"
+		p.keys[key] = saved
+	}
+
+	mismatch, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, job.ErrKeyConflict) || mismatch.ID != "" {
+		t.Errorf("a stored job with a different starter = %q, %v; want ErrKeyConflict", mismatch.ID, err)
+	}
+
+	// Namespace service subjects include their ID. A changed ID with
+	// the former subject fails validation before the key lookup.
 	x.service.ID, x.ids.id, x.row.RunAsID = "prn-new", "prn-new", "prn-new"
 	x.admission.Expected = x.row
 
 	other, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
-	if !errors.Is(err, job.ErrKeyConflict) || other.ID != "" {
-		t.Errorf("a new service with the subject = the job %q, %v; want ErrKeyConflict", other.ID, err)
+	if !errors.Is(err, identity.ErrDenied) || other.ID != "" {
+		t.Errorf("a new service with the subject = the job %q, %v; want ErrDenied", other.ID, err)
 	}
 
 	if len(p.asked) != 1 {

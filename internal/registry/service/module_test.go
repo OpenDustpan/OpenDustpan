@@ -122,7 +122,8 @@ func (e *env) publishModule(v string, data []byte) (registry.Release, error) {
 	}
 
 	rel, err := e.svc.PublishModule(ctx, e.caller, service.ModulePublishRequest{
-		Namespace: acme, Name: "vpc", System: "aws", Version: v, Upload: st.Token,
+		NamespaceID: "",
+		Namespace:   acme, Name: "vpc", System: "aws", Version: v, Upload: st.Token,
 	})
 	if err != nil {
 		return registry.Release{}, fmt.Errorf("publish: %w", err)
@@ -446,11 +447,12 @@ func TestPublishModuleRequestChecks(t *testing.T) {
 	}
 
 	good := service.ModulePublishRequest{
-		Namespace: acme,
-		Name:      "vpc",
-		System:    "aws",
-		Version:   "1.0.0",
-		Upload:    st.Token,
+		NamespaceID: "",
+		Namespace:   acme,
+		Name:        "vpc",
+		System:      "aws",
+		Version:     "1.0.0",
+		Upload:      st.Token,
 	}
 	never := strings.Repeat("a", 32)
 
@@ -503,7 +505,7 @@ func TestPublishModuleRequestChecks(t *testing.T) {
 			"unknown namespace",
 			func(r *service.ModulePublishRequest) { r.Namespace = "gamma" },
 			e.caller,
-			namespace.ErrNotFound,
+			identity.ErrDenied,
 		},
 		{"no caller", func(*service.ModulePublishRequest) {}, nil, identity.ErrUnauthenticated},
 	}

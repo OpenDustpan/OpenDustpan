@@ -32,6 +32,20 @@ func (v verdictSession) Authenticate(context.Context, session.Secret, audit.Entr
 	return v.match, nil
 }
 
+// noGeneration opens each access cookie as one with no session generation, as a
+// server that sealed such a cookie before could have made it. The sealer of the
+// ring refuses to seal one.
+type noGeneration struct {
+	session.Sealer
+}
+
+func (s noGeneration) OpenAccess(ctx context.Context, raw string, now time.Time) (session.AccessClaims, error) {
+	c, err := s.Sealer.OpenAccess(ctx, raw, now)
+	c.Generation = 0
+
+	return c, err
+}
+
 func (v verdictSession) AuthenticateSignOut(
 	ctx context.Context,
 	k session.Secret,
@@ -87,7 +101,11 @@ func signedVerdictOf(
 		t.Fatal("seal access")
 	}
 	v := verdictSession{match: m, now: now}
-	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(ring.Ring.Sealer()),
+	sealer := session.Sealer(ring.Ring.Sealer())
+	if tc.name == "no generation" {
+		sealer = noGeneration{Sealer: sealer}
+	}
+	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(sealer),
 		sessionauth.WithStepMethods(stepMethodOfTest))
 	if err != nil {
 		t.Fatal(err)
@@ -216,8 +234,6 @@ func editProof(name string, claims *session.Claims, m *session.Match) {
 	switch name {
 	case "old generation":
 		claims.Generation--
-	case "no generation":
-		claims.Generation = 0
 	case "other owner":
 		m.Owner.ID = "prn-2"
 	case "other session":

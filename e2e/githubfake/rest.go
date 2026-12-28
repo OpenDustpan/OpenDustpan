@@ -50,7 +50,7 @@ func (f *Fake) handler() http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", f.getPull)
 	mux.HandleFunc("PATCH /repos/{owner}/{repo}/pulls/{number}", f.patchPull)
 	mux.HandleFunc("DELETE /repos/{owner}/{repo}/git/refs/{ref...}", f.deleteRef)
-	mux.HandleFunc("POST /graphql", f.graphql)
+	mux.HandleFunc("POST "+graphqlPath, f.graphql)
 	mux.HandleFunc("GET /{owner}/{repo}/info/refs", f.answerGit)
 	mux.HandleFunc("POST /{owner}/{repo}/git-upload-pack", f.answerGit)
 	// GitHub answers a path that it does not have, and a method that a path does

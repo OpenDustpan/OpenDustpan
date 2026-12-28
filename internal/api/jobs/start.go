@@ -144,7 +144,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// limit and a gate refuse the person too.
 		// The Git host reason is the last one: each other refusal names itself.
 		hostReason, _ := gitHostReason(err)
-		if denial, ok := refusal.Start(err, startActionOf(&req), req.Unit, hostReason); ok {
+		if denial, ok := refusal.Start(err, requestedAction(&req), req.Unit, hostReason); ok {
 			h.guard.RecordStart(r, p, denial)
 		}
 
@@ -171,6 +171,26 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 	}
 
 	h.answerStart(ctx, w, &j)
+}
+
+// requestedAction returns the action that starts req, which a refusal names when the
+// error names none: the write-back, the requested operation on a runner, or the start
+// of a plan for an operation that has none.
+func requestedAction(req *job.StartRequest) identity.Action {
+	if req.Executor == job.ExecutorWriteBack {
+		return identity.ActionUnitWriteBack
+	}
+
+	var spec job.Spec
+
+	spec.Unit, spec.Operation, spec.Executor = req.Unit, req.Operation, job.ExecutorRunner
+
+	needs, err := job.StartRequirements(spec, nil)
+	if err != nil || len(needs) == 0 {
+		return identity.ActionUnitRunPlan
+	}
+
+	return needs[0].Action
 }
 
 // Reasons of the audit entries of the refusals of a start. The entry never
@@ -377,7 +397,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 func (h *Handler) refusalsOf(
 	r *http.Request, p identity.Principal, req job.StartRequest, b *startBody,
 ) (job.StartRequest, error) {
-	if err := h.guard.CheckRepository(r, p, req.Unit, req.Location.Repository); err != nil {
+	if err := h.guard.CheckRepository(r, p, requestedAction(&req), req.Unit, req.Location.Repository); err != nil {
 		return job.StartRequest{}, err
 	}
 
@@ -414,7 +434,7 @@ func (h *Handler) breakGlassOf(
 ) (job.StartRequest, error) {
 	out, err := withBreakGlass(req, b)
 	if err != nil {
-		action, object := refusal.StartTarget(err, startActionOf(&req), req.Unit)
+		action, object := refusal.StartTarget(err, requestedAction(&req), req.Unit)
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: action, Object: object, Reason: reasonBreakGlassReason, ReasonWithin: nil, Window: 0,
 		})

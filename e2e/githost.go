@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"crypto/x509"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -33,6 +34,9 @@ type GitHostFake struct {
 	fake *githubfake.Fake
 	// worker makes the environment of the fake run a worker too.
 	worker bool
+	// loops makes the server run its background work, for example the delivery of an
+	// edit.
+	loops bool
 }
 
 // NewGitHostFakeWithWorker starts a fake whose environment also runs a worker. The
@@ -41,22 +45,46 @@ type GitHostFake struct {
 func NewGitHostFakeWithWorker(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return startGitHostFake(tb, time.Now, true)
+	fake := NewGitHostFakeInRealTime(tb)
+	fake.worker = true
+	return fake
 }
 
 // NewGitHostFake starts the fake. It stops when the test ends.
 func NewGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return startGitHostFake(tb, nil, false)
+	return startGitHostFake(tb, nil, nil)
 }
 
-// startGitHostFake starts the fake with the clock now. Nil means the clock of the
-// fake. worker makes its environment run a worker too.
-func startGitHostFake(tb testing.TB, now func() time.Time, worker bool) *GitHostFake {
+// NewWritableGitHostFake is NewGitHostFake with an app that can write commits and
+// pull requests. It has the real time, because the server compares the time of a
+// commit and of a merge with its clock. The server of its env also runs the background
+// work.
+func NewWritableGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return &GitHostFake{worker: worker, fake: githubfake.New(tb, githubfake.Config{
+	fake := startGitHostFake(tb, map[string]string{"contents": "write", "metadata": "read", "pull_requests": "write"},
+		time.Now)
+	fake.loops = true
+
+	return fake
+}
+
+// NewGitHostFakeInRealTime is NewGitHostFake with the real time, so that the
+// server and git accept the expiry of its tokens.
+func NewGitHostFakeInRealTime(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	return startGitHostFake(tb, nil, time.Now)
+}
+
+// startGitHostFake starts the fake with the permissions and the clock now. Nil
+// permissions are the ones of a read-only app. Nil means the clock of the fake.
+func startGitHostFake(tb testing.TB, permissions map[string]string, now func() time.Time) *GitHostFake {
+	tb.Helper()
+
+	return &GitHostFake{worker: false, loops: false, fake: githubfake.New(tb, githubfake.Config{
 		AppID:          "",
 		AppSlug:        "",
 		InstallationID: "",
@@ -67,7 +95,7 @@ func startGitHostFake(tb testing.TB, now func() time.Time, worker bool) *GitHost
 		},
 		UserToken:     "",
 		ClassicToken:  false,
-		Permissions:   nil,
+		Permissions:   permissions,
 		ContentsLimit: 0,
 		Key:           nil,
 		Now:           now,
@@ -127,12 +155,7 @@ func fakeOf(v any) *GitHostFake {
 func NewEnvWithGitHost(ctx context.Context, tb testing.TB, store Store, fake *GitHostFake) *Env {
 	tb.Helper()
 
-	gitHostFakes.Store(tb, fake)
-	tb.Cleanup(func() { gitHostFakes.Delete(tb) })
-
-	// The writes of the registration and of an installation need a console
-	// session with a recent sign-in.
-	return NewEnvWithRealTimeSignIn(ctx, tb, NoCLI(), store)
+	return NewEnvWithGitHostAndCLI(ctx, tb, NoCLI(), store, fake)
 }
 
 // NewEnvWithGitHostAndCLI starts a server as NewEnvWithGitHost does, for the tool
@@ -209,4 +232,55 @@ func gitHostOptions(tb testing.TB) []dustpan.Option {
 	}
 
 	return opts
+}
+
+// runsLoops reports whether the server of tb runs its background work.
+func runsLoops(tb testing.TB) bool {
+	tb.Helper()
+
+	v, found := gitHostFakes.Load(tb)
+	if !found {
+		return false
+	}
+
+	fake, ok := v.(*GitHostFake)
+
+	return ok && fake.loops
+}
+
+// loopsListener returns a listener for Server.Run when the server of tb runs its
+// background work, or nil. The CLI and the steps use the test server, not this address.
+func loopsListener(ctx context.Context, tb testing.TB) net.Listener {
+	tb.Helper()
+
+	if !runsLoops(tb) {
+		return nil
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatalf("listen for the background work: %v", err)
+	}
+
+	return ln
+}
+
+// runServer runs srv until the test ends. Server.Run starts the background work.
+func runServer(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
+	tb.Helper()
+
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+
+	go func() { done <- srv.Run(runCtx) }()
+
+	tb.Cleanup(func() {
+		stop()
+
+		if err := <-done; err != nil {
+			tb.Errorf("run the server: %v", err)
+		}
+	})
 }
