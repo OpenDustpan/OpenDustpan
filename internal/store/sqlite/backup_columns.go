@@ -537,6 +537,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSelfServiceBackupTables(),
 		sqliteQuotaBackupTables(),
 		sqliteTrustRuleBackupTables(),
+		sqliteClassificationBackupTables(),
 		sqliteAgentRecordBackupTables(),
 		sqliteUnmanagedBackupTables(),
 		sqliteBreakGlassReviewBackupTables(),
@@ -725,6 +726,10 @@ func sqliteNameLockControlTables() []sqliteBackupTable {
 		{
 			table:   backup.TableNameLockKey,
 			columns: []string{"id", "key"},
+		},
+		{
+			table:   backup.TableUsedAssertions,
+			columns: []string{"provider_id", "assertion_digest", "until_ms"},
 		},
 		{
 			table:   backup.TableUsedTickets,
