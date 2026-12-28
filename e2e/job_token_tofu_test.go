@@ -82,6 +82,7 @@ func jobTokenRunsOpenTofu(t *testing.T, env *e2e.Env, tofu e2e.Install) {
 	}
 
 	jobTokenReadsNoOtherOrganization(t, env, issued.Token)
+	jobTokenCallsNoOtherRoute(t, env, issued.Token)
 }
 
 // jobTokenPlansUnderALock locks the workspace as a person and runs a plan with the
@@ -151,16 +152,28 @@ func jobTokenReadsNoOtherOrganization(t *testing.T, env *e2e.Env, jobToken strin
 		t.Errorf("the refusals differ: %s for a known organization, %s for an unknown one", got, want)
 	}
 
-	refused("/api/v2/organizations/" + e2e.Namespace + "/workspaces")
-
-	for _, ns := range []string{known, e2e.Namespace} {
-		wantDeniedNamespaceRead(t, env, ns)
-	}
+	jobTokenDenialAudited(t, env, known, identity.ActionNamespaceRead)
 }
 
-// wantDeniedNamespaceRead checks that the audit log of ns has a denied read of the
-// namespace. It reads the log through the API, so it runs on each kind of server.
-func wantDeniedNamespaceRead(t *testing.T, env *e2e.Env, ns string) {
+// jobTokenCallsNoOtherRoute calls a route that no run needs, in the organization of
+// the job. The answer is 403, it names the guide with the routes of a job token, and
+// the audit log has a denied entry.
+func jobTokenCallsNoOtherRoute(t *testing.T, env *e2e.Env, jobToken string) {
+	t.Helper()
+
+	path := "/api/v2/organizations/" + e2e.Namespace + "/workspaces"
+
+	status, body, err := env.TFEStatus(t.Context(), jobToken, http.MethodGet, path, "")
+	if err != nil || status != http.StatusForbidden || !strings.Contains(body, "docs/guides/job-token-routes.md") {
+		t.Errorf("GET %s with the job token = %d, %v, want 403 that names the guide: %s", path, status, err, body)
+	}
+
+	jobTokenDenialAudited(t, env, e2e.Namespace, "caller:use-route")
+}
+
+// jobTokenDenialAudited fails if the audit log of ns has no denied entry of action. It
+// reads the log through the API, so it runs on each kind of server.
+func jobTokenDenialAudited(t *testing.T, env *e2e.Env, ns string, action identity.Action) {
 	t.Helper()
 
 	path := "/api/audit/entries?organization=" + url.QueryEscape(ns) + "&pageSize=200"
@@ -180,10 +193,10 @@ func wantDeniedNamespaceRead(t *testing.T, env *e2e.Env, ns string) {
 
 	for i := range listing.Entries {
 		e := &listing.Entries[i]
-		if e.Outcome == string(audit.OutcomeDenied) && e.Action == string(identity.ActionNamespaceRead) {
+		if e.Outcome == string(audit.OutcomeDenied) && e.Action == string(action) {
 			return
 		}
 	}
 
-	t.Errorf("the audit log of %s has no denied entry of the job token", ns)
+	t.Errorf("the audit log of %s has no denied entry %s of the job token", ns, action)
 }

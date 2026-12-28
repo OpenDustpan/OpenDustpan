@@ -168,7 +168,7 @@ func (f *fakeJobs) Apply(context.Context, job.Change, namespace.Fence, []audit.E
 	return job.Job{}, errUnexpected
 }
 
-func (f *fakeJobs) SetVerification(context.Context, job.ID, job.Verification, namespace.Fence, []audit.Entry,
+func (f *fakeJobs) SetVerification(context.Context, job.ID, job.VerificationResult, namespace.Fence, []audit.Entry,
 ) error {
 	f.note("SetVerification")
 
@@ -500,24 +500,25 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		},
 		State: job.StateRunning,
 		Wait:  job.WaitNone, WaitsFor: "",
-		Reason:         "",
-		Current:        1,
-		StartedBy:      "ada",
-		Source:         job.SourceSchedule,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "key-1",
-		RequestHash:    "",
-		Version:        3,
-		CreatedAt:      at,
-		UpdatedAt:      at.Add(time.Minute),
+		Reason:           "",
+		Current:          1,
+		StartedBy:        "ada",
+		Source:           job.SourceSchedule,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "key-1",
+		RequestHash:      "",
+		Version:          3,
+		CreatedAt:        at,
+		UpdatedAt:        at.Add(time.Minute),
 		Phases: []job.Phase{
 			{
 				ProxyLogs: nil,
@@ -563,6 +564,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						AllowSelf:  false,
 						Timeout:    0,
 						BindPlan:   true,
+						FreshAuth:  gate.NoFreshAuth(),
 						Users:      nil,
 						UserIDs:    nil,
 						UnitOwners: false,
@@ -570,6 +572,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
+				Waits:     0,
+				HeldToken: 0,
 				Refusals: []job.Refusal{
 					{
 						Runner: "run-1", Reason: job.ReleaseImagePullFailed,
@@ -602,8 +606,10 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: nil,
-				Decision: nil,
+				Refusals:  nil,
+				Waits:     0,
+				HeldToken: 0,
+				Decision:  nil,
 			},
 		},
 		StateChangedAt: time.Time{},
@@ -1332,6 +1338,40 @@ func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
 	}
 
 	return rec.Body.String()
+}
+
+// TestJobDocumentTellsWhyAJobIsVerified checks the rule and the reason. A job with no
+// result yet has neither.
+func TestJobDocumentTellsWhyAJobIsVerified(t *testing.T) {
+	t.Parallel()
+
+	for state, tt := range map[job.Verification]struct {
+		note *job.VerificationNote
+		want string
+	}{
+		job.VerificationNone: {nil, `"updatedAt"`},
+		job.VerificationPending: {
+			nil, `"verification":"pending","verificationReason":"the server has no result yet; after 1 day`,
+		},
+		job.VerificationVerified: {
+			&job.VerificationNote{Rule: job.RuleMergeCommit, Reason: ""},
+			`"verification":"verified","verifiedBy":"merge-commit","version"`,
+		},
+		job.VerificationUnknown: {
+			&job.VerificationNote{Rule: "", Reason: "no answer"},
+			`"verification":"unknown","verificationReason":"no answer","version"`,
+		},
+	} {
+		j := runningJob(t, testJob)
+		j.Verification, j.VerificationNote = state, tt.note
+
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tt.want) {
+			t.Errorf("%s: answer = %d %s, want %s in it", state, rec.Code, rec.Body.String(), tt.want)
+		}
+	}
 }
 
 // TestJobDocumentNamesTheCleanup checks the result of the cleanup of a write-back

@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
@@ -63,16 +64,20 @@ func (s *Store) GetTempAdminBySubject(ctx context.Context, subject string) (temp
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	row, subjectErr := s.queries.GetTempAdminBySubject(ctx, subject)
-	if errors.Is(subjectErr, sql.ErrNoRows) {
+	rows, err := s.queries.GetTempAdminBySubject(ctx, subject)
+
+	switch {
+	case err != nil:
+		return tempadmin.TempAdmin{}, fmt.Errorf("select temporary administrator: %w", err)
+	case len(rows) == 0:
 		return tempadmin.TempAdmin{}, tempadmin.ErrNotFound
+	case len(rows) > 1:
+		// Defense in depth: the unique index on the subject refuses a second
+		// principal. This read does not rely on it.
+		return tempadmin.TempAdmin{}, fmt.Errorf("select temporary administrator: %w", principal.ErrAmbiguousSubject)
 	}
 
-	if subjectErr != nil {
-		return tempadmin.TempAdmin{}, fmt.Errorf("select temporary administrator: %w", subjectErr)
-	}
-
-	return tempAdminOf(row), nil
+	return tempAdminOf(rows[0]), nil
 }
 
 // ListLastSiteAdministratorExpiries implements tempadmin.LastAdministratorReader.
@@ -82,8 +87,16 @@ func (s *Store) ListLastSiteAdministratorExpiries(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	facts := s.facts()
+
 	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
-		Role: access.RoleSiteAdministrator, NowMs: codec.Millis(now), UntilMs: codec.Millis(until),
+		NowMs:               codec.Millis(now),
+		UntilMs:             codec.Millis(until),
+		ConfiguredProviders: facts.ConfiguredProviders(),
+		StaticPassword:      facts.StaticPasswordSignIn(),
+		ServerScope:         serverScopeID,
+		PasswordSetting:     localuser.SettingEnabled,
+		Role:                access.RoleSiteAdministrator,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the last site administrators that expire: %w", err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,23 +289,30 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 		readErr, deleteErr error
 		noNamespace        bool
 		step, reason       string
+		// lost is the number of entries that the server counts as lost.
+		lost int
 	}{
 		"the read fails": {
 			readErr: errGetFault, deleteErr: nil, noNamespace: false, step: "read the session", reason: "",
+			lost: 1,
 		},
 		"the session is gone before the read": {
 			readErr: profile.ErrNotFound, deleteErr: nil, noNamespace: false, step: "", reason: "",
+			lost: 0,
 		},
 		"the namespace read fails": {
 			readErr: nil, deleteErr: nil, noNamespace: true, step: "read the namespace", reason: "",
+			lost: 1,
 		},
 		"the delete fails": {
 			readErr: nil, deleteErr: errGetFault, noNamespace: false, step: "delete the session",
 			reason: "the server could not delete the open session after a denied read",
+			lost:   0,
 		},
 		"another read deleted the session": {
 			readErr: nil, deleteErr: profile.ErrNotFound, noNamespace: false, step: "",
 			reason: "the open session ended before the denied read could delete it",
+			lost:   0,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -318,7 +326,10 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 				t.Fatalf("open: %v", err)
 			}
 
-			var logs strings.Builder
+			var (
+				logs strings.Builder
+				lost atomic.Int64
+			)
 
 			svc := rebuildOpenService(t, fx, func(c *profile.Config) {
 				c.Sessions = brokenEnd{
@@ -329,11 +340,14 @@ func TestEndDeniedSessionReportsAFailure(t *testing.T) {
 				if tc.noNamespace {
 					c.Namespaces = faultNamespaces{Store: c.Namespaces}
 				}
-			})
+			}, profile.WithLostRefusalCount(func() { lost.Add(1) }))
 
 			before := len(fx.m.entries[fx.ns])
 			svc.EndDeniedSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID)
 			checkEndLog(t, logs.String(), tc.step)
+
+			checkLost(t, logs.String(), int(lost.Load()), tc.lost)
+
 			checkReasons(t, entriesAfter(fx.m.entries[fx.ns], before), tc.reason)
 		})
 	}
@@ -352,6 +366,20 @@ func checkEndLog(t *testing.T, text, step string) {
 		if strings.Contains(text, detail) {
 			t.Errorf("log = %q holds %q", text, detail)
 		}
+	}
+}
+
+// checkLost checks that the service counted want lost entries, and that text holds
+// the warning of a lost entry only when there is one.
+func checkLost(t *testing.T, text string, got, want int) {
+	t.Helper()
+
+	if got != want {
+		t.Errorf("lost entries = %d, want %d", got, want)
+	}
+
+	if want > 0 {
+		checkWarning(t, text)
 	}
 }
 

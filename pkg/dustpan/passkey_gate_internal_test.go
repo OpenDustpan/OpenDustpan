@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -83,4 +84,65 @@ func TestPasskeyFailureGateBudget(t *testing.T) {
 	if err := gate.Admit(authgate.WithRequest(t.Context(), source)); err != nil {
 		t.Errorf("the source after the window: %v", err)
 	}
+}
+
+// TestPasskeyGatesAdmitANewSourceInAFlood spends the whole budget of more
+// sources than a gate tracks. A source that sent nothing gets in at both gates:
+// the full table refuses no one, so a flood never stops the sign-in of a
+// break-glass account. The last source of the flood is still refused.
+func TestPasskeyGatesAdmitANewSourceInAFlood(t *testing.T) {
+	t.Parallel()
+
+	clock := &gateClock{now: time.Date(2026, time.November, 6, 12, 0, 0, 0, time.UTC), mu: sync.Mutex{}}
+	log := slog.New(slog.DiscardHandler)
+
+	failures, err := newPasskeyFailureGate(nil, log, clock.Now)
+	if err != nil {
+		t.Fatalf("failure gate: %v", err)
+	}
+
+	begins, err := newPasskeyBeginGate(nil, log, clock.Now)
+	if err != nil {
+		t.Fatalf("begin gate: %v", err)
+	}
+
+	for name, gate := range map[string]*authgate.Gate{"failures": failures, "begins": begins} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			last := floodGate(t, gate, authgate.DefaultMaxSources+100)
+
+			err := gate.Admit(authgate.WithRequest(t.Context(), last))
+			if !errors.Is(err, authgate.ErrLimited) {
+				t.Errorf("source over its budget: err = %v, want ErrLimited", err)
+			}
+
+			if err := gate.Admit(authgate.WithRequest(t.Context(), "192.0.2.99")); err != nil {
+				t.Errorf("new source after the flood: %v", err)
+			}
+		})
+	}
+}
+
+// floodGate spends the whole budget of count sources at gate, and returns the
+// last one. It fails the test when the gate refuses the first request of one.
+func floodGate(t *testing.T, gate *authgate.Gate, count int) string {
+	t.Helper()
+
+	last := ""
+
+	for i := range count {
+		last = fmt.Sprintf("10.%d.%d.%d", i>>16, (i>>8)&0xff, i&0xff)
+		ctx := authgate.WithRequest(t.Context(), last)
+
+		if err := gate.Admit(ctx); err != nil {
+			t.Fatalf("first request of source %d of the flood: %v", i+1, err)
+		}
+
+		for range authgate.DefaultBurst {
+			gate.Fail(ctx)
+		}
+	}
+
+	return last
 }

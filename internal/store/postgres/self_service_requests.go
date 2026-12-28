@@ -4,31 +4,37 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/selfservicestore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// SelfServiceUnits makes the writer of units of one submit on the transaction
-// tx of the store. The writer is valid only inside that submit, and it never
+// SelfServiceUnits makes the writer of units of one write on the transaction
+// tx of the store. The writer is valid only inside that write, and it never
 // commits tx or rolls it back.
 type SelfServiceUnits func(tx pgx.Tx) selfservice.UnitTx
 
 // SelfServiceRequests returns the store of self-service requests. Each write checks
 // the installation state and the fence of its namespace, and appends its audit
-// entries in its own transaction. The store calls units one time in each submit
-// that makes a unit. With a nil units, such a submit fails.
+// entries in its own transaction. The store calls units one time in each write
+// that makes a unit. A nil units takes the writer of this store, which makes the
+// units of both tools: only a test gives another one.
 func (s *Store) SelfServiceRequests(units SelfServiceUnits) selfservicestore.RequestStore {
 	return selfservicestore.NewRequestStore(selfServiceRunner{s: s, units: units})
 }
@@ -47,6 +53,33 @@ var _ selfservicestore.RequestRunner = selfServiceRunner{s: nil, units: nil}
 func (r selfServiceRunner) Write(
 	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
 ) error {
+	return r.run(ctx, fence, fn, nil)
+}
+
+// WriteUnit implements selfservicestore.RequestRunner. It takes the lock of the
+// scope @server before the namespace row, as each create of a unit in a collection
+// does, so that the two never wait for each other.
+func (r selfServiceRunner) WriteUnit(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+) error {
+	return r.run(ctx, fence, fn, takeServerAuditLock)
+}
+
+// Read implements selfservicestore.RequestRunner.
+func (r selfServiceRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
+	return r.s.inSnapshotTx(ctx, func(q *db.Queries) error {
+		return fn(&selfServiceTx{
+			tx: nil, q: q, units: nil, locked: auditlock.Tx{},
+			fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+		})
+	})
+}
+
+// run runs fn after first, the locks that come before the namespace row.
+func (r selfServiceRunner) run(
+	ctx context.Context, fence namespace.Fence, fn func(selfservicestore.RequestTx) error,
+	first func(ctx context.Context, q *db.Queries) error,
+) error {
 	var write selfServiceTx
 
 	err := pgx.BeginTxFunc(ctx, r.s.txs, writeTxOptions(), func(tx pgx.Tx) error {
@@ -55,11 +88,21 @@ func (r selfServiceRunner) Write(
 		}
 
 		q := r.s.queries.WithTx(tx)
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+
+		if first != nil {
+			if err := first(ctx, q); err != nil {
+				return err
+			}
+		}
+
+		locked, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
-		write = selfServiceTx{tx: tx, q: q, units: r.units, fence: fence, starts: nil}
+		write = selfServiceTx{
+			tx: tx, q: locked.Queries(), units: r.units, locked: locked, fence: fence, starts: nil,
+		}
 
 		return fn(&write)
 	})
@@ -72,26 +115,22 @@ func (r selfServiceRunner) Write(
 	return nil
 }
 
-// Read implements selfservicestore.RequestRunner.
-func (r selfServiceRunner) Read(ctx context.Context, fn func(selfservicestore.RequestTx) error) error {
-	return r.s.inSnapshotTx(ctx, func(q *db.Queries) error {
-		return fn(&selfServiceTx{
-			tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
-		})
-	})
-}
-
 // selfServiceTx is the selfservicestore.RequestTx over one transaction. A read has
-// no fence and no writer of units.
+// no fence, no writer of units and no audit lock, so it cannot append an entry.
 type selfServiceTx struct {
 	tx     pgx.Tx
 	q      *db.Queries
 	units  SelfServiceUnits
+	locked auditlock.Tx
 	fence  namespace.Fence
 	starts []durable.Kind
 }
 
-var _ selfservicestore.RestoreTx = (*selfServiceTx)(nil)
+var (
+	_ selfservicestore.RequestTx = (*selfServiceTx)(nil)
+	_ selfservicestore.UnitTx    = (*selfServiceTx)(nil)
+	_ selfservicestore.RestoreTx = restoredSelfServiceTx{selfServiceTx: nil, locks: nil, inFlight: nil}
+)
 
 // Now implements selfservicestore.RequestTx.
 func (t *selfServiceTx) Now(ctx context.Context) (time.Time, error) {
@@ -123,6 +162,28 @@ func (t *selfServiceTx) FinalJob(ctx context.Context, ns namespace.Name, unitID 
 	row, _, err := unitState(ctx, t.q, ns.String(), unitID)
 
 	return job.ID(row.FinalJob), err
+}
+
+// RequestByID implements selfservicestore.RequestTx.
+func (t *selfServiceTx) RequestByID(
+	ctx context.Context, ns namespace.Name, id string,
+) (selfservicestore.RequestRow, bool, error) {
+	var none selfservicestore.RequestRow
+
+	row, err := t.q.GetSelfServiceRequestByID(ctx, db.GetSelfServiceRequestByIDParams{
+		Namespace: ns.String(), ID: id,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+
+	if err != nil {
+		return none, false, fmt.Errorf("select self-service request by its ID: %w", err)
+	}
+
+	one := db.GetSelfServiceRequestRow(row)
+
+	return selfServiceRequestRow(&one), true, nil
 }
 
 // RequestOfUnit implements selfservicestore.RequestTx.
@@ -183,6 +244,7 @@ func selfServiceRequestRow(r *db.GetSelfServiceRequestRow) selfservicestore.Requ
 		UnitName:        r.UnitName,
 		UnitTool:        r.UnitTool,
 		UnitID:          r.UnitID,
+		UnitRevision:    r.UnitRevision,
 		QuotaScopesJSON: r.QuotaScopesJson,
 		LastRevision:    r.LastRevision,
 		AppliedRevision: r.AppliedRevision,
@@ -305,6 +367,7 @@ func (t *selfServiceTx) InsertRequest(ctx context.Context, r *selfservicestore.R
 		UnitName:        r.UnitName,
 		UnitTool:        r.UnitTool,
 		UnitID:          r.UnitID,
+		UnitRevision:    r.UnitRevision,
 		QuotaScopesJson: r.QuotaScopesJSON,
 		LastRevision:    r.LastRevision,
 		AppliedRevision: r.AppliedRevision,
@@ -328,6 +391,7 @@ func (t *selfServiceTx) UpdateRequest(ctx context.Context, r *selfservicestore.R
 		Ensure:          r.Ensure,
 		UnitTool:        r.UnitTool,
 		UnitID:          r.UnitID,
+		UnitRevision:    r.UnitRevision,
 		QuotaScopesJson: r.QuotaScopesJSON,
 		LastRevision:    r.LastRevision,
 		AppliedRevision: r.AppliedRevision,
@@ -407,9 +471,9 @@ func (t *selfServiceTx) Quota(fn func(q quota.Tx) error) error {
 }
 
 // Provision implements selfservicestore.RequestTx.
-func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) (identity.Object, error) {
+func (t *selfServiceTx) Provision(ctx context.Context, p *selfservice.Provision) (identity.Object, error) {
 	if t.units == nil {
-		return identity.Object{}, selfservicestore.ErrNoUnitWriter
+		return selfservicestore.MakeUnit(ctx, t, t.fence, p)
 	}
 
 	u, err := t.units(t.tx).Provision(ctx, p)
@@ -418,6 +482,26 @@ func (t *selfServiceTx) Provision(ctx context.Context, p selfservice.Provision) 
 	}
 
 	return u, nil
+}
+
+// CreateStack implements selfservicestore.UnitTx.
+func (t *selfServiceTx) CreateStack(ctx context.Context, st stack.Stack, m collection.Move, e audit.Entry) error {
+	if err := createStackRows(ctx, t.locked, st, causeOfEntry(t.fence, e)); err != nil {
+		return err
+	}
+
+	return t.place(ctx, m, e)
+}
+
+// CreateWorkspace implements selfservicestore.UnitTx.
+func (t *selfServiceTx) CreateWorkspace(
+	ctx context.Context, w workspace.Workspace, m collection.Move, e audit.Entry,
+) error {
+	if err := createWorkspaceRows(ctx, t.locked, w, causeOfEntry(t.fence, e)); err != nil {
+		return err
+	}
+
+	return t.place(ctx, m, e)
 }
 
 // Start implements selfservicestore.RequestTx. The runner publishes the kind
@@ -436,7 +520,7 @@ func (t *selfServiceTx) Start(ctx context.Context, req durable.StartRequest) (du
 // Append implements selfservicestore.RequestTx.
 func (t *selfServiceTx) Append(ctx context.Context, e []audit.Entry) error {
 	for i := range e {
-		if _, err := appendAuditEntry(ctx, t.q, e[i]); err != nil {
+		if _, err := appendAuditEntry(ctx, t.locked, e[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -444,9 +528,57 @@ func (t *selfServiceTx) Append(ctx context.Context, e []audit.Entry) error {
 	return nil
 }
 
+// restoredSelfServiceTx is the selfservicestore.RestoreTx over the transaction of a
+// swap. The restored revisions are in more than one namespace. locks holds the audit
+// lock of each one, and inFlight holds the revisions in flight, read one time.
+type restoredSelfServiceTx struct {
+	*selfServiceTx
+
+	locks    map[namespace.Name]auditlock.Tx
+	inFlight []selfservicestore.InFlightRow
+}
+
+// Append implements selfservicestore.RequestTx. It refuses an entry of a namespace
+// that is not in locks.
+func (t restoredSelfServiceTx) Append(ctx context.Context, e []audit.Entry) error {
+	for i := range e {
+		if _, err := appendAuditEntry(ctx, t.locks[e[i].Namespace], e[i]); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// lockNamespacesInOrder takes the audit lock of each namespace of names one time, in
+// the order of their bytes, whatever the order of names is. Two transactions that lock
+// their namespaces only with this function, and hold no namespace row before the call,
+// cannot deadlock on these rows.
+func lockNamespacesInOrder(
+	ctx context.Context, q *db.Queries, names []namespace.Name,
+) (map[namespace.Name]auditlock.Tx, error) {
+	locks := make(map[namespace.Name]auditlock.Tx, len(names))
+
+	for _, ns := range slices.Compact(slices.Sorted(slices.Values(names))) {
+		locked, err := auditlock.Existing(ctx, q, ns)
+		if err != nil {
+			return nil, fmt.Errorf("lock the namespace of an audit entry: %w", err)
+		}
+
+		locks[ns] = locked
+	}
+
+	return locks, nil
+}
+
 // InFlight implements selfservicestore.RestoreTx.
-func (t *selfServiceTx) InFlight(ctx context.Context) ([]selfservicestore.InFlightRow, error) {
-	rows, err := t.q.ListSelfServiceRevisionsInFlight(ctx)
+func (t restoredSelfServiceTx) InFlight(context.Context) ([]selfservicestore.InFlightRow, error) {
+	return t.inFlight, nil
+}
+
+// restoredInFlight returns the revisions in flight of the restored data.
+func restoredInFlight(ctx context.Context, q *db.Queries) ([]selfservicestore.InFlightRow, error) {
+	rows, err := q.ListSelfServiceRevisionsInFlight(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list the self-service revisions in flight: %w", err)
 	}
@@ -468,8 +600,32 @@ func (t *selfServiceTx) InFlight(ctx context.Context) ([]selfservicestore.InFlig
 // restored data, in the transaction of the swap. q reads and writes the
 // restored tables. The workers find the started operations with their poll.
 func endRestoredSelfService(ctx context.Context, q *db.Queries, restore backup.RestoreID) error {
-	err := selfservicestore.EndRestored(ctx, &selfServiceTx{
-		tx: nil, q: q, units: nil, fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+	// The rows are read one time, before the locks, because no other transaction can
+	// change them here.
+	rows, err := restoredInFlight(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	names := make([]namespace.Name, 0, len(rows))
+	for i := range rows {
+		names = append(names, rows[i].Ref.Namespace)
+	}
+
+	// All locks come before the first append. The swap changed each of these rows before,
+	// in this transaction, and no other transaction sees the restored schema yet. So the
+	// locks wait for nothing here. The fixed order does not rely on that.
+	locks, err := lockNamespacesInOrder(ctx, q, names)
+	if err != nil {
+		return err
+	}
+
+	err = selfservicestore.EndRestored(ctx, restoredSelfServiceTx{
+		selfServiceTx: &selfServiceTx{
+			tx: nil, q: q, units: nil, locked: auditlock.Tx{},
+			fence: namespace.Fence{Namespace: "", FailoverVersion: 0}, starts: nil,
+		},
+		locks: locks, inFlight: rows,
 	}, restore.String())
 	if err != nil {
 		return fmt.Errorf("self-service: %w", err)
@@ -478,11 +634,29 @@ func endRestoredSelfService(ctx context.Context, q *db.Queries, restore backup.R
 	return nil
 }
 
-// selfServiceMarker returns the narrow view of the transaction of q that a state
-// write gets. The transaction checked fence, and holds the lock of the audit
-// appends of the namespace.
-func selfServiceMarker(q *db.Queries, fence namespace.Fence) selfservicestore.StateMarker {
-	return selfservicestore.NewStateMarker(
-		&selfServiceTx{tx: nil, q: q, units: nil, fence: fence, starts: nil}, fence,
-	)
+// selfServiceMarker returns the narrow view of the transaction of locked that a state
+// write gets. The transaction checked fence, and holds the lock of the audit appends of
+// the namespace. It returns auditlock.ErrNotLocked when locked does not hold that lock.
+func selfServiceMarker(locked auditlock.Tx, fence namespace.Fence) (selfservicestore.StateMarker, error) {
+	if err := locked.Check(fence.Namespace); err != nil {
+		return selfservicestore.StateMarker{}, fmt.Errorf("mark a state write: %w", err)
+	}
+
+	return selfservicestore.NewStateMarker(&selfServiceTx{
+		tx: nil, q: locked.Queries(), units: nil, locked: locked, fence: fence, starts: nil,
+	}, fence), nil
+}
+
+// place puts the new unit of m in its collection.
+func (t *selfServiceTx) place(ctx context.Context, m collection.Move, e audit.Entry) error {
+	err := setUnitCollection(ctx, t.q, m, e)
+	if err != nil {
+		if errors.Is(err, collection.ErrNotFound) {
+			return fmt.Errorf("%w: %s with the ID %s", collection.ErrNotFound, m.To, m.ToID)
+		}
+
+		return fmt.Errorf("set the collection of the new unit: %w", err)
+	}
+
+	return nil
 }

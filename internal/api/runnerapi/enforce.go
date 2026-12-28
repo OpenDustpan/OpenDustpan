@@ -213,11 +213,11 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 	}
 
 	if rt.Path == protocol.PathPoll {
-		if err = h.pollNonce(r, proof, now); err != nil {
+		if err = h.pollNonce(r, proof); err != nil {
 			return h.refuseNonce(r, rn.ID, fmt.Errorf("poll nonce: %w", err))
 		}
 	} else if protocol.NeedsNonce(rt.Path) {
-		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof), now)
+		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof))
 		if err != nil {
 			return h.refuseNonce(r, rn.ID, fmt.Errorf("keep nonce: %w", err))
 		}

@@ -14,7 +14,7 @@ func TestAColumnWithNoKindRefuses(t *testing.T) {
 
 	refs := keptRefs{names: map[string]bool{}, ids: map[string]bool{}, grants: nil}
 
-	for _, kind := range []Ref{0, GrantObject + 1} {
+	for _, kind := range []Ref{0, PreviewTarget + 1} {
 		column := Column{Table: "grants", Name: "new", Ref: kind, Why: ""}
 		if _, _, err := refs.namespacesOf(column); !errors.Is(err, backup.ErrExportRead) {
 			t.Errorf("kind %d = %v, want ErrExportRead", kind, err)

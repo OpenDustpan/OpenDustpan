@@ -20,8 +20,7 @@ Each case is replayed in two orders: the suite replays the batches in arrival
 order, and `TestCorpusSequenceOrder` replays the same entries in `sequenceID`
 order. Both results must match the export. The CLI sends its batches one after the
 other, but the entries of one batch can have another order. That is so in some
-cases with a refresh, for example `v3.268.0-refresh-links`. `TestCorpusVersion` checks the version and the
-features of the result.
+cases with a refresh, for example `v3.268.0-refresh-links`.
 
 ## Record the cases of a release
 
@@ -94,6 +93,7 @@ difference means that the replay builds another state than the CLI.
 | `snippet-create`, `snippet-update`, `snippet-delete`, `after-snippet`, `refresh-snippet` | Uses `pulumi do` on one resource | 3.262.0 and later |
 | `state-migration` | Migrates the state of a component and its child | 3.264.0 and later |
 | `state-migration-failed` | Does the same and fails before the program names the child | 3.264.0 and later |
+| `state-migration-after-refresh` | Finds that a resource is gone and fails to create it again, then migrates the component while another resource still depends on the removed one. It uses `--refresh --run-program --continue-on-error` | 3.264.0 and later |
 
 A release can be missing for these reasons:
 
@@ -109,9 +109,7 @@ No recorded case holds these forms, because no program was found that makes the
 CLI send them. The tests of `internal/pulumijournal` that build their entries by
 hand cover them:
 
-- a success that removes a resource which the same update made;
-- a refresh that removes or changes such a resource;
-- a success that is part of a refresh;
+- a refresh that removes or changes a resource which the same update made;
 - a state migration that patches the base or the new states;
 - a state migration after a mark for a delete or a replacement;
 - the outputs of a resource that the update does not touch otherwise;
@@ -137,21 +135,16 @@ The comparison leaves out what differs between two runs of the same update:
   engine completed them, and the replay lists them in journal order. The order of
   two resources with one URN must be equal.
 
-It also leaves out three differences between the replay and a checkpoint. The
-replayer of the Pulumi CLI has the first two as well:
+It also leaves out two differences between the replay and a checkpoint. The
+replayer of the Pulumi CLI has the first one as well:
 
-- The version of the deployment. The CLI lowers version 4 to 3 in a checkpoint for
-  a server that does not name version 4 in its capabilities. A replay does not
-  lower it.
 - A property that depends on no resource. After a refresh, the replay leaves it out
   of `propertyDependencies`. The engine reads a missing property in the same way.
 - An empty list of resources. The CLI leaves the member out.
 
-The comparison reads the deployment only. `TestCorpusVersion` checks the features
-beside it.
-
-Each other difference in the deployment fails. `TestNormalize` in `pkg/stack/replayertest` shows it
-for a lost resource, a lost or changed dependency, a changed output, a lost
+Each other difference fails, also in the version of the deployment and in the
+list of its features. `TestNormalize` in `pkg/stack/replayertest` shows it for
+another version, another list of features, a lost resource, a lost or changed dependency, a changed output, a lost
 pending operation and others.
 
 The replay keeps a member of `metadata` that it does not know. The CLI drops it

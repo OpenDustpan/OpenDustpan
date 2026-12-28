@@ -133,6 +133,7 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -190,7 +191,9 @@ func restoreJob(unit identity.Object) job.Job {
 			Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
 			Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			ProxyLogs: nil, Refusals: nil,
-			Decision: nil,
+			Waits:     0,
+			HeldToken: 0,
+			Decision:  nil,
 		}
 	}
 
@@ -218,22 +221,24 @@ func restoreJob(unit identity.Object) job.Job {
 		Current:   0,
 		StartedBy: "al",
 		Intent:    nil, Cleanup: nil,
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		Trigger:        nil,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "", Restored: nil,
-		StartedWith: "",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		Trigger:          nil,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		StartedWith:      "",
+		Restored:         nil,
 	}
 }
 

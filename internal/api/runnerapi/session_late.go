@@ -200,7 +200,7 @@ func (h *Handler) lateReport(r *http.Request, rt Route, in lateProof, cause erro
 func (h *Handler) provenSession(r *http.Request, in lateProof) (runner.EndedSession, bool, error) {
 	ended, err := h.handoffs.EndedSession(r.Context(), in.proof.Subject)
 	if err == nil && ended.Kind == runner.SessionKindLauncher {
-		signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: in.sum}
+		signed := signedSessionRequest(r, in.sum)
 
 		return ended, runner.CheckProof(ended.Key, in.proof, signed, h.now()) == nil, nil
 	}
@@ -308,7 +308,7 @@ func (h *Handler) firstLate(ctx context.Context, id string, rep lateReport) bool
 
 	// The nonces of the proofs are in the same table. A proof signs its nonce,
 	// so only the session itself could use this text for one.
-	err := h.handoffs.UseNonce(ctx, id, "late:"+path.Join(string(rep.action), rep.step), now.Add(lateReportOnce), now)
+	err := h.handoffs.UseNonce(ctx, id, "late:"+path.Join(string(rep.action), rep.step), now.Add(lateReportOnce))
 	if errors.Is(err, runner.ErrReplay) {
 		return false
 	}

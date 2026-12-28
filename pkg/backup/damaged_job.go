@@ -43,8 +43,10 @@ type JobRow struct {
 // JobRowChecker applies the rules of a stored job to one job row of a
 // backup. The store of jobs implements it, and the restore uses the same
 // function on its staged rows, so the check of a backup and a restore never
-// disagree. It returns nil for a row that the server could read, and a
-// *DamagedJobError for a row that it could not. It fails closed: an error
+// disagree. It returns nil for a row that the server could read, and for a
+// row of an ended job with the body LeftOutJobBody. It returns a
+// *DamagedJobError for every other row, also for a job that did not end and
+// that has the body LeftOutJobBody. It fails closed: an error
 // that is not a *DamagedJobError is also a refusal.
 type JobRowChecker interface {
 	CheckJobRow(row JobRow) error
@@ -130,24 +132,30 @@ func cleanJobField(s string) string {
 var errJobCheckInput = errors.New("the job check cannot read the backup tables")
 
 // checkBackupJobs reads the namespaces and the jobs tables of a backup and
-// applies checker to each job row. It returns the first *DamagedJobError, so
+// applies checker to each job row. It returns the ended jobs whose body the
+// backup left out, which must be the jobs that the manifest names. It returns
+// the first *DamagedJobError, so
 // backup check names the same row that a restore stops at. A table file that
 // does not match its descriptor returns ErrCorrupt.
-func checkBackupJobs(ctx context.Context, checker JobRowChecker, open PortableOpener, manifest Manifest) error {
+func checkBackupJobs(
+	ctx context.Context, checker JobRowChecker, open PortableOpener, manifest Manifest,
+) (LeftOutJobs, error) {
+	left := noLeftOutJobs()
+
 	if checker == nil {
 		// Fail closed: a service without a checker never reports a backup
 		// as complete.
-		return fmt.Errorf("%w: no job checker", errJobCheckInput)
+		return left, fmt.Errorf("%w: no job checker", errJobCheckInput)
 	}
 
 	names, err := readNamespaceNames(ctx, open, manifest)
 	if err != nil {
-		return err
+		return left, err
 	}
 
-	table, file, err := portableTableOf(manifest, "jobs")
+	table, file, err := portableTableOf(manifest, portTableJobs)
 	if err != nil {
-		return err
+		return left, err
 	}
 
 	pos := columnIndex(table)
@@ -164,8 +172,13 @@ func checkBackupJobs(ctx context.Context, checker JobRowChecker, open PortableOp
 
 		row.Namespace = name
 
-		if checkErr := checker.CheckJobRow(row); checkErr != nil {
-			return asDamagedJob(row, checkErr)
+		leftOut, checkErr := checkJobRow(checker, &row)
+		if checkErr != nil {
+			return checkErr
+		}
+
+		if leftOut {
+			addLeftOut(&left, &row, "")
 		}
 
 		return nil
@@ -174,13 +187,13 @@ func checkBackupJobs(ctx context.Context, checker JobRowChecker, open PortableOp
 		// A damaged job keeps its own text, which starts with the prefix that
 		// a client reads. Any other error names the step that failed.
 		if damaged, ok := errors.AsType[*DamagedJobError](err); ok && damaged != nil {
-			return damaged
+			return noLeftOutJobs(), damaged
 		}
 
-		return fmt.Errorf("read the jobs of the backup: %w", err)
+		return noLeftOutJobs(), fmt.Errorf("read the jobs of the backup: %w", err)
 	}
 
-	return nil
+	return checkManifestLeftOut(manifest, left)
 }
 
 // asDamagedJob returns err as a *DamagedJobError. An error of another type

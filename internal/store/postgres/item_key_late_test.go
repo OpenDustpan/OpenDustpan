@@ -52,6 +52,8 @@ func TestLateItemKeyCommits(t *testing.T) {
 		return storetest.LateKeyRig{
 			Store: s, Jobs: jobRunner{s: s},
 			SetAttemptDeadline: func(d time.Duration) { postgres.SetItemKeyAttemptDeadline(s, d) },
+			SetNow:             func(now func() time.Time) { postgres.SetNowForTest(s, now) },
+			UpdateClockReads:   4,
 		}
 	})
 }

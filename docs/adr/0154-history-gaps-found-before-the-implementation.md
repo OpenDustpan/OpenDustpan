@@ -494,3 +494,7 @@ ADR 1 forbids edits to an accepted ADR. So this ADR records what it replaces:
   7. The adapter sets `ReadCommitted` explicitly for write transactions.
   8. The routes of decisions 8 and 20, with the port
      `inventory.UnitStateAt` of each tool.
+
+## Changelog
+
+- 2026-12-27, wording refinement (this ADR, lead): decisions 10 and 11, the names of the port only. Before: `PrepareItemKey(ctx context.Context, ref ItemRef) (ItemKey, error)` and the parameter `key secret.ItemKey`. After: `PrepareItemKey(ctx context.Context, ref ItemRef, ns namespace.Namespace) (PreparedItemKey, error)` and the parameter `key secret.PreparedItemKey`. Only the sealer makes a `PreparedItemKey` outside the tests, so a key with no blob cannot reach a store. Intent: "Two steps: prepare the key, then create the item with it" in decision 10. The text of decisions 10 and 11 keeps the names from before. The decisions of this ADR do not change.

@@ -1,5 +1,7 @@
 package errcode
 
+import "slices"
+
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
@@ -21,11 +23,13 @@ const (
 	UnitSettingsNotFound = "unit-settings.not-found"
 	// UnitSettingsPoolUnknown means that the namespace has no runner pool for jobs with the ID.
 	UnitSettingsPoolUnknown = "unit-settings.pool-unknown"
+	// UnitSettingsProfileUnknown means that the namespace has no profile with the ID.
+	UnitSettingsProfileUnknown = "unit-settings.profile-unknown"
 )
 
-// unitSettingsSpecs are the codes of the settings of a unit.
+// unitSettingsSpecs are the codes of the settings of a unit, with those of its execution settings.
 func unitSettingsSpecs() []Spec {
-	return []Spec{
+	return slices.Concat(executionSpecs(), []Spec{
 		{
 			Code:    UnitSettingsApplyTimingForbidden,
 			Meaning: "a wider level forbids an apply timing that differs from its own",
@@ -63,5 +67,6 @@ func unitSettingsSpecs() []Spec {
 			Meaning: "the namespace has no runner pool for jobs with the ID",
 			Args:    nil,
 		},
-	}
+		{Code: UnitSettingsProfileUnknown, Meaning: "the namespace has no profile with the ID", Args: nil},
+	})
 }

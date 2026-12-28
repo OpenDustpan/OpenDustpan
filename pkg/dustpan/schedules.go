@@ -175,6 +175,8 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	specs = append(specs, s.sourceSweepSchedule()...)
+
 	if s.supersededSweeper != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: stack.SupersededSweepName, Kind: stack.KindSupersededSweep, Version: stack.SupersededSweepVersion,
@@ -184,7 +186,9 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 
 	specs = append(specs, s.claimSweepSchedule()...)
 	specs = append(specs, s.profilePurgeSchedule()...)
+	specs = append(specs, s.itemKeyCleanupSchedule()...)
 	specs = append(specs, s.grantExpirySchedule()...)
+	specs = append(specs, s.historyExpirySchedule()...)
 	specs = append(specs, s.lockWatchSchedule()...)
 
 	return append(specs, s.issuerRotateSchedule()...)
@@ -250,11 +254,15 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, s.artifactSweepKind())
 	}
 
+	kinds = append(kinds, s.sourceSweepKind()...)
+
 	if s.supersededSweeper != nil {
 		kinds = append(kinds, s.supersededSweepKind())
 	}
 
 	kinds = append(kinds, s.profilePurgeKind()...)
+	kinds = append(kinds, s.itemKeyCleanupKind()...)
+	kinds = append(kinds, s.historyExpiryKind()...)
 	kinds = append(kinds, s.lockWatchKind()...)
 
 	return append(kinds, s.issuerRotateKindSpec()...)

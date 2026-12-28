@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -54,5 +55,31 @@ func TestMemoKeepsTwoUnitsWithOneName(t *testing.T) {
 	a, b := refOf(t, "pulumi", "acme", "web/prod", "stk-a"), refOf(t, "pulumi", "acme", "web/prod", "stk-b")
 	if memoKey(a) == memoKey(b) {
 		t.Fatalf("memoKey = %q for two units", memoKey(a))
+	}
+}
+
+// TestOneStableIDRefusesAnotherID sends the references straight to the check, as if
+// the check at the read of the source had not run.
+//
+// Removal test: remove the comparison in oneStableID.
+func TestOneStableIDRefusesAnotherID(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		known, named, want string
+		err                error
+	}{
+		"the same ID":          {"stk-a", "stk-a", "stk-a", nil},
+		"the source has it":    {"stk-a", "", "stk-a", nil},
+		"the reference has it": {"", "stk-a", "stk-a", nil},
+		"no ID":                {"", "", "", nil},
+		"another ID":           {"stk-b", "stk-a", "", ErrUnavailable},
+	} {
+		got, err := oneStableID(
+			refOf(t, "pulumi", "acme", "web/prod", tc.known), refOf(t, "pulumi", "acme", "web/prod", tc.named),
+		)
+		if got != tc.want || !errors.Is(err, tc.err) {
+			t.Errorf("oneStableID, %s = %q, %v, want %q, %v", name, got, err, tc.want, tc.err)
+		}
 	}
 }
