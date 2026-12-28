@@ -73,6 +73,19 @@ var devColumnDecisions = map[string]devDecision{
 	"principal_session_generations.principal_id": {
 		strip: true, reason: "session generation of a removed principal",
 	},
+	"external_principals.principal_id":  {strip: true, reason: "external values of a removed principal"},
+	"external_principals.username":      {strip: false, reason: "name of the account, removed with its row"},
+	"external_principals.classified_by": {strip: false, reason: "history text of who classified the principal"},
+	"external_principals.owner_id": {
+		strip: false, reason: "label of who answers for the principal; it gives no access",
+	},
+	"service_classification_rules.owner_id": {
+		strip: false, reason: "label of who answers for the rule; it gives no access",
+	},
+	"service_classification_rules.created_by": {strip: false, reason: "history text of who made the rule"},
+	"service_classification_rules.existing_principals": {
+		strip: false, reason: "a choice of the last write, not a principal",
+	},
 	"passkeys.principal_id":           {strip: true, reason: "passkey of a removed principal"},
 	"mfa_totp_factors.person_id":      {strip: true, reason: "TOTP factor of a removed principal"},
 	"trust_rules.created_by":          {strip: false, reason: "history text of who made the trust rule"},

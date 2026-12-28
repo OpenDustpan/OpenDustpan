@@ -407,6 +407,8 @@ func swapRetryTerms() []tripTerm {
 		// The data of this test holds no break-glass account in a namespace, so the list adds no
 		// count of a namespace. The list after the swap does not run.
 		{"breakGlassScopeListRetry", 1},
+		// The dev strip counts external_principals once per attempt.
+		{"externalStripClass", 1},
 		{"forgeStripClass", forgeStripClassTrips},
 		{"keptFullSync", keptFullSyncTrips},
 		{"mfaFactorStep", mfaFactorStepTrips},

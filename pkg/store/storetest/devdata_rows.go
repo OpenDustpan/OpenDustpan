@@ -183,6 +183,15 @@ func DevLocalUserRow(id, principalID string) map[string]any {
 	}
 }
 
+// DevExternalPrincipalRow returns an external_principals row with no
+// classification.
+func DevExternalPrincipalRow(principalID string) map[string]any {
+	return map[string]any{
+		"principal_id": principalID, "username": "demo", "classification_rule_id": "", "classified_at_ms": 0,
+		"classified_by": "", "owner_id": "",
+	}
+}
+
 // DevSessionGenerationRow returns a principal_session_generations row.
 func DevSessionGenerationRow(principalID string) map[string]any {
 	return map[string]any{"principal_id": principalID, "generation": 3}
