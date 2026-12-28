@@ -107,7 +107,7 @@ nothing else. No port and no public signature names a type of it, so it is not i
 | Package | Holds | Imports |
 | --- | --- | --- |
 | `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
-| `pkg/job` | `Origin`, `Source` and `Execution`, the evidence in the spec, and the port `RevisionCheck` | `pkg/forge` |
+| `pkg/job` | `Origin`, `ExecutionSource` and `Execution`, the evidence in the spec, and the port `RevisionCheck` | `pkg/forge` |
 | `internal/execution` | `Block`, `Parse`, `ParseNode` and the errors of a block | `pkg/job` |
 | `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/job` |
 | `internal/unitsettingssvc` | The implementation of the port | The packages above, `pkg/profile`, `pkg/forge` |
@@ -272,25 +272,25 @@ type Resolved struct {
 
 // Execution is the part of the spec that tells how the steps run. Each value has its own
 // origin: a block that names only plan gives an apply the default steps of the tool.
+// NewExecution makes one and checks it. The zero value is the default of the tool.
 type Execution struct {
-	StepsOrigin    Origin
-	Image          string
-	ImageOrigin    Origin
-	Timeouts       map[PhaseKind]time.Duration
-	TimeoutsOrigin Origin
+	steps          Origin
+	timeouts       map[PhaseKind]time.Duration
+	timeoutsOrigin Origin
 }
 
 // Origin is the evidence. Each field is empty when the source does not have it.
 type Origin struct {
-	Source             Source
-	ProfileID          string
-	Revision           int
-	Repository, Branch string
-	Commit             string
-	Digest             string
-	Protected          forge.Protection
+	Source    ExecutionSource
+	ProfileID string
+	Revision  int
+	Digest    string
 }
 ```
+
+The piece with the source `repository` adds the repository, the branch, the commit and the
+protection to `Origin`. The change for the Kubernetes dispatch adds the image and its
+origin to `Execution`, because a block with an image starts no job until then.
 
 - The planner calls the resolver for each start but a drift check, also when the request
   names the code location and the pool. The file comes from the repository of the unit settings. The code
@@ -333,8 +333,8 @@ link or a submodule, then it reads the file at that commit with the limit.
 
 ### The job
 
-`job.Spec` gets `Execution`, with the image, the timeouts and the origin of each value.
-`specBody` stores it. `Steps` holds the resolved steps, as now.
+`job.Spec` gets `Execution`, with the timeouts and the origin of each value. `specBody`
+stores it. `Steps` holds the resolved steps, as now.
 
 - Plan and apply are phases of one job. The job holds the steps of both, so the apply
   phase never reads the source again. An apply in a job of its own copies `Execution` and
@@ -366,12 +366,15 @@ link or a submodule, then it reads the file at that commit with the limit.
   Only then it answers with that job, before it resolves the source. A difference gives
   the conflict of the key, as now. The comparison of a retry leaves `Execution` and the resolved steps
   out, because a push to the branch can change them between the two calls.
-- The version of the phase operation (`job.PhaseVersion`) goes up by one. A runner of an
+- The version of the phase operation (`job.PhaseVersion`) goes up by one, and
+  `runner.AssignmentVersion` is the same number. A runner of an
   older version then does not get a job that has the new fields. No tag shipped a runner.
   After the first tag, only a job that uses the new fields gets a new version. A job with no `Execution`
   has the origin `default`.
-- The deadline of the steps of a phase is the lower one of the block and the sum of the
-  steps in `runner.LimitsFor`.
+- The assignment has the timeout of the phase. The launcher stops the running step at that
+  time, with the grace period of the step, and starts no other step. The deadline in
+  `runner.LimitsFor` is the lower one of the sum of the steps and the timeout with the
+  grace period.
 - No runner on main starts a container for a phase. A block with an image is therefore
   refused at the start with `ErrImageUnsupported`. The change for the Kubernetes dispatch
   gives the image to the runner, adds the image limits of a pool, and removes the refusal.
@@ -441,9 +444,9 @@ Each piece is one pull request with its tests, and works alone:
 1. `internal/execution`: the block, the decode and the limit. No route reads it yet, so the
    pull request says that no user can reach it (tasks 1.4 and 1.5).
 2. The block in a profile, with the limit and the action at the write (task 1.9).
-3. The source `profile`: the selector, its actions, the resolver, the evidence in the job,
-   the retry, the refusals of a start and the API (tasks 1.1, 1.2, 1.3, 1.7, 1.8, 1.10
-   and 1.14).
+3. First the evidence and the timeout of a phase in the job, the launcher and the API. Then
+   the source `profile`: the selector, its actions, the resolver, the retry, the refusals
+   of a start and the API (tasks 1.1, 1.2, 1.3, 1.7, 1.8, 1.10 and 1.14).
 4. The command that moves the steps (task 1.11).
 5. `BranchState` in `pkg/forge` and its adapters (task 1.15).
 6. The source `repository` (tasks 1.6, 1.12, 1.13 and 1.16).

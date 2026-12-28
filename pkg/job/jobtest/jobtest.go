@@ -316,6 +316,7 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
+	runCases(t, newHarness, takeCases())
 }
 
 // blockedCases returns the cases of a job that a refused claim blocked.

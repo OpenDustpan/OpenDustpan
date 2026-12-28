@@ -430,7 +430,7 @@ func (wr Writer) denied(err error) Problem {
 		message += ": " + text
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+	return answer(http.StatusForbidden, errcode.Forbidden(err), errcode.ForbiddenText(err, message))
 }
 
 // Denied returns the answer 403 access.denied to a denial that names the
@@ -584,7 +584,7 @@ func Auth(err error) (Problem, bool) {
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden"), true
+		return answer(http.StatusForbidden, errcode.Forbidden(err), errcode.ForbiddenText(err, "forbidden")), true
 	}
 
 	return Pass()

@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -769,7 +770,22 @@ func TestRecorderConformance(t *testing.T) {
 	jobtest.RunRecorder(t, func(t *testing.T) jobtest.RecorderHarness {
 		t.Helper()
 
-		return newRecorderHarness(t).h
+		r := newRecorderHarness(t)
+		r.h.OnStored = func(t *testing.T, item history.ItemRef, expiresAt time.Time) {
+			t.Helper()
+
+			table := map[secret.ItemKind]string{secret.ItemKindPlan: "job_plans", secret.ItemKindJobLog: "job_logs"}
+
+			var got int64
+
+			err := sqlite.DB(r.store).QueryRowContext(t.Context(),
+				`SELECT expires_at_ms FROM `+table[item.Kind]+` WHERE id = ?`, item.Item).Scan(&got)
+			if err != nil || got != expiresAt.UnixMilli() {
+				t.Fatalf("end of the period of %s = %d, %v, want %d", item.Item, got, err, expiresAt.UnixMilli())
+			}
+		}
+
+		return r.h
 	})
 }
 

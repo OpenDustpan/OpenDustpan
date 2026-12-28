@@ -136,7 +136,7 @@ func TestCopyManifestBlobsChecksTheWholeManifestFirst(t *testing.T) {
 		ManifestBlob{Key: "audit-checkpoints/epochs/0001/6163/abc", Size: 1, MD5: "", Sealed: false},
 	)
 
-	err := s.copyManifestBlobs(t.Context(), noFence(), keyInput(), manifest)
+	err := s.copyManifestBlobs(t.Context(), noFence(), keyInput(), checkedManifest{Manifest: manifest})
 	if !errors.Is(err, ErrProtectedKey) {
 		t.Fatalf("copyManifestBlobs: err = %v, want ErrProtectedKey", err)
 	}

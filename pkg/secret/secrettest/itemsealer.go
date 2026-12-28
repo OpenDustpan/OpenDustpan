@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1439,27 +1440,35 @@ func testSealerAttemptKeys(t *testing.T, r *SealerRig) {
 	}
 }
 
-// namerOfScope returns an ItemKeyBlobNamer over the committed records of the
-// scope of ref, as a reaper reads them.
-func namerOfScope(r *SealerRig, scope secret.Scope) secret.ItemKeyBlobNamer {
-	return func(ctx context.Context, part secret.ItemKeyBlob) (bool, error) {
-		records, err := r.Index.ListItemKeys(ctx, scope, "", 1000)
-		if err != nil {
-			return false, fmt.Errorf("list item keys: %w", err)
-		}
+// scopeRecords reads the committed records of one scope, for the rule of the
+// orphan cleanup.
+type scopeRecords struct {
+	index secret.ItemKeyIndex
+	scope secret.Scope
+}
 
+// UnnamedItemKeyBlobs implements secret.ItemKeyBlobRecords.
+func (r scopeRecords) UnnamedItemKeyBlobs(
+	ctx context.Context, _ namespace.ID, blobs []secret.ItemKeyBlob,
+) ([]secret.ItemKeyBlob, error) {
+	records, err := r.index.ListItemKeys(ctx, r.scope, "", 1000)
+	if err != nil {
+		return nil, fmt.Errorf("list item keys: %w", err)
+	}
+
+	return slices.DeleteFunc(slices.Clone(blobs), func(part secret.ItemKeyBlob) bool {
 		for i := range records {
 			k := &records[i]
 			if k.ID == part.ID && k.Blob.Version == part.Version && k.Blob.Attempt == part.Attempt {
-				return true, nil
+				return true
 			}
 		}
 
-		return false, nil
-	}
+		return false
+	}), nil
 }
 
-// testSealerGarbageWaitsForTheCommit shows the reaper rule over a real store
+// testSealerGarbageWaitsForTheCommit shows the cleanup rule over a real store
 // and a real transaction. While the write has not committed, its blob is in
 // the grace period and is no candidate. After a commit the record names it.
 // After a refused write, it is garbage once the grace period ends.
@@ -1468,7 +1477,7 @@ func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 
 	committed := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-commit")
 	rolledBack := sealerRef(t, "unit-one", secret.ItemKindPlan, "pln-rollback")
-	namer := namerOfScope(r, committed.Scope)
+	records := scopeRecords{index: r.Index, scope: committed.Scope}
 
 	// The prepare writes the blob before any transaction, and no record names it
 	// yet. The grace period keeps it out of the candidates.
@@ -1476,7 +1485,7 @@ func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 
 	orphan := keyBlobOf(t, r, p.Record())
 
-	pending, err := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, namer, time.Now())
+	pending, err := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, records, time.Now())
 	if err != nil || len(pending) != 0 {
 		t.Errorf("garbage before the transaction = %v, %v, want none", pending, err)
 	}
@@ -1486,12 +1495,12 @@ func testSealerGarbageWaitsForTheCommit(t *testing.T, r *SealerRig) {
 	committedKey := keyBlobOf(t, r, mustNewKey(t, r, committed))
 
 	// Inside the grace period nothing is garbage.
-	if got, garbageErr := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, namer, time.Now()); garbageErr != nil ||
+	if got, garbageErr := r.ItemBlobs.Garbage(t.Context(), r.Acme.ID, records, time.Now()); garbageErr != nil ||
 		len(got) != 0 {
 		t.Errorf("garbage in the grace period = %v, %v, want none", got, garbageErr)
 	}
 
-	checkGarbageDelete(t, r, namer, orphan, committedKey)
+	checkGarbageDelete(t, r, records, orphan, committedKey)
 }
 
 // keyBlobOf returns the key of the blob that the record k in Acme names.
@@ -1509,7 +1518,7 @@ func keyBlobOf(t *testing.T, r *SealerRig, k secret.ItemKey) blob.Key {
 // checkGarbageDelete finds the garbage after the grace period and deletes it, as
 // a cleanup does. Only orphan goes, and committed stays.
 func checkGarbageDelete(
-	t *testing.T, r *SealerRig, namer secret.ItemKeyBlobNamer, orphan, committed blob.Key,
+	t *testing.T, r *SealerRig, records secret.ItemKeyBlobRecords, orphan, committed blob.Key,
 ) {
 	t.Helper()
 
@@ -1525,7 +1534,7 @@ func checkGarbageDelete(
 		t.Fatalf("aged item key blobs: %v", err)
 	}
 
-	got, err := aged.Garbage(t.Context(), r.Acme.ID, namer, time.Now())
+	got, err := aged.Garbage(t.Context(), r.Acme.ID, records, time.Now())
 	if err != nil {
 		t.Fatalf("garbage after the grace period: %v", err)
 	}
@@ -1535,8 +1544,8 @@ func checkGarbageDelete(
 	}
 
 	// The caller of Garbage deletes the candidates. The committed blob stays.
-	if err = aged.Delete(t.Context(), r.Acme.ID, got[0]); err != nil {
-		t.Fatalf("delete the orphan: %v", err)
+	if n, deleteErr := aged.DeleteGarbage(t.Context(), r.Acme.ID, records, got); deleteErr != nil || n != 1 {
+		t.Fatalf("delete the orphan: %d, %v, want one", n, deleteErr)
 	}
 
 	left := keyBlobs(t, r, r.Acme.ID)
@@ -1865,7 +1874,7 @@ func checkOneBlobOf(t *testing.T, r *SealerRig, k secret.ItemKey) {
 
 // agedBlobs is a view of a blob store whose listing makes each item key blob
 // older by age, as the time of the store gives it after that time passed. A
-// probe of a reaper run keeps the time of the store, because the run writes it
+// probe of a cleanup run keeps the time of the store, because the run writes it
 // now.
 type agedBlobs struct {
 	blob.Store

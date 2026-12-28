@@ -1268,32 +1268,33 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("gate service: %v, %v", gates.svc, err)
 	}
 
 	svc := services{
-		forgeSvc:     nil,
-		jobReads:     nil,
-		namespaces:   namespaces,
-		stacks:       nil,
-		updates:      nil,
-		secrets:      nil,
-		workspaces:   nil,
-		manualLocks:  nil,
-		tokens:       nil,
-		collections:  nil,
-		placements:   nil,
-		gates:        gates.svc,
-		stateWrite:   gates,
-		deleted:      nil,
-		claimSweeper: nil,
-		grantExpiry:  nil,
-		changeOrders: nil,
-		access:       nil,
-		tempAdmins:   nil,
-		issuer:       nil,
+		forgeSvc:      nil,
+		jobReads:      nil,
+		namespaces:    namespaces,
+		stacks:        nil,
+		updates:       nil,
+		secrets:       nil,
+		workspaces:    nil,
+		manualLocks:   nil,
+		tokens:        nil,
+		collections:   nil,
+		placements:    nil,
+		gates:         gates.svc,
+		stateWrite:    gates,
+		deleted:       nil,
+		claimSweeper:  nil,
+		grantExpiry:   nil,
+		historyExpiry: nil,
+		changeOrders:  nil,
+		access:        nil,
+		tempAdmins:    nil,
+		issuer:        nil,
 	}
 
 	starter, err := newJobService(svc, cfg)

@@ -562,7 +562,7 @@ func (s *Service) canRead(
 		return false, nil
 	}
 
-	err := s.authz.Authorize(ctx, who, action, obj)
+	err := identity.Probe(ctx, s.authz, who, action, obj)
 
 	switch {
 	case err == nil:

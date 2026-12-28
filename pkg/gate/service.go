@@ -249,12 +249,7 @@ type ServiceConfig struct {
 // logger is nil, for two producers of one group, and for a producer of a group
 // that the service fills itself.
 func NewService(cfg ServiceConfig) (*Service, error) {
-	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
-		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
-		return nil, fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
-	}
-
-	if err := errors.Join(checkProducers(cfg.Producers), checkBreakGlassPorts(&cfg)); err != nil {
+	if err := errors.Join(checkPorts(&cfg), checkProducers(cfg.Producers), checkBreakGlassPorts(&cfg)); err != nil {
 		return nil, err
 	}
 
@@ -268,12 +263,31 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		bg = unwiredBreakGlassStore{}
 	}
 
-	return &Service{
-		breakGlass: bg, authz: cfg.Authorizer,
+	s := &Service{
+		breakGlass: bg, authz: nil,
 		store: cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
 		subjects: cfg.Subjects, fences: cfg.Fences, kindReader: cfg.KindReader, isDev: cfg.IsDev, now: now,
 		log: cfg.Log,
-	}, nil
+	}
+
+	// The access limits hold for the break-glass action too, so the grants of
+	// cfg.Authorizer never answer alone here.
+	if cfg.Authorizer != nil {
+		s.authz = LimitedAuthorizer(cfg.Authorizer, s)
+	}
+
+	return s, nil
+}
+
+// checkPorts returns ErrInvalid when a port that each service needs, or the
+// logger, is nil.
+func checkPorts(cfg *ServiceConfig) error {
+	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
+		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
+		return fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
+	}
+
+	return nil
 }
 
 // checkBreakGlassPorts returns ErrInvalid for a pass store with no authorizer:
@@ -412,40 +426,36 @@ func sameUnitID(a, b identity.Object) bool {
 //
 // It returns nil when no limit forbids the call, and for a session of a
 // break-glass account. A refusal is a *RefusalError that wraps ErrLimited
-// and names the limit, or ErrRuleFailed for a limit that gave an engine
-// error. It writes the record of a refusal with Records.NoteRefusal and
+// and names the limit, ErrLimitPrincipal for a principal that no limit can be
+// evaluated for, or ErrRuleFailed for a limit that gave an engine error. It
+// writes the record of a refusal with Records.NoteRefusal and
 // AccessRefusalWindow.
 //
 // The limits of each scope that holds the object count: see ObjectChain. The
 // unit facts of the request are empty for an object that is not a unit.
 func (s *Service) CheckAccess(ctx context.Context, call AccessCall) error {
-	// The two reads of the limits below share one read of the store.
-	if memoOf(ctx) == nil {
-		ctx = withFactMemo(ctx)
-	}
+	return s.decideAccess(ctx, call, recordRefusal)
+}
 
-	// A call that no limit covers needs no subject. The gates refuse a
-	// principal of a kind that they do not know, for example an agent, and
-	// that refusal must not reach a call that has no limit.
-	covered, limitsErr := s.hasLimits(ctx, call)
-	if limitsErr == nil && !covered {
-		return nil
-	}
+// ProbeAccess gives the answer of CheckAccess and writes no record. It is for a
+// question that refuses nothing, for example the filter of a list.
+func (s *Service) ProbeAccess(ctx context.Context, call AccessCall) error {
+	return s.decideAccess(ctx, call, recordNothing)
+}
 
-	subject, err := s.subjects.Subject(ctx, call.Principal)
-	if err != nil {
-		return fmt.Errorf("access limits of %s: %w", call.Action, errors.Join(err, limitsErr))
-	}
+// LimitsAllow returns nil when no access limit refuses p the action on obj. A
+// refusal wraps identity.ErrDenied and has a decision record.
+func (s *Service) LimitsAllow(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return limitDenial(s.CheckAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj}))
+}
 
-	// A break-glass account is outside the limits, also when the server cannot
-	// read them: a damaged limit must not lock out the account that repairs it.
-	if subject.BreakGlassAccount {
-		return nil
-	}
-
-	// checkLimits reads the limits, so a read that failed above fails the call
-	// here, or succeeds now and decides.
-	return s.checkLimits(ctx, subject, call)
+// ProbeLimits gives the answer of LimitsAllow and writes no decision record.
+func (s *Service) ProbeLimits(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	return limitDenial(s.ProbeAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj}))
 }
 
 // jobTokenWrite applies the job model to a write at state.write with a job
@@ -517,7 +527,169 @@ func (a limitedAuthorizer) Authorize(
 		return fmt.Errorf("grants: %w", err)
 	}
 
-	err := a.svc.CheckAccess(ctx, AccessCall{Principal: p, Action: action, Object: obj})
+	return a.svc.LimitsAllow(ctx, p, action, obj)
+}
+
+// Probe is what identity.Probe calls. It gives the answer of Authorize and writes
+// no decision record.
+func (a limitedAuthorizer) Probe(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if err := identity.Probe(ctx, a.inner, p, action, obj); err != nil {
+		return fmt.Errorf("grants: %w", err)
+	}
+
+	return a.svc.ProbeLimits(ctx, p, action, obj)
+}
+
+// jobStartup is an authorizer that decides the start-up reads of a job token, as
+// identity.JobTokenRule does.
+type jobStartup interface {
+	AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error)
+	JobOrganization(ctx context.Context, p identity.Principal) (namespace.Name, string, error)
+}
+
+// AuthorizeStartupRead asks inner for the read of the entitlements of ns by the
+// job token p, and then asks for the access limits of that read. The stricter
+// answer wins. It refuses when inner decides no start-up read.
+func (a limitedAuthorizer) AuthorizeStartupRead(
+	ctx context.Context, p identity.Principal, ns namespace.Name,
+) (string, error) {
+	obj := identity.NamespaceObject(ns)
+
+	reader, ok := a.inner.(jobStartup)
+	if !ok {
+		return "", &identity.DeniedError{Subject: p.Subject, Action: identity.ActionNamespaceRead, Object: obj}
+	}
+
+	grantID, err := reader.AuthorizeStartupRead(ctx, p, ns)
+	if err != nil {
+		return "", fmt.Errorf("job rule: %w", err)
+	}
+
+	if err := a.svc.LimitsAllow(ctx, p, identity.ActionNamespaceRead, obj); err != nil {
+		return "", err
+	}
+
+	return grantID, nil
+}
+
+// JobOrganization asks inner for the organization of the job of p, and then asks
+// for the access limits of the two reads that the answer needs: the read of the
+// caller and the read of that organization. It refuses when inner decides no
+// start-up read.
+func (a limitedAuthorizer) JobOrganization(
+	ctx context.Context, p identity.Principal,
+) (namespace.Name, string, error) {
+	reader, ok := a.inner.(jobStartup)
+	if !ok {
+		return "", "", &identity.DeniedError{
+			Subject: p.Subject, Action: identity.ActionCallerRead, Object: identity.CallerObject(),
+		}
+	}
+
+	ns, grantID, err := reader.JobOrganization(ctx, p)
+	if err != nil {
+		return "", "", fmt.Errorf("job rule: %w", err)
+	}
+
+	if err := a.svc.LimitsAllow(ctx, p, identity.ActionCallerRead, identity.CallerObject()); err != nil {
+		return "", "", err
+	}
+
+	if err := a.svc.LimitsAllow(ctx, p, identity.ActionNamespaceRead, identity.NamespaceObject(ns)); err != nil {
+		return "", "", err
+	}
+
+	return ns, grantID, nil
+}
+
+// DiscoveryGrantID names the grant that inner names. It decides nothing about the
+// access limits: a discovery route asks CheckLimits or ProbeLimits after it.
+func (a limitedAuthorizer) DiscoveryGrantID(
+	ctx context.Context, p identity.Principal, ns namespace.Name,
+) (string, error) {
+	return identity.DiscoveryGrantOf(ctx, a.inner, p, ns)
+}
+
+// GrantID names the grant that inner names. It decides nothing: a caller asks it
+// after Authorize allowed the action.
+func (a limitedAuthorizer) GrantID(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) (string, error) {
+	return identity.GrantOf(ctx, a.inner, p, action, obj)
+}
+
+// CheckLimits asks authz for the access limits alone, for a route that allowed
+// p by another rule than a grant for action, for example a grant inside obj. An
+// authz with no access limits allows. A refusal has a decision record.
+func CheckLimits(
+	ctx context.Context, authz identity.Authorizer, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if limited, ok := authz.(limitedAuthorizer); ok {
+		return limited.svc.LimitsAllow(ctx, p, action, obj)
+	}
+
+	return nil
+}
+
+// ProbeLimits gives the answer of CheckLimits and writes no decision record. It
+// is for the filter of a list.
+func ProbeLimits(
+	ctx context.Context, authz identity.Authorizer, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if limited, ok := authz.(limitedAuthorizer); ok {
+		return limited.svc.ProbeLimits(ctx, p, action, obj)
+	}
+
+	return nil
+}
+
+// decideAccess is CheckAccess, or ProbeAccess when how records nothing.
+func (s *Service) decideAccess(ctx context.Context, call AccessCall, how recording) error {
+	// A server with no access limit in any scope needs no more reads. When it
+	// cannot read whether a limit exists, the reads below decide: they refuse
+	// the call when they fail too, and they keep a break-glass account free.
+	if s.noLimits(ctx) {
+		return nil
+	}
+
+	// The two reads of the limits below share one read of the store.
+	if memoOf(ctx) == nil {
+		ctx = withFactMemo(ctx)
+	}
+
+	// A call that no limit covers needs no subject. The gates refuse a
+	// principal of a kind that they do not know, for example an agent, and
+	// that refusal must not reach a call that has no limit.
+	covered, limitsErr := s.hasLimits(ctx, call)
+	if limitsErr == nil && !covered {
+		return nil
+	}
+
+	subject, err := s.subjects.Subject(ctx, call.Principal)
+	if errors.Is(err, ErrPrincipalUnsupported) && limitsErr == nil {
+		return s.refusePrincipal(ctx, call, how)
+	}
+
+	if err != nil {
+		return fmt.Errorf("access limits of %s: %w", call.Action, errors.Join(err, limitsErr))
+	}
+
+	// A break-glass account is outside the limits, also when the server cannot
+	// read them: a damaged limit must not lock out the account that repairs it.
+	if subject.BreakGlassAccount {
+		return nil
+	}
+
+	// checkLimits reads the limits, so a read that failed above fails the call
+	// here, or succeeds now and decides.
+	return s.checkLimits(ctx, subject, call, how)
+}
+
+// limitDenial returns err, and wraps identity.ErrDenied when it is a refusal of
+// a limit.
+func limitDenial(err error) error {
 	if err == nil {
 		return nil
 	}

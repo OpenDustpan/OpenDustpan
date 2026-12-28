@@ -478,6 +478,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"client_encrypted",
 				"received_md5",
 				"received_size", "parent_version_id", "base_version_id", backupColClaimID,
+				"origin_attempt",
 			},
 		},
 	}
@@ -1031,9 +1032,11 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 				"renewed_at_ms",
 				"blocker_id",
 				"overlap_address",
+				"last_client_serial",
 				"strict_case",
 				"refusal_case",
 				"plan_id",
+				"no_state",
 			},
 		},
 	}

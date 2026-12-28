@@ -922,6 +922,10 @@ CREATE TABLE job_logs (
     step text NOT NULL,
     token bigint NOT NULL,
     created_at_ms bigint NOT NULL,
+    -- The end of the retention period, or 0 for a version that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT job_logs_expires_at_ms_check CHECK ((expires_at_ms >= 0)),
     CONSTRAINT job_logs_phase_check CHECK ((phase >= 0))
 );
 
@@ -930,7 +934,11 @@ CREATE TABLE job_plans (
     namespace_id text NOT NULL,
     job_id text NOT NULL,
     body text NOT NULL,
-    created_at_ms bigint NOT NULL
+    created_at_ms bigint NOT NULL,
+    -- The end of the retention period, or 0 for a plan that is reserved or
+    -- redacted: the retention sweep has nothing to redact then.
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT job_plans_expires_at_ms_check CHECK ((expires_at_ms >= 0))
 );
 
 CREATE TABLE job_tokens (
@@ -2101,6 +2109,7 @@ CREATE TABLE state_versions (
     parent_version_id TEXT NOT NULL DEFAULT '',
     base_version_id TEXT NOT NULL DEFAULT '',
     claim_id TEXT NOT NULL DEFAULT '',
+    origin_attempt text NOT NULL DEFAULT '',
     CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 
@@ -2381,24 +2390,29 @@ CREATE TABLE workspace_claims (
     renewed_at_ms bigint DEFAULT 0 NOT NULL,
     blocker_id text DEFAULT ''::text NOT NULL,
     overlap_address text DEFAULT ''::text NOT NULL,
+    last_client_serial bigint DEFAULT '-1'::integer NOT NULL,
     strict_case text DEFAULT ''::text NOT NULL,
     refusal_case text DEFAULT ''::text NOT NULL,
     plan_id text DEFAULT ''::text NOT NULL,
-    CONSTRAINT workspace_claims_base_check CHECK ((base <> ''::text)),
+    no_state boolean DEFAULT false NOT NULL,
+    CONSTRAINT workspace_claims_addresses_check CHECK (((addresses = '[]'::text) = (strict_case = 'whole-workspace'::text))),
+    CONSTRAINT workspace_claims_base_check CHECK (((base = ''::text) = no_state)),
     CONSTRAINT workspace_claims_blocker_check CHECK (((state = 'refused'::text) = (blocker_id <> ''::text))),
     CONSTRAINT workspace_claims_id_check CHECK ((id <> ''::text)),
+    CONSTRAINT workspace_claims_last_client_serial_check CHECK ((last_client_serial >= '-1'::integer)),
     CONSTRAINT workspace_claims_lease_ends_at_ms_check CHECK ((lease_ends_at_ms >= 0)),
     CONSTRAINT workspace_claims_lease_job_check CHECK (((job_id = ''::text) = (lease_ends_at_ms > 0))),
+    CONSTRAINT workspace_claims_no_state_check CHECK (((NOT no_state) OR (strict_case = 'whole-workspace'::text))),
     CONSTRAINT workspace_claims_one_refusal_check CHECK (((overlap_address = ''::text) OR (refusal_case = ''::text))),
     CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = ((overlap_address = ''::text) AND (refusal_case = ''::text)))),
-    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = 'data-source-unproven'::text))),
+    CONSTRAINT workspace_claims_plan_check CHECK (((job_id = ''::text) OR (plan_id <> ''::text) OR (strict_case = ANY (ARRAY['data-source-unproven'::text, 'whole-workspace'::text])))),
     CONSTRAINT workspace_claims_principal_check CHECK ((principal <> ''::text)),
-    CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
+    CONSTRAINT workspace_claims_refusal_case_check CHECK ((refusal_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text, 'whole-workspace'::text]))),
     CONSTRAINT workspace_claims_refused_job_check CHECK (((state <> 'refused'::text) OR (job_id <> ''::text))),
     CONSTRAINT workspace_claims_renewed_at_ms_check CHECK ((renewed_at_ms >= 0)),
     CONSTRAINT workspace_claims_seq_check CHECK ((seq >= 1)),
     CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text]))),
-    CONSTRAINT workspace_claims_strict_case_check CHECK ((strict_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text]))),
+    CONSTRAINT workspace_claims_strict_case_check CHECK ((strict_case = ANY (ARRAY[''::text, 'data-source'::text, 'data-source-unproven'::text, 'whole-workspace'::text]))),
     CONSTRAINT workspace_claims_strict_job_check CHECK (((job_id <> ''::text) OR ((strict_case = ''::text) AND (plan_id = ''::text))))
 );
 
@@ -2467,6 +2481,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-grant-expiry', 'housekeeping:grant-expiry', 'housekeeping:grant-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-item-key-cleanup', 'housekeeping:item-key-cleanup', 'housekeeping:item-key-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
@@ -3192,7 +3207,11 @@ CREATE INDEX job_freezes_namespace ON job_freezes USING btree (namespace_id, sta
 
 CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes USING btree (namespace_id) WHERE (ends_at_ms = 0);
 
+CREATE INDEX job_logs_expiry ON job_logs USING btree (namespace_id, expires_at_ms, id) WHERE (expires_at_ms > 0);
+
 CREATE INDEX job_logs_job ON job_logs USING btree (job_id);
+
+CREATE INDEX job_plans_expiry ON job_plans USING btree (namespace_id, expires_at_ms, id) WHERE (expires_at_ms > 0);
 
 CREATE INDEX job_plans_job ON job_plans USING btree (job_id);
 

@@ -35,6 +35,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -756,7 +757,12 @@ func (h *Handler) serveDiscovery(
 		return
 	}
 
-	if !errors.Is(err, identity.ErrDenied) {
+	// An access limit refused a caller whom a grant on the namespace allows, so
+	// a grant inside the namespace must not lift the limit.
+	//
+	// Defense in depth: the question about the limits after the check of the
+	// inner grants refuses this caller too. This check does not rely on it.
+	if _, limited := errors.AsType[*gate.RefusalError](err); limited || !errors.Is(err, identity.ErrDenied) {
 		h.denyDiscovery(ctx, r, p, obj, err)
 		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", identity.ActionNamespaceRead, err))
 
@@ -781,6 +787,15 @@ func (h *Handler) serveDiscovery(
 		return
 	}
 
+	// The grants refused the read above, so no limit was asked yet. The grant
+	// inside the namespace allows it now, and a limit can still refuse it.
+	if limitErr := gate.CheckLimits(ctx, h.authz, p, identity.ActionNamespaceRead, obj); limitErr != nil {
+		h.denyDiscovery(ctx, r, p, obj, limitErr)
+		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", identity.ActionNamespaceRead, limitErr))
+
+		return
+	}
+
 	if grantID != "" {
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
 	}
@@ -799,7 +814,8 @@ type startupReader interface {
 
 // serveJobDiscovery serves a discovery route for a job token. Only a route of
 // ScopeStartupRead answers one, and only when the authorizer decides that read.
-// Each refusal is the 404 of an unknown organization, with a denied entry.
+// Each refusal is the 404 of an unknown organization, with a denied entry. The
+// refusal of an access limit is a 403 that names the limit.
 //
 // Defense in depth: the rule of job tokens names no grant for a job token on a
 // discovery route. This check of the route scope does not rely on it.
@@ -829,7 +845,11 @@ func (h *Handler) serveJobDiscovery(
 	if err != nil {
 		h.denyDiscovery(ctx, r, p, obj, err)
 
-		if errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed) {
+		// An access limit refuses only a job that its own rule allows, so the job
+		// knows the organization already. The answer names the limit.
+		_, limited := errors.AsType[*gate.RefusalError](err)
+
+		if errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed) && !limited {
 			err = fmt.Errorf("get namespace %q: %w", ns.String(), namespace.ErrNotFound)
 		}
 

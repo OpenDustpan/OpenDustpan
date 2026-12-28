@@ -59,6 +59,7 @@ func strictCases() []struct {
 		run  func(t *testing.T, w *claimWorld)
 	}{
 		{"TestStrictWaitStore", strictWaitStore},
+		{"TestStrictWaitConcurrentReplay", strictWaitConcurrentReplay},
 		{"strict claim: refused behind an accepted claim", strictBehindAccepted},
 		{"strict claim: every other claim is refused behind it", strictHolder},
 		{"strict claim: a shared address comes before the case", strictSharedAddress},
@@ -653,6 +654,70 @@ func seedWaits(t *testing.T, w *claimWorld) workspace.ClaimWait {
 }
 
 var errWaitRollback = errors.New("rollback wait")
+
+// strictWaitConcurrentReplay starts two copies of each request against
+// one holder. Either job may get the first position, but each gets only one.
+func strictWaitConcurrentReplay(t *testing.T, w *claimWorld) {
+	t.Helper()
+	w.useStrictPlans(t)
+	held := w.register(t, claimDataJob, "aws_instance.a")
+	jobs := []string{claimJob1, claimJob2, claimJob1, claimJob2}
+	errs := make([]error, len(jobs))
+	start := make(chan struct{})
+	var ready, done sync.WaitGroup
+	ready.Add(len(jobs))
+	for i, id := range jobs {
+		done.Go(func() {
+			req := w.request(id, "aws_instance.b")
+			ready.Done()
+			<-start
+			_, errs[i] = w.registry.Register(t.Context(), req, w.acme)
+		})
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+
+	ids := map[string]string{}
+	for i, err := range errs {
+		overlap, _ := errors.AsType[*workspace.OverlapError](err)
+		if overlap == nil || overlap.Blocker != held.ID || overlap.Refused.JobID != jobs[i] ||
+			overlap.Refused.ID == "" {
+			t.Fatalf("request %d = %v, want the stored refusal", i, err)
+		}
+		if prev := ids[jobs[i]]; prev != "" && prev != overlap.Refused.ID {
+			t.Fatal("a replay created a second refusal")
+		}
+		ids[jobs[i]] = overlap.Refused.ID
+	}
+	w.wantCount(t, w.wsAcme, 1+len(ids))
+	for _, id := range ids {
+		if len(w.entriesOf(t, id)) != 1 {
+			t.Fatal("want one audit entry per refusal")
+		}
+	}
+	checkConcurrentWaits(t, w, ids)
+}
+
+func checkConcurrentWaits(t *testing.T, w *claimWorld, ids map[string]string) {
+	t.Helper()
+	var rows []workspace.ClaimWait
+	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		var err error
+		rows, err = tx.Waits(t.Context())
+		return err
+	})
+	if err != nil || len(rows) != len(ids) {
+		t.Fatalf("queue = %d rows, %v, want one row per job", len(rows), err)
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.Seq != int64(i+1) || row.ClaimID == "" || row.ClaimID != ids[row.JobID] {
+			t.Fatalf("wrong job or sequence at position %d", i+1)
+		}
+		delete(ids, row.JobID)
+	}
+}
 
 func strictWaitStore(t *testing.T, w *claimWorld) {
 	t.Helper()

@@ -554,6 +554,21 @@ func TestItemKeysConformance(t *testing.T) {
 	})
 }
 
+func TestItemKeyBlobRecordsConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	secrettest.RunItemKeyBlobRecords(t, func(t *testing.T) *postgres.Store {
+		t.Helper()
+
+		return open(t, base)
+	})
+}
+
 func TestItemSealerConformance(t *testing.T) {
 	t.Parallel()
 
@@ -1937,6 +1952,15 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	}
 
 	return nil
+}
+
+var _ storetest.ClaimFinalizeReopener = (*auditedWorkspaces)(nil)
+
+// Reopen implements storetest.ClaimFinalizeReopener.
+func (s *auditedWorkspaces) Reopen(t *testing.T) {
+	t.Helper()
+
+	s.Store = openURL(t, s.url)
 }
 
 var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)

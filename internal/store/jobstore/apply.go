@@ -32,7 +32,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		// The setting is read in the transaction of the write, so that the
 		// approval decides with the value that the write commits with.
-		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: s.readFresh}
+		req := applyRequest{change: &c, fence: fence, by: actorOf(e), readFresh: s.readFresh}
 
 		next, err := applyIn(ctx, tx, req)
 		if err != nil {
@@ -51,23 +51,23 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	return out, err
 }
 
-// applyRequest is one change of a job of the namespace ns. by is the subject
+// applyRequest is one change of a job of the namespace of fence. by is the subject
 // that caused it, or empty for the server. readFresh tells whether the
 // installation requires a fresh step.
 type applyRequest struct {
 	change    *job.Change
-	ns        namespace.Name
+	fence     namespace.Fence
 	by        string
 	readFresh freshFunc
 }
 
 // applyIn makes the change of req in the transaction tx, and returns the job
-// after it. The job must belong to the namespace of req. applyIn calls
+// after it. The job must belong to the namespace of the fence of req. applyIn calls
 // readFresh only for a change whose rules use the answer (see rulesFor).
 func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	c := req.change
 
-	cur, err := loadJob(ctx, tx, c.Job, req.ns)
+	cur, err := loadJob(ctx, tx, c.Job, req.fence.Namespace)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -100,7 +100,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, change: c}, rules.now); err != nil {
+	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, req: req}, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -122,13 +122,13 @@ func startsTimeout(cur, next *job.Job, ev job.Event) bool {
 // applied is a change of a job from cur to next.
 type applied struct {
 	cur, next *job.Job
-	change    *job.Change
+	req       applyRequest
 }
 
 // effects makes the writes that belong to the change a, besides the row of
 // the job, in the transaction tx.
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
-	cur, next, c := a.cur, a.next, a.change
+	cur, next, c := a.cur, a.next, a.req.change
 
 	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, end: c.End, at: now}, func() error {
 		if err := closeLate(ctx, tx, next, c.Event, now); err != nil {
@@ -139,7 +139,8 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 			return err
 		}
 
-		if err := bindClaim(ctx, tx, cur, c); err != nil {
+		t := transition{from: cur.State, next: next, at: now, by: a.req.by}
+		if err := takePhase(ctx, tx, cur, t, a.req); err != nil {
 			return err
 		}
 

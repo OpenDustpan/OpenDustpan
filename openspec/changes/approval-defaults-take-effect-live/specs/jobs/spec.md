@@ -44,6 +44,77 @@ Before the server dispatches a queued job, it SHALL read the approval defaults o
 - **WHEN** the server cannot read the approval defaults at the dispatch
 - **THEN** the job is not dispatched, it stays `queued` with the wait reason `approval-defaults`, and the audit log holds a denied entry of the check
 
+### Requirement: The claim of a phase that changes meets the freeze and the lock again
+
+When a runner claims a phase that changes resources, the server SHALL check the change freeze and the manual lock of the unit again, in the transaction of the claim. While one of them stops the phase, the runner SHALL get no phase, and the job SHALL go back to `queued` with the wait reason `frozen` or `locked` and an audit entry of the refused claim.
+
+#### Scenario: A freeze starts after the dispatch
+- **WHEN** a freeze starts after the dispatch of an apply phase and before a runner claims it
+- **THEN** the runner gets no phase, the job is `queued` with the wait reason `frozen`, and the phase dispatches again after the freeze ends
+
+#### Scenario: A break-glass that the start recorded stays valid
+- **WHEN** a runner claims the phase of a job whose break-glass names the active freeze
+- **THEN** the runner gets the phase
+
+#### Scenario: A plan phase does not wait
+- **WHEN** a freeze or a manual lock starts after the dispatch of a plan phase
+- **THEN** a runner can claim the plan phase
+
+#### Scenario: A deliver phase whose commit began goes on
+- **WHEN** the executor of a deliver phase stops after its commit began, and a freeze starts
+- **THEN** the next executor gets the phase and can look for the commit
+
+#### Scenario: The unit left the inventory after the dispatch
+- **WHEN** a runner claims a phase that changes, and its unit is no longer in the inventory
+- **THEN** the runner gets no phase, and the job is `failed` with a reason
+
+### Requirement: The claim of an apply phase claims the whole workspace
+
+The claim of an apply phase of an OpenTofu workspace SHALL store an accepted claim of the whole workspace for the job in the same transaction. The server SHALL take the plan and the base from the stored job and never from the runner. A refused claim SHALL change nothing else and SHALL give the runner no phase. A takeover SHALL keep the live claim of the same plan. Applies on one workspace run one after the other, also against a claim with other addresses.
+
+#### Scenario: Another holder has the workspace
+
+- **WHEN** a runner claims the apply phase while the local wrapper or another job holds a live claim on any address, or a tool holds the lock of the workspace
+- **THEN** the job is `blocked`, the reason and the audit entry name the holder, and the runner gets no phase
+
+#### Scenario: The state changed after the plan
+
+- **WHEN** the current state version is not the version that the plan read
+- **THEN** the job goes back to `queued` and plans again, and no claim is stored
+
+#### Scenario: The workspace has no state
+
+- **WHEN** the plan found no state and the workspace still has none
+- **THEN** the claim records that there was no state, and names no state version
+
+#### Scenario: A first state version comes before the claim
+
+- **WHEN** the plan found no state and a state version commits before the claim
+- **THEN** the job goes back to `queued` and plans again
+
+#### Scenario: The lease of a wrapper claim ended
+
+- **WHEN** the only other claim is a claim of the local wrapper whose lease ended
+- **THEN** the server ends that claim with its audit entry and stores the claim of the job
+
+#### Scenario: A waiting job holds no claim
+
+- **WHEN** a freeze or a manual lock sends the job back to `queued` at a takeover
+- **THEN** the claim of the job ends in the same transaction, and the next claim of the phase stores a new one
+
+#### Scenario: The workspace was deleted under the claim
+
+- **WHEN** a person deletes the workspace while the job holds its claim
+- **THEN** the job ends as usual, and the audit entry of the end of the claim names the workspace as it was before the delete
+
+### Requirement: A phase that changes dispatches again only after a claim that the job knows
+
+The server SHALL NOT dispatch again a phase whose earlier claim began a change. It SHALL NOT dispatch a phase that changes resources when the operation of the phase had a claim that the job does not know.
+
+#### Scenario: A restore brings back a job that is older than its operation
+- **WHEN** a restore brings back a waiting job, and a later claim of its apply phase already ran
+- **THEN** the server does not dispatch the phase again
+
 ### Requirement: The audit entry of a start names the policy version
 
 When the policy of a start decides, the audit entry of the start SHALL name the policy version of the decision.

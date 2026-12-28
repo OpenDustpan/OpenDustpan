@@ -115,8 +115,7 @@ func validWaitHolder(h *Claim) bool {
 	if original.State == ClaimEnded && !original.EndedAt.IsZero() {
 		original.State, original.EndedAt = ClaimAccepted, time.Time{}
 	}
-	original.RenewedAt = time.Time{}
-	return original.State == ClaimAccepted && ValidateNewClaim(original) == nil
+	return original.State == ClaimAccepted && validStoredHolder(original)
 }
 
 // CheckWaitAppend permits an identical replay or a new position for the

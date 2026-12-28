@@ -101,6 +101,19 @@ func (h *hostileTx) UpdatePlan(_ context.Context, _ namespace.Name, r jobstore.P
 	return nil
 }
 
+// SetLogExpiry implements jobstore.Tx.
+func (h *hostileTx) SetLogExpiry(_ context.Context, _ namespace.Name, id string, expiresMs int64) error {
+	row, ok := h.logs[id]
+	if !ok {
+		return job.ErrNotFound
+	}
+
+	row.ExpiresMs = expiresMs
+	h.logs[id] = row
+
+	return nil
+}
+
 // Log implements jobstore.Tx.
 func (h *hostileTx) Log(_ context.Context, _ namespace.Name, id string) (jobstore.LogRow, bool, error) {
 	row, ok := h.logs[id]
@@ -273,7 +286,15 @@ func newHostileStore(t *testing.T) *hostileStore {
 			CreatedAt: clock, ShreddedAt: time.Time{}, Ref: ref, ID: v.ItemKey, WrapperID: "builtin-1",
 			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
 		}
-		tx.logs[v.ID] = jobstore.LogRow{ID: v.ID, Job: j.ID, Phase: 0, Step: step.Name, Token: 1, CreatedMs: 0}
+		tx.logs[v.ID] = jobstore.LogRow{
+			ID:        v.ID,
+			Job:       j.ID,
+			Phase:     0,
+			Step:      step.Name,
+			Token:     1,
+			CreatedMs: 0,
+			ExpiresMs: 0,
+		}
 	}
 
 	return &hostileStore{s: jobstore.New(hostileRunner{tx: tx}, idempotency.JobStartRetention()), tx: tx}
@@ -792,7 +813,7 @@ func newHostilePlanStore(t *testing.T, state job.State) *hostileStore {
 	}
 	h.tx.plans[hostilePlan] = jobstore.PlanRow{
 		ID: hostilePlan, Job: j.ID, Body: hostilePlanBody(hostilePlan, plan.ItemKey, hostilePlanParts()),
-		CreatedMs: at.UnixMilli(),
+		CreatedMs: at.UnixMilli(), ExpiresMs: 0,
 	}
 
 	return h

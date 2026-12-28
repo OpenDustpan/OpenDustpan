@@ -247,7 +247,7 @@ For each blob of the backup, the restore does one of these:
 
 - The key is absent from the blob store of the server: the restore writes the blob.
 - The key holds the bytes of the manifest: the blob stays as it is.
-- The key holds other bytes: the restore stops and writes nothing over them. These bytes matched their live row, so they are live data that is newer or different. The restore then fails with the text `backup data is corrupt`, and the audit log holds an entry that names the key. `--force` does not change this.
+- The key holds other bytes: the restore stops and writes nothing over them. These bytes matched their live row, so they are live data that is newer or different. The restore then fails with the text `live blob "<key>" has other bytes than backup bkp-<id>, and the restore does not overwrite it`, and the audit log holds an entry that names the key. `--force` does not change this.
 
 Each registry release file of the backup goes through the same write-once rule, keyed by its SHA-256 content key. The restore reads every named file from the backup target and checks each copy against its SHA-256 key before any registry file becomes visible. A file that the backup does not hold, or whose bytes do not match its key, stops the restore before it writes any registry file. Only a file in the `damaged` list of a backup before restore does not stop it. The error names the SHA-256 key and the command `opendustpan backup`. A live file that already holds the key with other bytes stops the restore. The error names this live file, because the file of the backup is good. Move the live file away, keep it, and run the restore again.
 
@@ -734,6 +734,98 @@ server writes when it accepts the start says `requested`, with the outcome
 after the swap writes an entry with the outcome `failure` and the text
 `failed after the swap`. The server increments the failover version of every namespace after
 a restore that stopped with no end, also after a cancel.
+
+### A backup that changes during a restore
+
+A restore records the SHA-256 of the manifest when it stages the backup. Each
+later step compares the manifest in the target with this value. The restore
+also compares the size and the MD5 of each blob with the manifest before it
+writes the blob into the blob store of the server.
+
+When the manifest or a blob changes before the swap, the restore ends `failed`
+and the live data stays as it was. After the swap, the server copies each blob
+that the restored data names and that is missing in its blob store. When the
+manifest or such a blob changed, the server writes no changed bytes, and the
+restore ends `failed` with a text like this one:
+
+```text
+object "blobs/<key>" of the backup has other bytes than the manifest names: backup data is corrupt: the database is restored, and blobs that it names can be missing: make sure that nobody else can write to the backup target, then run opendustpan restore --backup bkp-<id> to restore the data from before this restore
+```
+
+The restored database is then live, and the server leaves the maintenance mode
+that it entered. Keep users out of the installation, because a stack or a
+workspace whose blob is missing cannot be read. Never copy an object that a text
+or a check names as changed into the blob store of the server. Then do these
+steps in this order:
+
+1. Find out who can write to the backup target, and take the write access away
+   from everybody but the server. A backup has no signature. So a backup in a
+   target that somebody else can write to is not safe to restore, also when the
+   check of step 2 finds nothing: a person who changes a blob can change the
+   manifest to match it.
+2. Run `opendustpan backup check` for the backup that the text names, and for the
+   backup that you restored. The backup in the text is the one that the server
+   made before the restore. The backups in one target share the objects under
+   `blobs/`, so a changed object can be a part of both. The check stops at the
+   first bad object and names it. Put its good bytes back, for example from an
+   earlier object version of the store, and run the check again until it finds
+   nothing. When an object has no good bytes, a backup that names it cannot be
+   restored. The other one of the two backups can still be good.
+3. Run the restore command in the text, or restore another backup whose check
+   finds nothing, from a target that nobody else could write to.
+
+When more live blobs are missing than the bound allows, the restore of step 3
+stops before its swap and says so, also with `--force`. The live data stays as it
+was. The text names at most 10 keys. Then do these steps:
+
+1. Find the full list. The answer of `GET /api/audit/entries?organization=@server`
+   has an entry with the object
+   `backup bkp-<id> before restore rst-<id> found <n> missing and <n> damaged live blobs`.
+   It names the backup that the stopped restore made, and the worker log names it
+   too. In the backup target, `backups/<id>/live.json` of this backup names the
+   attempt. The list is `damaged` in `backups/<id>/<attempt>/manifest.json`. Each
+   entry has the key, the state, and the size and the MD5 of the live record.
+2. For each entry with the state `missing`, compare the size and the MD5 of the
+   object `blobs/<key>` in the backup target with the entry. When both are equal,
+   copy the object to `<key>` in the blob store of the server. When one differs,
+   or when there is no such object, leave the key out. For an entry with
+   `"sealed": true`, the values are those of the bytes before the server sealed
+   them. Then compare the object with the entry of the same key in `blobs` of the
+   manifest of the backup that you restored. The next restore opens the sealed
+   bytes and refuses them when they are wrong.
+3. Run the restore command again. It goes on when the missing blobs are within
+   the bound. The keys that you left out stay in its warning. When it stops
+   again, its backup before restore has a new list: do these steps again with it.
+
+When a wrong copy is already at a live key, the restore stops with the text
+`live blobs whose bytes do not match their records`. Put the good bytes at the
+key. When there are no good bytes, delete the wrong copy: the key then counts as
+missing, and you leave it out. A blob with no good bytes in any copy is lost. A
+stack or a workspace of the live data that needs it cannot be read, so restore a
+backup that does not name it.
+
+Other texts can follow a swap. Each one of the first four says that the database
+is restored:
+
+- `live blob "<key>" has other bytes than backup bkp-<id>`: the backup is good,
+  and the blob store of the server has other bytes at this key. The restore does
+  not overwrite them. Run `opendustpan backup check` for this backup. When it
+  finds nothing, copy the object `blobs/<key>` of the backup target to `<key>` in
+  the blob store of the server. Then run the command in the text.
+- `restore failed`: a check did not end after 5 tries, for example because the
+  backup target did not answer. The server log has the cause. When it is gone,
+  run the command in the text.
+- `restore stopped with no end`: the workers stopped in each try after the swap,
+  or the server could not store the end of the restore. The server log has the
+  cause. When it is gone, run the command in the text.
+- `restore canceled`: a cancel ended the restore after the swap. Run the command
+  in the text.
+- `the server could not read whether the database is restored`: the database
+  gave an error at the swap, and the server could not read the result after it.
+  The live data is the data of the backup or the data from before the restore.
+  The command in the text is right in both cases: it restores the data from
+  before the restore. The audit log then has an entry with the text
+  `failed at the swap`.
 
 ### Staging areas and temporary blobs
 

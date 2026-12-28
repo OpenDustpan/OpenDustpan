@@ -621,6 +621,10 @@ const (
 	// of other persons that started in a namespace. Its object is a
 	// namespace.
 	ActionNamespaceManageAgentRuns Action = "namespace:manage-agent-runs"
+	// ActionNamespaceCleanUpItemKeys allows the delete of the item key blobs of
+	// a namespace that no record names. Only the housekeeping principal of the
+	// orphan cleanup holds it. Its object is a namespace.
+	ActionNamespaceCleanUpItemKeys Action = "namespace:clean-up-item-keys"
 	// ActionNamespaceManageAgent allows changing the agent settings of a
 	// namespace: the opt-in for direct changes, the opt-in for secret
 	// values, the default change mode and lower limits. Its object is a
@@ -836,7 +840,7 @@ func Actions() []Action {
 		ActionUnitRunPlan,
 		ActionUnitRunApply, ActionUnitRunDestroy, ActionUnitWriteBack, ActionUnitDefineSteps,
 		ActionJobRead, ActionJobReadLogs, ActionJobReadPlans, ActionJobCancel, ActionJobApprove, ActionJobReconcile,
-		ActionJobCleanUp,
+		ActionJobCleanUp, ActionNamespaceCleanUpItemKeys,
 		ActionNamespaceManageFreezes, ActionNamespaceBreakFreeze, ActionNamespaceManageRunners,
 		ActionRunnerClaim, ActionAgentUse, ActionAgentStartRun, ActionNamespaceManageAgentRuns,
 		ActionNamespaceManageAgent, ActionServerManageAgent, ActionServerAcceptAgentSecretAccess,
@@ -1300,6 +1304,26 @@ type Authorizer interface {
 	// A decorator that does not filter the scope says so; its callers then
 	// Authorize the namespace of the list first.
 	ListObjects(ctx context.Context, p Principal, action Action) (Scope, error)
+}
+
+// prober is an Authorizer that can answer a question that refuses nothing. A
+// decorator that keeps a record of each refusal implements it.
+type prober interface {
+	// Probe gives the answer of Authorize and keeps no record of it.
+	Probe(ctx context.Context, p Principal, action Action, obj Object) error
+}
+
+// Probe asks authz whether p may do action on obj, for a filter of a list or
+// for a flag of an answer. Nobody asked for the action, so a refusal is no
+// event and gets no record. An authz with no method Probe answers with
+// Authorize.
+// Use Authorize for an action that the caller asked for.
+func Probe(ctx context.Context, authz Authorizer, p Principal, action Action, obj Object) error {
+	if quiet, ok := authz.(prober); ok {
+		return quiet.Probe(ctx, p, action, obj)
+	}
+
+	return authz.Authorize(ctx, p, action, obj)
 }
 
 // DeniedError is the error of a denied action: the principal Subject may not
