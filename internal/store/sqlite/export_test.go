@@ -3,9 +3,11 @@ package sqlite //nolint:testpackage // The white-box template state is unexporte
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -47,6 +50,14 @@ func RunWithoutForeignKeys(ctx context.Context, sqlDB *sql.DB, query string, arg
 	}
 
 	return runErr
+}
+
+// HoldSwapLock takes the lock that the online restore swap of s takes, and
+// returns the function that ends it.
+func HoldSwapLock(s *Store) func() {
+	s.mu.Lock()
+
+	return s.mu.Unlock
 }
 
 // DB returns the database handle of s, so a test can read or change rows
@@ -152,8 +163,8 @@ func SetSettingRow(ctx context.Context, s *Store, key, value string) error {
 	const stmt = `INSERT INTO settings (scope_id, key, value, updated_at_ms) VALUES (?, ?, ?, ?)
 ON CONFLICT (scope_id, key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms`
 
-	updatedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
-	if _, err := s.conn.ExecContext(ctx, stmt, serverScopeID, key, value, updatedAt); err != nil {
+	updatedAtMs := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	if _, err := s.conn.ExecContext(ctx, stmt, serverScopeID, key, value, updatedAtMs); err != nil {
 		return fmt.Errorf("write setting %s: %w", key, err)
 	}
 
@@ -296,6 +307,34 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 	return counts, nil
 }
 
+// DumpTable returns the rows of table as text, in the order of the text.
+func DumpTable(ctx context.Context, s *Store, table string) ([]string, error) {
+	columns, err := s.liveColumns(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+
+	fields := make([]string, 0, len(columns))
+	for _, column := range columns {
+		fields = append(fields, `quote("`+column+`")`)
+	}
+
+	query := `SELECT json_group_array(line) FROM (SELECT ` + strings.Join(fields, ` || ',' || `) +
+		` AS line FROM "` + table + `" ORDER BY 1)`
+
+	var text string
+	if err := statementOf(query).queryRow(ctx, s.conn).Scan(&text); err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	var lines []string
+	if err := json.Unmarshal([]byte(text), &lines); err != nil {
+		return nil, fmt.Errorf("decode the rows of table %s: %w", table, err)
+	}
+
+	return lines, nil
+}
+
 // SetItemKeyAttemptDeadline makes the attempt deadline of each item key
 // transaction that starts after the call d after its start, for the late
 // commit cases of the conformance suite.
@@ -303,6 +342,41 @@ func SetItemKeyAttemptDeadline(s *Store, d time.Duration) {
 	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
 		return start.Add(d)
 	}
+}
+
+// RollBackItemKey inserts the prepared key and returns cause to abort the transaction.
+func (s *Store) RollBackItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence, cause error,
+) error {
+	return jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		if _, err := tx.ItemKeys(fence).CreateItemKey(ctx, p); err != nil {
+			return err
+		}
+		return cause
+	})
+}
+
+// SeedItemKey stores the record of p with no item, for the suites that need a
+// record. It runs in the write transaction of the job stores, as the record of a
+// new plan does, so the fence and the attempt deadline bound it. It returns the
+// stored record, also with secret.ErrShredded.
+func (s *Store) SeedItemKey(
+	ctx context.Context, p secret.PreparedItemKey, fence namespace.Fence,
+) (secret.ItemKey, error) {
+	var stored secret.ItemKey
+
+	err := jobRunner{s: s}.Write(ctx, fence, func(tx jobstore.Tx) error {
+		var createErr error
+
+		stored, createErr = tx.ItemKeys(fence).CreateItemKey(ctx, p)
+
+		return createErr
+	})
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemKey{}, err
+	}
+
+	return stored, err
 }
 
 // SetNowForTest replaces the clock of the item key attempt code of s.

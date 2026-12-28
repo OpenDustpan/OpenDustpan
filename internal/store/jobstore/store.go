@@ -53,7 +53,8 @@ var (
 	_ job.FinalVersionReader = (*Store)(nil)
 )
 
-// FreshResolver says whether the approval of a destroy needs a fresh step.
+// FreshResolver says whether the installation requires a fresh step: for the
+// approval of a destroy and for a gate with a fresh authentication window.
 // It gets the database value of the setting freshAuthEnabled that the write
 // transaction read, and nil when no row holds it. It applies the effective
 // value of the setting: the static layer, then the database value, then the
@@ -67,21 +68,21 @@ const KeyExpiredAction = "job:key-expired"
 
 // New returns the job stores over run. keep is the retention of a job-start
 // key: a key names its job for keep from the creation of that job. Its
-// resolver is nil, so each approval of a destroy needs the step until
-// SetFreshResolver runs.
+// resolver is nil, so the store requires each fresh step until SetFreshResolver
+// runs.
 func New(run Runner, keep idempotency.Retention) *Store {
 	return &Store{run: run, fresh: nil, keep: keep}
 }
 
-// SetFreshResolver sets the resolver that says if the approval of a destroy
-// needs a fresh step. The server sets it once, before the store serves a
-// request. With no resolver, each approval of a destroy needs the step.
+// SetFreshResolver sets the resolver that says if the installation
+// requires a fresh step. The server sets it once, before the store serves a
+// request. With no resolver, the store requires each fresh step.
 func (s *Store) SetFreshResolver(r FreshResolver) {
 	s.fresh = r
 }
 
-// freshFunc reports whether the approval of a destroy in the transaction tx
-// needs a fresh step.
+// freshFunc reports whether the installation requires a fresh step, in the
+// transaction tx.
 type freshFunc func(ctx context.Context, tx Tx) (bool, error)
 
 // alwaysFresh is a freshFunc for a write that reads no setting: the step is
@@ -91,17 +92,40 @@ func alwaysFresh(context.Context, Tx) (bool, error) {
 }
 
 // approvesDestroy reports whether the approval ap approves the destroy job j.
-// Only such an approval uses the answer of the setting (checkDestroyProof),
-// so only such a change reads it.
+// checkDestroyProof uses the answer of the setting for such an approval.
 func approvesDestroy(j *job.Job, ap *job.Approval) bool {
 	return ap != nil && ap.Verdict == job.VerdictApprove && j.Spec.Operation == job.OperationDestroy
 }
 
+// fillsWindow reports whether ap approves for a gate of the current phase of j
+// that has a fresh authentication window.
+func fillsWindow(j *job.Job, ap *job.Approval) bool {
+	if ap == nil || ap.Verdict != job.VerdictApprove || j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	return slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool { return namesWindow(&g, ap) })
+}
+
+// passesGates reports whether the event ev moves j past the gates of its
+// current phase.
+func passesGates(j *job.Job, ev job.Event) bool {
+	return (ev == job.EventApproved || ev == job.EventDispatch) && j.Current >= 0 && j.Current < len(j.Phases) &&
+		len(j.Phases[j.Current].Gates) > 0
+}
+
+// namesWindow reports whether g is an approval gate with a window that ap
+// names.
+func namesWindow(g *job.Gate, ap *job.Approval) bool {
+	return g.Type != job.GateConfirmation && g.FreshAuth.Set && slices.Contains(ap.For, g.Name)
+}
+
 // rulesFor reads the clock of tx and returns the rules of a write to the job
-// j. It calls readFresh only when the approval ap approves the destroy j. For
-// any other change, the rules require the fresh step without a read: no rule
-// uses the answer, and true fails closed.
-func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFresh freshFunc) (writeRules, error) {
+// j. It calls readFresh only when the approval of c approves the destroy j or
+// fills a gate with a fresh authentication window, and when c passes the gates
+// of the current phase. For any other change, the rules require the fresh step
+// without a read: no rule uses the answer, and true fails closed.
+func rulesFor(ctx context.Context, tx Tx, j *job.Job, c *job.Change, readFresh freshFunc) (writeRules, error) {
 	now, err := tx.Now(ctx)
 	if err != nil {
 		return writeRules{}, err
@@ -109,7 +133,7 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFres
 
 	fresh := true
 
-	if approvesDestroy(j, ap) {
+	if approvesDestroy(j, c.Approval) || fillsWindow(j, c.Approval) || passesGates(j, c.Event) {
 		fresh, err = readFresh(ctx, tx)
 		if err != nil {
 			return writeRules{}, err
@@ -119,8 +143,8 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFres
 	return writeRules{now: now, freshRequired: fresh, approverFound: false, approverKind: ""}, nil
 }
 
-// freshRequired reports whether the approval of a destroy in the transaction
-// tx needs a fresh step. The stored value is read in tx, so the rule uses the
+// freshRequired reports whether the installation requires a fresh step, in the
+// transaction tx. The stored value is read in tx, so the rule uses the
 // value that the write commits with. With no resolver, or when the resolver
 // fails, the step is required (fail closed). A failed read of the row fails
 // the write.
@@ -380,8 +404,9 @@ func (s *Store) CancelDamaged(
 	return stored, nil
 }
 
-// cancelRow sets the row r to canceled at the version after its own, updates
-// it in the transaction tx and appends the audit entries e.
+// cancelRow ends the damaged row r as failed at the version after its own, updates
+// it in the transaction tx and appends the audit entries e. The state is not
+// canceled: nobody can read the steps of the row, so a change can have begun.
 func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -389,7 +414,7 @@ func cancelRow(ctx context.Context, tx Tx, r *Row, e []audit.Entry) error {
 	}
 
 	prev := r.Version
-	r.State, r.Wait, r.Version = job.StateCanceled, job.WaitNone, prev+1
+	r.State, r.Wait, r.Version = job.StateFailed, job.WaitNone, prev+1
 	r.UpdatedMs, r.StateChangedMs = now.UnixMilli(), now.UnixMilli()
 
 	changed, err := tx.UpdateJob(ctx, *r, prev)
@@ -652,6 +677,18 @@ type createRequest struct {
 	entries  []audit.Entry
 }
 
+// unitReadError keeps the refusal of an ordinary job start. A delivery can
+// distinguish a failed read from a missing unit without the driver error.
+type unitReadError struct{}
+
+func (unitReadError) Error() string {
+	return "the unit of the job could not be checked: " + job.ErrInvalid.Error() + ": " + job.ErrUnitOutsideFence.Error()
+}
+
+func (unitReadError) Unwrap() []error { return []error{job.ErrInvalid, job.ErrUnitOutsideFence} }
+
+func (unitReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+
 // checkUnitNamespace returns job.ErrInvalid and job.ErrUnitOutsideFence unless the unit ID of j names a
 // live unit of the namespace ns. An unknown unit ID and a failed read refuse
 // the job (fail closed).
@@ -665,8 +702,7 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 		// Fail closed: a failed read is a refusal, so that the service writes
 		// its denial entry. The text is fixed: it holds no driver text, so that
 		// no caller can read the cause of the failure from the error.
-		return fmt.Errorf("the unit of the job could not be checked: %w: %w",
-			job.ErrInvalid, job.ErrUnitOutsideFence)
+		return unitReadError{}
 	}
 
 	if !found || unitNS != ns {
@@ -677,6 +713,12 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	}
 
 	return nil
+}
+
+// readFresh is the freshFunc that reads the setting in tx with the resolver of
+// the store.
+func (s *Store) readFresh(ctx context.Context, tx Tx) (bool, error) {
+	return freshRequired(ctx, s.fresh, tx)
 }
 
 // createIn stores the job of req in the transaction tx, or returns the job that
@@ -719,11 +761,9 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	if d != nil {
-		if err := startDispatch(ctx, tx, &stored, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+		if err := s.dispatchNew(ctx, tx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		stored.State = job.StateDispatched
 	}
 
 	if err := insert(ctx, tx, &stored); err != nil {
@@ -736,6 +776,33 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	return stored, true, tx.AppendAudit(ctx, e)
+}
+
+// dispatchNew dispatches the first phase of the new job j. It counts the gates
+// of the phase, as the event of a dispatch does.
+func (s *Store) dispatchNew(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	rules := writeRules{now: now, freshRequired: true, approverFound: false, approverKind: ""}
+
+	if passesGates(j, job.EventDispatch) {
+		fresh, err := s.readFresh(ctx, tx)
+		if err != nil {
+			return err
+		}
+
+		rules.freshRequired = fresh
+	}
+
+	if err := checkGates(j, job.EventDispatch, rules); err != nil {
+		return err
+	}
+
+	if err := startDispatch(ctx, tx, j, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+
+	return nil
 }
 
 // createOnce stores j in one transaction, or returns the job that its
@@ -863,19 +930,37 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 		return first, true, nil
 	}
 
-	same, err := sameSpec(&first.Spec, &j.Spec)
+	same, err := sameRequest(&first, j)
 	if err != nil {
 		return noJob(), false, err
 	}
 
-	// The request hash covers what the spec does not hold: the reason, and
-	// the pool and location as the caller named them. A job that has a hash
-	// and a retry with another one are two requests under one key.
-	if !same || first.RequestHash != j.RequestHash {
+	if !same {
 		return noJob(), false, job.ErrKeyConflict
 	}
 
 	return first, true, nil
+}
+
+// sameRequest reports whether a and b come from one request. The request hash
+// covers what the spec does not hold: the reason, and the pool and location as
+// the caller named them. A job that has a hash and a retry with another one are
+// two requests under one key. Two jobs with the same hash can have other steps
+// and another evidence of them, because the source of the execution settings can
+// change between two starts at the same time.
+func sameRequest(a, b *job.Job) (bool, error) {
+	if a.RequestHash != b.RequestHash {
+		return false, nil
+	}
+
+	x, y := a.Spec, b.Spec
+
+	if a.RequestHash != "" {
+		x, y = x.WithExecution(job.Execution{}), y.WithExecution(job.Execution{})
+		x.Steps, y.Steps = nil, nil
+	}
+
+	return sameSpec(&x, &y)
 }
 
 // expiredKey is the expired job that holds a key and the unit of the new
@@ -1139,33 +1224,41 @@ func rowOf(j *job.Job) (Row, error) {
 // names another namespace or another unit than the row.
 func jobOf(r *Row) (job.Job, error) {
 	j := job.Job{
-		ID:             r.ID,
-		NamespaceID:    r.NamespaceID,
-		Spec:           emptySpec(),
-		State:          r.State,
-		Wait:           r.Wait,
-		WaitsFor:       "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        r.Phase,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: r.Key,
-		RequestHash:    "",
-		Version:        r.Version,
-		CreatedAt:      time.UnixMilli(r.CreatedMs).UTC(),
-		UpdatedAt:      time.UnixMilli(r.UpdatedMs).UTC(),
-		StateChangedAt: time.UnixMilli(r.StateChangedMs).UTC(),
-		StartedByID:    "",
+		ID:               r.ID,
+		NamespaceID:      r.NamespaceID,
+		Spec:             emptySpec(),
+		State:            r.State,
+		Wait:             r.Wait,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          r.Phase,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   r.Key,
+		RequestHash:      "",
+		Version:          r.Version,
+		CreatedAt:        time.UnixMilli(r.CreatedMs).UTC(),
+		UpdatedAt:        time.UnixMilli(r.UpdatedMs).UTC(),
+		StateChangedAt:   time.UnixMilli(r.StateChangedMs).UTC(),
+		StartedByID:      "",
+		Restored:         nil,
+	}
+
+	// A backup left out the body of this job. The reason says so, and the row
+	// is a damaged row in every other way.
+	if r.Body == backup.LeftOutJobBody {
+		return job.Job{}, fmt.Errorf("%w: %w: job %s", ErrDamaged, errBodyLeftOut, r.ID)
 	}
 
 	if err := decodeBody(r.Body, &j); err != nil {
@@ -1225,10 +1318,26 @@ func clonePhases(in []job.Phase) []job.Phase {
 
 	for i := range out {
 		out[i].Steps = slices.Clone(out[i].Steps)
+		out[i].ProxyLogs = cloneProxyLogs(out[i].ProxyLogs)
 		out[i].Gates = job.CloneGates(out[i].Gates)
 		out[i].Approvals = slices.Clone(out[i].Approvals)
 		for k := range out[i].Approvals {
 			out[i].Approvals[k] = out[i].Approvals[k].Clone()
+		}
+	}
+
+	return out
+}
+
+// cloneProxyLogs copies the log versions too, because the end of a phase
+// changes them. No write changes an end mark in place.
+func cloneProxyLogs(in []job.ProxyLog) []job.ProxyLog {
+	out := slices.Clone(in)
+
+	for i := range out {
+		if out[i].Log != nil {
+			log := *out[i].Log
+			out[i].Log = &log
 		}
 	}
 
@@ -1262,27 +1371,29 @@ func noJob() job.Job {
 		Spec:        emptySpec(),
 		State:       "",
 		Wait:        "", WaitsFor: "",
-		Reason:         "",
-		Phases:         nil,
-		Current:        0,
-		StartedBy:      "",
-		Source:         "",
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        0,
-		CreatedAt:      time.Time{},
-		UpdatedAt:      time.Time{},
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		Reason:           "",
+		Phases:           nil,
+		Current:          0,
+		StartedBy:        "",
+		Source:           "",
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          0,
+		CreatedAt:        time.Time{},
+		UpdatedAt:        time.Time{},
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
+		Restored:         nil,
 	}
 }
 
@@ -1298,9 +1409,23 @@ func Decode(r *Row) (job.Job, error) {
 // CheckBackupRow is the one check of a job row of a backup. The restore calls
 // it on each staged row, and backup check calls it on each row of the backup
 // tables, so the two never disagree. It returns nil for a row that jobOf
-// reads, and a *backup.DamagedJobError with the job ID, the unit ID and the
-// reason for a row that it does not read.
+// reads, and for the row of an ended job whose body the backup left out: such
+// a job holds no unit and runs nothing. A job that did not end is refused
+// without its body, and so is a row whose job ID or unit ID is not valid. It
+// returns a *backup.DamagedJobError with the job ID, the unit ID and the reason
+// for a row that it does not read.
 func CheckBackupRow(r *Row) error {
+	if r.Body == backup.LeftOutJobBody && r.State.Terminal() {
+		// No body goes through the checks of jobOf here, so this branch checks
+		// the IDs itself: the server shows them and writes them to the audit log.
+		// An empty unit ID is allowed, as in a body.
+		if !job.ValidID(r.ID) || (r.UnitID != "" && !ident.ValidSlug(r.UnitID, maxUnitIDLength)) {
+			return backup.NewDamagedJobError(string(r.ID), r.UnitID, backup.ReasonLeftOutRowID)
+		}
+
+		return nil
+	}
+
 	if _, err := jobOf(r); err != nil {
 		return backup.NewDamagedJobError(string(r.ID), r.UnitID, DamageReason(err))
 	}

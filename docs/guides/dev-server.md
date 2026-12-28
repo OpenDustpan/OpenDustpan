@@ -63,7 +63,8 @@ The server refuses a request that another site can send, so that a page of anoth
 The request must have the media type `application/json`.
 When the browser sends an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`.
-A request that fails this check gets `403`, spends no unit of the failure budget and does not spend the code.
+A request from another site gets `403` with the code `sign-in.other-site`, and a request with another media type gets `415`.
+A request that fails this check spends no unit of the failure budget and does not spend the code.
 
 The link works only from a loopback address or with `--tls`.
 The session cookie is `Secure`, and a browser keeps it on plain HTTP only for a loopback name.
@@ -309,6 +310,9 @@ Use `--tls` for any address that other hosts can reach.
 It runs the server code of `serve` with its own defaults.
 To use any of these settings, run `serve`.
 
+`dev` makes no agent HMAC key.
+See [The agent HMAC key](agent-connection.md#the-agent-hmac-key).
+
 ## Installation kind
 
 Each installation has a kind: `dev` or `production`.
@@ -327,7 +331,7 @@ So `dev --data-dir` on the directory of a production database never opens, chang
 An authorized caller reads the kind in the capabilities document:
 
 ```sh
-curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" http://127.0.0.1:8080/api/dustpan/v1/capabilities
+printf 'Authorization: Bearer %s\n' "$DUSTPAN_ADMIN_TOKEN" | curl -H @- http://127.0.0.1:8080/api/dustpan/v1/capabilities
 ```
 
 ```json

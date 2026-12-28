@@ -29,10 +29,10 @@ func TestProviderReachErrorNamesTheRealCause(t *testing.T) {
 		other error
 	}{
 		{"a missing action", refuseReach(context.Background(), "prn-zoe", reachCheck{
-			holder: holder, proof: nil, missing: missing,
+			holder: holder, target: holder, proof: nil, missing: missing,
 		}, nil), ErrProviderReach, ErrProviderReachUnknown},
 		{"a failed read", refuseReach(context.Background(), "prn-zoe", reachCheck{
-			holder: holder, proof: nil, missing: nil,
+			holder: holder, target: holder, proof: nil, missing: nil,
 		}, errBrokenDriver), ErrProviderReachUnknown, ErrProviderReach},
 		{"a group with a missing action", groupReachRefusal("grp", missing, nil), ErrProviderReach, ErrProviderReachUnknown},
 		{"a group with a failed read", groupReachRefusal("grp", nil, errBrokenDriver), ErrProviderReachUnknown, ErrProviderReach},

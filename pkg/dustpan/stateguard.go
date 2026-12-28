@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
@@ -54,25 +55,6 @@ func (g stateWriteGates) effective() stategate.Effective {
 	return stategate.EffectiveOf(g.guard)
 }
 
-// newCollectionAndGateServices returns the collection service and the
-// state.write gates. The collection service is nil when the store holds no
-// collections.
-func newCollectionAndGateServices(
-	cfg *settings, namespaces *namespace.Service,
-) (*collection.Service, stateWriteGates, error) {
-	collections, err := newCollectionService(cfg)
-	if err != nil {
-		return nil, stateWriteGates{svc: nil, guard: nil}, err
-	}
-
-	gates, err := newStateWriteGates(cfg, namespaces)
-	if err != nil {
-		return nil, stateWriteGates{svc: nil, guard: nil}, err
-	}
-
-	return collections, gates, nil
-}
-
 // accessLimitGroups returns the reader through which the guard of a group
 // reads the access limits of every scope, or nil when the store keeps none.
 // An access limit of a scope that names a group holds for the members of
@@ -92,7 +74,13 @@ func accessLimitGroups(cfg *settings, groups access.Directory) *limitgroups.Read
 // keeps none. Both SQL adapters keep gates. A store that keeps gates on a
 // server with no inventory reader, no namespace service or no principal store
 // is an error, so the server does not start: it fails closed.
-func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWriteGates, error) {
+//
+// The gate service checks the grants of authz when a write uses a break-glass
+// pass. Give the authorizer chain without the access limits: the gate service
+// adds them.
+func newStateWriteGates(
+	cfg *settings, namespaces *namespace.Service, authz identity.Authorizer,
+) (stateWriteGates, error) {
 	none := stateWriteGates{svc: nil, guard: nil}
 
 	store, ok := cfg.namespaceStore.(gate.Store)
@@ -116,6 +104,14 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		return none, err
 	}
 
+	// Both SQL adapters keep the break-glass passes. A store that keeps gates
+	// and no passes stops the start, so a pass is never refused with no cause
+	// that an operator can see.
+	passes, ok := store.(gate.BreakGlassStore)
+	if !ok {
+		return none, fmt.Errorf("%w: %w", ErrMissingOption, errNoPassStore)
+	}
+
 	facts := newInventoryFacts(cfg)
 
 	log := cfg.logger
@@ -125,18 +121,69 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 
 	svc, err := gate.NewService(gate.ServiceConfig{
 		Store: store, Engine: newGateEngine(), Producers: nil,
-		Units: facts, Subjects: newJobClaimSubjects(cfg.jobStore, principalSubjects{principals: principals}),
+		Units: facts, Subjects: newJobClaimSubjects(
+			cfg.jobStore, principalSubjects{principals: principals},
+		).withClock(cfg.now),
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,
-		// No pass store is wired here, so a break-glass fails closed with
-		// ErrUnavailable.
-		BreakGlass: nil,
+		BreakGlass: passes,
+		Authorizer: authz,
 	})
 	if err != nil {
 		return none, fmt.Errorf("gate service: %w", err)
 	}
 
 	return stateWriteGates{svc: svc, guard: svc}, nil
+}
+
+// limitedAuthority is the last authorizer chain of the server and the gate
+// service that it asks for the access limits.
+type limitedAuthority struct {
+	authz identity.Authorizer
+	gates stateWriteGates
+}
+
+// limitedChain builds the gate service over the authorizer chain authz, and
+// returns the chain with the access limits as its outermost check: each
+// authorized call of the server meets the grants first and the limits next. A
+// store that keeps no gates keeps no limit, so it gets authz as it is.
+func limitedChain(cfg *settings, authz identity.Authorizer) (limitedAuthority, error) {
+	none := limitedAuthority{authz: nil, gates: stateWriteGates{svc: nil, guard: nil}}
+
+	if _, ok := cfg.namespaceStore.(gate.Store); !ok {
+		return limitedAuthority{
+			authz: authz, gates: stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)},
+		}, nil
+	}
+
+	namespaces, err := namespace.NewService(
+		namespace.Config{Store: cfg.namespaceStore, Now: cfg.now, Installation: cfg.installation},
+	)
+	if err != nil {
+		return none, fmt.Errorf("namespace service of the gates: %w", err)
+	}
+
+	gates, err := newStateWriteGates(cfg, namespaces, authz)
+	if err != nil {
+		return none, err
+	}
+
+	return limitedAuthority{authz: gate.LimitedAuthorizer(authz, gates.svc), gates: gates}, nil
+}
+
+// limitIdentityServices gives the services that exist before the authorizer
+// chain the access limits of gates. Their own authorizer knows the grants alone,
+// so a caller whom a limit holds back would pass their checks without it.
+func limitIdentityServices(gates stateWriteGates, grants *access.Service, tokens *accesstoken.Service) {
+	if gates.svc == nil || grants == nil {
+		return
+	}
+
+	grants.SetAccessLimits(gates.svc)
+
+	if tokens != nil {
+		tokens.SetAuthorizer(gate.LimitedAuthorizer(grants.Authorizer(), gates.svc))
+	}
 }
 
 // installationKindReader reads the installation kind of a store. The SQL
@@ -247,15 +294,24 @@ func (f inventoryFacts) Collection(ctx context.Context, unit identity.Object) (c
 	return collection.Name(e.Collection), nil
 }
 
-// Unit implements gate.UnitSource: the collection and the labels of unit
-// from one read of its inventory entry.
+// Unit implements gate.UnitSource: the current reference, the collection and the
+// labels of unit from one read of its inventory entry.
 func (f inventoryFacts) Unit(ctx context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	none := gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}
+
 	e, err := f.entry(ctx, unit)
 	if err != nil {
-		return gate.UnitInfo{Collection: "", Labels: nil}, err
+		return none, err
 	}
 
-	return gate.UnitInfo{Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
+	current, err := identity.UnitObject(e.Tool, e.Namespace, e.Name)
+	if err != nil {
+		return none, fmt.Errorf("current reference of unit %s: %w", unit, err)
+	}
+
+	return gate.UnitInfo{
+		Current: current.WithUnitID(e.UnitID), Collection: collection.Name(e.Collection), Labels: entryLabels(e),
+	}, nil
 }
 
 // entryLabels returns the labels of e as sorted key=value strings.
@@ -312,8 +368,9 @@ func (f inventoryFacts) entry(ctx context.Context, unit identity.Object) (invent
 // because that error reads as a unit with no collection.
 var errUnitMismatch = errors.New("the stable ID names a unit in another namespace or of another tool")
 
-// deletedEntry returns the collection and the labels of a deleted unit that
-// the reference names by its stable ID. The membership of a collection stays
+// deletedEntry returns the name, the collection and the labels of a deleted unit
+// that the reference names by its stable ID. The name of the reference can be an
+// old one, so it is not used. The membership of a collection stays
 // until the purge, so the facts are the real ones. A unit that is neither live
 // nor deleted fails closed: the error is not gate.ErrNotFound, because that
 // error reads as a unit with no collection.
@@ -329,7 +386,7 @@ func (f inventoryFacts) deletedEntry(ctx context.Context, unit identity.Object) 
 
 	return inventory.Entry{
 		LastRelease: nil,
-		LastChanged: time.Time{}, Namespace: unit.Namespace(), Tool: unit.Tool(), Name: unit.UnitName(),
+		LastChanged: time.Time{}, Namespace: unit.Namespace(), Tool: unit.Tool(), Name: facts.Name,
 		UnitID: unit.UnitID(), DisplayName: "", Status: "", ResourceCount: nil, Lock: nil, ManualLock: nil,
 		Collection: facts.Collection, Labels: facts.Labels,
 	}, nil
@@ -400,20 +457,64 @@ type principalSubjects struct {
 	principals principalReads
 }
 
+// eligibleSubject is a principal that the policies can name and that may act. The
+// record is empty, and stored is false, for a principal with no record.
+type eligibleSubject struct {
+	stored     bool
+	record     principal.Principal
+	kind       gate.PrincipalKind
+	credential gate.CredentialKind
+}
+
 // Subject implements gate.SubjectSource.
 func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (gate.Subject, error) {
+	e, err := s.eligible(ctx, p)
+	if err != nil {
+		return gate.Subject{}, err
+	}
+
+	// A principal with no record has no group and is no break-glass account.
+	if !e.stored {
+		return gate.Subject{
+			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: e.kind, Credential: e.credential,
+			AuthAt: authAt(ctx, e.credential), BreakGlassAccount: false, Job: nil,
+		}, nil
+	}
+
+	groups, err := groupsOf(ctx, s.principals, e.record.ID)
+	if err != nil {
+		return gate.Subject{}, err
+	}
+
+	// Only a session of a break-glass account is outside the access limits. An
+	// access token or another credential of that account is not: it meets the
+	// limits as each other credential does.
+	breakGlass := e.record.BreakGlass && e.credential == gate.CredentialSession
+
+	return gate.Subject{
+		ID: p.Subject, PrincipalID: e.record.ID, GroupIDs: groups, Kind: e.kind, Credential: e.credential,
+		AuthAt: authAt(ctx, e.credential), BreakGlassAccount: breakGlass, Job: nil,
+	}, nil
+}
+
+// eligible returns the kind, the credential and the record of p. It returns an error
+// that wraps identity.ErrDenied for a principal that the policies cannot name or that
+// may not act. It reads no groups.
+func (s principalSubjects) eligible(ctx context.Context, p identity.Principal) (eligibleSubject, error) {
+	var none eligibleSubject
+
 	if strings.TrimSpace(p.Subject) == "" {
-		return gate.Subject{}, fmt.Errorf("%w: the principal has no subject", identity.ErrDenied)
+		return none, fmt.Errorf("%w: the principal has no subject", identity.ErrDenied)
 	}
 
 	kind, err := subjectKind(p.Kind)
 	if err != nil {
-		return gate.Subject{}, err
+		return none, err
 	}
 
 	credential, err := credentialKind(p.Credential)
 	if err != nil {
-		return gate.Subject{}, err
+		return none, err
 	}
 
 	record, err := s.principals.GetPrincipalBySubject(ctx, p.Subject)
@@ -422,7 +523,7 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		// has no group and is no break-glass account. Its kind is empty. A
 		// principal with a kind must have a record, so it fails closed.
 		if p.Kind != "" {
-			return gate.Subject{}, fmt.Errorf(
+			return none, fmt.Errorf(
 				"%w: the principal %q has a kind but no record", identity.ErrDenied, p.Subject,
 			)
 		}
@@ -434,42 +535,26 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		// principal with no record; this check stays so that a new source of
 		// such principals cannot take the ID of another principal.
 		if strings.HasPrefix(p.Subject, principal.IDPrefix) {
-			return gate.Subject{}, fmt.Errorf(
+			return none, fmt.Errorf(
 				"%w: the principal %q has no record and a subject with the form of a principal ID",
 				identity.ErrDenied, p.Subject,
 			)
 		}
 
-		return gate.Subject{
-			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: kind, Credential: credential,
-			AuthAt: authAt(ctx, credential), BreakGlassAccount: false, Job: nil,
-		}, nil
+		return eligibleSubject{stored: false, record: none.record, kind: kind, credential: credential}, nil
 	}
 
 	if err != nil {
-		return gate.Subject{}, fmt.Errorf("principal %q: %w", p.Subject, err)
+		return none, fmt.Errorf("principal %q: %w", p.Subject, err)
 	}
 
 	// A request label cannot make a disabled or unsupported stored principal
 	// eligible. Only the bootstrap path without a record may omit the stored kind.
 	if refused := eligibleRecord(p.Subject, record); refused != nil {
-		return gate.Subject{}, refused
+		return none, refused
 	}
 
-	groups, err := groupsOf(ctx, s.principals, record.ID)
-	if err != nil {
-		return gate.Subject{}, err
-	}
-
-	// Only a session of a break-glass account is outside the access limits. An
-	// access token or another credential of that account is not: it meets the
-	// limits as each other credential does.
-	breakGlass := record.BreakGlass && credential == gate.CredentialSession
-
-	return gate.Subject{
-		ID: p.Subject, PrincipalID: record.ID, GroupIDs: groups, Kind: kind, Credential: credential,
-		AuthAt: authAt(ctx, credential), BreakGlassAccount: breakGlass, Job: nil,
-	}, nil
+	return eligibleSubject{stored: true, record: record, kind: kind, credential: credential}, nil
 }
 
 // eligibleRecord refuses a stored principal that the gates must not treat
@@ -477,6 +562,12 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 // principal. Each refusal names its condition, so that the audit entry of
 // the denial says which rule refused.
 func eligibleRecord(subject string, record principal.Principal) error {
+	// Defense in depth: the store gives each record an ID. This check stays so that a
+	// damaged row never counts as a principal with no record.
+	if record.ID == "" {
+		return fmt.Errorf("%w: the record of the principal %q has no ID", identity.ErrDenied, subject)
+	}
+
 	stored, err := principal.ParseKind(string(record.Kind))
 	if err != nil {
 		return fmt.Errorf(
@@ -485,7 +576,7 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	}
 
 	if stored == principal.KindAgent {
-		return fmt.Errorf("%w: the principal %q is an agent", identity.ErrDenied, subject)
+		return unsupported(fmt.Sprintf("the principal %q is an agent", subject))
 	}
 
 	// Defense in depth: the access token service and the session
@@ -497,6 +588,11 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	}
 
 	return nil
+}
+
+// unsupported returns the denial of a principal that the gates cannot name.
+func unsupported(reason string) error {
+	return fmt.Errorf("%w: %w: %s", identity.ErrDenied, gate.ErrPrincipalUnsupported, reason)
 }
 
 // subjectKind returns the kind of the gate subject of a request principal. It
@@ -511,9 +607,9 @@ func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 		return gate.PrincipalService, nil
 	case identity.KindAgent:
 		// An agent label alone does not establish a delegated action.
-		return "", fmt.Errorf("%w: the gates do not know an agent principal", identity.ErrDenied)
+		return "", unsupported("the gates do not know an agent principal")
 	default:
-		return "", fmt.Errorf("%w: the gates do not know the principal kind %q", identity.ErrDenied, k)
+		return "", unsupported(fmt.Sprintf("the gates do not know the principal kind %q", k))
 	}
 }
 
@@ -534,9 +630,9 @@ func credentialKind(c identity.Credential) (gate.CredentialKind, error) {
 	case identity.CredentialServer:
 		// The namespace service principal has no kind of credential in the
 		// gates yet. Until a gate names it, the gates deny it: fail closed.
-		return "", fmt.Errorf("%w: the gates do not know the server credential", identity.ErrDenied)
+		return "", unsupported("the gates do not know the server credential")
 	default:
-		return "", fmt.Errorf("%w: the principal has an unknown kind of credential", identity.ErrDenied)
+		return "", unsupported("the principal has an unknown kind of credential")
 	}
 }
 

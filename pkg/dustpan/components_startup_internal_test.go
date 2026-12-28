@@ -32,8 +32,8 @@ func TestApiOnlyStartLeavesTheMigrationPending(t *testing.T) {
 			chain, _, op := setupTakeoverChain(t)
 			chain.runsMigrations = tc.runs
 
-			if _, err := chain.startUpRecord(t.Context()); err != nil {
-				t.Fatalf("start-up record: %v", err)
+			if err := chain.drainAtStart(t.Context()); err != nil {
+				t.Fatalf("drain at start: %v", err)
 			}
 
 			got, err := chain.durableOps.Get(t.Context(), op.ID)
@@ -85,8 +85,16 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 			srv.components, srv.now = tc.set, time.Now
 			srv.signInProviders = providerBinding{
 				store: failingBindings{ProviderStore: nil},
+				binds: newProviderBinds(),
 				providers: []session.Provider{
-					{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""},
+					{
+						ID:                  "corp",
+						Issuer:              "",
+						UserinfoURL:         "",
+						DirectoryURL:        "",
+						CASServerURL:        "",
+						CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+					},
 				},
 			}
 
@@ -105,9 +113,13 @@ func TestSignInBindingsRefuseAnUnknownProvider(t *testing.T) {
 	t.Parallel()
 
 	corp := providerBinding{
-		store: failingBindings{ProviderStore: nil},
+		binds: nil, store: failingBindings{ProviderStore: nil},
 		providers: []session.Provider{
-			{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""},
+			{
+				ID: "corp", Issuer: "", UserinfoURL: "",
+				CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+				DirectoryURL: "",
+			},
 		},
 	}
 
@@ -119,7 +131,7 @@ func TestSignInBindingsRefuseAnUnknownProvider(t *testing.T) {
 	}{
 		{name: "another provider", id: "corp2", binding: corp, want: session.ErrProviderNotFound},
 		{
-			name: "no provider store", id: "corp", binding: providerBinding{store: nil, providers: nil},
+			name: "no provider store", id: "corp", binding: providerBinding{store: nil, binds: nil, providers: nil},
 			want: session.ErrProviderNotFound,
 		},
 		{name: "a failed bind", id: "corp", binding: corp, want: errBindFailed},

@@ -168,7 +168,13 @@ func newDurablePlanEnv(t *testing.T) *durablePlanEnv {
 		}
 
 		spy.PlanRecorder = newDurablePlans(t, st)
-		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 		o.jobs = s.jobs
 		o.mutate = func(cfg *runnerapi.Config) { cfg.Plans = spy }
 	})

@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/githoststore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge"
@@ -272,8 +273,10 @@ func (g gitHost) MakeDefault(
 
 	// The audit append reads the last entry, so the namespace row is held FOR
 	// UPDATE: two make-default calls then run one after the other.
-	err := g.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		stored, err := moveDefault(ctx, q, defaultTarget{ns: ns, id: id, ifVersion: ifVersion}, &e)
+	err := g.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		stored, err := moveDefault(ctx, locked, defaultTarget{ns: ns, id: id, ifVersion: ifVersion}, &e)
 		if err != nil {
 			return err
 		}
@@ -316,8 +319,10 @@ type defaultTarget struct {
 // of q, and appends e. A connection that is the default already changes
 // nothing and appends nothing.
 func moveDefault(
-	ctx context.Context, q *db.Queries, target defaultTarget, e *audit.Entry,
+	ctx context.Context, locked auditlock.Tx, target defaultTarget, e *audit.Entry,
 ) (forge.ConnectionRecord, error) {
+	q := locked.Queries()
+
 	ns, id, ifVersion := target.ns, target.id, target.ifVersion
 
 	current, err := readConnection(ctx, q, ns, id)
@@ -366,7 +371,7 @@ func moveDefault(
 
 	e.ObjectID = id
 
-	if _, appendErr := appendAuditEntry(ctx, q, *e); appendErr != nil {
+	if _, appendErr := appendAuditEntry(ctx, locked, *e); appendErr != nil {
 		return forge.ConnectionRecord{}, fmt.Errorf("append audit entry: %w", appendErr)
 	}
 

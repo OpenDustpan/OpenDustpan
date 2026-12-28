@@ -43,7 +43,9 @@ func TestBindProvidersNamesABackup(t *testing.T) {
 	t.Parallel()
 
 	next := []session.Provider{{
-		ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: "ldaps://ldap.example.org",
+		ID: "corp", Issuer: "", UserinfoURL: "",
+		CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		DirectoryURL: "ldaps://ldap.example.org",
 	}}
 
 	for _, people := range [][3]int64{{1, 0, 0}, {2, 1, 1}} {
@@ -74,7 +76,9 @@ func TestBindProvidersNamesTheRebindProcedure(t *testing.T) {
 	t.Parallel()
 
 	next := []session.Provider{{
-		ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: "ldaps://new.example.org",
+		ID: "corp", Issuer: "", UserinfoURL: "",
+		CASServerURL: "", CASSubjectAttribute: "", HeaderIssuer: "", HeaderKeySource: "",
+		DirectoryURL: "ldaps://new.example.org",
 	}}
 
 	for name, tc := range map[string]struct {

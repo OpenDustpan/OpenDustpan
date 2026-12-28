@@ -17,6 +17,38 @@ func CheckAddress(ctx context.Context, h *Handler, r *http.Request, p identity.P
 	return h.checkAddress(ctx, r, p, jobPath)
 }
 
+// CheckOwnJob runs the check of the own job for p on r, a request of the route with
+// the pattern path.
+func CheckOwnJob(h *Handler, r *http.Request, p identity.Principal, path string) error {
+	var rt Route
+
+	rt.Method, rt.Path = r.Method, path
+
+	return h.checkOwnJob(r.Context(), r, p, &rt)
+}
+
+// ServeJob answers p with the job j, as if the checks before the handler let the
+// request pass.
+func ServeJob(w http.ResponseWriter, r *http.Request, h *Handler, p identity.Principal, j *job.Job) {
+	var t target
+
+	t.job = *j
+	h.getJob(w, r, p, &t)
+}
+
+// AuthorizeJobRead runs the check of job:read for p on obj.
+func AuthorizeJobRead(h *Handler, r *http.Request, p identity.Principal, obj identity.Object) error {
+	var (
+		t  target
+		rt Route
+	)
+
+	t.ns.Name, t.obj = obj.Namespace(), obj
+	rt.Method, rt.Path, rt.Actions = http.MethodGet, jobPath, []identity.Action{identity.ActionJobRead}
+
+	return h.authorizeRow(r, p, &t, &rt)
+}
+
 // WriteError answers err as a handler does, with a logger that discards
 // every line.
 func WriteError(ctx context.Context, w http.ResponseWriter, err error) {
@@ -139,7 +171,17 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
+		t := target{
+			sessionOwner: nil,
+			signIn:       nil,
+			proof:        nil,
+			ns:           ns,
+			job:          stub,
+			obj:          unit,
+			damaged:      true,
+			damagedState: job.StateRunning,
+			deletedUnit:  "",
+		}
 
 		rt.Serve(w, r, p, &t)
 
@@ -147,6 +189,39 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 	}
 
 	return false
+}
+
+// DamagedRow is what the resolver found for a damaged job: the object that authorizes a
+// request, the ID of the unit when it is deleted, and the state column.
+type DamagedRow struct {
+	Object  identity.Object
+	Deleted string
+	State   job.State
+}
+
+// WriteDamagedRefusal writes the answer of the wrapper for a damaged job
+// of row. It skips the sign-in, the checks of the
+// route and the resolver, so a test of it proves what the answer checks alone.
+func WriteDamagedRefusal(
+	ctx context.Context, h *Handler, w http.ResponseWriter, row DamagedRow,
+) {
+	var (
+		stub job.Job
+		ns   namespace.Namespace
+		p    identity.Principal
+	)
+
+	h.writeError(ctx, w, h.damagedRefusal(ctx, p, &target{
+		sessionOwner: nil,
+		signIn:       nil,
+		proof:        nil,
+		ns:           ns,
+		job:          stub,
+		obj:          row.Object,
+		damaged:      true,
+		damagedState: row.State,
+		deletedUnit:  row.Deleted,
+	}))
 }
 
 // DamagedRoutesAnswer is the answer of DamagedRoutes.

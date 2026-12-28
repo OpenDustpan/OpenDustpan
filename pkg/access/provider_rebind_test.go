@@ -1,21 +1,23 @@
 package access_test
 
 import (
+	"context"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/dirrebind"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// rebindAs binds the provider corp-ldap to another directory, with the check
-// of caller in the write transaction of the store.
+// rebindAs creates the provider corp-ldap, with the check of caller in the
+// write transaction of the store.
 func rebindAs(t *testing.T, f *fixture, caller identity.Principal) error {
 	t.Helper()
 
@@ -24,17 +26,25 @@ func rebindAs(t *testing.T, f *fixture, caller identity.Principal) error {
 	return rebindWith(t, f.store, check)
 }
 
-func rebindWith(t *testing.T, st *sqlite.Store, check dirrebind.Check) error {
+func rebindWith(
+	t *testing.T, st *sqlite.Store,
+	check func(ctx context.Context, r principal.GroupReads, principals, groups []string) error,
+) error {
 	t.Helper()
 
-	r, err := dirrebind.New("corp-ldap", "ldaps://new.example.org", "moved", time.Unix(1, 0))
-	if err != nil {
-		t.Fatalf("new rebind: %v", err)
+	at := time.Unix(1, 0)
+	p := session.ProviderConfig{
+		CreatedAt: at, UpdatedAt: at, ID: "corp-ldap", Mode: session.ModeOIDC, Issuer: "https://idp.example",
+		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: nil,
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
+		},
+		CASServerURL: "", CASSubjectAttribute: "", HeaderPreset: "", HeaderName: "",
+		HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "",
+		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true,
 	}
 
-	_, err = st.RebindDirectory(t.Context(), r, testEntry(), check)
-
-	return err
+	return st.CreateProviderConfig(t.Context(), p, storetest.ServerChange(at, session.ProviderRef(p.ID)), check)
 }
 
 // directoryPerson stores the person zoe with a subject of corp-ldap.
@@ -62,8 +72,8 @@ func directoryPersonNamed(t *testing.T, f *fixture, name string) access.Subject 
 	return prn(name)
 }
 
-// TestProviderRebindNeedsTheReachOfThePeople proves that a caller binds a
-// provider to another directory only with server:manage-sign-in and the whole
+// TestProviderRebindNeedsTheReachOfThePeople proves that a caller creates a
+// provider for an ID with people only with server:manage-sign-in and the whole
 // reach of each person of the provider and of each of their groups.
 func TestProviderRebindNeedsTheReachOfThePeople(t *testing.T) {
 	t.Parallel()
@@ -202,6 +212,34 @@ func TestProviderRebindNeedsTheReachOfThePeople(t *testing.T) {
 	}
 }
 
+// TestProviderRebindFollowsTheReachOfASiteAdministrator proves that a site
+// administrator covers a person with a role in a namespace only while grants
+// on the installation reach the namespaces.
+func TestProviderRebindFollowsTheReachOfASiteAdministrator(t *testing.T) {
+	t.Parallel()
+
+	for _, reaches := range []bool{true, false} {
+		t.Run(strconv.FormatBool(reaches), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixtureWithSettings(t, nil, access.FixedSettings(reaches))
+			f.grant(t, directoryPerson(t, f), access.RoleViewer, identity.NamespaceObject("acme"))
+
+			root := f.person(t, "root")
+			f.grant(t, prn("root"), access.RoleSiteAdministrator, identity.ServerObject())
+
+			err := rebindAs(t, f, root)
+			if reaches && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+
+			if !reaches && !errors.Is(err, access.ErrProviderReach) {
+				t.Fatalf("err = %v, want ErrProviderReach", err)
+			}
+		})
+	}
+}
+
 // TestProviderRebindChecksInTheWriteTransaction proves that a new grant and a
 // revoke that commit after the start of the request count.
 func TestProviderRebindChecksInTheWriteTransaction(t *testing.T) {
@@ -241,7 +279,7 @@ func TestProviderRebindCheckFailsClosed(t *testing.T) {
 	inTx.Store(true)
 
 	if err := rebindWith(t, f.store, check); err != nil {
-		t.Fatalf("rebind with the setting from before the write: %v", err)
+		t.Fatalf("create with the setting from before the write: %v", err)
 	}
 }
 

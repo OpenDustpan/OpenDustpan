@@ -35,6 +35,10 @@ const memoryDir = "/dev/shm"
 // the suite is not process 1, so it selects the mode subreaper.
 const subreaperNote = "dustpan-launcher: cleanup mode subreaper: a process of a step can stay after a crash of the launcher.\n"
 
+// noCodeNote is the line that the launcher writes in the log of the first step of a job
+// that names no commit.
+const noCodeNote = "dustpan-launcher: the job has no code: the steps run in an empty directory\n"
+
 // TestLauncher drives the real launcher binary against the server of each
 // store: a fake runner claims the phase of a started job and hands the
 // handoff token to the launcher on a pipe. The launcher runs the steps of
@@ -101,7 +105,7 @@ func onePhase(t *testing.T, env *e2e.Env, bin string) {
 	// The default plan steps of OpenTofu run the program "tofu", which is a
 	// link to echo here: the log holds the arguments of the step after the
 	// lines of the launcher.
-	want := subreaperNote + "init -input=false\n"
+	want := subreaperNote + noCodeNote + "init -input=false\n"
 	if got := env.JobStepLog(t.Context(), t, e2e.Namespace, c.job, "init"); got != want {
 		t.Fatalf("stored log of init = %q, want %q", got, want)
 	}
@@ -220,10 +224,16 @@ func buildProgram(t *testing.T, name, pkg string) string {
 	return bin
 }
 
-// writePlan is the part of a tofu shim that writes the plan file which the
-// argument -out names. The launcher fails a plan phase that leaves no plan file.
-const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+// answerShow is the part of a tofu shim that answers the command show with a
+// readable plan and does nothing else.
+const answerShow = `if [ "$1" = show ]; then echo '{}'; exit; fi
 `
+
+// writePlan is the part of a tofu shim that writes the plan file which the
+// argument -out names, and the readable plan of the command show. The launcher
+// fails a plan phase that leaves one of them out.
+const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+` + answerShow
 
 // runLauncher runs the launcher binary in the mode run against env, with the
 // handoff token on the pipe of file descriptor 3, and returns its exit code
@@ -575,7 +585,8 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 	}
 
 	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +
-		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n"
+		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n" +
+		"parent=" + parent + "\narg=[show]\narg=[-json]\narg=[tfplan]\n"
 	if string(got) != want {
 		t.Fatalf("the shim saw:\n%s\nwant:\n%s", got, want)
 	}

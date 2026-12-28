@@ -142,10 +142,15 @@ func mustSession(t *testing.T, s SessionStore, id, principalID string) {
 
 	ss := session.Session{
 		CreatedAt: at(5), LastSeenAt: at(5), AuthTime: at(4), EndedAt: time.Time{}, ID: id, PrincipalID: principalID,
-		Provider: rebindID, EndReason: "", SourceIP: "", UserAgent: "", Generation: 1,
+		Provider: rebindID, EndReason: "", SignInReason: "", SourceIP: "", UserAgent: "", Generation: 1,
 	}
 
-	err := s.CreateSession(t.Context(), ss, sha256.Sum256([]byte(id)), entry(session.FullRef(principalID, id), at(5)))
+	_, err := s.CreateSession(
+		t.Context(),
+		ss,
+		sha256.Sum256([]byte(id)),
+		entry(session.FullRef(principalID, id), at(5)),
+	)
 	if err != nil {
 		t.Fatalf("create session %q: %v", id, err)
 	}
@@ -638,20 +643,45 @@ func testBindOtherTakesDirectory(t *testing.T, h Harness) {
 // provider to the rule.
 func testRebindStoredKind(t *testing.T, h Harness) {
 	t.Helper()
-	boundPerson(t, h)
 
 	p := session.ProviderConfig{
-		CreatedAt: at(0), UpdatedAt: at(0), ID: rebindID, Mode: session.ModeOIDC, Issuer: "https://idp.example",
-		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
+		CreatedAt:    at(0),
+		UpdatedAt:    at(0),
+		ID:           rebindID,
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://idp.example",
+		DisplayName:  "Corp",
+		ClientID:     "dustpan",
+		SealedSecret: []byte("sealed"),
+		Scopes:       []string{"profile"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
-		Version: 1, AutoCreate: true, Enabled: true,
+		CASServerURL:         "",
+		CASSubjectAttribute:  "",
+		HeaderIssuer:         "",
+		HeaderAudience:       "",
+		HeaderKeyURL:         "",
+		HeaderPreset:         "",
+		HeaderName:           "",
+		HeaderSignerARN:      "",
+		HeaderClientID:       "",
+		HeaderTrustedProxies: nil,
+		Unreadable:           nil,
+		Version:              1,
+		AutoCreate:           true,
+		Enabled:              true,
 	}
-	if err := h.Configs.CreateProviderConfig(t.Context(), p, entry(session.ProviderRef(rebindID), at(0))); err != nil {
+	e := entry(session.ProviderRef(rebindID), at(0))
+	if err := h.Configs.CreateProviderConfig(t.Context(), p, e, allowRebind); err != nil {
 		t.Fatalf("store the provider: %v", err)
 	}
+
+	// Creating the OIDC provider now records its issuer. Simulate a restore
+	// with the old LDAP binding so only the stored mode prevents the rebind.
+	h.Exec(t, "UPDATE oidc_providers SET issuer = '"+oldDirectory+"' WHERE provider_id = '"+rebindID+"'")
+	boundPerson(t, h)
 
 	_, err := h.Rebinder.RebindDirectory(t.Context(), newRebind(t), rebindEntry(), allowRebind)
 	wantErr(t, "a stored OpenID Connect provider", err, dirrebind.ErrNotDirectory)

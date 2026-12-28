@@ -74,7 +74,12 @@ func newDevModuleServer(t *testing.T) *dustpan.Server {
 func newModuleServer(t *testing.T, extra ...dustpan.Option) *dustpan.Server {
 	t.Helper()
 
-	p := newPorts(t)
+	return newModuleServerOn(t, newPorts(t), extra...)
+}
+
+// newModuleServerOn is newModuleServer over the ports p.
+func newModuleServerOn(t *testing.T, p ports, extra ...dustpan.Option) *dustpan.Server {
+	t.Helper()
 
 	opts := append(fullServerOptions(t, p.st, p.blobs, p.authn), moduleOptions(t, p.st)...)
 	opts = append(opts, dustpan.WithSettings(p.st.SettingStore(), settingtest.Declarations(), nil))
@@ -95,6 +100,7 @@ func moduleOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
 
 	return []dustpan.Option{
 		dustpan.WithDurableStore(st.DurableOperations()),
+		dustpan.WithAgreementStore(st),
 		dustpan.WithJobStore(st.Jobs()),
 		dustpan.WithDriftStore(st.DriftResults()),
 		dustpan.WithChangeOrderStore(st),
@@ -107,6 +113,7 @@ func moduleOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
 		dustpan.WithSavedViewStore(st.SavedViews()),
 		dustpan.WithProfileStore(st.Profiles()),
 		dustpan.WithProfileSessions(st.ProfileSessions()),
+		dustpan.WithProfileAttachments(st.ProfileAttachments()),
 		dustpan.WithIssuerStore(st.Issuer()),
 		dustpan.WithGitHostStore(st.GitHost()),
 		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),

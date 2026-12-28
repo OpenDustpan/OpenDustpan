@@ -67,10 +67,10 @@ func (e providerEnv) makeDirectoryPerson(t *testing.T) {
 
 	ss := session.Session{
 		CreatedAt: at, LastSeenAt: at, AuthTime: at, EndedAt: time.Time{}, ID: "ses-zoe", PrincipalID: p.ID,
-		Provider: "corp-ldap", EndReason: "", SourceIP: "", UserAgent: "", Generation: 1,
+		Provider: "corp-ldap", EndReason: "", SignInReason: "", SourceIP: "", UserAgent: "", Generation: 1,
 	}
 
-	err := e.store.CreateSession(
+	_, err := e.store.CreateSession(
 		t.Context(), ss, session.Digest{1}, storetest.ServerChange(at, session.FullRef(p.ID, ss.ID)),
 	)
 	if err != nil {
@@ -241,7 +241,7 @@ func TestStaticLDAPRebindNeedsTheReach(t *testing.T) {
 
 			rec := e.adminDo(t, http.MethodPost, rebindPath, rebindBody)
 			if body := rec.Body.String(); rec.Code != http.StatusForbidden || strings.Contains(body, "prn-zoe") ||
-				!strings.Contains(body, "ask a site administrator") {
+				!strings.Contains(body, "ask a person who holds them, or use the bootstrap administrator token") {
 				t.Fatalf("rebind = %d %s, want 403 with the next step and without the person", rec.Code, body)
 			}
 

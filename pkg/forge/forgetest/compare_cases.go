@@ -3,6 +3,7 @@ package forgetest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -63,6 +64,34 @@ func caseCompareFiles(t *testing.T, h Harness) {
 	}
 }
 
+// caseCompareLarge checks that a list of changed files is never a part of the
+// changes with no error.
+func caseCompareLarge(t *testing.T, h Harness) {
+	t.Helper()
+
+	base := push(t, h, map[string][]byte{"base.txt": []byte("base\n")})
+
+	for _, n := range []int{120, 350} {
+		files := make(map[string][]byte, n)
+		for i := range n {
+			files[fmt.Sprintf("n%d/%03d.txt", n, i)] = []byte("a\n")
+		}
+
+		head := push(t, h, files)
+		got, err := h.Forge.Compare(t.Context(), h.Repo, base.ID, head.ID, 1<<20)
+
+		if refused := n > 300 && errors.Is(err, forge.ErrTooLarge); err != nil && !refused {
+			t.Fatalf("Compare of %d files = %v", n, err)
+		}
+
+		if err == nil && len(got.Files) != n {
+			t.Fatalf("Compare of %d files lists %d with no error", n, len(got.Files))
+		}
+
+		base = head
+	}
+}
+
 func caseCompareRename(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -103,6 +132,11 @@ func caseCompareNotAncestor(t *testing.T, h Harness) {
 		t.Fatal("Compare says that a commit of another line of history is an ancestor")
 	}
 
+	// The files are those that head changed since the two lines parted.
+	if want := []string{"main.txt||added"}; !slices.Equal(changedFiles(diverged), want) {
+		t.Fatalf("Compare of two lines of history lists %v, want %v", changedFiles(diverged), want)
+	}
+
 	// The head is not an ancestor of an older commit either way round.
 	older := push(t, h, map[string][]byte{"newer.txt": []byte("newer\n")})
 
@@ -113,6 +147,10 @@ func caseCompareNotAncestor(t *testing.T, h Harness) {
 
 	if back.BaseIsAncestor {
 		t.Fatal("Compare says that a newer commit is an ancestor of an older one")
+	}
+
+	if len(back.Files) != 0 {
+		t.Fatalf("Compare with the newer commit as the base lists %v, want no file", changedFiles(back))
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
@@ -24,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -76,14 +78,15 @@ type jsonAPIError struct {
 	Code   string `json:"code"`
 	Title  string `json:"title"`
 	Detail string `json:"detail"`
-	// Meta holds the arguments of the code, and the path that starts a new
+	// Meta holds the arguments of the code, the visible lock ID and the path that starts a new
 	// sign-in for the refusal of an old sign-in. It is omitted when it holds
-	// neither.
+	// none of these.
 	Meta *jsonAPIErrorMeta `json:"meta,omitempty"`
 }
 
 // jsonAPIErrorMeta is the meta member of an error.
 type jsonAPIErrorMeta struct {
+	LockID string `json:"lockID,omitempty"`
 	// Args are the arguments of the code: the values that the detail names.
 	Args map[string]any `json:"args,omitempty"`
 	// Reauthenticate is the path that starts a new sign-in.
@@ -138,12 +141,16 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	}
 
 	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
-		h.writeManualLock(ctx, w, manual, refusal.LockedText(manual))
+		h.writeManualLock(ctx, w, manual)
 
 		return
 	}
 
 	class := classify(err)
+	if text, ok := hiddenHolderText(ctx, err); ok {
+		class.detail = text
+	}
+
 	if class.status == http.StatusInternalServerError {
 		// The log names the status, a cause from the closed list and the
 		// request ID, never the error text: the text may hold driver detail,
@@ -165,11 +172,48 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.writeClassError(ctx, w, class)
 }
 
+// The details of the refusals of a workspace delete. They are constants: the
+// detail names no workspace, because OpenTofu looks for words in it.
+const (
+	deleteOverrideDetail = "The workspace was not deleted. Its state still lists resources, or the server cannot " +
+		"read the state. If the state lists resources, run tofu destroy first. If not, ask an administrator " +
+		"with the action unit:delete-forced to delete the workspace."
+	stateChangedDetail = "The state changed during the delete. Run the command again."
+)
+
+// hiddenHolderText returns the text of a refusal by a lock for a caller that may not
+// see its holder: the refusal with the job of the lock, or with another-principal.
+// The text of the domain names the holder. It returns false for a caller that may see
+// the holder, and for an error that names no holder.
+func hiddenHolderText(ctx context.Context, err error) (string, bool) {
+	lock, ok := workspace.RefusingLock(err)
+	if !ok || lock.Holder == "" || holdername.Shown(ctx) {
+		return "", false
+	}
+
+	text := "the lock of the workspace refuses the request"
+
+	// ErrLockTokenMismatch wraps ErrLockedByOther, so it comes first.
+	for _, sentinel := range []error{
+		workspace.ErrLockTokenMismatch, workspace.ErrLockedByOther, workspace.ErrLocked, workspace.ErrLockMismatch,
+	} {
+		if errors.Is(err, sentinel) {
+			text = sentinel.Error()
+
+			break
+		}
+	}
+
+	return text + ": held by " + lockHolderName(ctx, lock), true
+}
+
 // writeManualLock answers 409 for a request that a manual lock refuses, with
-// the code lock.locked and its arguments. detail is the text of the refusal.
-func (h *Handler) writeManualLock(
-	ctx context.Context, w http.ResponseWriter, manual *manuallock.LockedError, detail string,
-) {
+// the code lock.locked and its arguments. The text and the arguments name the
+// holder only to a caller that may see it.
+func (h *Handler) writeManualLock(ctx context.Context, w http.ResponseWriter, manual *manuallock.LockedError) {
+	manual = holdername.Manual(ctx, manual)
+	detail := refusal.LockedText(manual)
+
 	answer, err := refusal.Locked(manual)
 	if err != nil {
 		faultlog.LogInternal(ctx, h.logger, "error code failed", faultlog.Cause(err), errcode.LockLocked)
@@ -202,6 +246,17 @@ func (h *Handler) writeClassError(ctx context.Context, w http.ResponseWriter, cl
 // catalog refuses is a bug in this adapter: the answer is then 500 with
 // server.internal, and the log names the code.
 func (h *Handler) writeCoded(ctx context.Context, w http.ResponseWriter, class errorClass, reauthenticate string) {
+	var meta jsonAPIErrorMeta
+	meta.Reauthenticate = reauthenticate
+	h.writeCodedMeta(ctx, w, class, meta)
+}
+
+func (h *Handler) writeCodedMeta(
+	ctx context.Context,
+	w http.ResponseWriter,
+	class errorClass,
+	fields jsonAPIErrorMeta,
+) {
 	answer, err := errcode.New(class.code, class.args...)
 	if err != nil {
 		faultlog.LogInternal(ctx, h.logger, "error code failed", faultlog.Cause(err), class.code)
@@ -210,7 +265,7 @@ func (h *Handler) writeCoded(ctx context.Context, w http.ResponseWriter, class e
 		return
 	}
 
-	h.writeAnswer(ctx, w, class, answer, reauthenticate)
+	h.writeAnswerMeta(ctx, w, class, answer, fields)
 }
 
 // writeAnswer writes one JSON:API error document with the status, the title
@@ -219,9 +274,18 @@ func (h *Handler) writeCoded(ctx context.Context, w http.ResponseWriter, class e
 func (h *Handler) writeAnswer(
 	ctx context.Context, w http.ResponseWriter, class errorClass, answer errcode.Answer, reauthenticate string,
 ) {
+	var fields jsonAPIErrorMeta
+	fields.Reauthenticate = reauthenticate
+	h.writeAnswerMeta(ctx, w, class, answer, fields)
+}
+
+func (h *Handler) writeAnswerMeta(
+	ctx context.Context, w http.ResponseWriter, class errorClass, answer errcode.Answer, fields jsonAPIErrorMeta,
+) {
 	var meta *jsonAPIErrorMeta
-	if args := answer.Args(); args != nil || reauthenticate != "" {
-		meta = &jsonAPIErrorMeta{Args: args, Reauthenticate: reauthenticate}
+	fields.Args = answer.Args()
+	if fields.Args != nil || fields.Reauthenticate != "" || fields.LockID != "" {
+		meta = &fields
 	}
 
 	h.writeJSONAPIDocument(ctx, w, class.status, jsonAPIError{
@@ -336,6 +400,14 @@ func classifyNamespace(err error) (errorClass, bool) {
 			code:   errcode.SchemaBinaryBelowMinimum,
 			args:   args,
 		}, true
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return errorClass{
+			status: http.StatusServiceUnavailable,
+			title:  titleServiceUnavailable,
+			detail: problem.RequestUnrecordedMessage,
+			code:   errcode.BreakGlassRequestUnrecorded,
+			args:   nil,
+		}, true
 	case errors.Is(err, namespace.ErrUnavailable):
 		return errorClass{
 			status: http.StatusServiceUnavailable,
@@ -391,6 +463,11 @@ func classifyConflict(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
 			code: errcode.WorkspacePendingStateVersion, args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrStateChanged):
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: stateChangedDetail,
+			code: errcode.WorkspaceStateChanged, args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrConcurrentModification):
 		return errorClass{
@@ -460,6 +537,11 @@ func classifyAccess(err error) (errorClass, bool) {
 			status: http.StatusUnauthorized, title: titleUnauthorized, detail: "unauthenticated",
 			code: errcode.Unauthenticated(err), args: nil,
 		}, true
+	case errors.Is(err, workspace.ErrDeleteOverride):
+		return errorClass{
+			status: http.StatusForbidden, title: titleForbidden, detail: deleteOverrideDetail,
+			code: errcode.WorkspaceDeleteOverride, args: nil,
+		}, true
 	case errors.Is(err, workspace.ErrOverrideRefused):
 		// The detail names the switch and the action that allow the override.
 		return errorClass{
@@ -473,9 +555,15 @@ func classifyAccess(err error) (errorClass, bool) {
 			status: http.StatusForbidden, title: titleForbidden, detail: err.Error(),
 			code: errcode.Forbidden(err), args: nil,
 		}, true
+	case identity.JobTokenRefusalText(err) != "":
+		return errorClass{
+			status: http.StatusForbidden, title: titleForbidden,
+			detail: titleForbidden + ": " + identity.JobTokenRefusalText(err),
+			code:   errcode.Forbidden(err), args: nil,
+		}, true
 	case errors.Is(err, identity.ErrDenied):
 		return errorClass{
-			status: http.StatusForbidden, title: titleForbidden, detail: titleForbidden,
+			status: http.StatusForbidden, title: titleForbidden, detail: errcode.ForbiddenText(err, titleForbidden),
 			code: errcode.Forbidden(err), args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrUploadDenied):
@@ -664,13 +752,20 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	}
 }
 
+// unsavedStateText is the advice for a state that the server refused. The apply that
+// sent it changed resources that no stored state holds, and a second apply would make
+// them again.
+const unsavedStateText = "If an apply ran, do not apply again: keep errored.tfstate and compare it with " +
+	"the output of tofu state pull. Then run tofu force-unlock <namespace>/<workspace>, and run tofu import " +
+	"for each missing resource. If no apply ran, run tofu plan."
+
 func classifyMerge(err error) (errorClass, bool) {
 	switch {
 	case errors.Is(err, workspace.ErrClaimEnded):
 		return errorClass{
 			status: http.StatusConflict,
 			title:  titleConflict,
-			detail: "The claim already ended. Run tofu plan.",
+			detail: "The claim already ended. " + unsavedStateText,
 			code:   errcode.ClaimEnded,
 			args:   nil,
 		}, true
@@ -678,7 +773,7 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusConflict,
 			title:  titleConflict,
-			detail: "The base state version is superseded. Run tofu plan.",
+			detail: "The base state version is superseded. " + unsavedStateText,
 			code:   errcode.StateVersionBaseSuperseded,
 			args:   nil,
 		}, true
@@ -686,7 +781,7 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusConflict,
 			title:  titleConflict,
-			detail: "An instance changed after the base. Run tofu plan.",
+			detail: "Another run changed an instance after the base. " + unsavedStateText,
 			code:   errcode.StateVersionInstanceConflict,
 			args:   nil,
 		}, true
@@ -694,10 +789,25 @@ func classifyMerge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusLocked,
 			title:  "locked",
-			detail: "The workspace needs the whole-unit lock. Wait for the other apply to finish.",
+			detail: wholeUnitLockedText(err),
 			code:   errcode.StateVersionWholeUnitLocked,
 			args:   nil,
 		}, true
 	}
 	return unclassified(), false
+}
+
+// wholeUnitLockedText returns the detail of the answer to a write that the
+// whole-unit lock refuses. It names the claim that takes turns, its job and
+// its case, when a strict claim holds the workspace.
+func wholeUnitLockedText(err error) string {
+	const wait = "Wait for the other apply to finish."
+
+	held, ok := errors.AsType[*workspace.WholeUnitHeldError](err)
+	if !ok || held.Case == workspace.StrictNone {
+		return "The workspace needs the whole-unit lock. " + wait
+	}
+
+	return "The claim " + held.Claim + " of job " + held.Job + " holds the workspace, case " +
+		string(held.Case) + ". " + wait
 }

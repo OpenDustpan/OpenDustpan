@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -159,7 +160,7 @@ func checkManualInfo(t *testing.T, body []byte, w manualInfoWant) {
 
 // TestLockPassesTheJobOfTheToken proves the job ID reaches the lock service
 // only for a request that a job token authenticated. An access token whose
-// principal names a job gets no pass.
+// principal names a job gets an ID that no job has. So it is no job and no person.
 func TestLockPassesTheJobOfTheToken(t *testing.T) {
 	t.Parallel()
 
@@ -169,7 +170,7 @@ func TestLockPassesTheJobOfTheToken(t *testing.T) {
 		want  string
 	}{
 		{name: "job token", token: jobToken, want: "job-1"},
-		{name: "access token that names a job", token: jobIDOnAccessToken, want: ""},
+		{name: "access token that names a job", token: jobIDOnAccessToken, want: "invalid-job-token"},
 		{name: "access token", token: adminToken, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +186,31 @@ func TestLockPassesTheJobOfTheToken(t *testing.T) {
 
 			if len(units.lockJobs) != 1 || units.lockJobs[0] != tc.want {
 				t.Errorf("job IDs of the lock requests = %q, want [%q]", units.lockJobs, tc.want)
+			}
+		})
+	}
+}
+
+// TestStateWritePassesTheAttemptOfTheToken proves that the job and its attempt reach
+// a state write only from a job token.
+func TestStateWritePassesTheAttemptOfTheToken(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ token, want string }{
+		"job token":                     {jobToken, "job-1 op-1/1"},
+		"access token that names a job": {jobIDOnAccessToken, "invalid-job-token "},
+		"access token":                  {adminToken, " "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			units := newFakeUnits(true)
+
+			h := newTestHandler(t, units)
+
+			rec := do(h, http.MethodPost, unitPath, `{"serial":1,"lineage":"l"}`, bearer(tc.token))
+			if rec.Code != http.StatusOK || !slices.Equal(units.writeAttempts, []string{tc.want}) {
+				t.Fatalf("status %d, attempts %q, want [%q]: %s", rec.Code, units.writeAttempts, tc.want, rec.Body)
 			}
 		})
 	}

@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -49,6 +50,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	principals, sessions := coverageSignInServices(tb, st)
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		Agreement:          nil,
 		AddressGate:        nil,
 		ProxyRules:         nil,
 		FirstAdministrator: nil,
@@ -241,7 +243,17 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 	}
 
 	svc, err := mfasvc.New(
-		mfasvc.Config{Store: st, RP: rp, Audit: st, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+		mfasvc.Config{
+			Store:       st,
+			Used:        st,
+			RP:          rp,
+			Audit:       st,
+			Now:         nil,
+			Log:         nil,
+			Authorizer:  nil,
+			Reach:       nil,
+			FreshWindow: nil,
+		},
 	)
 	if err != nil {
 		tb.Fatalf("passkey service: %v", err)
@@ -290,7 +302,10 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Logger:    slog.New(slog.DiscardHandler),
+		Egress:    egress.Rules{Allow: nil, LoopbackForTests: false},
+		PublicURL: "https://dustpan.example", CASAllowed: nil,
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)
@@ -355,9 +370,19 @@ func coverageSignInService(
 	tb.Helper()
 
 	service, err := signinsvc.New(signinsvc.Config{
-		Bindings: coverageBindings{}, Principals: principals, Disabler: st, Generations: st, Sessions: sessions, Audit: st,
-		TempAdmins: st, Groups: nil,
-		Removals: nil, States: st, Locks: st, NameKeys: st, Logger: slog.New(slog.DiscardHandler),
+		Bindings:       coverageBindings{},
+		Principals:     principals,
+		Disabler:       st,
+		Generations:    st,
+		Sessions:       sessions,
+		Audit:          st,
+		TempAdmins:     st,
+		Groups:         nil,
+		Removals:       nil,
+		States:         st,
+		Locks:          st,
+		NameKeys:       st,
+		Logger:         slog.New(slog.DiscardHandler),
 		OnAuditFailure: nil,
 	})
 	if err != nil {
@@ -375,9 +400,12 @@ func coverageSignIn(
 	passkeys *mfasvc.Service,
 ) *serverapi.SignIn {
 	return &serverapi.SignIn{
+		CASAllowedRanges:  nil,
 		Service:           service,
 		OnDevRefused:      nil,
 		Sealer:            coverageSealer(),
+		ChallengeSealer:   coverageRing().StateSealer(),
+		Switch:            nil,
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
@@ -441,10 +469,13 @@ func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
 // coverageKeyBytes is the length of a key-encryption key of the coverage.
 const coverageKeyBytes = 32
 
-// coverageSealer returns the sealer of a loaded session key ring over a
-// store in memory, for the sign-in of the coverage handler. It panics on an
-// error: the coverage helpers have no test to fail.
-func coverageSealer() sessionkeysvc.RingSealer {
+// coverageSealer returns the sealer of coverageRing.
+func coverageSealer() sessionkeysvc.RingSealer { return coverageRing().Sealer() }
+
+// coverageRing returns a loaded session key ring over a store in memory, for
+// the sign-in of the coverage handler. It panics on an error: the coverage
+// helpers have no test to fail.
+func coverageRing() *sessionkeysvc.Ring {
 	key := make([]byte, coverageKeyBytes)
 	_, _ = rand.Read(key)
 
@@ -464,7 +495,7 @@ func coverageSealer() sessionkeysvc.RingSealer {
 		panic(err)
 	}
 
-	return ring.Sealer()
+	return ring
 }
 
 // sessionKeyAllowEntries returns the session key routes. No CLI reads or
