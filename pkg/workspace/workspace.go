@@ -362,7 +362,8 @@ func (w Workspace) RepeatsRelease(now time.Time, q ReleaseRepeat) bool {
 // person: it cannot write under that lock. A lock bound to an access token
 // was not taken through the HTTP backend, so it cannot be a repeat. Nobody repeats the lock of a restore.
 func (w Workspace) RepeatsLock(holder, jobID, lockID string) bool {
-	return w.Lock.Locked() && !w.Lock.SetByRestore() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder &&
+	return w.Lock.Locked() && !w.Lock.SetByRestore() && lockID != "" && w.Lock.ID == lockID &&
+		w.Lock.Holder == holder &&
 		w.Lock.JobID == jobID &&
 		w.Lock.TokenID == ""
 }
