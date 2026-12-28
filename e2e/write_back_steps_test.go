@@ -126,6 +126,17 @@ func (s *writeBackScenario) settings(t *testing.T, version int, delivery string)
 func (s *writeBackScenario) edit(t *testing.T, value string) string {
 	t.Helper()
 
+	if wait := s.nextEdit.Sub(s.host.fake.Events().CurrentTime()); wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			t.Fatal("the test ended before the next edit")
+		}
+	}
+
 	var job writeBackJob
 
 	answer := s.post(t, "edit to "+value, jobsRoute,

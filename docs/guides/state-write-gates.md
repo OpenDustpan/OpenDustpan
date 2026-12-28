@@ -194,11 +194,15 @@ Knowing the lock ID does not change this.
   the job that holds the lock or `another-principal` in place of a person.
   The audit log records a denied `unit:write` entry.
 - An `UNLOCK` of such a lock through the HTTP backend is a force-unlock,
-  even with the lock ID of the holder. Neither API lets a job force a
-  release. The answer is 403 and the audit log records a denied
-  `unit:write-forced` entry. With the HTTP backend, `tofu force-unlock`
-  shows the status code. A person with the right to end the lock must
-  check the resources and release the lock outside the job.
+  even with the lock ID of the holder. The answer is 403 and the audit log
+  records a denied `unit:write-forced` entry. The command `tofu force-unlock`
+  shows the status code.
+- The [routes of a job token](job-token-routes.md) exclude a force-unlock
+  through the TFE-compatible API. The server answers 403 with the code
+  `access.denied` and records a denied `caller:use-route` entry for the job.
+
+For either API, a person with the right to end the lock must check the
+resources and release the lock outside the job.
 
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
