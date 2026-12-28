@@ -112,7 +112,9 @@ func reachProvider(mode session.ProviderMode) session.ProviderConfig {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
 		},
-		Version: 1, AutoCreate: false, Enabled: true,
+		CASServerURL: "", CASSubjectAttribute: "", HeaderPreset: "", HeaderName: "",
+		HeaderIssuer: "", HeaderAudience: "", HeaderKeyURL: "", HeaderSignerARN: "", HeaderClientID: "",
+		HeaderTrustedProxies: nil, Unreadable: nil, Version: 1, AutoCreate: false, Enabled: true,
 	}
 
 	if mode == session.ModeOAuth {
