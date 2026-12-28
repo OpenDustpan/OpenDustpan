@@ -190,7 +190,7 @@ func newCheckerStarter(t *testing.T, b checkerBackend, now func() time.Time) che
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	gates, err := newStateWriteGates(cfg, namespaces, cfg.authorizer)
 	if err != nil || gates.svc == nil {
 		t.Fatalf("gate service: %v, %v", gates.svc, err)
 	}

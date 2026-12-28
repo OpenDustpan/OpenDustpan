@@ -1,6 +1,7 @@
 package refusal_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,9 +11,38 @@ import (
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
+
+// TestReasonForNamesTheAccessLimit checks that the reason of a refusal by an
+// access limit holds the error code and the decision record, that each other
+// denial keeps its reason, and that an error that is no denial never reads as one.
+func TestReasonForNamesTheAccessLimit(t *testing.T) {
+	t.Parallel()
+
+	limited := func(record gate.RecordID) error {
+		return fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+			Err: gate.ErrLimited, Record: record, Messages: []string{"secret\nline"}, Job: nil,
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"grants":        {identity.ErrDenied, "denied by policy"},
+		"limit":         {limited("gdr-1"), "denied by policy with gate.limited, decision record gdr-1"},
+		"no record":     {limited(""), "denied by policy with gate.limited"},
+		"not a denial":  {gate.ErrUnavailable, "authorization failed"},
+		"unknown error": {context.Canceled, "authorization failed"},
+	} {
+		if got := refusal.ReasonFor(tc.err); got != tc.want {
+			t.Errorf("%s: reason = %q, want %q", name, got, tc.want)
+		}
+	}
+}
 
 // missingNamespaceActions returns n missing namespace:read actions with long
 // namespace names.

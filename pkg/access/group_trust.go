@@ -67,7 +67,9 @@ func manageSignIn(caller identity.Principal) func(ctx context.Context, w *Servic
 func (s *Service) GroupOpenCheck(
 	ctx context.Context, caller identity.Principal, groupID string,
 ) principal.MemberCheck {
-	return s.inWriteReachCheck(ctx, caller, groupID, GroupTargetReachOf, func(ctx context.Context, w *Service) error {
+	limit := s.installationLimit(ctx, caller, identity.ActionServerManageSignIn)
+
+	check := s.inWriteReachCheck(ctx, caller, groupID, GroupTargetReachOf, func(ctx context.Context, w *Service) error {
 		err := w.authz.Authorize(ctx, caller, identity.ActionServerManageGroups, identity.ServerObject())
 		if err != nil {
 			return err
@@ -84,6 +86,44 @@ func (s *Service) GroupOpenCheck(
 
 		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
 	})
+
+	if limit == nil {
+		return check
+	}
+
+	return s.limitedOpenCheck(ctx, groupID, limit, check)
+}
+
+// limitedOpenCheck returns check for a caller whom the access limits refuse
+// server:manage-sign-in with limit. It refuses the open of a protected group with
+// limit. The route asks for server:manage-groups only, so no other layer asks the
+// limits for this action. The limits hold for the bootstrap administrator too.
+func (s *Service) limitedOpenCheck(
+	ctx context.Context, groupID string, limit error, check principal.MemberCheck,
+) principal.MemberCheck {
+	o := *s
+	o.snapshotReach(ctx)
+
+	return func(ctx context.Context, r principal.GroupReads) error {
+		reads, ok := r.(ReachReads)
+		if !ok {
+			return errNotReachReads
+		}
+
+		server := identity.ServerObject()
+		w, inWrite := o.within(ctx, reads, server, []identity.Object{server})
+
+		protected, err := w.openGroupProtected(inWrite, groupID)
+		if err != nil {
+			return err
+		}
+
+		if protected {
+			return limit
+		}
+
+		return check(ctx, r)
+	}
 }
 
 // openGroupProtected reports whether the group groupID reaches a protected

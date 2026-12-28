@@ -1,6 +1,6 @@
 // Package jobcancel holds the rule that ends what the job token of a canceling job can
-// do. The rule is the outermost authorizer of the server, so no other rule can give a
-// right back.
+// do. Only the access limits of the server wrap this rule, and they take rights away, so
+// no other rule can give a right back.
 package jobcancel
 
 import (
@@ -13,7 +13,7 @@ import (
 )
 
 // JobAuthorizer is an authorizer that also decides the start-up reads of a job token,
-// as identity.JobTokenRule does. The adapters ask the outermost authorizer for these
+// as identity.JobTokenRule does. The authorizer that wraps the rule asks it for these
 // decisions. The field Rule.Next has this type, so the rule cannot hide them.
 type JobAuthorizer interface {
 	identity.Authorizer

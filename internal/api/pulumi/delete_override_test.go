@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
@@ -95,6 +97,48 @@ func TestForcedDeleteOfAStackWithResourcesNeedsTheOverride(t *testing.T) {
 		if e.Action != string(identity.ActionUnitDeleteForced) || e.Object != "pulumi:acme/web/prod" {
 			t.Fatalf("denied entry = %s on %s, want unit:delete-forced on pulumi:acme/web/prod", e.Action, e.Object)
 		}
+	}
+}
+
+// overrideLimit is an authorizer with an access limit that forbids
+// unit:delete-forced. It allows each other action.
+type overrideLimit struct{ selectiveAuthorizer }
+
+func (l overrideLimit) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action == identity.ActionUnitDeleteForced {
+		return fmt.Errorf("%w: %w", identity.ErrDenied, &gate.RefusalError{
+			Err: gate.ErrLimited, Record: "gdr-1", Messages: []string{"limit no-force forbids it"}, Job: nil,
+		})
+	}
+
+	return l.selectiveAuthorizer.Authorize(ctx, p, action, obj)
+}
+
+// TestForcedDeleteUnderALimitNamesTheLimit proves that a caller with the action
+// gets the limit and the decision record, and not the advice to ask for the action.
+func TestForcedDeleteUnderALimitNamesTheLimit(t *testing.T) {
+	t.Parallel()
+
+	log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+	handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
+		sources:   nil,
+		deleteErr: nil, audit: log, logs: io.Discard, state: overrideState{deployment: overrideResourced},
+		authz: overrideLimit{selectiveAuthorizer{deny: nil}},
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod?force=true"))
+
+	const want = "limit no-force forbids it (error gate.limited, decision record gdr-1)"
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("delete = %d %s, want 403 with %q", rec.Code, rec.Body, want)
+	}
+
+	if len(stores.forced)+len(stores.deleted) != 0 || len(deniedEntries(log)) != 1 {
+		t.Fatalf("deletes = %d, denied entries = %d, want none and one",
+			len(stores.forced)+len(stores.deleted), len(deniedEntries(log)))
 	}
 }
 
