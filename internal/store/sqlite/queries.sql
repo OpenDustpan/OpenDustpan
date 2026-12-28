@@ -2247,6 +2247,150 @@ SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.upd
 FROM principals p WHERE p.subject = sqlc.arg('subject') AND p.deleted_at_ms IS NULL
 LIMIT 2;
 
+-- name: ClearExternalClassification :execrows
+-- Removes the classification and the owner, and keeps the username, so that a
+-- later sign-in with the same username is no rename.
+UPDATE external_principals SET classification_rule_id = '', classified_at_ms = 0, classified_by = '', owner_id = ''
+WHERE principal_id = sqlc.arg('id') AND classification_rule_id <> '';
+
+-- name: CountClassificationKeeps :one
+-- Counts what a classification of a person keeps: the active memberships, the
+-- current grants to the principal, the saved triggers that use the rights of
+-- the principal, and the open jobs that the principal started. An executor
+-- holds a running job. Each other open job waits.
+SELECT
+  (SELECT COUNT(*) FROM group_members m
+    WHERE m.principal_id = CAST(sqlc.arg('id') AS TEXT) AND m.removed_at_ms IS NULL AND m.state = 'active') AS member_groups,
+  (SELECT COUNT(*) FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = CAST(sqlc.arg('id') AS TEXT) AND g.revoked_at_ms IS NULL
+      AND (g.expires_at_ms IS NULL OR g.expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER))) AS held_grants,
+  (SELECT COUNT(*) FROM triggers tr WHERE tr.last_saver_id = CAST(sqlc.arg('id') AS TEXT) AND tr.run_as_id = '') AS saved_triggers,
+  (SELECT COUNT(*) FROM jobs j
+    WHERE j.state IN ('running', 'canceling') AND json_extract(j.body, '$.startedByID') = CAST(sqlc.arg('id') AS TEXT)) AS running_jobs,
+  (SELECT COUNT(*) FROM jobs j
+    WHERE j.state IN ('queued', 'awaiting-approval', 'dispatched', 'awaiting-state')
+      AND json_extract(j.body, '$.startedByID') = CAST(sqlc.arg('id') AS TEXT)) AS waiting_jobs;
+
+-- name: CountSignInFactors :one
+-- Counts the passkeys and the one-time code factors that work for a person.
+SELECT (SELECT COUNT(*) FROM passkeys k WHERE k.principal_id = CAST(sqlc.arg('id') AS TEXT) AND k.suspended_at_ms = 0)
+  + (SELECT COUNT(*) FROM mfa_totp_factors f WHERE f.person_id = CAST(sqlc.arg('id') AS TEXT) AND f.pending = 0 AND f.disabled = 0) AS factors;
+
+-- name: DeleteExternalPrincipal :execrows
+-- Removes the external values of a principal whose row the server cannot read.
+DELETE FROM external_principals WHERE principal_id = sqlc.arg('id');
+
+-- name: EndSessionsOfPrincipal :execrows
+UPDATE sessions SET ended_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), end_reason = sqlc.arg('end_reason')
+WHERE principal_id = sqlc.arg('id') AND ended_at_ms IS NULL;
+
+-- name: GetExternalPrincipal :one
+-- Reads a principal of the installation with its external values.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  CAST(p.last_sign_in_at_ms IS NOT NULL AS INTEGER) AS signed_in,
+  CAST(EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id) AS INTEGER) AS temp_admin,
+  CAST(x.principal_id IS NOT NULL AS INTEGER) AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id = sqlc.arg('id') AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL;
+
+-- name: GetExternalPrincipalBySubject :one
+-- Reads a principal of the installation with its external values, by the
+-- subject. No query finds a principal by its username.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  CAST(p.last_sign_in_at_ms IS NOT NULL AS INTEGER) AS signed_in,
+  CAST(EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id) AS INTEGER) AS temp_admin,
+  CAST(x.principal_id IS NOT NULL AS INTEGER) AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.subject = sqlc.arg('subject') AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL;
+
+-- name: ListAgentsWithNoActiveSponsor :many
+-- Reads the agents of the sponsor whose other sponsors are all disabled,
+-- deleted or no persons.
+SELECT a.principal_id FROM agent_sponsor a
+JOIN principals g ON g.id = a.principal_id AND g.deleted_at_ms IS NULL
+WHERE a.sponsor_id = sqlc.arg('id') AND NOT EXISTS (
+  SELECT 1 FROM agent_sponsor o JOIN principals s ON s.id = o.sponsor_id
+  WHERE o.principal_id = a.principal_id AND o.sponsor_id <> a.sponsor_id AND s.kind = 'person'
+    AND s.deleted_at_ms IS NULL AND s.disabled_at_ms IS NULL)
+ORDER BY a.principal_id;
+
+-- name: ListExternalPrincipals :many
+-- Reads one page of the persons of the installation, and of the principals with
+-- external values, in the order of the ID. A rule never changes a break-glass
+-- account, a temporary administrator or a principal that the server makes, so
+-- the page leaves them out.
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
+  p.break_glass,
+  (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count,
+  CAST(p.last_sign_in_at_ms IS NOT NULL AS INTEGER) AS signed_in,
+  CAST(EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id) AS INTEGER) AS temp_admin,
+  CAST(x.principal_id IS NOT NULL AS INTEGER) AS has_account,
+  COALESCE(x.username, '') AS username, COALESCE(x.classification_rule_id, '') AS classification_rule_id,
+  COALESCE(x.classified_at_ms, 0) AS classified_at_ms, COALESCE(x.classified_by, '') AS classified_by,
+  COALESCE(x.owner_id, '') AS owner_id
+FROM principals p LEFT JOIN external_principals x ON x.principal_id = p.id
+WHERE p.id > sqlc.arg('after') AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+  AND (p.kind = 'person' OR x.principal_id IS NOT NULL)
+  AND p.break_glass = 0 AND p.source <> 'builtin'
+  AND NOT EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = p.id)
+ORDER BY p.id
+LIMIT sqlc.arg('row_limit');
+
+-- name: MakePrincipalPerson :execrows
+-- Makes a classified principal a person. Defense in depth: the caller reads the
+-- classification first. The conditions stay so that this statement alone never
+-- changes a service principal that no rule classified.
+UPDATE principals SET kind = 'person', updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE principals.id = sqlc.arg('id') AND principals.kind = 'service' AND principals.deleted_at_ms IS NULL
+  AND principals.namespace_id IS NULL AND principals.break_glass = 0
+  AND EXISTS (SELECT 1 FROM external_principals x
+    WHERE x.principal_id = principals.id AND x.classification_rule_id <> '');
+
+-- name: MakePrincipalService :execrows
+-- Makes a person with a stored classification a service principal. Defense in
+-- depth: the caller refuses a break-glass account and a temporary administrator
+-- first. The conditions stay so that this statement alone never changes one.
+UPDATE principals SET kind = 'service', updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE principals.id = sqlc.arg('id') AND principals.kind = 'person' AND principals.deleted_at_ms IS NULL
+  AND principals.namespace_id IS NULL AND principals.break_glass = 0 AND principals.source <> 'builtin'
+  AND NOT EXISTS (SELECT 1 FROM temp_admins t WHERE t.principal_id = principals.id)
+  AND EXISTS (SELECT 1 FROM external_principals x
+    WHERE x.principal_id = principals.id AND x.classification_rule_id <> '');
+
+-- name: PutExternalClassification :execrows
+-- Stores the username and the rule that classifies a principal. It never
+-- changes a stored classification.
+INSERT INTO external_principals (principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+SELECT p.id, CAST(sqlc.arg('username') AS TEXT), CAST(sqlc.arg('rule_id') AS TEXT), CAST(sqlc.arg('at_ms') AS INTEGER), CAST(sqlc.arg('classified_by') AS TEXT), ''
+FROM principals p WHERE p.id = sqlc.arg('id') AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+ON CONFLICT (principal_id) DO UPDATE SET username = excluded.username,
+  classification_rule_id = excluded.classification_rule_id, classified_at_ms = excluded.classified_at_ms,
+  classified_by = excluded.classified_by
+WHERE external_principals.classification_rule_id = '';
+
+-- name: PutExternalUsername :execrows
+-- Stores the last username of an account. It keeps the classification and the
+-- owner.
+INSERT INTO external_principals (principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+SELECT p.id, CAST(sqlc.arg('username') AS TEXT), '', 0, '', ''
+FROM principals p WHERE p.id = sqlc.arg('id') AND p.deleted_at_ms IS NULL AND p.namespace_id IS NULL
+ON CONFLICT (principal_id) DO UPDATE SET username = excluded.username;
+
+-- name: SetExternalOwner :execrows
+-- Stores the owner of a classified principal, and of no other one.
+UPDATE external_principals SET owner_id = sqlc.arg('owner_id')
+WHERE principal_id = sqlc.arg('id') AND classification_rule_id <> '';
+
 -- name: ListPrincipals :many
 SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass, CAST(COALESCE(p.name, '') AS TEXT) AS name,
@@ -3620,11 +3764,25 @@ RETURNING provider, nonce, verifier, return_path, created_at_ms, expires_at_ms, 
 -- name: PruneSignInRequests :execrows
 DELETE FROM sign_in_requests WHERE expires_at_ms <= ?;
 
+-- name: DeleteEndedAssertion :execrows
+DELETE FROM used_assertions
+WHERE provider_id = sqlc.arg(provider_id) AND assertion_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);
+
+-- name: InsertUsedAssertion :execrows
+INSERT INTO used_assertions (provider_id, assertion_digest, until_ms)
+VALUES (sqlc.arg(provider_id), sqlc.arg(digest), sqlc.arg(until_ms))
+ON CONFLICT DO NOTHING;
+
+-- name: PruneUsedAssertions :execrows
+DELETE FROM used_assertions WHERE until_ms <= ?;
+
 -- name: DeleteEndedTicket :execrows
-DELETE FROM used_tickets WHERE provider_id = ? AND ticket_digest = ? AND until_ms <= ?;
+DELETE FROM used_tickets
+WHERE provider_id = sqlc.arg(provider_id) AND ticket_digest = sqlc.arg(digest) AND until_ms <= sqlc.arg(until_ms);
 
 -- name: InsertTicket :execrows
-INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES (?, ?, ?)
+INSERT INTO used_tickets (provider_id, ticket_digest, until_ms)
+VALUES (sqlc.arg(provider_id), sqlc.arg(digest), sqlc.arg(until_ms))
 ON CONFLICT DO NOTHING;
 
 -- name: PruneUsedTickets :execrows
@@ -8629,6 +8787,28 @@ SELECT DISTINCT issuer_url FROM issuer_settings WHERE issuer_url <> '' ORDER BY 
 -- the settings. No row, or another URL, writes nothing.
 UPDATE issuer_settings SET copy_check = sqlc.arg(copy_check)
 WHERE namespace_id = sqlc.arg(namespace_id) AND issuer_url = sqlc.arg(issuer_url);
+
+-- name: DeleteServiceClassificationRule :execrows
+DELETE FROM service_classification_rules WHERE id = sqlc.arg('id') AND revision = sqlc.arg('revision');
+
+-- name: GetServiceClassificationRule :one
+SELECT id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision
+FROM service_classification_rules WHERE id = sqlc.arg('id');
+
+-- name: InsertServiceClassificationRule :execrows
+INSERT INTO service_classification_rules (id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision)
+VALUES (sqlc.arg('id'), sqlc.arg('glob'), sqlc.arg('existing_principals'), sqlc.arg('owner_id'), sqlc.arg('created_by'), sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms'), sqlc.arg('revision'))
+ON CONFLICT DO NOTHING;
+
+-- name: ListServiceClassificationRules :many
+SELECT id, glob, existing_principals, owner_id, created_by, created_at_ms, updated_at_ms, revision
+FROM service_classification_rules ORDER BY created_at_ms, id;
+
+-- name: UpdateServiceClassificationRule :execrows
+-- The creator and the creation time never change.
+UPDATE service_classification_rules SET glob = sqlc.arg('glob'), existing_principals = sqlc.arg('existing_principals'),
+  owner_id = sqlc.arg('owner_id'), updated_at_ms = sqlc.arg('updated_at_ms'), revision = sqlc.arg('revision')
+WHERE id = sqlc.arg('id') AND revision = sqlc.arg('stored_revision');
 
 -- name: InsertTrustRule :execrows
 -- The caller checks the fence and the principal in the same transaction. A

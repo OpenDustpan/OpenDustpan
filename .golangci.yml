@@ -292,6 +292,7 @@ linters:
             - "**/pkg/preferences/**"
             - "**/pkg/setting/**"
             - "**/internal/stepup/**"
+            - "**/internal/samlreplay/**"
             - "**/pkg/registry/**"
             - "**/internal/registry/**"
             - "**/pkg/runner/**"
