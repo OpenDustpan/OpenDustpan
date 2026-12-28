@@ -123,14 +123,14 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 
 			f := newAdminFixture(t)
 
-			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput(serverURL))
+			_, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput(serverURL), allowReach)
 			requireEgressRefusal(t, "create", err)
 
 			if len(f.store.providers) != 0 || len(f.binder.issuers) != 0 {
 				t.Fatalf("the refused create left %v and %v", f.store.providers, f.binder.issuers)
 			}
 
-			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput("https://cas.example/cas"))
+			p, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput("https://cas.example/cas"), allowReach)
 			if err != nil {
 				t.Fatalf("create with a public name: %v", err)
 			}
@@ -139,7 +139,7 @@ func TestProviderAdminRefusesACASServerAddress(t *testing.T) {
 
 			change.Version, change.CASServerURL = p.Version, &serverURL
 
-			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change)
+			_, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, change, allowReach)
 			requireEgressRefusal(t, "change", err)
 		})
 	}
@@ -152,7 +152,7 @@ func TestProviderAdminDisablesARefusedCASServer(t *testing.T) {
 
 	f := newAdminFixture(t)
 
-	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput("https://cas.example/cas"))
+	p, err := f.admin.Create(t.Context(), sessionCallerEntry(), casInput("https://cas.example/cas"), allowReach)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestProviderAdminDisablesARefusedCASServer(t *testing.T) {
 
 	disable.Version, disable.Enabled = p.Version, &off
 
-	if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable); err != nil {
+	if _, err = f.admin.Update(t.Context(), sessionCallerEntry(), p.ID, disable, allowReach); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 }

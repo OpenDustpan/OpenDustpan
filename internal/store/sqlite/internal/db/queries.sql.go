@@ -25340,6 +25340,84 @@ func (q *Queries) ListObjectContextBatch(ctx context.Context, objects string) ([
 	return items, nil
 }
 
+const listOpenJobs = `-- name: ListOpenJobs :many
+SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
+       j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
+       j.state_changed_at_ms
+FROM jobs AS j
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id > ?1
+  AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+ORDER BY j.id
+LIMIT ?2
+`
+
+type ListOpenJobsParams struct {
+	AfterID string
+	MaxRows int64
+}
+
+type ListOpenJobsRow struct {
+	ID               string
+	Namespace        string
+	NamespaceID      string
+	UnitID           string
+	Seq              int64
+	State            string
+	Wait             string
+	CurrentPhase     int64
+	CurrentChanges   bool
+	CurrentOperation string
+	IdempotencyKey   string
+	Version          int64
+	Body             string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+	StateChangedAtMs int64
+}
+
+// The jobs that did not end, of every namespace, in the order of the ID. The
+// swap of a restore reads them page by page.
+func (q *Queries) ListOpenJobs(ctx context.Context, arg ListOpenJobsParams) ([]ListOpenJobsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenJobs, arg.AfterID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenJobsRow
+	for rows.Next() {
+		var i ListOpenJobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.NamespaceID,
+			&i.UnitID,
+			&i.Seq,
+			&i.State,
+			&i.Wait,
+			&i.CurrentPhase,
+			&i.CurrentChanges,
+			&i.CurrentOperation,
+			&i.IdempotencyKey,
+			&i.Version,
+			&i.Body,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.StateChangedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrphanJobs = `-- name: ListOrphanJobs :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
@@ -26641,6 +26719,80 @@ func (q *Queries) ListProfileTags(ctx context.Context, arg ListProfileTagsParams
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProviderReachGroups = `-- name: ListProviderReachGroups :many
+SELECT pg.id FROM principal_groups pg
+WHERE pg.deleted_at_ms IS NULL
+  AND (EXISTS (SELECT 1 FROM group_mappings gm WHERE gm.group_id = pg.id AND gm.source_id = ?1)
+    OR EXISTS (SELECT 1 FROM group_members m JOIN principals p ON p.id = m.principal_id
+      WHERE m.group_id = pg.id AND m.removed_at_ms IS NULL AND p.deleted_at_ms IS NULL
+        AND substr(p.subject, 1, length(?2)) = ?2))
+ORDER BY pg.id
+`
+
+type ListProviderReachGroupsParams struct {
+	ProviderID string
+	Prefix     interface{}
+}
+
+// The groups that give a principal of the provider its reach: each group with
+// a membership of such a principal, also a suspended one, and each group that
+// a mapping of the provider fills.
+func (q *Queries) ListProviderReachGroups(ctx context.Context, arg ListProviderReachGroupsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listProviderReachGroups, arg.ProviderID, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProviderReachPrincipals = `-- name: ListProviderReachPrincipals :many
+SELECT p.id FROM principals p
+WHERE substr(p.subject, 1, length(?1)) = ?1 AND p.deleted_at_ms IS NULL
+  AND EXISTS (SELECT 1 FROM grants g
+    WHERE g.subject_kind = 'principal' AND g.subject_id = p.id AND g.revoked_at_ms IS NULL)
+ORDER BY p.id
+`
+
+// The principals with the prefix "<provider ID>:" that hold a grant of their
+// own. A disabled principal counts, because a person can enable it again.
+func (q *Queries) ListProviderReachPrincipals(ctx context.Context, prefix interface{}) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listProviderReachPrincipals, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

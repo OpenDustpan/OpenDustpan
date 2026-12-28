@@ -477,6 +477,7 @@ func devReport(n int64) backup.DevStripReport {
 		LeftOutJobs: nil,
 		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Approvers: nil, Warnings: nil,
 		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
+		Jobs:    nil,
 		Classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }

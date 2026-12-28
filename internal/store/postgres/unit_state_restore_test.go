@@ -19,9 +19,10 @@ import (
 )
 
 // TestPortableRestoreMakesPlanStale proves that a portable restore derives
-// the state version of a unit from the restored rows: an apply job whose plan
-// read the empty state of the unit cannot dispatch after a restore that
-// brings a state version, and refuses with job.ErrPlanStale.
+// the state version of a unit from the restored rows: a new apply job whose
+// plan read the empty state of the unit cannot dispatch after a restore that
+// brings a state version, and refuses with job.ErrPlanStale. The restore ends
+// the apply job of the backup, so its dispatch refuses with job.ErrFinished.
 func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	t.Parallel()
 
@@ -79,22 +80,34 @@ func portableRestoreMakesPlanStale(t *testing.T, kind storetest.RestoreKind) {
 		t.Fatalf("GetNamespace = %v", err)
 	}
 
-	stored, err := s.Jobs().Get(ctx, planned.ID)
-	if err != nil {
-		t.Fatalf("Get = %v", err)
+	dispatch := func(id job.ID) error {
+		t.Helper()
+
+		stored, getErr := s.Jobs().Get(ctx, id)
+		if getErr != nil {
+			t.Fatalf("Get = %v", getErr)
+		}
+
+		_, applyErr := s.Jobs().Apply(ctx, job.Change{
+			Job: stored.ID, Version: stored.Version, Event: job.EventDispatch, Wait: job.WaitNone, Reason: "",
+			Dispatch: &durable.StartRequest{
+				Key: job.PhaseKey(stored.ID, stored.Current), Kind: job.RunnerKind(stored.Spec.Pool),
+				Version: 1, Input: nil,
+			},
+			PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
+			Approval: nil, End: nil,
+		}, ns.Fence(), []audit.Entry{stateOriginEntry(unit)})
+
+		return applyErr
 	}
 
-	_, err = s.Jobs().Apply(ctx, job.Change{
-		Job: stored.ID, Version: stored.Version, Event: job.EventDispatch, Wait: job.WaitNone, Reason: "",
-		Dispatch: &durable.StartRequest{
-			Key: job.PhaseKey(stored.ID, stored.Current), Kind: job.RunnerKind(stored.Spec.Pool),
-			Version: 1, Input: nil,
-		},
-		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
-		Approval: nil, End: nil,
-	}, ns.Fence(), []audit.Entry{stateOriginEntry(unit)})
-	if !errors.Is(err, job.ErrPlanStale) {
-		t.Fatalf("dispatch after the restore = %v, want ErrPlanStale", err)
+	if err = dispatch(planned.ID); !errors.Is(err, job.ErrFinished) {
+		t.Errorf("dispatch of the apply of the backup = %v, want ErrFinished", err)
+	}
+
+	later := plannedApplyJob(t, s, ns.Fence(), unit, "")
+	if err = dispatch(later.ID); !errors.Is(err, job.ErrPlanStale) {
+		t.Fatalf("dispatch of a new apply after the restore = %v, want ErrPlanStale", err)
 	}
 }
 
@@ -212,7 +225,7 @@ func plannedApplyJob(
 			RefProtected: false,
 		},
 		Phases:      make([]job.Phase, len(phases)),
-		StartedByID: "",
+		StartedByID: "", Restored: nil,
 	}
 
 	for i, kind := range phases {

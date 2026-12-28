@@ -62,8 +62,8 @@ Each rule fails closed. Each refusal writes an audit entry with the outcome
 denied, the unit, the source, the revision and the reason.
 
 1. **The fields of a proposed revision.** Decode a proposed file into the
-   type `execution.Block`. It has only the image, the commands of
-   the operation kind and the timeouts. Pool cancel grace in the
+   type `execution.Block`. It has only the image, the commands of the
+   operation kinds and the timeouts. A preview uses the commands of its kind. Pool cancel grace in the
    [lifecycle draft](https://github.com/OpenDustpan/OpenDustpan/pull/5485)
    is outside those timeouts. It has no field for the pool, the
    identity, the network access or a credential reference, so a proposed
@@ -108,7 +108,7 @@ nothing else. No port and no public signature names a type of it, so it is not i
 | --- | --- | --- |
 | `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
 | `pkg/job` | `Origin`, `Source` and `Execution`, the evidence in the spec, and the port `RevisionCheck` | `pkg/forge` |
-| `internal/execution` | `Block`, `Parse`, `ParseBlock` and the errors of a block | `pkg/job` |
+| `internal/execution` | `Block`, `Parse`, `ParseNode` and the errors of a block | `pkg/job` |
 | `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/job` |
 | `internal/unitsettingssvc` | The implementation of the port | The packages above, `pkg/profile`, `pkg/forge` |
 
@@ -126,7 +126,17 @@ execution:
     plan: 1h
 ```
 
-- `image` is empty or has a digest. A tag alone is refused.
+- `image` is empty, or it has a registry host, a path and a digest. A tag alone is
+  refused. A reference with no registry host is refused too, because a container runtime
+  adds a default registry that the text does not show. The launcher accepts each image
+  that the block accepts.
+- A step timeout is from 1 second to 24 hours. The runner protocol counts in milliseconds
+  and reads zero as the default.
+- A hidden character is refused in each value, but not a line break or a tab. A reviewer
+  approves these commands from a display.
+- The rules of `pkg/job` for steps apply with no addition: a list can have only hooks, a
+  step can have a longer timeout than its phase, and `env` can set `PATH`. A person who
+  writes a block selects the commands, so these give no new power.
 - `commands` has the keys `plan`, `apply`, `refresh` and `destroy`, the operation kinds
   of `pkg/job`. An operation kind that the block does not name uses the default steps of
   the tool, and the origin of that value is the tool default.
@@ -147,17 +157,20 @@ execution:
 ```go
 // Parse decodes the text of one repository file, or ErrInvalid or ErrLimit.
 func Parse(text []byte) (Block, error)
-// ParseBlock decodes the text of the block of a profile, without the key execution.
-func ParseBlock(text []byte) (Block, error)
+// ParseNode decodes the value of the key execution of a profile document.
+func ParseNode(n *yaml.Node) (Block, error)
 ```
 
 `Block` has unexported fields and accessors. Only the two functions make one, so each
-`Block` passed the checks. Both refuse a second document, an unknown key, a duplicate key,
-an alias and a merge key.
+`Block` passed the checks. Both refuse an unknown key, a duplicate key, an alias, a merge key and
+a tag. The tag `!` alone changes no value and is accepted. `Parse` refuses a second
+document, and the decode of the profile does it for `ParseNode`.
 
 The limit is 65,536 bytes. For a file, it counts the bytes of the file, before the decode.
-For a profile, it counts the block as the server stores it, because the server writes the
-document again. The write checks the size after that step.
+For a profile, it counts the block as the YAML encoder of the server writes it. So the
+other parts of the profile and the spacing of the block do not count. The encoder can
+change a folded text. `ParseNode` reads the output of the encoder again and refuses a block
+whose values differ, so a job never runs another command than the one that a person wrote.
 
 In a profile, `execution` is a key of the document. A profile gives it only to a unit that
 selects the profile as its source. An attached or imported profile with this block gives
@@ -171,12 +184,15 @@ them out. It is thus a routing change of ADR 202 decision 2, and the save needs
 to put a block in place has the check: a save, a create (also a clone), a rollback, and a
 move of a tag, also the move that a retraction makes. A retraction cannot make an older
 block the newest one, because the newest revision is never retracted. An import never
-gives a block to the importing profile. A restore of a deleted profile has no such check:
-it needs `profile:manage`, and it brings back the block that was active at the deletion,
-so no secret gets a new route.
+gives a block to the importing profile. A restore of a deleted profile
+follows the rule of a rollback: when the newest revision has a block, it needs
+`profile:open` as well as `profile:manage`. The service reads that revision first, and the
+store compares its number in the transaction of the restore.
 
 On main, a refused save and a refused create write no denied entry. The pull request of
-the block adds this entry in the service, as a rollback and a move of a tag have it.
+the block adds this entry in the service, as a rollback and a move of a tag have it. A
+block that is not valid or is above the limit writes a denied entry too, with a fixed reason
+and no text of the block.
 
 The refusal is `RoutingError`, with the code `profile.routing-change-needs-open`. Its text
 names `execution`, the missing action and, only when `execution` is in the list, the
@@ -377,7 +393,8 @@ link or a submodule, then it reads the file at that commit with the limit.
 A Git host that does not answer gives 503 and an entry with the outcome `failure`. The
 next start can succeed.
 
-The job service writes the entry of a refused start, so a trigger writes it too. It wraps the error so that the handler writes no second entry. The entry has the
+The job service writes the entry of a refused start, so a trigger writes it too. It wraps the
+error so that the handler writes no second entry. The entry has the
 action of the operation, the unit as `Object` and `ObjectID`, the revision or the commit
 as `Version`, and the source and the reason in `Reason`. A change of the selector is in
 `Changes` of the entry `unit-settings-changed`.

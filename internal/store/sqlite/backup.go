@@ -749,9 +749,17 @@ func (s *Store) SchemaTables(ctx context.Context) ([]string, error) {
 
 // keepStaged makes temp the staging area, discarding the previous one. A failed
 // discard returns the error and keeps the new file out of the staging area.
-func (s *Store) keepStaged(temp string) error {
+//
+// Defense in depth: the steps of a stage stop when its context ends. This
+// check stays so that a stage that outlives Close cannot keep a file that no
+// store removes. It does not rely on those steps.
+func (s *Store) keepStaged(ctx context.Context, temp string) error {
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("keep the staged file: %w", err)
+	}
 
 	if s.stagingPath != "" {
 		if err := removeSnapshotErr(s.stagingPath); err != nil {
@@ -842,8 +850,16 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return err
 	}
 
-	if err := s.conn.Close(); err != nil {
-		return fmt.Errorf("close database for restore: %w", err)
+	// The last point where the end of ctx stops the swap: after the close, the
+	// swap goes on to an open database.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("swap the database: %w", err)
+	}
+
+	if err := s.closer.close(s.conn); err != nil {
+		reopenErr := s.reopenDatabase(ctx)
+
+		return errors.Join(fmt.Errorf("close database for restore: %w", err), reopenErr)
 	}
 
 	for _, name := range []string{s.path + "-wal", s.path + "-shm"} {
@@ -853,31 +869,46 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		}
 	}
 
-	if err := os.Rename(temp, s.path); err != nil {
+	if err := s.renameSwapped(ctx, temp); err != nil {
 		renameErr := fmt.Errorf("move restored database into place: %w", err)
 		reopenErr := s.reopenDatabase(ctx)
 
 		return errors.Join(renameErr, reopenErr)
 	}
 
-	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
-	if err != nil {
-		return err
+	return s.reopenDatabase(ctx)
+}
+
+// renameSwapped renames the staged file temp over the live database file.
+func (s *Store) renameSwapped(ctx context.Context, temp string) error {
+	if s.swapBeforeRenameHook != nil {
+		if err := s.swapBeforeRenameHook(ctx); err != nil {
+			return err
+		}
 	}
 
-	s.conn = conn
-	s.queries = db.New(conn)
-
-	// The reopened files get a mode again, so warn again for each wide file.
-	s.warnWideFiles(ctx, wide)
+	if err := os.Rename(temp, s.path); err != nil {
+		return fmt.Errorf("rename the staged file: %w", err)
+	}
 
 	return nil
 }
 
-// reopenDatabase reopens the store on its current path after a swap failure
-// before the rename. Restore runs offline, so the destination stays usable.
-// The caller holds the store lock.
+// reopenLimit is the longest time of one open of reopenDatabase. It is longer
+// than the busy timeout, the longest wait of one statement for a lock of the
+// database.
+const reopenLimit = 30 * time.Second
+
+// reopenDatabase opens the store on its current path after the swap closed the
+// connection: the restored file after the rename, or the old file after a
+// failure before it. Without this open, each later call of the store fails
+// until a restart. So the end of ctx, for example a lost claim or a stop of the
+// server, does not stop the open. The open has its own limit. The caller holds
+// the store lock.
 func (s *Store) reopenDatabase(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reopenLimit)
+	defer cancel()
+
 	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
 	if err != nil {
 		return err

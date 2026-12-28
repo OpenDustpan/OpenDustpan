@@ -313,6 +313,7 @@ func (w *jobTokenWorld) makeJob(
 		CreatedAt:        time.Time{},
 		UpdatedAt:        time.Time{},
 		StateChangedAt:   time.Time{},
+		Restored:         nil,
 	}
 
 	stored, _, err := w.s.Jobs().Create(t.Context(), j, nil, namespace.Fence{

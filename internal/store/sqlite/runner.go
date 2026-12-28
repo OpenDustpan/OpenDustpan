@@ -1698,6 +1698,51 @@ func jobSessionOf(row *db.GetRunnerSessionRow) (runner.Session, error) {
 	return out, nil
 }
 
+// EndedSession implements runner.SessionStore.
+func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSession, error) {
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	row, err := r.store.queries.GetRunnerSession(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return runner.EndedSession{}, runner.ErrNotFound
+	}
+
+	if err != nil {
+		return runner.EndedSession{}, fmt.Errorf("select ended job session: %w", err)
+	}
+
+	if row.RunnerRetiredAtMs != 0 {
+		return runner.EndedSession{}, runner.ErrRetired
+	}
+
+	c := durable.Claim{
+		Operation: durable.ID(row.OperationID), Owner: row.RunnerID, Token: row.Token, ExpiresAt: time.Time{},
+	}
+
+	_, live, err := liveClaim(ctx, r.store.queries, c)
+	if err != nil {
+		return runner.EndedSession{}, err
+	}
+
+	if live {
+		return runner.EndedSession{}, runner.ErrNotFound
+	}
+
+	claimed, err := r.store.queries.GetRunnerClaim(
+		ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token},
+	)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return runner.EndedSession{}, fmt.Errorf("select ended claim: %w", err)
+	}
+
+	return runner.EndedSession{
+		ID: row.ID, Kind: runner.SessionKind(row.Kind),
+		Key:   runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
+		Claim: c, Job: claimed.JobID,
+	}, nil
+}
+
 // UseNonce implements runner.SessionStore.
 func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
 	return r.UseNonceIf(

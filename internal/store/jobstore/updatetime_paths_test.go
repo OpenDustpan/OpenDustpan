@@ -103,6 +103,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 		UpdatedAt:        updatedAt,
 		StateChangedAt:   time.Time{},
 		StartedByID:      "",
+		Restored:         nil,
 	}
 }
 

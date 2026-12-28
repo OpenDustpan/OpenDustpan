@@ -158,11 +158,6 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 		return err
 	}
 
-	reach, err := reachConfig(cfg)
-	if err != nil {
-		return err
-	}
-
 	var nextToSSO func(ctx context.Context) (bool, error)
 	if in.localUsers.service != nil {
 		nextToSSO = in.localUsers.service.NextToSSO
@@ -179,7 +174,8 @@ func wireSignIn(cfg *settings, deps installationDeps, in signInWiring) error {
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
 		principals: in.principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: in.audit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
-		reach: reach, cover: coverCheckOf(deps.services.access), secondFactor: gate.password, nextToSSO: nextToSSO,
+		protected: protectedGroupsOf(deps.services.access), cover: coverCheckOf(deps.services.access),
+		secondFactor: gate.password, nextToSSO: nextToSSO,
 	})
 	if err != nil {
 		return err

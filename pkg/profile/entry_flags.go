@@ -63,13 +63,25 @@ func setTrue(dst *bool, key string, val *yaml.Node) error {
 // checkFlags refuses a flag that does not fit the access of the entry.
 func (e *Entry) checkFlags() error {
 	if e.AllowUntrustedPreviews && (!e.Secret || e.Access != AccessRead) {
-		return fmt.Errorf("%w: %s: %s needs a secret with %s: %s", ErrInvalid, e.Path, keyPreviews, keyEntryAccess,
-			AccessRead)
+		return fmt.Errorf(
+			"%w: %s: %s needs a secret with %s: %s",
+			ErrInvalid,
+			pathText(e.Path),
+			keyPreviews,
+			keyEntryAccess,
+			AccessRead,
+		)
 	}
 
 	if e.AllowReviewUnitApplies && (!e.Secret || e.Access != AccessWrite) {
-		return fmt.Errorf("%w: %s: %s needs a secret with %s: %s", ErrInvalid, e.Path, keyApplies, keyEntryAccess,
-			AccessWrite)
+		return fmt.Errorf(
+			"%w: %s: %s needs a secret with %s: %s",
+			ErrInvalid,
+			pathText(e.Path),
+			keyApplies,
+			keyEntryAccess,
+			AccessWrite,
+		)
 	}
 
 	return nil

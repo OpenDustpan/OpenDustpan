@@ -876,7 +876,9 @@ func (s *Service) lockedWorkspaces(ctx context.Context, ns namespace.Name) (acti
 	var out activeWork
 
 	for i := range list {
-		if list[i].Lock.Holder == "" {
+		// No tool runs under a lock that a restore set, so it is no active work.
+		// Only a person who examined the workspace ends it.
+		if list[i].Lock.Holder == "" || list[i].Lock.SetByRestore() {
 			continue
 		}
 

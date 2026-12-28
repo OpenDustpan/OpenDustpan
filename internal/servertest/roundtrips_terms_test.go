@@ -124,6 +124,10 @@ func restoreTerms() []tripTerm {
 		// statement, and is now a transaction that checks the minimum binary version first:
 		// begin, minimum version, write, commit. The count does not grow with the units.
 		{"endedBackupMinimum", 3},
+		// The swap keeps restore locks, sets and resets the search path, reads
+		// the database clock and open jobs, and records the lock inventory.
+		// This fixture has no open job, so the cost is fixed at both sizes.
+		{"endedJobs", 8},
 		// The change in the fixed part for the end of the sessions in the swap transaction: it
 		// reads the clock of the database, ends the console sessions and deletes the sign-in
 		// requests. The backup of this test holds no session, so the swap writes no audit entry.

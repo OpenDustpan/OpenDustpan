@@ -1856,17 +1856,24 @@ func (e signInEnv) makeSiteAdministrator(t *testing.T) {
 		t.Fatalf("read the signed-in person: %v", err)
 	}
 
+	e.grantOnServer(t, person.ID, access.RoleSiteAdministrator)
+}
+
+// grantOnServer gives the principal the role on the installation.
+func (e signInEnv) grantOnServer(t *testing.T, principalID, role string) {
+	t.Helper()
+
 	at := e.clock.Now()
 	obj := identity.ServerObject()
 	grt := access.Grant{
 		ExpiresAt: nil,
-		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + person.ID, Role: access.RoleSiteAdministrator,
-		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},
+		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + principalID, Role: role,
+		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
 	}
 
 	fence, entry := storetest.GrantWrite(t, e.store, obj, at, "grant:"+grt.ID)
 	if err := e.store.CreateGrant(t.Context(), grt, fence, entry, nil); err != nil {
-		t.Fatalf("make the person a site administrator: %v", err)
+		t.Fatalf("grant %s on the installation: %v", role, err)
 	}
 }
 

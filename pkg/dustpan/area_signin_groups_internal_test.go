@@ -38,14 +38,6 @@ func (nilApplierStore) GroupClaimApplier(
 	return nil
 }
 
-// emptyReach is a reach config with no port. The protected-group check fails
-// on it.
-func emptyReach() access.ReachConfig {
-	return access.ReachConfig{
-		Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil, Now: nil,
-	}
-}
-
 // TestNewSignInServiceNeedsGroupApplier proves that a store with no group
 // claim applier, and a store with a nil applier, each fail the build of the
 // sign-in service. The service never runs with a nil applier in silence.
@@ -73,7 +65,7 @@ func TestNewSignInServiceNeedsGroupApplier(t *testing.T) {
 
 			_, err := newSignInService(signInServiceInputs{
 				principals: nil, store: tc.store, sessions: nil, audit: nil,
-				logger: nil, onAuditFailure: nil, removals: nil, reach: emptyReach(), cover: nil,
+				logger: nil, onAuditFailure: nil, removals: nil, protected: nil, cover: nil,
 				secondFactor: nil, nextToSSO: nil,
 			})
 			if !errors.Is(err, errSignInStore) || !strings.Contains(err.Error(), tc.text) {
@@ -83,7 +75,8 @@ func TestNewSignInServiceNeedsGroupApplier(t *testing.T) {
 	}
 }
 
-// TestProtectedGroupsOfFailsClosed proves that a failed protection check
+// TestProtectedGroupsOfFailsClosed proves that a protection check with no
+// reads fails, and that a missing check
 // reaches the applier as an error, and that the applier then refuses the add
 // with the reason that the check failed. It writes no membership.
 func TestProtectedGroupsOfFailsClosed(t *testing.T) {
@@ -92,13 +85,14 @@ func TestProtectedGroupsOfFailsClosed(t *testing.T) {
 	st := openClaimStore(t)
 	at := time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
 
-	if _, checkErr := protectedGroupsOf(emptyReach())(t.Context(), []string{"grp-a"}); checkErr == nil {
+	// Without the reads of a transaction the check has nothing to read.
+	if _, checkErr := protectedGroupsOf(&access.Service{})(t.Context(), nil, []string{"grp-a"}); checkErr == nil {
 		t.Fatal("protected check = nil error, want the error of the failed check")
 	}
 
 	seedClaimWorld(t, st, at)
 
-	res, err := st.GroupClaimApplier(nil, protectedGroupsOf(emptyReach()), nil).ApplyGroupClaims(
+	res, err := st.GroupClaimApplier(nil, protectedGroupsOf(nil), nil).ApplyGroupClaims(
 		t.Context(), storetest.ServerChange(at, "principal:prn-alice"),
 		principal.GroupClaims{
 			PrincipalID: "prn-alice", Source: principal.MembershipSourceClaim, SourceID: "oidc-1",

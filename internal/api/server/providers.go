@@ -13,6 +13,7 @@ package server
 // needs a sign-in inside the fresh-authentication window.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -371,7 +373,9 @@ func (h *Handler) createProvider(
 		AutoCreate: valueOr(req.AutoCreate, mode != session.ModeOAuth), Enabled: valueOr(req.Enabled, true),
 	}
 
-	p, err := h.signIn.admin.Create(r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), in)
+	p, err := h.signIn.admin.Create(
+		r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), in, h.providerReach(r, caller),
+	)
 	if err != nil {
 		return none, err
 	}
@@ -441,12 +445,27 @@ func (h *Handler) changeProvider(
 		AutoCreate: req.AutoCreate, Enabled: req.Enabled, Version: *req.Version,
 	}
 
-	p, err := h.signIn.admin.Update(r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), id, c)
+	p, err := h.signIn.admin.Update(
+		r.Context(), callerEntry(r, caller, identity.ActionServerManageSignIn), id, c, h.providerReach(r, caller),
+	)
 	if err != nil {
 		return session.ProviderConfig{}, err
 	}
 
 	return p, nil
+}
+
+// providerReach returns the check that a create or a change of the provider runs for
+// caller when it needs the reach of its people. It is nil with no access service, and
+// the store then refuses such a create or change.
+func (h *Handler) providerReach(
+	r *http.Request, caller identity.Principal,
+) func(ctx context.Context, r principal.GroupReads, principals, groups []string) error {
+	if h.access == nil {
+		return nil
+	}
+
+	return h.access.ProviderRebindCheck(r.Context(), caller)
 }
 
 // checkProviderIssuer refuses an issuer of a request body that
@@ -515,6 +534,15 @@ func (h *Handler) failProviderChange(
 		outcome, reason = audit.OutcomeDenied, errcode.LocalUserNoSignInPath
 		if errors.Is(err, errSignInPathUnknown) {
 			reason = errcode.LocalUserUnavailable
+		}
+	}
+
+	if errors.Is(err, identity.ErrDenied) {
+		// The check of a create or of a change refused the caller in the transaction.
+		outcome, reason = audit.OutcomeDenied, errcode.Forbidden(err)
+
+		if missing := reachReason(err); missing != "" {
+			reason = missing
 		}
 	}
 

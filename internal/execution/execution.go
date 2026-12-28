@@ -3,7 +3,7 @@
 // jobs of a unit.
 //
 // A block is text that a person who does not administer the server can write. Parse and
-// ParseBlock are the only ways to make a Block with a value, and they refuse the whole
+// ParseNode are the only ways to make a Block with a value, and they refuse the whole
 // text for one part that is not valid. A block has no field for a pool, an identity, a
 // network, a credential or a profile, so a block cannot carry one.
 package execution
@@ -32,8 +32,11 @@ const (
 	// MinPhaseTimeout and MaxPhaseTimeout bound the timeout of a phase.
 	MinPhaseTimeout = time.Minute
 	MaxPhaseTimeout = 24 * time.Hour
-	// maxImage is the largest length of an image reference.
-	maxImage = 512
+	// minStepTimeout is the smallest timeout of a step. The runner protocol counts in
+	// milliseconds and reads zero as the default, so a smaller value could become an hour.
+	minStepTimeout = time.Second
+	// maxImageName is the largest length of the registry host and the path of an image.
+	maxImageName = 255
 )
 
 // Block is a checked execution block. The zero value names nothing, so each value is the

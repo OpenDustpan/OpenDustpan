@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -816,7 +815,7 @@ func (h *Handler) workspaceDocument(
 			ExecutionMode: localExecutionMode,
 			Locked:        ws.Lock.Locked(),
 			LockID:        ws.Lock.ID,
-			LockHolder:    holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID),
+			LockHolder:    lockHolderName(ctx, ws.Lock),
 			LockedAt:      lockedAt,
 			LockReason:    ws.Lock.Reason,
 			AutoApply:     false,
