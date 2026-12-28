@@ -7,13 +7,15 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // unitGrantsPath is the route of the grants on the workspace web.
 const unitGrantsPath = "/api/server/namespaces/acme/unit-grants?tool=opentofu&unit=web"
+
+// closedRouteText is the start of the answer to a job token on a route that is closed to it.
+const closedRouteText = "a job token cannot use the route"
 
 // TestJobTokenGivesNoAccess starts a plan as an administrator of the namespace
 // and sends the grant requests of this administrator with the job token of the
@@ -71,9 +73,8 @@ func (h *rtHarness) wantJobTokenRefused(url, token, body string) {
 
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		status, answer := h.send(method, url, "Bearer "+token, body)
-		if status != http.StatusForbidden || !strings.Contains(answer, identity.JobTokenPhaseText) {
-			h.t.Errorf("%s with the job token = %d %s, want 403 with %q",
-				method, status, answer, identity.JobTokenPhaseText)
+		if status != http.StatusForbidden || !strings.Contains(answer, closedRouteText) {
+			h.t.Errorf("%s with the job token = %d %s, want 403 with %q", method, status, answer, closedRouteText)
 		}
 	}
 
@@ -156,7 +157,7 @@ func (h *rtHarness) planTokenOf(secret string) string {
 }
 
 // wantDeniedGrantOfJob checks that the audit log of the namespace holds a
-// refused entry of the grant requests with the ID of the job.
+// refused entry of the two grant requests with the ID of the job.
 func (h *rtHarness) wantDeniedGrantOfJob() {
 	h.t.Helper()
 
@@ -165,7 +166,7 @@ func (h *rtHarness) wantDeniedGrantOfJob() {
 	h.decode(h.call(http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK), &trail)
 
 	for _, e := range trail.Entries {
-		if e.Action == string(identity.ActionUnitManageAccess) && e.JobID == h.jobID && h.jobID != "" {
+		if e.Action == "caller:use-route" && e.JobID == h.jobID && h.jobID != "" {
 			return
 		}
 	}
