@@ -1028,18 +1028,27 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 
 			if tc.want == http.StatusForbidden {
 				checkUnlockDenials(t, entries)
-				if ws.lock.SetByRestore() {
-					if !strings.Contains(rec.Body.String(), "then use force-unlock") ||
-						!strings.Contains(rec.Body.String(), tofuunit.JobUnlockText) {
-						t.Fatalf("restore refusal lacks the next step: %s", rec.Body)
-					}
-
-					return
-				}
-
-				checkJobUnlockText(t, rec, shownHolder("token-job-a", tc.lockJob))
+				checkJobHolder(t, rec, ws.lock)
 			}
 		})
+	}
+}
+
+// checkJobHolder checks the name of the job or the safe name of a
+// person. A restore lock also names the step to take before a release.
+func checkJobHolder(t *testing.T, rec *httptest.ResponseRecorder, lock workspace.Lock) {
+	t.Helper()
+
+	switch {
+	case lock.SetByRestore():
+		if !strings.Contains(rec.Body.String(), "then use force-unlock") ||
+			!strings.Contains(rec.Body.String(), tofuunit.JobUnlockText) {
+			t.Fatalf("restore refusal lacks the next step: %s", rec.Body)
+		}
+	case lock.JobID != "":
+		checkJobUnlockText(t, rec, lock.JobID)
+	default:
+		checkJobUnlockText(t, rec, holdername.Other)
 	}
 }
 
